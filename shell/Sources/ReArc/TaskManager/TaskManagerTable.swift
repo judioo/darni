@@ -343,7 +343,7 @@ final class TaskManagerTableController: NSObject, NSTableViewDataSource, NSTable
         let tip: String?
         switch column {
         case .state: tip = item.sleep?.state.explanation
-        case .idle: tip = item.sleep?.openedInDarni == false ? TaskManagerHelp.idle : nil
+        case .idle: tip = item.text(for: .idle) == TaskManagerHelp.notOpened ? TaskManagerHelp.notOpenedTip : nil
         case .memoryFootprint, .cpu, .network: tip = item.isEstimate ? TaskManagerHelp.estimateCell : nil
         default: tip = nil
         }

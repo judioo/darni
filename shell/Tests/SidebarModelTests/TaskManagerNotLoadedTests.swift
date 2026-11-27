@@ -98,7 +98,7 @@ final class TaskManagerNotLoadedTests: XCTestCase {
         XCTAssertEqual(children.first?.title, "Tab: Old 0")
         XCTAssertEqual(children.first?.text(for: .idle), "3 d")
         XCTAssertEqual(children.first?.text(for: .state), "Not loaded")
-        XCTAssertEqual(children.last?.text(for: .idle), "Not opened in Darni")
+        XCTAssertEqual(children.last?.text(for: .idle), "Not opened", "short, to fit the column (the tooltip says it in full)")
         XCTAssertEqual(children.first?.selectionKeys, [.row("unloaded/O0")])
         XCTAssertEqual(children.first?.tab, .sidebar("O0"), "Show Tab loads it")
 
@@ -121,9 +121,10 @@ final class TaskManagerNotLoadedTests: XCTestCase {
 
     func testIdleIsRelativeAndHonest() {
         XCTAssertEqual(TaskManagerTabSleep(state: .notLoaded, idle: 14 * day + 7 * 3600).idleText, "14 d")
-        XCTAssertEqual(TaskManagerTabSleep(state: .notLoaded, idle: 14 * day, openedInDarni: false).idleText, "Not opened in Darni")
+        XCTAssertEqual(TaskManagerTabSleep(state: .notLoaded, idle: 14 * day, openedInDarni: false).idleText, "Not opened")
+        XCTAssertTrue(TaskManagerHelp.notOpenedTip.hasPrefix("Not opened in Darni: "), "the cell's tooltip says it in full")
         XCTAssertEqual(TaskManagerTabSleep(state: .active, idle: 0, isOnScreen: true, openedInDarni: false).idleText, "Now")
-        XCTAssertTrue(TaskManagerHelp.idle.contains("Not opened in Darni"))
+        XCTAssertTrue(TaskManagerHelp.idle.contains("Not opened: "))
         XCTAssertTrue(TaskManagerHelp.state(nil).contains("Not loaded:"))
         // Sorted by Idle, a tab never opened in Darni comes after every time.
         var directory = directory()

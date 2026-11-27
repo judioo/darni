@@ -101,6 +101,8 @@ final class TaskManagerInsightsLookTests: XCTestCase {
 
         let digestSleeps = 130.0  // minutes before the end
         let docsUnloads = 40.0
+        // Put to sleep from the sidebar 4 minutes ago, soon after it was on screen: the engine holds it.
+        let deployAsked = 4.0
         func tab(_ title: String, _ sidebar: String, _ state: TaskManagerTabState = .active, onScreen: Bool = false,
                  idle: TimeInterval = 600, url: String) -> TaskManagerDirectory.Tab {
             .init(title: title, sleep: .init(state: state, idle: idle, isOnScreen: onScreen), sidebarID: sidebar, pageURL: url)
@@ -110,7 +112,8 @@ final class TaskManagerInsightsLookTests: XCTestCase {
         }
         let tracks: [Track] = [
             Track(pid: 1, memory: { 380 + 6 * sin($0 / 300) }, cpu: { wobble(1.4, $0, 0.6) }),
-            Track(pid: 2, memory: { _ in 160 }, cpu: { wobble(1.8, $0, 0.7) }),
+            // The GPU process gives back the docs page's graphics when it unloads.
+            Track(pid: 2, memory: { $0 > docsUnloads * 60 ? 280 : 160 }, cpu: { wobble(1.8, $0, 0.7) }),
             Track(pid: 3, memory: { _ in 72 }, cpu: { wobble(0.3, $0, 0.2) }),
             // The feed grows steadily on the same page: the growth rule fires.
             Track(pid: 10, memory: { 1010 - 580 * ($0 / 10_800) + 4 * sin($0 / 60) },
@@ -125,6 +128,12 @@ final class TaskManagerInsightsLookTests: XCTestCase {
             Track(pid: 50, memory: { $0 > digestSleeps * 60 ? 64 + 2 * sin($0 / 300) : 64 },
                   cpu: { $0 > digestSleeps * 60 ? wobble(1.2, $0, 0.8) : 0 }),
             Track(pid: 60, memory: { 188 + 4 * sin($0 / 400) }, cpu: { wobble(0.4, $0, 0.3) }),
+            // Two small frames of the deployments page: their tiles are too small for some labels.
+            Track(pid: 61, memory: { _ in 33.7 }, cpu: { _ in 0.1 }),
+            Track(pid: 62, memory: { _ in 30.6 }, cpu: { _ in 0.1 }),
+            // The blank pages Darni keeps ready for Peek and Little Darni.
+            Track(pid: 90, memory: { _ in 13.6 }, cpu: { _ in 0 }),
+            Track(pid: 91, memory: { _ in 13.3 }, cpu: { _ in 0 }),
             Track(pid: 70, memory: { _ in 96 }, cpu: { wobble(0.1, $0, 0.1) }),
             Track(pid: 80, memory: { 412 + 5 * sin($0 / 500) }, cpu: { wobble(0.8, $0, 0.5) }),
         ]
@@ -139,6 +148,10 @@ final class TaskManagerInsightsLookTests: XCTestCase {
             TaskManagerProcess(pid: 40, kind: .renderer, tabIDs: [4], details: .init(mainFrameTabIDs: [4], site: "https://canvas.example")),
             TaskManagerProcess(pid: 50, kind: .renderer, tabIDs: [5], details: .init(mainFrameTabIDs: [5], site: "https://digest.example")),
             TaskManagerProcess(pid: 60, kind: .renderer, tabIDs: [6], details: .init(mainFrameTabIDs: [6], site: "https://deploy.example")),
+            TaskManagerProcess(pid: 61, kind: .renderer, tabIDs: [6], details: .init(subframeTabIDs: [6], site: "https://captcha.example")),
+            TaskManagerProcess(pid: 62, kind: .renderer, tabIDs: [6], details: .init(subframeTabIDs: [6], site: "https://stats.example")),
+            TaskManagerProcess(pid: 90, kind: .renderer, tabIDs: [8], details: .init(mainFrameTabIDs: [8])),
+            TaskManagerProcess(pid: 91, kind: .renderer, tabIDs: [9], details: .init(mainFrameTabIDs: [9])),
             TaskManagerProcess(pid: 70, kind: .renderer, isExtension: true,
                                details: .init(extensionID: "passwords", extensionName: "Keyring Passwords")),
             TaskManagerProcess(pid: 80, kind: .renderer, tabIDs: [7], details: .init(mainFrameTabIDs: [7], site: "https://pay.example")),
@@ -160,6 +173,7 @@ final class TaskManagerInsightsLookTests: XCTestCase {
 
         var digestAsleep = false
         var docsGone = false
+        var deployDrowsy = false
         func update(at t: TimeInterval, step: TimeInterval) {
             let before = (end - t) / 60  // minutes before the end
             for track in tracks {
@@ -170,6 +184,10 @@ final class TaskManagerInsightsLookTests: XCTestCase {
             if !digestAsleep, before <= digestSleeps {
                 digestAsleep = true
                 controller.noteTabControl(.fellAsleep, sidebarID: "D", cause: .automatic)
+            }
+            if !deployDrowsy, before <= deployAsked {
+                deployDrowsy = true
+                controller.noteTabControl(.fellAsleep, sidebarID: "P", cause: .sidebar)
             }
             if !docsGone, before <= docsUnloads {
                 docsGone = true
@@ -183,7 +201,10 @@ final class TaskManagerInsightsLookTests: XCTestCase {
                 3: tab("Video – Example Tube", "V", .keptAwake(.playingSound), idle: 25 * 60, url: "https://video.example/watch"),
                 4: tab("Board – Example Canvas", "C", onScreen: true, idle: 0, url: "https://canvas.example/board"),
                 5: tab("Hacker Digest", "D", digestAsleep ? .sleeping : .active, idle: 2 * 3600 + 40 * 60, url: "https://digest.example/"),
-                6: tab("Deployments – Example Cloud", "P", idle: 26 * 60, url: "https://deploy.example/"),
+                6: tab("Deployments – Example Cloud", "P", deployDrowsy ? .fallingAsleep : .active, idle: 5 * 60,
+                       url: "https://deploy.example/"),
+                8: .spare("Peek"),
+                9: .spare("Little Darni"),
             ]
             if !docsGone { source.directory.tabs[7] = tab("Docs – Example Pay", "K", idle: 80 * 60, url: "https://pay.example/docs") }
         }
@@ -225,12 +246,22 @@ final class TaskManagerInsightsLookTests: XCTestCase {
         let feed = try XCTUnwrap(controller.history["sidebar/F"])
         XCTAssertNotNil(TaskManagerInsights.growth(feed, now: timeline.now), "the feed's growth")
         XCTAssertEqual(controller.spotted.map(\.kind), [.growth, .busyWhileHidden, .burst])
-        XCTAssertTrue(controller.summary.text.hasPrefix("Tab sleep now: 1 asleep, 1 unloaded · freed "), controller.summary.text)
+        XCTAssertTrue(controller.summary.text.hasPrefix("Tab sleep now: 1 asleep, 1 falling asleep, 1 unloaded · freed "), controller.summary.text)
+        // The spare pages are Darni's; no tab row without a State.
+        let darni = try XCTUnwrap(controller.stacks.first { $0.kind == .browser })
+        XCTAssertTrue(darni.members.contains { $0.task.title == "Spare page: Peek" })
+        XCTAssertTrue(TaskManagerRows.rows(controller.stacks, filter: .tabs).allSatisfy { $0.sleep != nil || $0.stackID == TaskManagerRows.notLoadedStackID })
+        // Falling asleep: awake cells, nothing of a sleep counted.
+        let deploy = try XCTUnwrap(controller.history["sidebar/P"])
+        XCTAssertEqual(deploy.state, .fallingAsleep)
+        XCTAssertEqual(controller.history.recentCells("sidebar/P", now: timeline.now).last??.state, .awake)
+        XCTAssertNil(deploy.events.last?.frozenAt)
         XCTAssertEqual(controller.stacks.last?.title, "Not loaded · 41 tabs")
         XCTAssertEqual(controller.stacks.last?.summary, "last opened 1 d – 8 d ago · 34 not opened in Darni")
         let docs = try XCTUnwrap(controller.history["sidebar/K"]?.events.first)
         guard case .freed(let bytes, false) = docs.effect else { return XCTFail("\(docs.effect)") }
         XCTAssertGreaterThan(bytes, 400 << 20)
+        XCTAssertEqual(docs.gpuDrop, 120 << 20, "Darni's GPU process gave back 120 MB with it")
         XCTAssertEqual(controller.history["sidebar/D"]?.events.first?.kind, .fellAsleep)
         // The memory line climbs with the feed (a UInt64 must become its value, not its bit pattern).
         let values = controller.history.minuteCells("sidebar/F", now: timeline.now).map { $0?.memory.map { Double($0) } }
@@ -254,6 +285,8 @@ final class TaskManagerInsightsLookTests: XCTestCase {
             ("insights-sleep", .list, "sidebar/D", .all, []),
             ("insights-unloaded", .memoryMap, "sidebar/K", .all, []),
             ("insights-heat-inspector", .heatGrid, "sidebar/V", .all, []),
+            // Darni 1485's fixes: a tab falling asleep from the sidebar, the spare pages under Darni.
+            ("insights-falling-asleep", .list, "sidebar/P", .all, [TaskManagerRows.browserStackID]),
         ]
         for item in cases {
             for dark in [false, true] {

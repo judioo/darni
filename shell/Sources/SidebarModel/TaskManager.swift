@@ -123,10 +123,15 @@ public struct TaskManagerDirectory: Equatable, Sendable {
         public var pageURL: String?
         /// The page is loading (a reload or a navigation): the growth rule's window starts again.
         public var isLoading: Bool
+        /// A blank page Darni keeps ready so a Peek or a Little Darni window
+        /// opens at once ("Peek", "Little Darni"): never navigated, no tab of
+        /// the person's. Its process is listed in Darni's own stack as
+        /// "Spare page: Peek", not as a tab.
+        public var spare: String?
 
         public init(
             title: String, isPrivate: Bool = false, extensionID: String? = nil, sleep: TaskManagerTabSleep? = nil,
-            sidebarID: String? = nil, pageURL: String? = nil, isLoading: Bool = false
+            sidebarID: String? = nil, pageURL: String? = nil, isLoading: Bool = false, spare: String? = nil
         ) {
             self.title = title
             self.isPrivate = isPrivate
@@ -135,12 +140,17 @@ public struct TaskManagerDirectory: Equatable, Sendable {
             self.sidebarID = sidebarID
             self.pageURL = pageURL
             self.isLoading = isLoading
+            self.spare = spare
         }
+
+        /// A spare page Darni keeps ready (`spare`).
+        public static func spare(_ name: String) -> Tab { Tab(title: name, spare: name) }
 
         /// Unloaded: Chromium's discard keeps the tab's main frame, emptied,
         /// in its renderer, so the engine still lists the tab in that
         /// process. Nothing of the page is in memory: no task of the process.
-        public var hasPage: Bool { sleep?.state != .unloaded }
+        /// A spare page is not a page of the person's either.
+        public var hasPage: Bool { sleep?.state != .unloaded && spare == nil }
     }
 
     /// By engine tab ID. A tab the shell has no page for is left out.
@@ -469,8 +479,22 @@ public enum TaskManagerRows {
         }
         if !tasks.isEmpty { return (tasks, tabTitles) }
         // No page of the shell's: Chrome lists these with the browser's own processes.
-        let title = process.details?.isSpare == true ? "Spare renderer" : "Renderer"
-        return (single(title, .system), [])
+        return (single(helperRendererTitle(process, directory: directory), .system), [])
+    }
+
+    /// A renderer with no page of the person's, in Darni's own stack: what it
+    /// holds, so a process listed there says why. A blank page Darni keeps
+    /// ready for Peek or Little Darni ("Spare page: Peek"); the process an
+    /// unloaded tab left behind (Chromium keeps the discarded tab's emptied
+    /// frame in its renderer: "Renderer kept after unload: Mail"); Chromium's
+    /// own warmed-up spare; or a renderer the shell has no name for.
+    static func helperRendererTitle(_ process: TaskManagerProcess, directory: TaskManagerDirectory) -> String {
+        let tabs = process.tabIDs.compactMap { directory.tabs[$0] }
+        let spares = tabs.compactMap(\.spare)
+        if !spares.isEmpty { return "Spare page: " + spares.joined(separator: ", ") }
+        let unloaded = tabs.filter { $0.sleep?.state == .unloaded }.map(\.title)
+        if !unloaded.isEmpty { return "Renderer kept after unload: " + unloaded.joined(separator: ", ") }
+        return process.details?.isSpare == true ? "Spare renderer" : "Renderer"
     }
 
     // MARK: Order

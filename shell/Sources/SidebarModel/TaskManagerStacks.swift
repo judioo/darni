@@ -61,12 +61,18 @@ public enum TaskManagerTabState: Equatable, Sendable {
             case .downloading: return "Doesn't sleep while its download runs."
             case .waitingForAnswer: return "Doesn't sleep while it waits for your answer."
             }
-        case .fallingAsleep: return "Darni asked the page to sleep. It hasn't stopped yet."
+        case .fallingAsleep: return TaskManagerHelp.fallingAsleep
         case .sleeping: return "Frozen: still in memory, but running nothing. Wakes at once when you show it."
         case .unloaded: return "Not in memory. Loads again when you show it."
         case .notLoaded: return "Not opened since Darni started. Loads when you show it."
         }
     }
+
+    /// Frozen: the one state the State column, the heat grid and the summary
+    /// strip all count as asleep. Falling asleep is not: the page still runs
+    /// until the engine freezes it, so its cells show its CPU and the strip
+    /// counts it on its own (`TaskManagerHistoryCell.State`, `TaskManagerTabSleepSummary`).
+    public var isAsleep: Bool { self == .sleeping }
 
     /// Sorting from awake to unloaded.
     var rank: Int {
@@ -111,7 +117,7 @@ public struct TaskManagerTabSleep: Equatable, Sendable {
 
     /// The Idle cell.
     public var idleText: String {
-        openedInDarni || isOnScreen ? TaskManagerFormat.idle(idle, onScreen: isOnScreen) : TaskManagerHelp.notOpenedInDarni
+        openedInDarni || isOnScreen ? TaskManagerFormat.idle(idle, onScreen: isOnScreen) : TaskManagerHelp.notOpened
     }
 }
 
@@ -240,7 +246,9 @@ public enum TaskManagerHelp {
             lines.append("Sleeping: you haven't looked at the tab for \(duration(freeze)), so Darni froze it. "
                 + "It stays in memory, which is why it's still listed here, but runs nothing: no scripts, no timers. "
                 + "It wakes at once when you show it, without reloading.")
-            lines.append("Falling asleep: Darni asked the tab to sleep, and the page hasn't stopped yet.")
+            lines.append("Falling asleep: Darni asked the tab to sleep, and the engine hasn't frozen it yet. "
+                + "It keeps a page running for 5 minutes after it was on screen, and while it loads, holds a lock "
+                + "or keeps a live connection. Until then it isn't counted as asleep.")
         } else {
             lines.append("Sleeping: off. Choose when tabs sleep in Settings › General.")
         }
@@ -258,9 +266,23 @@ public enum TaskManagerHelp {
     }
 
     public static let idle = "How long since you last looked at the tab. Now: it's on screen. "
-        + "Not opened in Darni: Darni has never shown or loaded it, and its only date is when it was imported or made."
+        + "Not opened: Darni has never shown or loaded it, and its only date is when it was imported or made."
+
+    /// The Idle cell of a tab Darni never opened: short, so it fits the
+    /// column's default width; the tooltip (`notOpenedTip`) and the fold's
+    /// grey note say it in full.
+    public static let notOpened = "Not opened"
 
     public static let notOpenedInDarni = "Not opened in Darni"
+
+    /// The tooltip of a "Not opened" Idle cell.
+    public static let notOpenedTip = "Not opened in Darni: Darni has never shown or loaded it, "
+        + "and its only date is when it was imported or made."
+
+    /// The State cell's tooltip for a tab asked to sleep that the engine hasn't frozen.
+    public static let fallingAsleep = "Darni asked the page to sleep, and the engine hasn't frozen it yet: it keeps a page "
+        + "running for 5 minutes after it was on screen, and while it loads, holds a lock or keeps a live connection. "
+        + "It runs until then, so it isn't counted as asleep."
 
     public static let notLoadedGroup = "Tabs not opened in this session and last opened more than a day ago (or never in Darni). "
         + "They use no memory and are left out of every total. Unloaded tabs, and tabs opened within the last day, keep their own rows."
@@ -638,7 +660,7 @@ extension TaskManagerRows {
             id: notLoadedStackID, kind: .notLoaded, title: "Not loaded · \(folded.count) tab\(folded.count == 1 ? "" : "s")",
             name: "Not loaded", icon: .notLoadedGroup, profile: "", members: [],
             folded: (opened + never).map(\.stack), summary: parts.joined(separator: " · "),
-            idleRange: range.isEmpty ? TaskManagerHelp.notOpenedInDarni : range
+            idleRange: range.isEmpty ? TaskManagerHelp.notOpened : range
         )
     }
 

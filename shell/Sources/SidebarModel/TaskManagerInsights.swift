@@ -131,9 +131,12 @@ public enum TaskManagerInsights {
         + "from the readings after it settled."
     public static let avoidedRule = "≈ CPU avoided, \(notAI): the tab's average CPU in the 10 minutes before it slept, "
         + "times how long it has slept, less the CPU it used since. An estimate of what it would have used awake, never a measurement."
-    public static let freedRule = "Freed: the footprint the tab's processes gave back, measured from the readings before an unload "
-        + "and a few seconds after it. ≈: a process stayed alive (the engine keeps an unloaded tab's emptied frame in its process) "
-        + "or other tabs share it, so only the measured drop counts. Nothing is counted that a process didn't give back."
+    public static let freedRule = "Freed: the footprint the tab's processes gave back, measured from the reading before an unload "
+        + "and the readings from 5 to 30 seconds after it (the biggest drop counts: some memory comes back late). "
+        + "≈: a process stayed alive (the engine keeps an unloaded tab's emptied frame in its process) "
+        + "or other tabs share it, so only the measured drop counts. Nothing is counted that a process didn't give back. "
+        + "Darni's graphics process holds a page's WebGL and decoded images: when it shrank in the same seconds, the line says by how much. "
+        + "That isn't added to the tab's figure or the total, since other tabs' graphics live there too."
 
     /// Every hint for one stack, most important first.
     public static func insights(for track: TaskManagerStackHistory, in history: TaskManagerHistory,
@@ -258,7 +261,7 @@ public enum TaskManagerInsights {
         guard track.kind == .tab, track.state == .sleeping else { return nil }
         if let index = track.open(.fellAsleep) {
             let event = track.events[index]
-            let slept = now - event.time
+            let slept = now - (event.frozenAt ?? now)
             guard slept >= asleepMinimum else { return nil }
             var text = "Has slept for \(TaskManagerFormat.duration(slept))"
             if let since = history.sleepEffect(of: event, in: track)?.cpuSince {
@@ -306,14 +309,19 @@ public enum TaskManagerInsights {
 
 /// "Tab sleep now: 6 asleep, 3 unloaded · freed 1.9 GB by unloading this session".
 public struct TaskManagerTabSleepSummary: Equatable, Sendable {
+    /// Frozen tabs only (`TaskManagerTabState.isAsleep`), as the State column and the heat grid count them.
     public var asleep: Int
+    /// Asked to sleep, not frozen yet: counted on their own, never as asleep.
+    public var fallingAsleep: Int
     public var unloaded: Int
     public var freedBytes: UInt64
     public var freedApproximate: Bool
     public var measuredUnloads: Int
 
-    public init(asleep: Int, unloaded: Int, freedBytes: UInt64 = 0, freedApproximate: Bool = false, measuredUnloads: Int = 0) {
+    public init(asleep: Int, fallingAsleep: Int = 0, unloaded: Int, freedBytes: UInt64 = 0, freedApproximate: Bool = false,
+                measuredUnloads: Int = 0) {
         self.asleep = asleep
+        self.fallingAsleep = fallingAsleep
         self.unloaded = unloaded
         self.freedBytes = freedBytes
         self.freedApproximate = freedApproximate
@@ -324,26 +332,35 @@ public struct TaskManagerTabSleepSummary: Equatable, Sendable {
     public init(stacks: [TaskManagerStack], history: TaskManagerHistory) {
         let states = stacks.filter { $0.kind == .tab }.compactMap { $0.sleep?.state }
         let freed = history.freedThisSession
-        self.init(asleep: states.filter { $0 == .sleeping || $0 == .fallingAsleep }.count,
+        self.init(asleep: states.filter(\.isAsleep).count, fallingAsleep: states.filter { $0 == .fallingAsleep }.count,
                   unloaded: states.filter { $0 == .unloaded }.count,
                   freedBytes: freed.bytes, freedApproximate: freed.approximate, measuredUnloads: freed.count)
     }
 
     public var text: String {
-        var text = "Tab sleep now: \(asleep) asleep, \(unloaded) unloaded"
-        if measuredUnloads > 0 {
+        var text = "Tab sleep now: \(asleep) asleep, "
+        if fallingAsleep > 0 { text += "\(fallingAsleep) falling asleep, " }
+        text += "\(unloaded) unloaded"
+        if measuredUnloads > 0, freedBytes == 0 {
+            // Never "freed ≈ 0 B": every measured unload kept its process, and nothing is claimed.
+            text += " · nothing freed by unloading this session"
+        } else if measuredUnloads > 0 {
             text += " · freed \(freedApproximate ? "≈ " : "")\(TaskManagerFormat.memory(freedBytes)) by unloading this session"
         }
         return text
     }
 
-    public static let help = "Asleep: frozen, still in memory, running nothing. Unloaded: not in memory. "
+    public static let help = "Asleep: frozen, still in memory, running nothing. "
+        + "Falling asleep: asked to sleep, not frozen by the engine yet, so still running. Unloaded: not in memory. "
         + TaskManagerInsights.freedRule + " The total counts every unload measured since Darni started, while the history was kept."
 }
 
 // MARK: Event lines
 
 public enum TaskManagerEventText {
+    /// A smaller fall of Darni's GPU process is not worth a word: its memory moves by a few MB all the time.
+    public static let gpuDropShown: UInt64 = 8 << 20
+
     /// One line of the inspector's Tab controls card.
     public static func line(_ event: TaskManagerTabEvent, track: TaskManagerStackHistory, history: TaskManagerHistory,
                             timeline: TaskManagerTimeline, isEstimate: Bool = false) -> String {
@@ -351,26 +368,46 @@ public enum TaskManagerEventText {
         switch event.kind {
         case .unloaded:
             let head = "Unloaded at \(at) \(event.cause.title)"
+            var line: String
             switch event.effect {
             case .measuring: return "\(head) · measuring…"
             case .freed(let bytes, let approximate):
-                guard bytes > 0 else { return "\(head) · freed nothing its process gave back" }
-                return "\(head) · freed \(approximate ? "≈ " : "")\(TaskManagerFormat.memory(bytes))"
+                if bytes > 0 {
+                    line = "\(head) · freed \(approximate ? "≈ " : "")\(TaskManagerFormat.memory(bytes))"
+                } else {
+                    // Every process stayed and gave nothing back: say so plainly, and claim nothing.
+                    let yet = TaskManagerHistory.isMeasuring(event, at: timeline.now) ? " yet" : ""
+                    let process = event.before.count == 1 ? "its process is" : "its processes are"
+                    line = "\(head) · freed nothing\(yet): \(process) still running (shared or kept by the engine)"
+                }
             case .notMeasured(let why): return "\(head) · not measured: \(why)"
             case .none, .sleep: return head
             }
+            if let drop = event.gpuDrop, drop >= gpuDropShown {
+                line += "; Darni's graphics process fell \(TaskManagerFormat.memory(drop)) at the same time"
+            }
+            return line
         case .fellAsleep:
-            guard let effect = history.sleepEffect(of: event, in: track, isEstimate: isEstimate) else { return "" }
+            guard let effect = history.sleepEffect(of: event, in: track, isEstimate: isEstimate) else {
+                // Asked, and the engine hasn't frozen the page: nothing of a sleep is counted.
+                if let ended = event.endedAt {
+                    return "Asked to sleep \(at)–\(timeline.clock(ended)) \(event.cause.title) · it never froze"
+                }
+                return "Asked to sleep at \(at) \(event.cause.title) · not frozen yet: the page still runs"
+            }
             let approx = isEstimate ? "≈ " : ""
             let before = effect.cpuBefore.map { " (\(String(format: "%.1f", $0)) % average in the 10 min before)" }
                 ?? " (no reading in the 10 min before)"
+            let frozen = timeline.clock(effect.since)
+            // Frozen well after the request: both times, so the wait shows.
+            let asked = effect.since - event.time >= 60 ? " (asked at \(at))" : ""
             if let ended = effect.endedAt {
-                let used = effect.cpuSince.map { "\(approx)\(TaskManagerFormat.cpuTime($0)) CPU in \(TaskManagerFormat.duration(ended - event.time))" }
-                    ?? "slept \(TaskManagerFormat.duration(ended - event.time))"
-                return "Slept \(at)–\(timeline.clock(ended)) \(event.cause.title) · \(used)\(before)"
+                let used = effect.cpuSince.map { "\(approx)\(TaskManagerFormat.cpuTime($0)) CPU in \(TaskManagerFormat.duration(ended - effect.since))" }
+                    ?? "slept \(TaskManagerFormat.duration(ended - effect.since))"
+                return "Slept \(frozen)–\(timeline.clock(ended)) \(event.cause.title)\(asked) · \(used)\(before)"
             }
             let since = effect.cpuSince.map { "\(approx)\(TaskManagerFormat.cpuTime($0)) CPU since" } ?? "measuring CPU…"
-            return "Asleep since \(at) \(event.cause.title) · \(since)\(before)"
+            return "Asleep since \(frozen) \(event.cause.title)\(asked) · \(since)\(before)"
         case .woke:
             return "Woke at \(at) \(event.cause.title)"
         case .loaded:

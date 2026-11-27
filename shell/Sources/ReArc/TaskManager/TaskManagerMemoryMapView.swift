@@ -75,7 +75,7 @@ struct TaskManagerMemoryMapView: View {
     }
 }
 
-private struct TaskManagerMapTile: View {
+struct TaskManagerMapTile: View {
     let controller: TaskManagerController
     let entry: TaskManagerMemoryMapView.Entry
     let size: CGSize
@@ -101,7 +101,7 @@ private struct TaskManagerMapTile: View {
         .onTapGesture { controller.focus(stack) }
         .help(help(stack))
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(help(stack))
+        .accessibilityLabel(accessibilityLabel(stack))
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { controller.focus(stack) }
     }
@@ -115,32 +115,43 @@ private struct TaskManagerMapTile: View {
         return "\(stack.title), \(stack.isEstimate ? "≈ " : "")\(memory), \(processes)"
     }
 
+    /// "Darni, ≈ 1.2 GB, 6 processes: GPU Process 700 MB, Browser 286 MB, …": every
+    /// process by name, whether or not its tile had room for a label.
+    private func accessibilityLabel(_ stack: TaskManagerStack) -> String {
+        guard entry.freed == nil, stack.members.count > 1 else { return help(stack) }
+        return help(stack) + ": " + stack.members.map(Self.memberName).joined(separator: ", ")
+    }
+
     private func filled(_ stack: TaskManagerStack) -> some View {
         let fill = TaskManagerTileColor.color(for: stack, controller: controller, ink: ink)
         let textColor = TaskManagerTileColor.text(on: fill)
         let label = size.width > 70 && size.height > 34
         let growth = controller.history.history(of: stack).flatMap { TaskManagerInsights.growth($0, now: controller.timeline.now) }
+        // The padding around the tile (`body`) leaves this much for the canvas.
+        let parts = Self.memberParts(stack, in: CGSize(width: max(0, size.width - 3), height: max(0, size.height - 3)))
         return ZStack(alignment: .topLeading) {
             Canvas { context, canvas in
                 let rect = CGRect(origin: .zero, size: canvas)
                 context.fill(Path(rect), with: .color(Color(nsColor: fill)))
-                let top: CGFloat = canvas.height > 70 ? 34 : 0
-                let area = CGRect(x: 0, y: top, width: canvas.width, height: canvas.height - top)
-                guard stack.members.count > 1, area.height > 12 else { return }
-                let parts = TaskManagerTreemap.layout(
-                    stack.members.map { .init(id: "\($0.pid)", value: Double($0.memoryFootprint) * $0.share) }, in: area
-                )
-                for (index, part) in parts.enumerated() {
-                    if index > 0 { context.fill(Path(part.rect), with: .color(Color.black.opacity(0.06 + 0.05 * Double(index % 4)))) }
+                for part in parts {
+                    if part.index > 0 { context.fill(Path(part.rect), with: .color(Color.black.opacity(0.06 + 0.05 * Double(part.index % 4)))) }
                     context.stroke(Path(part.rect.insetBy(dx: 0.5, dy: 0.5)), with: .color(Color.white.opacity(0.4)), lineWidth: 1)
-                    if let member = stack.members.first(where: { "\($0.pid)" == part.id }), part.rect.width > 96, part.rect.height > 26,
-                       index > 0 || top == 0 {
-                        let text = Text("\(Self.short(member.task.title)) \(TaskManagerFormat.memory(UInt64(Double(member.memoryFootprint) * member.share)))")
-                            .font(.system(size: 10))
+                    // Only where it fits: a label that doesn't is left out, never run into the next tile.
+                    if let label = part.label {
+                        let text = Text(label).font(.system(size: Self.memberFontSize))
                             .foregroundColor(Color(nsColor: textColor).opacity(0.85))
-                        context.draw(text, at: CGPoint(x: part.rect.minX + 6, y: part.rect.maxY - 6), anchor: .bottomLeading)
+                        context.draw(text, at: CGPoint(x: part.rect.minX + TaskManagerTreemap.labelInset,
+                                                       y: part.rect.maxY - TaskManagerTreemap.labelInset), anchor: .bottomLeading)
                     }
                 }
+            }
+            // Each process's own tooltip, labelled or not.
+            ForEach(parts, id: \.id) { part in
+                Color.clear
+                    .frame(width: part.rect.width, height: part.rect.height)
+                    .contentShape(Rectangle())
+                    .offset(x: part.rect.minX, y: part.rect.minY)
+                    .help("\(stack.name.isEmpty ? stack.title : stack.name): \(part.name)")
             }
             if label {
                 VStack(alignment: .leading, spacing: 1) {
@@ -185,6 +196,51 @@ private struct TaskManagerMapTile: View {
                 .padding(.vertical, 6)
             }
         }
+    }
+
+    static let memberFontSize: CGFloat = 10
+
+    /// One process's part of a tile, and the label it has room for.
+    struct MemberPart {
+        var id: String
+        var index: Int
+        var rect: CGRect
+        /// "Frame · ads.example 33.7 MB"
+        var name: String
+        /// What is drawn: the name with its figure, the name alone, or nothing (`TaskManagerTreemap.label`).
+        var label: String?
+    }
+
+    /// The tile's processes laid out under its title, each with the label that fits.
+    static func memberParts(_ stack: TaskManagerStack, in canvas: CGSize,
+                            measure: (String) -> CGFloat = TaskManagerMapTile.measure) -> [MemberPart] {
+        let top: CGFloat = canvas.height > 70 ? 34 : 0
+        let area = CGRect(x: 0, y: top, width: canvas.width, height: canvas.height - top)
+        guard stack.members.count > 1, area.height > 12 else { return [] }
+        let tiles = TaskManagerTreemap.layout(
+            stack.members.map { .init(id: "\($0.pid)", value: Double($0.memoryFootprint) * $0.share) }, in: area
+        )
+        return tiles.enumerated().compactMap { index, tile in
+            guard let member = stack.members.first(where: { "\($0.pid)" == tile.id }) else { return nil }
+            let short = Self.short(member.task.title)
+            let name = memberName(member)
+            // The first part sits under the tile's own title: no label of its own there.
+            let label = index > 0 || top == 0
+                ? TaskManagerTreemap.label([name, short], in: tile.rect, lineHeight: memberLineHeight, measure: measure) : nil
+            return MemberPart(id: tile.id, index: index, rect: tile.rect, name: name, label: label)
+        }
+    }
+
+    /// "Frame · ads.example 33.7 MB": the process's share of the stack.
+    static func memberName(_ member: TaskManagerStack.Member) -> String {
+        "\(short(member.task.title)) \(TaskManagerFormat.memory(UInt64(Double(member.memoryFootprint) * member.share)))"
+    }
+
+    static let memberLineHeight: CGFloat = 13
+
+    /// The label's width in the map's 10 pt type.
+    static func measure(_ text: String) -> CGFloat {
+        ceil(NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: memberFontSize)]).size().width)
     }
 
     /// "Page", "Frame · ads.example": a member's name inside a tile.

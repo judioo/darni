@@ -336,7 +336,8 @@ final class TaskManagerController {
     /// Tab sleep or the person did something to a sidebar tab (or a private
     /// window's page). Kept while the window is open, or while the history
     /// is kept with it closed. An unload with the window closed gets a
-    /// reading a few seconds later, so its effect is measured.
+    /// reading a few seconds later, so its effect is measured, and one more
+    /// at the end of the measuring window, for memory that comes back late.
     func noteTabControl(_ kind: TaskManagerTabEvent.Kind, sidebarID: String, cause: TaskManagerTabEvent.Cause) {
         let closed = !isPolling
         guard !closed || isReadingInBackground else { return }
@@ -345,6 +346,9 @@ final class TaskManagerController {
         historyRevision &+= 1
         if closed, event.effect == .measuring || event.effect == .sleep {
             schedule(TaskManagerHistory.settleDelay + 0.5) { [weak self] in self?.readInBackground() }
+        }
+        if closed, event.effect == .measuring {
+            schedule(TaskManagerHistory.remeasureWindow - 2) { [weak self] in self?.readInBackground() }
         }
     }
 

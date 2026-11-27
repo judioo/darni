@@ -456,7 +456,8 @@ final class TaskManagerTests: XCTestCase {
             XCTAssertEqual(groups.first { $0.pid == 500 }?.tabTitles, ["search results"], "details \(details)")
             let stacks = TaskManagerRows.stacks(groups, directory: directory)
             XCTAssertEqual(stacks.map(\.id), ["darni", "tab/53", "unloaded/S-55", "unloaded/S-54"], "details \(details)")
-            XCTAssertEqual(stacks[0].members.map(\.task.title), ["Browser", "Renderer"], "a renderer left with only an emptied frame")
+            XCTAssertEqual(stacks[0].members.map(\.task.title), ["Browser", "Renderer kept after unload: Alone"],
+                           "a renderer left with only an emptied frame, in Darni's stack, saying whose it was")
             XCTAssertEqual(stacks[1].memoryFootprint, 90 << 20, "the process is the tab with a page's alone")
 
             let tabs = TaskManagerRows.rows(stacks, filter: .tabs)

@@ -454,7 +454,8 @@ final class TaskManagerControllerTests: XCTestCase {
         now = 1070
         controller.noteTabControl(.unloaded, sidebarID: "S3", cause: .automatic)
         XCTAssertEqual(controller.history["sidebar/S3"]?.events.first?.whileClosed, true)
-        XCTAssertEqual(scheduled, [TaskManagerHistory.settleDelay + 0.5], "a reading once the unload settles")
+        XCTAssertEqual(scheduled, [TaskManagerHistory.settleDelay + 0.5, TaskManagerHistory.remeasureWindow - 2],
+                       "a reading once the unload settles, and one before its measuring window ends (memory that comes back late)")
 
         controller.setKeepsBackgroundHistory(false)
         XCTAssertFalse(controller.isReadingInBackground, "stopped at once")

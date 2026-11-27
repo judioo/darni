@@ -45,6 +45,19 @@ final class EngineHost {
         }
     }
 
+    /// The blank page kept ready with this shell ID, by what it is for
+    /// ("Peek", "Little Darni"); nil for any other engine. The Task Manager
+    /// lists its process in Darni's own stack, not as a tab.
+    func spareName(forShellID id: UUID) -> String? { spares[id] }
+
+    /// The blank pages kept ready now, by shell ID. One in use is no longer a spare.
+    var spares: [UUID: String] {
+        var spares: [UUID: String] = [:]
+        if let peek = preparedPeek { spares[peek.id] = "Peek" }
+        if let littleArc = preparedLittleArc { spares[littleArc.id] = "Little \(Brand.name)" }
+        return spares
+    }
+
     /// Move the spare, including its ABI shell identity, into live ownership.
     func takePreparedLittleArc(profileID: Profile.ID) -> UUID? {
         guard let prepared = preparedLittleArc, prepared.profileID == profileID else { return nil }

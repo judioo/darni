@@ -167,6 +167,8 @@ final class ChromiumTaskManagerSource: TaskManagerSource {
             let isDevTools = runtime.devToolsFrontends.contains(id) || runtime.devToolsToolboxes.contains(id)
             return isDevTools ? TaskManagerDirectory.Tab(title: "Developer Tools") : nil
         }
+        // A blank page kept ready for Peek or Little Darni: Darni's own, not a tab.
+        if let spare = model.engineHost.spareName(forShellID: engine.shellID) { return .spare(spare) }
         let url = engine.currentURL
         let saved = model.store.tab(withID: engine.shellID)?.displayTitle
         // Chrome's order: the page's title, else its address.

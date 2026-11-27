@@ -363,7 +363,7 @@ final class TaskManagerHistoryTests: XCTestCase {
         XCTAssertEqual(history[mail]?.events.last?.effect, .freed(bytes: 0, approximate: true))
         let track = try XCTUnwrap(history[mail])
         XCTAssertTrue(TaskManagerEventText.line(track.events.last!, track: track, history: history, timeline: timeline(1020))
-            .hasSuffix("freed nothing its process gave back"))
+            .hasSuffix("freed nothing yet: its process is still running (shared or kept by the engine)"))
     }
 
     func testAnUnloadWithNoReadingBeforeItIsNotMeasured() throws {

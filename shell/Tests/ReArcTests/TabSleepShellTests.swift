@@ -976,7 +976,7 @@ final class TabSleepShellTests: XCTestCase {
         for tab in batch.dropFirst() { XCTAssertEqual(row(tab.id)?.openedInDarni, false, tab.title) }
         XCTAssertEqual(row(legacy.id)?.openedInDarni, true, "no mark: the fallback, a date of its own")
         let sleep = TaskManagerTabSleep(state: .notLoaded, idle: row(batch[1].id)?.idle, openedInDarni: row(batch[1].id)?.openedInDarni ?? true)
-        XCTAssertEqual(sleep.idleText, TaskManagerHelp.notOpenedInDarni)
+        XCTAssertEqual(sleep.idleText, TaskManagerHelp.notOpened)
 
         // Clear History takes the mark: the fallback again.
         model.clearVisitHistory()
@@ -1031,6 +1031,61 @@ final class TabSleepShellTests: XCTestCase {
         XCTAssertTrue(model.tabsSleptByHand.contains(id), "it holds until shown or used, as the Task Manager's Sleep")
         model.runAutoFreeze(now: now)
         XCTAssertTrue(model.isTabFrozen(id), "not woken for being no longer due")
+    }
+
+    /// Darni 1485: a tab put to sleep from the sidebar sat at "Falling asleep" for 9 minutes while
+    /// the heat grid and the strip counted it asleep. Both Sleeps take one path; the engine decides
+    /// when the page freezes (it keeps a page shown in the last 5 minutes running), and every surface
+    /// of the Task Manager reads the same state from it.
+    func testSidebarSleepAndTaskManagerSleepTakeOnePathAndTheTaskManagerAgreesWithItself() throws {
+        let (model, tabs, engines) = makeModel(["bySidebar", "byTaskManager"], shown: 2)
+        let sidebar = tabs["bySidebar"]!.id, manager = tabs["byTaskManager"]!.id
+        model.taskManager.startPolling()
+        defer { model.taskManager.stopPolling() }
+        XCTAssertTrue(model.sleepTab(sidebar, cause: .sidebar))
+        XCTAssertTrue(model.sleepTab(manager, cause: .taskManager))
+        model.sleepTabFromSidebar(sidebar)  // the menu's action, again: already asleep, nothing more
+        XCTAssertEqual(engines["bySidebar"]!.calls, ["freeze"])
+        XCTAssertEqual(engines["byTaskManager"]!.calls, ["freeze"], "the same engine call")
+        XCTAssertEqual(events(model, tabs["bySidebar"]!), ["fellAsleep sidebar"])
+        XCTAssertEqual(events(model, tabs["byTaskManager"]!), ["fellAsleep taskManager"], "only the cause differs")
+        XCTAssertTrue(model.tabsSleptByHand.isSuperset(of: [sidebar, manager]))
+
+        // What the Task Manager reads, while the engine holds both requests and once it froze each.
+        func reading(at time: TimeInterval) throws -> (stacks: [TaskManagerStack], summary: TaskManagerTabSleepSummary) {
+            let sleep = model.taskManagerTabSleep(now: now)
+            var directory = TaskManagerDirectory(unloadedTabs: sleep.unloaded)
+            var processes = [TaskManagerProcess(pid: 1, kind: .browser)]
+            for (index, name) in ["bySidebar", "byTaskManager"].enumerated() {
+                let id = tabs[name]!.id
+                directory.tabs[UInt64(index + 1)] = .init(title: name, sleep: sleep.byTab[id], sidebarID: id.uuidString)
+                processes.append(TaskManagerProcess(pid: Int32(10 + index), kind: .renderer, tabIDs: [UInt64(index + 1)],
+                                                    details: .init(mainFrameTabIDs: [UInt64(index + 1)])))
+            }
+            model.taskManager.apply(TaskManagerSample(processes: processes, directory: directory), at: time)
+            return (model.taskManager.stacks, model.taskManager.summary)
+        }
+        func check(_ name: String, _ expected: TaskManagerTabState, at time: TimeInterval) throws {
+            let read = try reading(at: time)
+            let stack = try XCTUnwrap(read.stacks.first { $0.name == name })
+            XCTAssertEqual(stack.sleep?.state, expected, name)
+            let cell = try XCTUnwrap(model.taskManager.history.recentCells(stack.historyKey, now: time).last ?? nil)
+            XCTAssertEqual(cell.state == .asleep, expected.isAsleep, "\(name): the heat grid agrees with the State column")
+        }
+        engines["bySidebar"]!.isPageFrozen = false
+        engines["byTaskManager"]!.isPageFrozen = false
+        try check("bySidebar", .fallingAsleep, at: 1000)
+        try check("byTaskManager", .fallingAsleep, at: 1000)
+        XCTAssertEqual(try reading(at: 1000).summary.text, "Tab sleep now: 0 asleep, 2 falling asleep, 0 unloaded")
+
+        // The engine froze the Task Manager's first; the strip counts one asleep and one falling asleep.
+        engines["byTaskManager"]!.isPageFrozen = true
+        try check("byTaskManager", .sleeping, at: 1020)
+        try check("bySidebar", .fallingAsleep, at: 1020)
+        XCTAssertEqual(try reading(at: 1020).summary.text, "Tab sleep now: 1 asleep, 1 falling asleep, 0 unloaded")
+        engines["bySidebar"]!.isPageFrozen = true
+        try check("bySidebar", .sleeping, at: 1040)
+        XCTAssertEqual(try reading(at: 1040).summary.text, "Tab sleep now: 2 asleep, 0 unloaded")
     }
 
     func testSidebarSleepInAMultiSelectionActsOnTheClickedRowOnly() {

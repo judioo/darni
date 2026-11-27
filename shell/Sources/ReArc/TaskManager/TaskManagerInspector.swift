@@ -345,7 +345,9 @@ struct TaskManagerTabControlsCard: View {
                     .font(.callout)
                     .fixedSize(horizontal: false, vertical: true)
                     .help(event.kind == .unloaded ? TaskManagerInsights.freedRule : event.kind == .fellAsleep
-                          ? "Sleep frees CPU, not memory: a frozen page stays in memory. CPU since is measured from the readings after it settled." : "")
+                          ? (event.frozenAt == nil ? TaskManagerHelp.fallingAsleep
+                             : "Sleep frees CPU, not memory: a frozen page stays in memory. CPU since is measured from the readings after it froze.")
+                          : "")
                 if let avoided {
                     Text(avoided)
                         .font(.caption)

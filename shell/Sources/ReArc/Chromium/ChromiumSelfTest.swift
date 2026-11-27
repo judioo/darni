@@ -5970,6 +5970,25 @@ extension ChromiumSelfTest {
         try await wait("the unload's effect measured", timeout: 15, until: unloadSettled)
         log("task manager: the second tab's unload: \(String(describing: manager.history[otherKey]?.events.last?.effect))")
         try check(manager.summary.unloaded >= 1, "the tab sleep strip: \(manager.summary.text)")
+        // Darni 1485: never "freed nothing its process gave back" or "freed ≈ 0 B"; the process the unload
+        // left (the emptied frame's renderer) is in Darni's stack and says whose it was.
+        if let otherEvent = manager.history[otherKey]?.events.last, let otherTrack = manager.history[otherKey] {
+            let line = TaskManagerEventText.line(otherEvent, track: otherTrack, history: manager.history, timeline: manager.timeline)
+            try check(!line.contains("gave back") && !manager.summary.text.contains("≈ 0 B"), "the unload's words: \(line) / \(manager.summary.text)")
+            log("task manager: the unload reads \"\(line)\"")
+        }
+        manager.filter = .all
+        manager.expanded = [TaskManagerRows.browserStackID]
+        let kept = manager.rows.filter { $0.stackID == TaskManagerRows.browserStackID && $0.title.hasPrefix("Renderer kept after unload: ") }
+        log("task manager: renderers kept after unload in Darni's stack: \(kept.map(\.title))")
+        // The blank pages kept for Peek and Little Darni are Darni's: no tab row without a State.
+        model.engineHost.prepareTransientEngines(profileID: store.activeProfileID)
+        try await wait("the spare pages listed in Darni's stack", timeout: 10) {
+            manager.rows.contains { $0.stackID == TaskManagerRows.browserStackID && $0.title.hasPrefix("Spare page: ") }
+        }
+        manager.filter = .tabs
+        try check(manager.rows.allSatisfy { $0.level > 0 || $0.sleep != nil || $0.stackID == TaskManagerRows.notLoadedStackID },
+                  "Tabs lists a page with no State (a spare page?): \(rows())")
         try check(manager.history[TaskManagerStack.historyKey(sidebarID: tab.id.uuidString)]?.recent.isEmpty == false,
                   "no 10 s cells for the page in the history")
         model.closeTab(other.id)

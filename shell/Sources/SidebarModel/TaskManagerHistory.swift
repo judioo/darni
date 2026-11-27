@@ -24,9 +24,12 @@ public struct TaskManagerHistoryCell: Equatable, Sendable {
 
         public static func < (a: State, b: State) -> Bool { a.rawValue < b.rawValue }
 
+        /// Asleep only when frozen (`TaskManagerTabState.isAsleep`): a tab
+        /// falling asleep still runs, so its cell is awake and shows its CPU,
+        /// as the State column and the summary strip count it.
         public init(_ sleep: TaskManagerTabState?) {
             switch sleep {
-            case .sleeping?, .fallingAsleep?: self = .asleep
+            case .sleeping?: self = .asleep
             case .unloaded?, .notLoaded?: self = .unloaded
             default: self = .awake
             }
@@ -147,9 +150,22 @@ public struct TaskManagerTabEvent: Equatable, Identifiable, Sendable {
     public let whileClosed: Bool
     /// A sleep or an unload that ended (woke, loaded again).
     public internal(set) var endedAt: TimeInterval?
+    /// Sleep: the first reading that saw the page frozen. The engine may hold
+    /// a request for minutes (a page on screen in the last 5 minutes, one
+    /// that loads or holds a lock): until then the tab is falling asleep, and
+    /// nothing of its sleep is counted. nil: not frozen yet (or never).
+    public internal(set) var frozenAt: TimeInterval?
+    /// Unload: how much Darni's GPU process shrank from the reading before the
+    /// unload to the latest one in the measuring window, when it did. A
+    /// discarded page's WebGL and decoded images live there, so this is often
+    /// most of what an unload gives back. Measured, never added to the tab's
+    /// own figure (other tabs' graphics live there too).
+    public internal(set) var gpuDrop: UInt64?
 
     // Measurement.
     var before: [TaskManagerMemberSnapshot] = []
+    /// Unload: Darni's GPU process at the reading before it.
+    var gpuBefore: TaskManagerMemberSnapshot?
     /// Sleep: the CPU share in the 10 minutes before, and the stack's CPU
     /// seconds at the first reading once it settled.
     var cpuBefore: Double?
@@ -263,6 +279,10 @@ public struct TaskManagerHistory: Equatable, Sendable {
     public static let goneKeep: TimeInterval = 600
     /// An unload's figure is taken from the first reading this long after it.
     public static let settleDelay: TimeInterval = 5
+    /// ... and taken again from each reading up to this long after it, when a
+    /// later one shows a bigger drop: a discard can take longer than 5 s to
+    /// hand its memory back (the renderer's allocator, the GPU process).
+    public static let remeasureWindow: TimeInterval = 30
     /// A reading older than this is not "before" an event.
     public static let beforeMaxAge: TimeInterval = 90
     /// A CPU share over a longer gap is an average too coarse for a 10 s cell (or a 1 min cell).
@@ -276,6 +296,8 @@ public struct TaskManagerHistory: Equatable, Sendable {
     private var nextEventID = 1
     /// Measured unloads this session, for the summary strip.
     private var freedRecords: [(id: Int, bytes: UInt64, approximate: Bool, whileClosed: Bool)] = []
+    /// Darni's GPU process at the last reading, for an unload's `gpuBefore`.
+    private var lastGPU: (snapshot: TaskManagerMemberSnapshot, time: TimeInterval)?
 
     public init() {}
 
@@ -297,10 +319,14 @@ public struct TaskManagerHistory: Equatable, Sendable {
         let elapsed = lastReading.map { time - $0 }
         var pidCPU: [Int32: Int64] = [:]
         var pidFootprint: [Int32: UInt64] = [:]
+        var gpu: TaskManagerMemberSnapshot?
         for stack in readings {
             for member in stack.members {
                 pidCPU[member.pid] = member.cpuMicros
                 pidFootprint[member.pid] = member.memoryFootprint
+                if stack.kind == .browser, member.processKind == .gpu {
+                    gpu = TaskManagerMemberSnapshot(pid: member.pid, footprint: member.memoryFootprint, sharedBy: 1, cpuMicros: member.cpuMicros)
+                }
             }
         }
         // CPU seconds per process since the last reading; a total that went
@@ -386,7 +412,9 @@ public struct TaskManagerHistory: Equatable, Sendable {
         // A tab no reading lists any more (unloaded, closed) still has its
         // unload measured from what its processes did.
         for key in stacks.keys where !seen.contains(key) {
-            guard stacks[key]!.events.contains(where: { $0.effect == .measuring || ($0.effect == .sleep && $0.cpuBaseline == nil) }) else { continue }
+            guard stacks[key]!.events.contains(where: { Self.isMeasuring($0, at: time) || ($0.effect == .sleep && $0.cpuBaseline == nil) }) else {
+                continue
+            }
             var track = stacks[key]!
             settle(&track, at: time, footprints: pidFootprint, cpu: pidCPU)
             stacks[key] = track
@@ -398,6 +426,18 @@ public struct TaskManagerHistory: Equatable, Sendable {
         }
         lastPidCPU = pidCPU
         lastReading = time
+        lastGPU = gpu.map { ($0, time) }
+    }
+
+    /// An unload whose figure is still being taken: before its first figure,
+    /// or within `remeasureWindow` while it stays unloaded.
+    static func isMeasuring(_ event: TaskManagerTabEvent, at time: TimeInterval) -> Bool {
+        guard event.kind == .unloaded else { return false }
+        switch event.effect {
+        case .measuring: return true
+        case .freed: return event.endedAt == nil && time <= event.time + remeasureWindow
+        default: return false
+        }
     }
 
     private func fold(_ cells: inout [Int: TaskManagerHistoryCell], at index: Int, memory: UInt64?, cpu: Double?,
@@ -424,34 +464,71 @@ public struct TaskManagerHistory: Equatable, Sendable {
     }
 
     private mutating func settle(_ track: inout TaskManagerStackHistory, at time: TimeInterval, footprints: [Int32: UInt64], cpu: [Int32: Int64]) {
-        for index in track.events.indices where time >= track.events[index].time + Self.settleDelay {
+        for index in track.events.indices {
             let event = track.events[index]
+            // Frozen: a page that froze at once sleeps from the request; one the
+            // engine held for longer (it may for minutes) from the first reading that saw it frozen.
+            if event.kind == .fellAsleep, event.endedAt == nil, event.frozenAt == nil, track.state?.isAsleep == true, time >= event.time {
+                track.events[index].frozenAt = time - event.time <= Self.settleDelay ? event.time : time
+            }
+            guard time >= event.time + Self.settleDelay else { continue }
             switch (event.kind, event.effect) {
             case (.unloaded, .measuring):
-                var freed = 0.0
-                var approximate = false
-                for member in event.before {
-                    let gone = footprints[member.pid] == nil || (cpu[member.pid] ?? 0) < member.cpuMicros
-                    if gone {
-                        // The process ended: all of it went. Shared, the other tabs' part went too: ≈.
-                        freed += Double(member.footprint)
-                        if member.sharedBy > 1 { approximate = true }
-                    } else {
-                        // Still there (the emptied frame, or other tabs' pages): only what it gave back.
-                        let after = footprints[member.pid] ?? 0
-                        freed += Double(member.footprint > after ? member.footprint - after : 0)
-                        approximate = true
+                let (bytes, approximate) = Self.freed(event.before, footprints: footprints, cpu: cpu)
+                track.events[index].effect = .freed(bytes: bytes, approximate: approximate)
+                track.events[index].gpuDrop = Self.gpuDrop(event.gpuBefore, footprints: footprints, cpu: cpu)
+                freedRecords.append((event.id, bytes, approximate, event.whileClosed))
+            case (.unloaded, .freed(let was, _)) where Self.isMeasuring(event, at: time):
+                // A later reading, still measured: the figure grows when the drop arrived late, never shrinks.
+                let (bytes, approximate) = Self.freed(event.before, footprints: footprints, cpu: cpu)
+                if bytes > was {
+                    track.events[index].effect = .freed(bytes: bytes, approximate: approximate)
+                    if let record = freedRecords.firstIndex(where: { $0.id == event.id }) {
+                        freedRecords[record].bytes = bytes
+                        freedRecords[record].approximate = approximate
                     }
                 }
-                let bytes = UInt64(freed.rounded())
-                track.events[index].effect = .freed(bytes: bytes, approximate: approximate)
-                freedRecords.append((event.id, bytes, approximate, event.whileClosed))
-            case (.fellAsleep, .sleep) where event.cpuBaseline == nil && event.endedAt == nil:
+                if let drop = Self.gpuDrop(event.gpuBefore, footprints: footprints, cpu: cpu), drop > event.gpuDrop ?? 0 {
+                    track.events[index].gpuDrop = drop
+                }
+            // The CPU count starts at the first reading once it settled and froze.
+            case (.fellAsleep, .sleep) where event.cpuBaseline == nil && event.endedAt == nil && track.state?.isAsleep == true:
                 track.events[index].cpuBaseline = track.cpuSeconds
             default:
                 break
             }
         }
+    }
+
+    /// What an unload's processes gave back by now. A process that ended gave
+    /// all of it (≈ when other tabs shared it); one still there (the emptied
+    /// frame, other tabs' pages) only its measured drop, ≈; one that grew, nothing.
+    static func freed(_ before: [TaskManagerMemberSnapshot], footprints: [Int32: UInt64], cpu: [Int32: Int64]) -> (UInt64, Bool) {
+        var freed = 0.0
+        var approximate = false
+        for member in before {
+            if isGone(member, footprints: footprints, cpu: cpu) {
+                freed += Double(member.footprint)
+                if member.sharedBy > 1 { approximate = true }
+            } else {
+                let after = footprints[member.pid] ?? 0
+                freed += Double(member.footprint > after ? member.footprint - after : 0)
+                approximate = true
+            }
+        }
+        return (UInt64(freed.rounded()), approximate)
+    }
+
+    /// Darni's GPU process shrank since `before` (the same process): by how much.
+    static func gpuDrop(_ before: TaskManagerMemberSnapshot?, footprints: [Int32: UInt64], cpu: [Int32: Int64]) -> UInt64? {
+        guard let before, !isGone(before, footprints: footprints, cpu: cpu), let after = footprints[before.pid],
+              after < before.footprint else { return nil }
+        return before.footprint - after
+    }
+
+    /// The process ended (a CPU total that went down is a new process with a reused pid).
+    private static func isGone(_ member: TaskManagerMemberSnapshot, footprints: [Int32: UInt64], cpu: [Int32: Int64]) -> Bool {
+        footprints[member.pid] == nil || (cpu[member.pid] ?? 0) < member.cpuMicros
     }
 
     private func end(_ track: inout TaskManagerStackHistory, sleepAt index: Int, time: TimeInterval) {
@@ -485,6 +562,7 @@ public struct TaskManagerHistory: Equatable, Sendable {
             if let when = track.lastMembersTime, time - when <= Self.beforeMaxAge, when <= time, !track.lastMembers.isEmpty {
                 event.before = track.lastMembers
                 event.effect = .measuring
+                if let gpu = lastGPU, time - gpu.time <= Self.beforeMaxAge, gpu.time <= time { event.gpuBefore = gpu.snapshot }
             } else {
                 event.effect = .notMeasured("No reading in the minute before it.")
             }
@@ -518,10 +596,11 @@ public struct TaskManagerHistory: Equatable, Sendable {
         return recent.isEmpty ? nil : recent.reduce(0, +) / Double(recent.count)
     }
 
+    /// nil for a request the engine hasn't frozen (yet): nothing of a sleep to count.
     public func sleepEffect(of event: TaskManagerTabEvent, in track: TaskManagerStackHistory, isEstimate: Bool = false) -> TaskManagerSleepEffect? {
-        guard event.kind == .fellAsleep else { return nil }
+        guard event.kind == .fellAsleep, let frozenAt = event.frozenAt else { return nil }
         let since = event.cpuAtEnd ?? event.cpuBaseline.map { track.cpuSeconds - $0 }
-        return TaskManagerSleepEffect(since: event.time, endedAt: event.endedAt, cpuBefore: event.cpuBefore,
+        return TaskManagerSleepEffect(since: frozenAt, endedAt: event.endedAt, cpuBefore: event.cpuBefore,
                                       cpuSince: since.map { max(0, $0) }, isEstimate: isEstimate)
     }
 
