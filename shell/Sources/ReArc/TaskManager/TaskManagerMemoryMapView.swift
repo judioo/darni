@@ -140,8 +140,10 @@ struct TaskManagerMapTile: View {
                     if let label = part.label {
                         let text = Text(label).font(.system(size: Self.memberFontSize))
                             .foregroundColor(Color(nsColor: textColor).opacity(0.85))
-                        context.draw(text, at: CGPoint(x: part.rect.minX + TaskManagerTreemap.labelInset,
-                                                       y: part.rect.maxY - TaskManagerTreemap.labelInset), anchor: .bottomLeading)
+                        // Where the tests check it fits (`TaskManagerTreemap.labelRect`).
+                        let place = TaskManagerTreemap.labelRect(label, in: part.rect, lineHeight: Self.memberLineHeight,
+                                                                 measure: Self.measure)
+                        context.draw(text, at: CGPoint(x: place.minX, y: place.maxY), anchor: .bottomLeading)
                     }
                 }
             }
