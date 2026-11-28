@@ -545,9 +545,12 @@ public enum TaskManagerRows {
         let tabs = process.tabIDs.compactMap { directory.tabs[$0] }
         let spares = tabs.compactMap(\.spare)
         if !spares.isEmpty { return "Spare page: " + spares.joined(separator: ", ") }
-        let unloaded = tabs.filter { $0.sleep?.state == .unloaded }.map(\.title)
+        // Darni's stack is not private: a private page is never named by its
+        // title here (Copy figures on Darni's card would carry it; security TP-01).
+        func name(_ tab: TaskManagerDirectory.Tab) -> String { tab.isPrivate ? "Private tab" : tab.title }
+        let unloaded = tabs.filter { $0.sleep?.state == .unloaded }.map(name)
         if !unloaded.isEmpty { return "Renderer kept after unload: " + unloaded.joined(separator: ", ") }
-        let leftovers = tabs.filter(\.isLeftover).map(\.title)
+        let leftovers = tabs.filter(\.isLeftover).map(name)
         if !leftovers.isEmpty { return "Leftover page: " + leftovers.joined(separator: ", ") }
         return process.details?.isSpare == true ? "Spare renderer" : "Renderer"
     }

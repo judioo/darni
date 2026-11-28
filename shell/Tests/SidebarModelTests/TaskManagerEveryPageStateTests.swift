@@ -86,6 +86,33 @@ final class TaskManagerEveryPageStateTests: XCTestCase {
         XCTAssertTrue(directory.tabs[8]!.isLeftover)
     }
 
+    /// Security TP-01: a private window's page can outlive its window for a
+    /// moment (or while an unload handler holds it). Darni's stack is not
+    /// private, so the leftover is never named by the page's title, nor is a
+    /// private tab's renderer kept after an unload, and Copy figures on
+    /// Darni's card carries no private title.
+    func testAPrivatePageLeftInDarnisStackIsNeverNamedByItsTitle() throws {
+        var directory = TaskManagerDirectory()
+        directory.tabs = [
+            1: .live(title: "Secret Bank", holder: nil, isPrivate: true, sidebarID: "X"),
+            2: .live(title: "Public News", holder: nil, sidebarID: "Y"),
+        ]
+        let processes = [TaskManagerProcess(pid: 1, kind: .browser, memoryFootprint: 200 * mb),
+                         renderer(11, tab: 1), renderer(12, tab: 2)]
+        let darni = try XCTUnwrap(stacks(processes, directory).first { $0.kind == .browser })
+        XCTAssertTrue(darni.members.contains { $0.pid == 11 && $0.task.title == "Leftover page: Private tab" })
+        XCTAssertTrue(darni.members.contains { $0.pid == 12 && $0.task.title == "Leftover page: Public News" })
+        let figures = TaskManagerFigures.text(
+            stack: darni, history: TaskManagerHistory(),
+            timeline: TaskManagerTimeline(now: 1000, wallNow: Date(timeIntervalSinceReferenceDate: 800_001_000)))
+        XCTAssertFalse(figures.contains("Secret Bank"), figures)
+
+        var unloaded = TaskManagerDirectory()
+        unloaded.tabs = [3: .live(title: "Secret Mail", holder: .sidebarTab(TaskManagerTabSleep(state: .unloaded)), isPrivate: true)]
+        let kept = TaskManagerProcess(pid: 13, kind: .renderer, tabIDs: [3])
+        XCTAssertEqual(TaskManagerRows.helperRendererTitle(kept, directory: unloaded), "Renderer kept after unload: Private tab")
+    }
+
     func testALeftoverInATabsRendererIsLeftOutAndTheTabIsUntouched() throws {
         // Two pages of one site share a renderer: the tab's and one nothing holds any more.
         var directory = TaskManagerDirectory()
