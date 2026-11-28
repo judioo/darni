@@ -495,15 +495,28 @@ final class TaskManagerController {
     }
 
     /// End task. When it reaches a tab the person did not choose, the
-    /// processes are ended only after `confirm` calls back with true. What it
-    /// ends is fixed when End task is chosen: a reading meanwhile changes nothing.
-    func endSelection(confirm: (TaskManagerEndConfirmation, @escaping (Bool) -> Void) -> Void) {
-        let plan = endPlan
+    /// processes are ended only after `confirm` calls back with true. At the
+    /// answer the plan is made again for the same selection: if a reading
+    /// meanwhile changed what would end or whom it stops (Chromium put another
+    /// tab's page in one of the processes), nothing ends and the new plan is
+    /// asked about as if End task had been chosen again (security TM-01).
+    func endSelection(confirm: @escaping (TaskManagerEndConfirmation, @escaping (Bool) -> Void) -> Void) {
+        endSelection(of: selection, confirm: confirm)
+    }
+
+    private func endSelection(of chosen: Set<TaskManagerSelectionKey>, confirm: @escaping (TaskManagerEndConfirmation, @escaping (Bool) -> Void) -> Void) {
+        let plan = TaskManagerEndPlan(selection: chosen, stacks: stacks)
         let targets = targets(of: plan)
         guard !targets.isEmpty else { return }
         guard let question = plan.confirmation else { return end(targets) }
         confirm(question) { [weak self] accepted in
-            if accepted { self?.end(targets) }
+            guard accepted, let self else { return }
+            let now = TaskManagerEndPlan(selection: chosen, stacks: self.stacks)
+            if now == plan {
+                self.end(self.targets(of: now))
+            } else {
+                self.endSelection(of: chosen, confirm: confirm)
+            }
         }
     }
 
