@@ -6083,9 +6083,16 @@ extension ChromiumSelfTest {
         try await wait("the spare pages listed in Darni's stack", timeout: 10) {
             manager.rows.contains { $0.stackID == TaskManagerRows.browserStackID && $0.title.hasPrefix("Spare page: ") }
         }
+        // A page nothing of Darni's holds any more (this run keeps some engines of its own alive: the
+        // engine-only steps' page, a dismissed Peek's, a closed Little Darni window's) is Darni's too.
+        let leftovers = manager.rows.filter { $0.stackID == TaskManagerRows.browserStackID && $0.title.hasPrefix("Leftover page: ") }
+        log("task manager: leftover pages in Darni's stack: \(leftovers.map { "\($0.pids) \($0.title)" })")
         manager.filter = .tabs
-        try check(manager.rows.allSatisfy { $0.level > 0 || $0.sleep != nil || $0.stackID == TaskManagerRows.notLoadedStackID },
-                  "Tabs lists a page with no State (a spare page?): \(rows())")
+        // Every tab row has a State: tab sleep's for a tab of a space, In use for a Peek, a Little Darni
+        // window, a private window's page, Developer Tools or an extension's page.
+        let stateless = manager.rows.filter { $0.level == 0 && $0.sleep == nil && $0.stackID != TaskManagerRows.notLoadedStackID }
+        try check(stateless.isEmpty, "Tabs lists a page with no State: \(stateless.map { "\($0.pids) \($0.title) (\($0.stackID))" }) "
+                  + "among \(manager.rows.map { "\($0.pids) \($0.title) [\($0.text(for: .state))]" }.joined(separator: " | "))")
         try check(manager.history[TaskManagerStack.historyKey(sidebarID: tab.id.uuidString)]?.recent.isEmpty == false,
                   "no 10 s cells for the page in the history")
         model.closeTab(other.id)

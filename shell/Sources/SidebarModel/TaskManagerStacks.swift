@@ -13,6 +13,40 @@ import Foundation
 
 // MARK: Tab sleep
 
+/// A page the person uses that is not a tab of a space. Tab sleep looks
+/// after the sidebar's tabs only (`BrowserViewModel.tabSleepCandidates`):
+/// these are never frozen or unloaded, and each runs while it is open.
+public enum TaskManagerPage: Equatable, Sendable {
+    case peek
+    case littleDarni
+    case privateWindow
+    case devTools
+    /// An extension's popup or side panel.
+    case extensionPage
+
+    /// The row's title before the page's own: "Peek: Wikipedia".
+    public var label: String {
+        switch self {
+        case .peek: return "Peek"
+        case .littleDarni: return "Little \(Brand.name)"
+        case .privateWindow: return "Private tab"
+        case .devTools: return "Tab"
+        case .extensionPage: return "Extension page"
+        }
+    }
+
+    /// Its State cell's tooltip.
+    public var explanation: String {
+        switch self {
+        case .peek: return "A Peek: runs while it's open and closes with it. Tab sleep doesn't put it to sleep."
+        case .littleDarni: return "A Little \(Brand.name) window: runs while the window is open. Tab sleep doesn't put it to sleep."
+        case .privateWindow: return "A private window's page: runs while the window is open. Tab sleep doesn't put it to sleep."
+        case .devTools: return "Developer Tools: run while they're open. Tab sleep doesn't put them to sleep."
+        case .extensionPage: return "An extension's popup or side panel: runs while it's open. Tab sleep doesn't put it to sleep."
+        }
+    }
+}
+
 /// What tab sleep has done with a tab, for the State column.
 public enum TaskManagerTabState: Equatable, Sendable {
     /// Why a hidden tab is not put to sleep: the checks' own reasons (`TabUnloadCandidate.keptAwakeReason`).
@@ -30,6 +64,8 @@ public enum TaskManagerTabState: Equatable, Sendable {
     case unloaded
     /// No page in memory and no process: not opened since Darni started (or never in Darni).
     case notLoaded
+    /// Not a tab of a space: a page the person has open, which tab sleep leaves alone (`TaskManagerPage`).
+    case inUse(TaskManagerPage)
 
     public var title: String {
         switch self {
@@ -46,6 +82,7 @@ public enum TaskManagerTabState: Equatable, Sendable {
         case .sleeping: return "Sleeping"
         case .unloaded: return "Unloaded"
         case .notLoaded: return "Not loaded"
+        case .inUse: return "In use"
         }
     }
 
@@ -65,6 +102,7 @@ public enum TaskManagerTabState: Equatable, Sendable {
         case .sleeping: return "Frozen: still in memory, but running nothing. Wakes at once when you show it."
         case .unloaded: return "Not in memory. Loads again when you show it."
         case .notLoaded: return "Not opened since Darni started. Loads when you show it."
+        case .inUse(let page): return page.explanation
         }
     }
 
@@ -77,7 +115,7 @@ public enum TaskManagerTabState: Equatable, Sendable {
     /// Sorting from awake to unloaded.
     var rank: Int {
         switch self {
-        case .active: return 0
+        case .active, .inUse: return 0
         case .keptAwake: return 1
         case .fallingAsleep: return 2
         case .sleeping: return 3
@@ -269,6 +307,8 @@ public enum TaskManagerHelp {
         lines.append("Not loaded: a tab not opened since Darni started. Those last opened more than a day ago "
             + "(or never in Darni) fold into one row at the bottom, left out of every total.")
         lines.append("Kept awake: a tab that plays sound, uses the camera or microphone, is shared, downloads or waits for your answer never sleeps.")
+        lines.append("In use: a Peek, a Little \(Brand.name) window, a private window's page, Developer Tools or an extension's popup or side panel. "
+            + "These aren't tabs of a space: tab sleep doesn't put them to sleep, and each runs while it's open.")
         return lines.joined(separator: "\n")
     }
 
@@ -614,7 +654,7 @@ extension TaskManagerRows {
                     add(id, {
                         let title = tab?.title ?? ""
                         return TaskManagerStack(
-                            id: id, kind: .tab, title: "\(tab?.isPrivate == true ? "Private tab" : "Tab"): \(title)", name: title,
+                            id: id, kind: .tab, title: "\(tab?.label ?? "Tab"): \(title)", name: title,
                             icon: .tab(tabID), profile: "", members: [], sleep: tab?.sleep, tab: .engine(tabID),
                             historyKey: tab?.sidebarID.map(TaskManagerStack.historyKey(sidebarID:)) ?? id,
                             isPrivate: tab?.isPrivate ?? false, pageURL: tab?.pageURL, isLoading: tab?.isLoading ?? false

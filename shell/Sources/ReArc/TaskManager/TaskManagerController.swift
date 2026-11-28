@@ -613,6 +613,31 @@ extension BrowserViewModel {
         return (byTab, unloaded)
     }
 
+    /// What holds each live page's engine, by the engine's identity
+    /// (`ObjectIdentifier`), for the Task Manager's rows: a tab of a space
+    /// with tab sleep's State (`byTab`, from `taskManagerTabSleep`), the open
+    /// Peek, a Little Darni window, a private window, a spare page. An engine
+    /// in none of these is a page nothing of Darni's holds any more (a
+    /// leftover). Engines are matched by identity, not shell ID: a tab's
+    /// engine of another profile, which the next reconcile drops, never takes
+    /// the State of the tab's current one.
+    func taskManagerPageHolders(sleep byTab: [Tab.ID: TaskManagerTabSleep]) -> [ObjectIdentifier: TaskManagerPageHolder] {
+        func key(_ engine: any WebEngine) -> ObjectIdentifier { ObjectIdentifier(engine as AnyObject) }
+        var holders: [ObjectIdentifier: TaskManagerPageHolder] = [:]
+        for (id, profile, engine) in engineHost.allTabEngines() {
+            guard let tab = store.tab(withID: id), profile == profileID(for: tab), let sleep = byTab[id] else { continue }
+            holders[key(engine)] = .sidebarTab(sleep)
+        }
+        for spare in engineHost.spareEngines { holders[key(spare.engine)] = .spare(spare.name) }
+        if let peek = peekEngine { holders[key(peek)] = .page(.peek) }
+        for window in store.littleArcLiveWindows {
+            guard let engine = engineHost.existingLittleArcEngine(window.id, profileID: window.profileID) else { continue }
+            holders[key(engine)] = .page(.littleDarni)
+        }
+        for window in privateWindows.values { holders[key(window.engine)] = .page(.privateWindow) }
+        return holders
+    }
+
     /// Tab sleep's settings for the Task Manager's help.
     func taskManagerSleepSettings(canFreeze: Bool) -> TaskManagerSleepSettings {
         TaskManagerSleepSettings(freeze: tabFreezeThreshold, unload: tabUnloadThreshold, canFreeze: canFreeze)
