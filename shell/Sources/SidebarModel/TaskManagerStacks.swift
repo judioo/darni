@@ -212,6 +212,9 @@ public enum TabSleepUnavailable: Equatable, Sendable {
 
     /// The Sleep item's tooltip when it applies.
     public static let sleepHelp = "Freezes the tab now: it stays in memory and runs nothing until you show it."
+
+    /// The Unload item's tooltip, in the row menu and the selection menu.
+    public static let unloadHelp = "Frees the page's memory; the tab stays here and reloads when you open it."
 }
 
 /// Tab sleep's settings as the State column's help tells them.
