@@ -55,11 +55,15 @@ extension BrowserViewModel {
     /// page loaded for the automatic unload; an explicit unload
     /// (`dropIfRefused`) then drops the engine instead.
     /// `cause` is what the Task Manager's history files the unload under.
+    /// True when the page went now; false while a retry is pending or after
+    /// the page was left loaded.
+    @discardableResult
     func unloadEngine(_ engine: any WebEngine, tabID: Tab.ID, attempt: Int = 0, dropIfRefused: Bool = false,
-                      cause: TaskManagerTabEvent.Cause = .automatic) {
-        let unloaded = { [weak self] in
+                      cause: TaskManagerTabEvent.Cause = .automatic) -> Bool {
+        let unloaded = { [weak self] () -> Bool in
             self?.tabsSleptByHand.remove(tabID)
             self?.taskManager.noteTabControl(.unloaded, sidebarID: tabID.uuidString, cause: cause)
+            return true
         }
         guard let discarding = engine as? TabDiscarding else {
             releaseEngine(for: tabID)
@@ -69,7 +73,7 @@ extension BrowserViewModel {
         switch discarding.discard() {
         case .discarded:
             unloadedTabIDs.remove(tabID)
-            unloaded()
+            return unloaded()
         case .refusedForNow where attempt < discardRetryDelays.count:
             DispatchQueue.main.asyncAfter(deadline: .now() + discardRetryDelays[attempt]) { [weak self, weak engine] in
                 guard let self, let engine, !self.isTabVisible(tabID),
@@ -77,18 +81,19 @@ extension BrowserViewModel {
                       self.engineHost.engine(forTabID: tabID, profileID: self.profileID(for: tab)) === engine else { return }
                 self.unloadEngine(engine, tabID: tabID, attempt: attempt + 1, dropIfRefused: dropIfRefused, cause: cause)
             }
+            return false
         case .refusedForNow:
             // The automatic unload stops here: the page stays loaded. A page
             // that asks "Leave site?" (unsaved input) is refused every time,
             // and is never dropped behind the person's back.
-            guard dropIfRefused, !isTabVisible(tabID) else { break }
+            guard dropIfRefused, !isTabVisible(tabID) else { return false }
             releaseEngine(for: tabID)
             unloadedTabIDs.insert(tabID)
-            unloaded()
+            return unloaded()
         case .unsupported:
             releaseEngine(for: tabID)
             unloadedTabIDs.insert(tabID)
-            unloaded()
+            return unloaded()
         }
     }
 
@@ -305,13 +310,16 @@ extension BrowserViewModel {
     /// Why Sleep doesn't apply to the tab now; nil when it does. The same
     /// checks as `canSleepTab`, which is this being nil.
     func sleepTabUnavailable(_ id: Tab.ID) -> TabSleepUnavailable? {
+        sleepTabUnavailable(id, candidates: tabSleepCandidatesByTab())
+    }
+
+    /// The same, with the candidates read once for several tabs (the selection menu).
+    func sleepTabUnavailable(_ id: Tab.ID, candidates: [Tab.ID: TabUnloadCandidate]) -> TabSleepUnavailable? {
         if isTabUnloaded(id) { return .unloaded }
         guard let engine = liveEngine(for: id) else { return .notLoaded }
         guard let freezing = engine as? TabFreezing else { return .engineCannotFreeze }
         if freezing.isFreezeRequested { return .asleep }
-        guard let candidate = tabSleepCandidates(now: Date(), recordsFirstSight: false).first(where: { $0.tabID == id }) else {
-            return .notLoaded
-        }
+        guard let candidate = candidates[id] else { return .notLoaded }
         if candidate.isVisible { return .onScreen }
         if let reason = candidate.keptAwakeReason { return .inUse(reason) }
         if candidate.isInUse { return .notNow }
@@ -321,5 +329,77 @@ extension BrowserViewModel {
     /// The sidebar menu's Sleep Tab.
     func sleepTabFromSidebar(_ id: Tab.ID) {
         sleepTab(id, cause: .sidebar)
+    }
+
+    /// Every tab with a live engine as the checks see it, by tab; looking changes nothing.
+    func tabSleepCandidatesByTab() -> [Tab.ID: TabUnloadCandidate] {
+        Dictionary(tabSleepCandidates(now: Date(), recordsFirstSight: false).map { ($0.tabID, $0) },
+                   uniquingKeysWith: { first, _ in first })
+    }
+}
+
+/// The selection menu's Sleep N Tabs and Unload N Tabs (`TabSleepBatch`):
+/// each tab of the selected rows (a split's panes and a folder's tabs too)
+/// through its single-tab check, and those that refuse are skipped.
+extension BrowserViewModel {
+    /// Sleep N Tabs: the tabs Sleep Tab would put to sleep now.
+    func sleepPlan(for ids: [UUID]) -> TabBatchPlan {
+        let candidates = tabSleepCandidatesByTab()
+        return TabBatchPlan(action: .sleep, verdicts: store.carriedTabIDs(ids).map {
+            ($0, TabBatchVerdict(sleep: sleepTabUnavailable($0, candidates: candidates)))
+        })
+    }
+
+    /// Unload N Tabs: Unload Tab's check (a live page, not unloaded yet),
+    /// and, as the automatic unload, never a tab on screen, in use or still
+    /// loading. One tab's Unload Tab moves the selection off the tab it
+    /// unloads and drops a page that refuses; several at once do neither.
+    func unloadPlan(for ids: [UUID]) -> TabBatchPlan {
+        let candidates = tabSleepCandidatesByTab()
+        return TabBatchPlan(action: .unload, verdicts: store.carriedTabIDs(ids).map {
+            ($0, unloadVerdict($0, candidates: candidates))
+        })
+    }
+
+    private func unloadVerdict(_ id: Tab.ID, candidates: [Tab.ID: TabUnloadCandidate]) -> TabBatchVerdict {
+        guard canUnloadTab(id), let engine = liveEngine(for: id), let candidate = candidates[id] else { return .nothingToDo }
+        if candidate.isVisible { return .skip(.onScreen) }
+        if let reason = candidate.keptAwakeReason { return .skip(.inUse(reason)) }
+        if candidate.isTransient { return .skip(.busy) }
+        if engine.isLoading { return .skip(.loading) }
+        return .applies
+    }
+
+    /// Sleep N Tabs: each tab as Sleep Tab does (filed "from the sidebar" in
+    /// the Task Manager's history), then a toast with what was skipped.
+    @discardableResult
+    func sleepTabs(_ ids: [UUID]) -> TabBatchResult {
+        let plan = sleepPlan(for: ids)
+        var result = TabBatchResult(action: .sleep, done: 0, skipped: plan.skipped)
+        for id in plan.tabs {
+            if sleepTab(id, cause: .sidebar) { result.done += 1 } else { result.skipped.append(.busy) }
+        }
+        showToast(result.toast, systemImage: result.systemImage)
+        return result
+    }
+
+    /// Unload N Tabs: each tab's page discarded now, as Unload Tab does
+    /// (filed "from the sidebar"). A page the engine won't discard (one that
+    /// asks "Leave site?") is skipped: no retry, and never dropped.
+    @discardableResult
+    func unloadTabs(_ ids: [UUID]) -> TabBatchResult {
+        let plan = unloadPlan(for: ids)
+        var result = TabBatchResult(action: .unload, done: 0, skipped: plan.skipped)
+        for id in plan.tabs {
+            guard let engine = liveEngine(for: id) else { continue }
+            // Retries are for a tab just moved off screen; these are all hidden already.
+            if unloadEngine(engine, tabID: id, attempt: Self.discardRetryDelays.count, dropIfRefused: false, cause: .sidebar) {
+                result.done += 1
+            } else {
+                result.skipped.append(.busy)
+            }
+        }
+        showToast(result.toast, systemImage: result.systemImage)
+        return result
     }
 }

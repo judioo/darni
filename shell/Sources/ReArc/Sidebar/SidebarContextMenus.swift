@@ -55,7 +55,7 @@ struct TabContextMenu: View {
             .help(sleepRefusal?.text ?? TabSleepUnavailable.sleepHelp)
         Button("Unload Tab") { model.unloadTab(tab.id) }
             .disabled(!model.canUnloadTab(tab.id))
-            .help("Frees the page's memory; the tab stays here and reloads when you open it")
+            .help(TabSleepUnavailable.unloadHelp)
         Button("Rename…") { model.beginRename(.tab(tab.id)) }
         if tab.customTitle != nil {
             Button("Reset Title") { model.resetTitle(tab.id) }
@@ -264,6 +264,20 @@ struct SelectionContextMenu: View {
                 model.store.clearMultiSelection(in: model.store.keyWindowID)
                 model.newTabGroup(in: spaceID, containing: tabs)
             }
+        }
+        // Sleep and Unload, as the row menu's (same order): N counts the tabs each
+        // acts on; the rest are skipped and the toast says why. Off, with the reason,
+        // when no tab can take it; not shown when the rows hold no tab.
+        if !store.carriedTabIDs(ids).isEmpty {
+            Divider()
+            let sleep = model.sleepPlan(for: ids)
+            let unload = model.unloadPlan(for: ids)
+            Button(sleep.menuTitle) { model.sleepTabs(ids) }
+                .disabled(!sleep.isEnabled)
+                .help(sleep.help)
+            Button(unload.menuTitle) { model.unloadTabs(ids) }
+                .disabled(!unload.isEnabled)
+                .help(unload.help)
         }
         Divider()
         if let spaceID {

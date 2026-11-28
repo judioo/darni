@@ -214,6 +214,9 @@ public enum TabSleepUnavailable: Equatable, Sendable {
     /// Task Manager's Sleep and Sleep Tab). The person's Sleep stops the tab at
     /// once (`TabFreezing.freezeNow`), with no wait after it was on screen.
     public static let sleepHelp = "Stops the tab now: it stays in memory and runs nothing until you open it."
+
+    /// The Unload item's tooltip, in the row menu and the selection menu.
+    public static let unloadHelp = "Frees the page's memory; the tab stays here and reloads when you open it."
 }
 
 /// Tab sleep's settings as the State column's help tells them.
