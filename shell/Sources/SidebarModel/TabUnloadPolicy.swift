@@ -127,7 +127,17 @@ public struct TabUnloadCandidate: Equatable, Sendable {
 
     /// In use: neither frozen nor unloaded, however long ago it was shown.
     public var isInUse: Bool {
-        isVisible || isTransient || keptAwakeReason != nil
+        hold != nil
+    }
+
+    /// Why the checks leave this tab alone, however long ago it was shown;
+    /// nil when they don't. `isInUse` is this not being nil. Sleep Tab's and
+    /// the selection menu's refusals read it, each in its own words.
+    public var hold: TabSleepHold? {
+        if isVisible { return .onScreen }
+        if let reason = keptAwakeReason { return .keptAwake(reason) }
+        if isTransient { return .transient }
+        return nil
     }
 
     /// Why a hidden tab of the sidebar is never frozen or unloaded, as the
@@ -140,6 +150,14 @@ public struct TabUnloadCandidate: Equatable, Sendable {
         if hasPendingPrompt { return .waitingForAnswer }
         return nil
     }
+}
+
+/// Why tab sleep leaves a tab alone (`TabUnloadCandidate.hold`).
+public enum TabSleepHold: Equatable, Sendable {
+    case onScreen
+    case keptAwake(TabKeptAwakeReason)
+    /// A Peek's or a Little Darni window's page, not a tab of the sidebar.
+    case transient
 }
 
 /// What keeps a hidden tab awake (`TabUnloadCandidate.keptAwakeReason`).
