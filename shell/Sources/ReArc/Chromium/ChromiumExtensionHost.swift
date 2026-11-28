@@ -26,6 +26,11 @@ final class ChromiumExtensionHost: ExtensionToolbarBackend {
 
     private struct WeakEngine { weak var engine: ChromiumEngine? }
 
+    /// The engine tab is an extension's popup or side panel shown now (the Task Manager's In use).
+    func showsExtensionPage(tab: UInt64) -> Bool {
+        (popups.engine != nil && popups.popupTabID == tab) || sidePanels.showsPanel(tab: tab)
+    }
+
     init(runtime: ChromiumRuntime, model: BrowserViewModel) {
         self.runtime = runtime
         self.model = model
