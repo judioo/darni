@@ -253,7 +253,7 @@ final class TaskManagerController {
         if !selection.isSubset(of: live) { selection.formIntersection(live) }
         // The inspected tab was unloaded or loaded again: its row is a new one; keep it selected.
         if selection.isEmpty, let stack = focusedStack {
-            selection = [.row(stack.id)]
+            selection = Set(stack.selectionKeys)
         }
     }
 
@@ -429,7 +429,7 @@ final class TaskManagerController {
         }
         focusedKey = stack.historyKey
         isInspectorCollapsed = false
-        selection = [.row(stack.id)]
+        selection = Set(stack.selectionKeys)
     }
 
     /// The table's selection changed: the inspector follows the clicked row's stack.

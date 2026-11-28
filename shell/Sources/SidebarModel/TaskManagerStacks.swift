@@ -424,6 +424,11 @@ public struct TaskManagerStack: Equatable, Identifiable, Sendable {
         !folded.isEmpty || members.count > 1 || members.contains { $0.task.kind != ownKind }
     }
 
+    /// What a click on this stack's row selects, wherever the click is (the
+    /// list, the heat grid, the memory map): the row alone, so a click never
+    /// lights another tab that shares a process with this one.
+    public var selectionKeys: [TaskManagerSelectionKey] { [.row(id)] }
+
     /// What End task ends for this stack's row (`TaskManagerEndPlan`): its
     /// own process (the tab's page, the extension's), even when another tab
     /// uses it too, and each other process that works for it alone. A frame's
@@ -777,8 +782,7 @@ extension TaskManagerRows {
         return TaskManagerRow(
             id: stack.id, title: stack.title, icon: stack.icon, kind: alone?.task.kind ?? stack.ownKind, level: level, stackID: stack.id,
             disclosure: disclosure, pids: pids,
-            // The row alone: a click never lights another tab that shares a process with this one.
-            selectionKeys: [.row(stack.id)],
+            selectionKeys: stack.selectionKeys,
             profile: stack.profile, memoryFootprint: stack.memoryFootprint, usage: stack.usage, isEstimate: stack.isEstimate,
             sharedBy: alone?.sharedBy ?? 1, sleep: stack.sleep, context: nil,
             isKillable: !stack.endablePIDs.isEmpty, tab: stack.tab,
