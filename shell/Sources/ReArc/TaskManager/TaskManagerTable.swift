@@ -359,7 +359,7 @@ final class TaskManagerTableController: NSObject, NSTableViewDataSource, NSTable
         if controller.sort != sort { controller.sort = sort }
     }
 
-    /// A process is selected whole (`TaskManagerSelection`).
+    /// A stack's row is selected by itself; a process's row selects every row of that process (`TaskManagerSelection`).
     func tableView(_ tableView: NSTableView, selectionIndexesForProposedSelection proposed: IndexSet) -> IndexSet {
         TaskManagerSelection.rows(
             proposed: proposed, current: tableView.selectedRowIndexes, keys: rows.map(\.selectionKeys),
