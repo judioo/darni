@@ -852,9 +852,11 @@ def main():
                         *(["--disable-backgrounding-occluded-windows"] if kind in ("freeze", "freeze_now", "display_capture", "dark_mode", "theme", "devtools", "helpers", "permissions", "passwords", "fullscreen", "pip", "pip_embedded", "perf", "extensions", "autofill", "leak", "save", "interstitials") else []),
                         *(["--use-fake-device-for-media-stream"] if kind == "permissions" else []),
                         # Chromium's own parameters: a tab hidden a second ago may be frozen (a release
-                        # keeps five minutes). The sound of the page that must not be frozen goes nowhere.
+                        # keeps five minutes). The sound of the page that must not be frozen goes to a
+                        # fake output stream, not --mute-audio (see freeze_now below), so Chromium's own
+                        # audible and recently-audible reasons are exercised too.
                         *(["--enable-features=CPUMeasurementInFreezingPolicy:freezing_visible_protection_time/1s/freezing_audio_protection_time/1s",
-                           "--mute-audio", "--autoplay-policy=no-user-gesture-required"] if kind == "freeze" else []),
+                           "--disable-audio-output", "--autoplay-policy=no-user-gesture-required"] if kind == "freeze" else []),
                         # The person's Sleep (tab/106) is tested at the release times: no protection
                         # time is shortened, so Chromium waits its five minutes after a tab was last
                         # visible or heard. The sound goes to a fake output stream, no device: not
