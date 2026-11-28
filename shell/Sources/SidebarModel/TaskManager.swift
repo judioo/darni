@@ -301,6 +301,8 @@ public struct TaskManagerGroup: Equatable, Sendable {
     public var tabTitles: [String]
     /// CPU time since the process started (the engine's running total).
     public var cpuMicros: Int64 = 0
+    /// Every engine tab with a frame here, the shell's or not (`TaskManagerProcess.tabIDs`).
+    public var tabIDs: [UInt64] = []
 
     /// Everything but ReArc itself can be ended.
     public var isKillable: Bool { kind != .browser && pid > 0 }
@@ -405,7 +407,8 @@ public enum TaskManagerRows {
                 return TaskManagerGroup(
                     pid: process.pid, kind: process.kind, tasks: tasks,
                     profile: directory.profiles[process.profileID] ?? "", memoryFootprint: process.memoryFootprint,
-                    usage: usage[process.pid] ?? TaskManagerUsage(), tabTitles: tabTitles, cpuMicros: process.cpuMicros
+                    usage: usage[process.pid] ?? TaskManagerUsage(), tabTitles: tabTitles, cpuMicros: process.cpuMicros,
+                    tabIDs: process.tabIDs
                 )
             }
             .sorted(by: inDefaultOrder)
@@ -514,10 +517,11 @@ public enum TaskManagerRows {
     }
 }
 
-/// What a row stands for when it is selected. A process is selected
-/// whole, as in Chrome: every row of it lights up, under whichever tab it
-/// is. A row with no process of its own to end (Darni's stack, an unloaded
-/// tab) is selected by itself.
+/// What a row stands for when it is selected. A stack's row (a tab,
+/// Darni, an extension, an unloaded tab) stands for itself alone, so a click
+/// on it lights that row only, whichever processes it shares with another
+/// tab. A process's row under an open stack stands for the process, as in
+/// Chrome: every row of that process lights up, never a stack's row.
 public enum TaskManagerSelectionKey: Hashable, Sendable {
     case process(Int32)
     case row(String)
@@ -529,8 +533,7 @@ public enum TaskManagerSelection {
     /// `proposed` is what the table would select by itself, `current` what is
     /// selected now. `toggles`: a ⌘-click, which adds a row or takes one
     /// away; taking one row of a process away lets the whole process go. A
-    /// row is selected when everything it stands for is: a tab's row when
-    /// all of the tab's processes are.
+    /// row is selected when everything it stands for is.
     public static func rows(proposed: IndexSet, current: IndexSet, keys: [[TaskManagerSelectionKey]], toggles: Bool) -> IndexSet {
         func union(_ rows: IndexSet) -> Set<TaskManagerSelectionKey> {
             Set(rows.filter(keys.indices.contains).flatMap { keys[$0] })
@@ -602,24 +605,118 @@ public enum TaskManagerFormat {
     }
 }
 
-/// End task on processes that run more than one tab asks first.
+/// What End task ends for a selection, and what it asks first.
+///
+/// A stack's row (a tab, an extension) ends the processes that work for it
+/// alone, and its own process (the tab's page, the extension's) even when
+/// another tab uses that process too. A frame's process another tab also
+/// uses is left running: ending the page takes the tab's frames down with
+/// it. When the processes it ends hold another tab's page (Chromium put two
+/// pages in one process) or another tab's frame, it asks first and names
+/// those tabs. Darni's own stack ends nothing.
+///
+/// A process's row (under an open stack, or in the Browser and Subframes
+/// filters) ends that process, as Chrome does; it asks when the process works
+/// for more than one tab. Darni itself is never ended.
+public struct TaskManagerEndPlan: Equatable, Sendable {
+    /// The processes to end, by pid.
+    public var pids: [Int32]
+    /// nil: nothing to ask.
+    public var confirmation: TaskManagerEndConfirmation?
+
+    /// `stacks` as `TaskManagerRows.stacks` makes them (the "Not loaded" group's tabs inside it).
+    public init(selection: Set<TaskManagerSelectionKey>, stacks: [TaskManagerStack]) {
+        let all = stacks.flatMap { $0.kind == .notLoaded ? $0.folded : [$0] }
+        let tabs = all.filter { $0.kind == .tab }
+        var killable: Set<Int32> = []
+        var darni: Set<Int32> = []
+        for stack in all {
+            for member in stack.members where member.isKillable { killable.insert(member.pid) }
+            if stack.kind == .browser { darni.formUnion(stack.members.map(\.pid)) }
+        }
+        let chosen = all.filter { selection.contains(.row($0.id)) && !$0.endablePIDs.isEmpty }
+        let picked = Set(selection.compactMap { key -> Int32? in
+            if case .process(let pid) = key, killable.contains(pid) { return pid }
+            return nil
+        })
+        // A tab's row never takes a process of Darni's own stack.
+        let fromRows = Set(chosen.flatMap(\.endablePIDs)).subtracting(darni)
+        pids = fromRows.union(picked).sorted()
+
+        /// The tabs a process works for, in the stacks' order: its page's or one of its frames'.
+        func users(_ pid: Int32) -> [(name: String, id: String, isPage: Bool)] {
+            tabs.compactMap { stack in
+                stack.members.first { $0.pid == pid }.map { (stack.name, stack.id, $0.task.kind == .tab) }
+            }
+        }
+        let sharedPicks = picked.sorted().filter { users($0).count > 1 }
+        guard !chosen.isEmpty else {
+            confirmation = TaskManagerEndConfirmation(sharedProcesses: sharedPicks.map { users($0).map(\.name) })
+            return
+        }
+        let chosenIDs = Set(chosen.map(\.id))
+        var stopping: [String] = [], frames: [String] = []
+        for pid in fromRows.sorted() + sharedPicks.filter({ !fromRows.contains($0) }) {
+            for user in users(pid) where !chosenIDs.contains(user.id) {
+                if user.isPage {
+                    if !stopping.contains(user.name) { stopping.append(user.name) }
+                } else if !frames.contains(user.name) {
+                    frames.append(user.name)
+                }
+            }
+        }
+        frames.removeAll(where: stopping.contains)
+        confirmation = stopping.isEmpty && frames.isEmpty ? nil : TaskManagerEndConfirmation(
+            ending: chosen.map(\.name), allTabs: chosen.allSatisfy { $0.kind == .tab }, alsoStopping: stopping, framesIn: frames
+        )
+    }
+}
+
+/// End task asks first when it reaches a tab the person did not choose.
 public struct TaskManagerEndConfirmation: Equatable, Sendable {
     public var title: String
     public var message: String
 
-    /// nil: nothing to ask, ending them stops at most one tab each.
-    public init?(ending groups: [TaskManagerGroup]) {
-        let shared = groups.filter { $0.isKillable && $0.tabTitles.count > 1 }
+    /// Process rows: each ended process's tabs. nil when each works for at
+    /// most one tab: ending them stops nothing else.
+    public init?(sharedProcesses: [[String]]) {
+        let shared = sharedProcesses.filter { $0.count > 1 }
         guard !shared.isEmpty else { return nil }
-        let titles = shared.flatMap(\.tabTitles)
+        var titles: [String] = []
+        for title in shared.joined() where !titles.contains(title) { titles.append(title) }
         title = "End the \(shared.count == 1 ? "process" : "processes") behind \(titles.count) tabs?"
-        let listed = titles.prefix(Self.listedTabs).map { "“\($0)”" }
-        let rest = titles.count - listed.count
-        let names = rest > 0
-            ? listed.joined(separator: ", ") + " and \(rest) more"
-            : listed.dropLast().joined(separator: ", ") + " and " + (listed.last ?? "")
-        message = "\(names) share \(shared.count == 1 ? "a process" : "processes"). "
+        message = "\(Self.names(titles)) share \(shared.count == 1 ? "a process" : "processes"). "
             + "They stop until you reload them, and anything not saved in them is lost."
+    }
+
+    /// Stack rows: `ending` is what the person chose (tab titles, or an
+    /// extension's row); `alsoStopping` the other tabs whose page runs in a
+    /// process it ends; `framesIn` the other tabs with only a frame there.
+    public init(ending: [String], allTabs: Bool = true, alsoStopping: [String], framesIn: [String]) {
+        let subject = ending.count == 1 ? "“\(ending[0])”" : "\(ending.count) \(allTabs ? "tabs" : "tasks")"
+        let sameAs = ending.count == 1 ? subject : "them"
+        title = "End task on \(subject)?"
+        var lines: [String] = []
+        if !alsoStopping.isEmpty {
+            let one = alsoStopping.count == 1
+            lines.append("\(Self.names(alsoStopping)) \(one ? "runs" : "run") in the same process as \(sameAs), so \(one ? "it stops" : "they stop") too.")
+        }
+        if !framesIn.isEmpty {
+            let one = framesIn.count == 1
+            let place = alsoStopping.isEmpty ? "the same process as \(sameAs)" : "that process"
+            lines.append("\(one ? "A frame in" : "Frames in") \(Self.names(framesIn)) \(one ? "runs" : "run") in \(place), and \(one ? "goes" : "go") blank.")
+        }
+        lines.append("What stops stays blank until you reload it, and anything not saved in it is lost.")
+        message = lines.joined(separator: " ")
+    }
+
+    /// “A”, “A” and “B”, “A”, “B”, “C”, “D” and 2 more.
+    static func names(_ titles: [String]) -> String {
+        let listed = titles.prefix(listedTabs).map { "“\($0)”" }
+        let rest = titles.count - listed.count
+        if rest > 0 { return listed.joined(separator: ", ") + " and \(rest) more" }
+        if listed.count == 1 { return listed[0] }
+        return listed.dropLast().joined(separator: ", ") + " and " + (listed.last ?? "")
     }
 
     static let listedTabs = 4

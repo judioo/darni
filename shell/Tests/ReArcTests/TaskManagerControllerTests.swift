@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import XCTest
 @testable import ReArc
 @testable import SidebarModel
@@ -306,6 +307,105 @@ final class TaskManagerControllerTests: XCTestCase {
         await settle("the process to end") { source.ended == [300] }
     }
 
+    // MARK: One click, one tab (the owner's two LinkedIn tabs)
+
+    /// Two LinkedIn tabs: B's page runs in the process of A's linkedin.com
+    /// frame, and B's frames in A's two other frame processes.
+    private func linkedInSource() -> FakeTaskManagerSource {
+        let source = FakeTaskManagerSource()
+        source.directory = TaskManagerDirectory(tabs: [
+            1: .init(title: "Dr. Khaled A. | LinkedIn", sleep: .init(state: .active, idle: 0, isOnScreen: true), sidebarID: "K"),
+            2: .init(title: "(3) Darni B…", sleep: .init(state: .active, idle: 60), sidebarID: "D"),
+        ])
+        source.processes = [
+            TaskManagerProcess(pid: 100, kind: .browser),
+            TaskManagerProcess(pid: 96507, kind: .renderer, tabIDs: [1], details: .init(mainFrameTabIDs: [1], site: "https://linkedin.com/")),
+            TaskManagerProcess(pid: 84221, kind: .renderer, tabIDs: [1, 2],
+                               details: .init(mainFrameTabIDs: [2], subframeTabIDs: [1], site: "https://linkedin.com/")),
+            TaskManagerProcess(pid: 94782, kind: .renderer, tabIDs: [1, 2],
+                               details: .init(subframeTabIDs: [1, 2], site: "chrome-error://chromewebdata/")),
+            TaskManagerProcess(pid: 95258, kind: .renderer, tabIDs: [1, 2],
+                               details: .init(subframeTabIDs: [1, 2], site: "https://google.com/")),
+        ]
+        return source
+    }
+
+    func testAClickOnOneLinkedInTabSelectsThatRowOnlyAndEndTaskEndsOnlyItsOwnProcess() async throws {
+        let source = linkedInSource()
+        let controller = makeController(source)
+        controller.apply(sample(source), at: 50)
+        let tableController = TaskManagerTableController(controller: controller)
+        let table = try XCTUnwrap(tableController.makeScrollView().documentView as? TaskManagerTableView)
+        defer { tableController.invalidate() }
+        let profile = try XCTUnwrap(tableController.rows.firstIndex { $0.id == "tab/1" })
+        let other = try XCTUnwrap(tableController.rows.firstIndex { $0.id == "tab/2" })
+
+        // The click, as the table asks its delegate.
+        let picked = tableController.tableView(table, selectionIndexesForProposedSelection: [profile])
+        XCTAssertEqual(picked, [profile], "Dr. Khaled's row only, not the tab that shares its frames' processes")
+        table.selectRowIndexes(picked, byExtendingSelection: false)
+        XCTAssertEqual(controller.selection, [.row("tab/1")])
+        XCTAssertEqual(controller.focusedStack?.id, "tab/1", "the inspector shows the one tab selected")
+        XCTAssertEqual(controller.endableSelection.map(\.pid), [96507])
+
+        // The next reading rebuilds the table: still Dr. Khaled's row alone.
+        source.processes[1].cpuMicros += 100_000
+        controller.apply(sample(source), at: 51)
+        await settle("the rebuild") { tableController.rows.first { $0.id == "tab/1" }?.usage.cpuPercent != nil }
+        XCTAssertEqual(table.selectedRowIndexes, [profile])
+        XCTAssertFalse(table.selectedRowIndexes.contains(other))
+
+        controller.endTask()
+        XCTAssertNil(controller.endQuestion, "nothing of the other tab is ended: nothing to ask")
+        await settle("the process to end") { !source.ended.isEmpty }
+        for _ in 0 ..< 20 { await Task.yield() }
+        XCTAssertEqual(source.ended, [96507], "its page alone, never the frames' processes the other tab uses")
+    }
+
+    func testEndTaskOnATabWhosePageProcessAnotherTabUsesAsksInDarnisSheetFirst() async throws {
+        let source = makeSource()  // Mail and News: both pages in process 300
+        let controller = makeController(source)
+        controller.apply(sample(source), at: 50)
+        controller.selection = [.row("tab/1")]
+        XCTAssertTrue(controller.canEndSelection)
+
+        controller.endTask()
+        let question = try XCTUnwrap(controller.endQuestion)
+        XCTAssertEqual(question.title, "End task on “Mail”?")
+        XCTAssertEqual(question.message, "“News” runs in the same process as “Mail”, so it stops too. "
+            + "What stops stays blank until you reload it, and anything not saved in it is lost.")
+        controller.endTask()
+        XCTAssertEqual(controller.endQuestion, question, "one question at a time")
+        controller.answerEndQuestion(false)
+        XCTAssertNil(controller.endQuestion)
+        for _ in 0 ..< 20 { await Task.yield() }
+        XCTAssertEqual(source.ended, [], "Cancel ends nothing")
+
+        // What it ends is fixed when End task is chosen: a reading meanwhile changes nothing.
+        controller.endTask()
+        XCTAssertNotNil(controller.endQuestion)
+        controller.apply(sample(source), at: 51)
+        controller.answerEndQuestion(true)
+        await settle("the process to end") { source.ended == [300] }
+        XCTAssertNil(controller.endQuestion)
+        controller.answerEndQuestion(true)
+        for _ in 0 ..< 20 { await Task.yield() }
+        XCTAssertEqual(source.ended, [300], "an answer with no question ends nothing")
+    }
+
+    func testTheEndQuestionIsDarnisOwnSheet() {
+        let question = TaskManagerEndConfirmation(ending: ["Mail"], alsoStopping: ["News"], framesIn: [])
+        var answers: [Bool] = []
+        let sheet = TaskManagerEndSheet(question: question) { answers.append($0) }
+            .environment(\.taskManagerInk, TaskManagerInk(theme: .arcDefault, dark: false))
+        let host = NSHostingView(rootView: sheet)
+        XCTAssertGreaterThanOrEqual(host.fittingSize.width, TaskManagerEndSheet.width, "a card of its own, not an NSAlert")
+        XCTAssertGreaterThan(host.fittingSize.height, 100)
+        XCTAssertEqual(answers, [], "drawing it answers nothing")
+        let view = TaskManagerView(controller: makeController(makeSource()), endTask: {})
+        XCTAssertGreaterThan(NSHostingView(rootView: view).fittingSize.width, 0)
+    }
+
     // MARK: The table
 
     func testTheTableDrawsStacksWithAChevronAndTheArrowKeysOpenAndCloseThem() async throws {
@@ -507,7 +607,7 @@ final class TaskManagerControllerTests: XCTestCase {
         XCTAssertFalse(controller.isInspectorShown)
         controller.focus(controller.stacks.first { $0.historyKey == "sidebar/S3" })
         XCTAssertTrue(controller.isInspectorShown, "a click in the grid or the map opens it")
-        XCTAssertEqual(controller.selection, [.process(310)])
+        XCTAssertEqual(controller.selection, [.row("tab/3")], "the tab's row, by itself")
         controller.selectionChanged(toStack: nil)
         XCTAssertNil(controller.focusedStack)
         // The heat grid and the map follow the filter and the search.

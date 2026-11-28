@@ -67,7 +67,7 @@ final class TaskManagerNotLoadedTests: XCTestCase {
         XCTAssertNil(group.memoryFootprint, "out of every total")
         XCTAssertFalse(group.isEstimate)
         XCTAssertTrue(group.hasChildren)
-        XCTAssertFalse(group.selectsProcesses)
+        XCTAssertEqual(group.endablePIDs, [], "End task ends nothing for the fold")
 
         let report = try XCTUnwrap(stacks.first { $0.name == "Report" })
         let recent = try XCTUnwrap(stacks.first { $0.name == "Recent" })
