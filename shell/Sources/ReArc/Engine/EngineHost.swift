@@ -52,17 +52,15 @@ final class EngineHost {
 
     /// The blank pages kept ready now, by shell ID. One in use is no longer a spare.
     var spares: [UUID: String] {
-        var spares: [UUID: String] = [:]
-        if let peek = preparedPeek { spares[peek.id] = "Peek" }
-        if let littleArc = preparedLittleArc { spares[littleArc.id] = "Little \(Brand.name)" }
-        return spares
+        Dictionary(spareEngines.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
     }
 
-    /// The blank pages kept ready now, with what each is for (`spares`).
-    var spareEngines: [(name: String, engine: any WebEngine)] {
-        var spares: [(name: String, engine: any WebEngine)] = []
-        if let peek = preparedPeek { spares.append(("Peek", peek.engine)) }
-        if let littleArc = preparedLittleArc { spares.append(("Little \(Brand.name)", littleArc.engine)) }
+    /// The blank pages kept ready now: shell ID, what each is for, and its engine.
+    /// `spares` is this by shell ID.
+    var spareEngines: [(id: UUID, name: String, engine: any WebEngine)] {
+        var spares: [(id: UUID, name: String, engine: any WebEngine)] = []
+        if let peek = preparedPeek { spares.append((peek.id, "Peek", peek.engine)) }
+        if let littleArc = preparedLittleArc { spares.append((littleArc.id, "Little \(Brand.name)", littleArc.engine)) }
         return spares
     }
 
