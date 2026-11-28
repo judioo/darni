@@ -210,8 +210,10 @@ public enum TabSleepUnavailable: Equatable, Sendable {
         }
     }
 
-    /// The Sleep item's tooltip when it applies.
-    public static let sleepHelp = "Freezes the tab now: it stays in memory and runs nothing until you show it."
+    /// The Sleep item's tooltip when it applies (the sidebar's Sleep Tab, the
+    /// Task Manager's Sleep and Sleep Tab). The person's Sleep stops the tab at
+    /// once (`TabFreezing.freezeNow`), with no wait after it was on screen.
+    public static let sleepHelp = "Stops the tab now: it stays in memory and runs nothing until you open it."
 }
 
 /// Tab sleep's settings as the State column's help tells them.
@@ -247,8 +249,10 @@ public enum TaskManagerHelp {
                 + "It stays in memory, which is why it's still listed here, but runs nothing: no scripts, no timers. "
                 + "It wakes at once when you show it, without reloading.")
             lines.append("Falling asleep: Darni asked the tab to sleep, and the engine hasn't frozen it yet. "
-                + "It keeps a page running for 5 minutes after it was on screen, and while it loads, holds a lock "
-                + "or keeps a live connection. Until then it isn't counted as asleep.")
+                + "When tab sleep asks, the engine keeps a page running for 5 minutes after it was on screen; "
+                + "when you choose Sleep, it doesn't wait for that. Either way a page keeps running while it loads, "
+                + "holds a lock or keeps a live connection, and for 5 minutes after it played sound. "
+                + "Until then it isn't counted as asleep.")
         } else {
             lines.append("Sleeping: off. Choose when tabs sleep in Settings › General.")
         }
@@ -280,8 +284,10 @@ public enum TaskManagerHelp {
         + "and its only date is when it was imported or made."
 
     /// The State cell's tooltip for a tab asked to sleep that the engine hasn't frozen.
-    public static let fallingAsleep = "Darni asked the page to sleep, and the engine hasn't frozen it yet: it keeps a page "
-        + "running for 5 minutes after it was on screen, and while it loads, holds a lock or keeps a live connection. "
+    public static let fallingAsleep = "Darni asked the page to sleep, and the engine hasn't frozen it yet. "
+        + "When tab sleep asks, the engine keeps a page running for 5 minutes after it was on screen; "
+        + "when you choose Sleep, it doesn't wait for that. Either way a page keeps running while it loads, "
+        + "holds a lock or keeps a live connection, and for 5 minutes after it played sound. "
         + "It runs until then, so it isn't counted as asleep."
 
     public static let notLoadedGroup = "Tabs not opened in this session and last opened more than a day ago (or never in Darni). "

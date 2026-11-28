@@ -46,8 +46,9 @@ struct TabContextMenu: View {
                 .disabled(!tab.isAwayFromSavedURL)
         }
         Divider()
-        // Tab sleep's freeze now, as the Task Manager's Sleep Tab (same order: Sleep, then
-        // Unload); off with the reason when it can't apply.
+        // The person's Sleep, as the Task Manager's Sleep Tab (same order: Sleep, then
+        // Unload): the tab stops at once until it is opened; off with the reason when it
+        // can't apply.
         let sleepRefusal = model.sleepTabUnavailable(tab.id)
         Button("Sleep Tab") { model.sleepTabFromSidebar(tab.id) }
             .disabled(sleepRefusal != nil)

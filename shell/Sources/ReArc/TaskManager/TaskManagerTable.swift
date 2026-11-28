@@ -278,6 +278,7 @@ final class TaskManagerTableController: NSObject, NSTableViewDataSource, NSTable
                 self?.controller.sleep(stack)
             }
             sleep.isEnabled = controller.canSleep(stack)
+            if sleep.isEnabled { sleep.toolTip = TabSleepUnavailable.sleepHelp }
             let unload = ClosureMenuItem("Unload Tab") { [weak self] in
                 self?.controller.focus(stack)
                 self?.controller.unload(stack)

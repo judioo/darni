@@ -197,7 +197,8 @@ protocol TabDiscarding: AnyObject {
 enum FreezeOutcome: Equatable {
     /// The engine holds the request: the page is frozen, or will be when the
     /// engine's own rules allow (Chromium waits five minutes after a tab was
-    /// last on screen or heard).
+    /// last on screen or heard; for the person's Sleep, `freezeNow`, only
+    /// after it was heard).
     case requested
     /// The page is visible, playing, shared, loading, or has something open; it can be asked again later.
     case refusedForNow
@@ -213,7 +214,13 @@ enum FreezeOutcome: Equatable {
 protocol TabFreezing: AnyObject {
     /// The engine holds a freeze request for the page.
     var isFreezeRequested: Bool { get }
+    /// Tab sleep's rule: the engine freezes the page when its own rules allow.
     func freeze() -> FreezeOutcome
+    /// The person's Sleep: the same request, and the page stops at once
+    /// instead of after the engine's wait since the tab was last on screen
+    /// (Chromium `tab_freeze_now`, ABI 1.74). Everything else that keeps a
+    /// page awake still does, and the request ends as `freeze`'s does.
+    func freezeNow() -> FreezeOutcome
     /// Ends the request: the page runs again. Nothing is loaded.
     func unfreeze()
     /// Whether the page's renderer reports it frozen; nil when the engine cannot say.
@@ -222,6 +229,8 @@ protocol TabFreezing: AnyObject {
 
 extension TabFreezing {
     var isPageFrozen: Bool? { nil }
+    /// An engine with no faster path asks as the rule does.
+    func freezeNow() -> FreezeOutcome { freeze() }
 }
 
 /// Engines whose pages can ask for fullscreen through the shell window
