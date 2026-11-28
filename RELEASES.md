@@ -24,6 +24,27 @@ that adds the entry, so write it as the last commit before the release, with
 Merged since the last release and not yet in a build. The next release's entry takes these
 lines and this section starts empty again.
 
+## Darni 2026.1129.1517 — 2026-11-29
+
+**New**
+- Sleep Tab works at once. Chromium normally waits until a tab has been out of sight for 5
+  minutes before it lets the tab sleep; when you choose Sleep yourself, Darni skips that
+  wait. Everything else that keeps a tab awake still does, such as playing sound, a call or
+  screen sharing. Automatic sleep is unchanged.
+- Select several tabs in the sidebar and right-click for Sleep N Tabs or Unload N Tabs.
+  Tabs that are on screen or in use are left alone, and a note afterwards says how many were
+  skipped and why.
+
+**Fixed**
+- Task Manager: a click selects only the tab you clicked. When two tabs from one site shared
+  a process (two LinkedIn tabs, say), clicking one could highlight both.
+- Task Manager: End task ends only that tab's own processes. If another tab also uses one of
+  them, Darni asks first in its own card and names the other tab. If a tab joins that process
+  while the card is open, nothing is ended and Darni asks again.
+- Task Manager: every page now has a State. Peek, Little Darni, private windows, DevTools and
+  extension pages say "In use"; a page nothing holds any more is listed under Darni as a
+  leftover page. A private page there is called "Private tab", never by its title.
+
 ## Darni 2026.1128.1485 — 2026-11-28
 
 **New**
