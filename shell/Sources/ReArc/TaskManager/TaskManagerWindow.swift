@@ -55,7 +55,7 @@ final class TaskManagerWindowController: NSWindowController, NSWindowDelegate {
         window.tabbingMode = .disallowed
         window.contentMinSize = TaskManagerMetrics.minimumSize
         super.init(window: window)
-        let hosting = NSHostingView(rootView: TaskManagerView(controller: controller) { [weak self] in self?.endTask() })
+        let hosting = NSHostingView(rootView: TaskManagerView(controller: controller) { [controller] in controller.endTask() })
         // The window's size is its own and the user's, not the table's.
         hosting.sizingOptions = []
         window.contentView = hosting
@@ -90,24 +90,10 @@ final class TaskManagerWindowController: NSWindowController, NSWindowDelegate {
 
     func windowDidChangeOcclusionState(_ notification: Notification) { syncPolling() }
 
-    func windowWillClose(_ notification: Notification) { controller.stopPolling() }
-
-    // MARK: End task
-
-    private func endTask() {
-        controller.endSelection { [weak window] question, answer in
-            let alert = NSAlert()
-            alert.messageText = question.title
-            alert.informativeText = question.message
-            alert.alertStyle = .warning
-            alert.addButton(withTitle: "End task").hasDestructiveAction = true
-            alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
-            if let window {
-                alert.beginSheetModal(for: window) { answer($0 == .alertFirstButtonReturn) }
-            } else {
-                answer(alert.runModal() == .alertFirstButtonReturn)
-            }
-        }
+    /// Closing the window cancels End task's question: nothing is ended unseen.
+    func windowWillClose(_ notification: Notification) {
+        controller.answerEndQuestion(false)
+        controller.stopPolling()
     }
 }
 
@@ -146,6 +132,14 @@ struct TaskManagerView: View {
                 Divider()
                 bottomBar
             }
+            // End task's question: Darni's own sheet over the window, never a stock alert.
+            .overlay {
+                if let question = controller.endQuestion {
+                    TaskManagerEndSheet(question: question) { controller.answerEndQuestion($0) }
+                        .transition(.opacity)
+                }
+            }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: controller.endQuestion)
             .sheet(isPresented: Binding(
                 get: { !wide && controller.isInspectorShown },
                 set: { if !$0 { controller.isInspectorCollapsed = true } }
@@ -232,9 +226,87 @@ struct TaskManagerView: View {
             Spacer()
             Button("End task", action: endTask)
                 .disabled(!controller.canEndSelection)
-                .help("Ends the selected processes. Their tabs stop until you reload them.")
+                .help("Ends the selected tabs' processes, leaving alone a frame's process another tab also uses. "
+                      + "They stop until you reload them.")
         }
         .padding(TaskManagerMetrics.barPadding)
+    }
+}
+
+/// End task's question (`TaskManagerEndConfirmation`) in Darni's look: the
+/// window dims and takes no clicks, and a rounded card on the space's tint
+/// names the other tabs it stops. Esc cancels; Return ends.
+struct TaskManagerEndSheet: View {
+    let question: TaskManagerEndConfirmation
+    let answer: (Bool) -> Void
+    @Environment(\.taskManagerInk) private var ink
+
+    static let width: CGFloat = 400
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        ZStack(alignment: .top) {
+            Color.black.opacity(0.22)
+                .contentShape(Rectangle())
+                .onTapGesture {}
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(ink.warning)
+                        .accessibilityHidden(true)
+                    Text(question.title)
+                        .font(.headline)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Text(question.message)
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: 8) {
+                    Spacer()
+                    Button("Cancel") { answer(false) }
+                        .keyboardShortcut(.cancelAction)
+                        .buttonStyle(TaskManagerSheetButtonStyle(ink: ink))
+                    Button("End task") { answer(true) }
+                        .keyboardShortcut(.defaultAction)
+                        .buttonStyle(TaskManagerSheetButtonStyle(ink: ink, destructive: true))
+                }
+            }
+            .padding(18)
+            .frame(width: Self.width)
+            .background(Color(nsColor: .windowBackgroundColor), in: shape)
+            .background(ink.accent.opacity(ink.isDark ? 0.12 : 0.06), in: shape)
+            .overlay(shape.strokeBorder(ink.cardBorder))
+            .shadow(color: .black.opacity(0.25), radius: 24, y: 8)
+            .padding(.top, 64)
+            .accessibilityElement(children: .contain)
+            .accessibilityAddTraits(.isModal)
+            .accessibilityLabel(question.title)
+        }
+        .onExitCommand { answer(false) }
+    }
+}
+
+/// The sheet's buttons, as Darni's page sheets draw theirs (`PromptButtonStyle`):
+/// a wash of the text colour, or the warning red for End task.
+struct TaskManagerSheetButtonStyle: ButtonStyle {
+    let ink: TaskManagerInk
+    var destructive = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+        configuration.label
+            .font(.system(size: 13, weight: .semibold))
+            .lineLimit(1)
+            .padding(.horizontal, 12)
+            .frame(height: 26)
+            .foregroundStyle(destructive ? Color.white : Color.primary)
+            .background(destructive ? ink.hot : Color.primary.opacity(0.08), in: shape)
+            .contentShape(shape)
+            .opacity(configuration.isPressed ? 0.75 : 1)
     }
 }
 

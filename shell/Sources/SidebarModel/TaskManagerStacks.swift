@@ -371,6 +371,9 @@ public struct TaskManagerStack: Equatable, Identifiable, Sendable {
         public var sharedBy: Int
         /// The whole process's CPU time since it started.
         public var cpuMicros: Int64 = 0
+        /// Every engine tab with a frame in the process, the shell's or not:
+        /// End task leaves a frame's process alone when another page has a frame there.
+        public var processTabIDs: [UInt64] = []
 
         /// The part of the process's figures this stack counts.
         public var share: Double { 1 / Double(max(1, sharedBy)) }
@@ -420,9 +423,23 @@ public struct TaskManagerStack: Equatable, Identifiable, Sendable {
         !folded.isEmpty || members.count > 1 || members.contains { $0.task.kind != ownKind }
     }
 
-    /// Selecting the stack's row selects its processes, so End task ends
-    /// the tab; never for Darni's own stack, whose processes are everything.
-    public var selectsProcesses: Bool { kind != .browser && kind != .notLoaded && !members.isEmpty }
+    /// What End task ends for this stack's row (`TaskManagerEndPlan`): its
+    /// own process (the tab's page, the extension's), even when another tab
+    /// uses it too, and each other process that works for it alone. A frame's
+    /// process another tab also uses is left running. Nothing for Darni's own
+    /// stack, whose processes are everything, nor for a tab with no process.
+    public var endablePIDs: [Int32] {
+        guard kind == .tab || kind == .browserExtension else { return [] }
+        let own = ownKind
+        var tabID: UInt64?
+        if case .engine(let id) = tab { tabID = id }
+        let ended = members.filter { member in
+            guard member.isKillable else { return false }
+            if member.task.kind == own { return true }
+            return member.sharedBy == 1 && member.processTabIDs.allSatisfy { $0 == tabID }
+        }
+        return Array(Set(ended.map(\.pid))).sorted()
+    }
 
     /// The sum of each process's share; nil with no process (an unloaded tab).
     public var memoryFootprint: UInt64? {
@@ -566,7 +583,7 @@ extension TaskManagerRows {
                 var member = TaskManagerStack.Member(
                     task: task, pid: group.pid, processKind: group.kind, profile: group.profile,
                     memoryFootprint: group.memoryFootprint, usage: group.usage, isKillable: group.isKillable, sharedBy: 1,
-                    cpuMicros: group.cpuMicros
+                    cpuMicros: group.cpuMicros, processTabIDs: group.tabIDs
                 )
                 switch task.kind {
                 case .browser, .helper:
@@ -759,10 +776,11 @@ extension TaskManagerRows {
         return TaskManagerRow(
             id: stack.id, title: stack.title, icon: stack.icon, kind: alone?.task.kind ?? stack.ownKind, level: level, stackID: stack.id,
             disclosure: disclosure, pids: pids,
-            selectionKeys: stack.selectsProcesses ? pids.map(TaskManagerSelectionKey.process) : [.row(stack.id)],
+            // The row alone: a click never lights another tab that shares a process with this one.
+            selectionKeys: [.row(stack.id)],
             profile: stack.profile, memoryFootprint: stack.memoryFootprint, usage: stack.usage, isEstimate: stack.isEstimate,
             sharedBy: alone?.sharedBy ?? 1, sleep: stack.sleep, context: nil,
-            isKillable: stack.selectsProcesses && stack.members.contains(where: \.isKillable), tab: stack.tab,
+            isKillable: !stack.endablePIDs.isEmpty, tab: stack.tab,
             historyKey: stack.kind == .notLoaded ? "" : stack.historyKey, summary: stack.summary, idleRange: stack.idleRange
         )
     }

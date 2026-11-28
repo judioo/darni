@@ -643,46 +643,185 @@ final class TaskManagerTests: XCTestCase {
         XCTAssertEqual(rows([9]), [], "a row that is gone")
     }
 
-    func testATabsRowSelectsAllItsProcessesAndARowWithNoneSelectsItself() {
-        // Rows: Darni (itself) | Tab: Mail (400, 410) | Page 400 | Subframe 410 | Tab: News (410, 430) | unloaded (itself)
+    func testAStacksRowSelectsItselfAndAProcessRowNeverLightsAStack() {
+        // Rows: Darni | Tab: Mail | Page 400 | Subframe 410 | Tab: News | Subframe 410 | unloaded
         let keys: [[TaskManagerSelectionKey]] = [
-            [.row("darni")], [.process(400), .process(410)], [.process(400)], [.process(410)], [.process(410), .process(430)],
+            [.row("darni")], [.row("tab/1")], [.process(400)], [.process(410)], [.row("tab/2")], [.process(410)],
             [.row("unloaded/x")],
         ]
         func rows(_ proposed: [Int], current: [Int] = [], toggles: Bool = false) -> [Int] {
             Array(TaskManagerSelection.rows(proposed: IndexSet(proposed), current: IndexSet(current), keys: keys, toggles: toggles))
         }
-        XCTAssertEqual(rows([1]), [1, 2, 3], "the tab with its page and frame; News also needs 430")
-        XCTAssertEqual(rows([3]), [3], "the frame's process alone: neither tab is wholly selected")
+        XCTAssertEqual(rows([1]), [1], "the tab's row alone, not its processes' rows")
+        XCTAssertEqual(rows([4]), [4], "News alone, though it shares 410 with Mail")
+        XCTAssertEqual(rows([3]), [3, 5], "a process's row lights that process under each tab, as Chrome does")
         XCTAssertEqual(rows([0]), [0])
-        XCTAssertEqual(rows([5]), [5])
-        XCTAssertEqual(rows([1, 4]), [1, 2, 3, 4])
-        XCTAssertEqual(rows([2, 3], current: [1, 2, 3], toggles: true), [], "⌘-click on the tab lets its processes go together")
-        XCTAssertEqual(TaskManagerSelection.selected(keys: keys + [[]], by: [.process(410), .process(430)]), IndexSet([3, 4]),
-                       "a row that stands for nothing is never selected")
+        XCTAssertEqual(rows([6]), [6])
+        XCTAssertEqual(rows([1, 4]), [1, 4], "⇧-click")
+        XCTAssertEqual(rows([1, 4], current: [1], toggles: true), [1, 4], "⌘-click adds a tab")
+        XCTAssertEqual(rows([4], current: [1, 4], toggles: true), [4], "⌘-click takes a tab away")
+        XCTAssertEqual(TaskManagerSelection.selected(keys: keys + [[]], by: [.process(410)]), IndexSet([3, 5]),
+                       "a row that stands for nothing is never selected; a process lights no stack")
     }
 
     func testStackRowsSayWhatTheyStandFor() {
         let rows = TaskManagerRows.rows(gmailStacks(), expanded: ["tab/1"])
         XCTAssertEqual(rows.map(\.selectionKeys), [
             [.row("darni")],
-            [.process(400), .process(410), .process(420)], [.process(400)], [.process(410)], [.process(420)],
-            [.process(410), .process(430)],
+            [.row("tab/1")], [.process(400)], [.process(410)], [.process(420)],
+            [.row("tab/2")],
             [.row("unloaded/A-1")],
-        ], "Darni's own row stands for itself: End task never takes Darni's processes from it")
+        ], "a stack's row stands for itself; Darni's own row never takes Darni's processes")
         XCTAssertEqual(TaskManagerRows.rows(stacks())[0].selectionKeys, [.row("darni")])
+    }
+
+    // MARK: The owner's two LinkedIn tabs
+
+    /// A LinkedIn profile with its page in a process of its own and three
+    /// frames of other sites, and a second LinkedIn tab whose page Chromium
+    /// put in the process of the first tab's linkedin.com frame, with its own
+    /// frames in the first tab's two other frame processes: every process of
+    /// the second tab is also one of the first tab's.
+    private let linkedInDirectory = TaskManagerDirectory(tabs: [
+        1: .init(title: "Dr. Khaled A. | LinkedIn"),
+        2: .init(title: "(3) Darni B…"),
+    ])
+
+    private var linkedInProcesses: [Process] {
+        [
+            Process(pid: 100, kind: .browser, memoryFootprint: 500 << 20),
+            Process(pid: 96507, kind: .renderer, tabIDs: [1], memoryFootprint: 300 << 20,
+                    details: .init(mainFrameTabIDs: [1], site: "https://linkedin.com/")),
+            Process(pid: 84221, kind: .renderer, tabIDs: [1, 2], memoryFootprint: 200 << 20,
+                    details: .init(mainFrameTabIDs: [2], subframeTabIDs: [1], site: "https://linkedin.com/")),
+            Process(pid: 94782, kind: .renderer, tabIDs: [1, 2], memoryFootprint: 20 << 20,
+                    details: .init(subframeTabIDs: [1, 2], site: "chrome-error://chromewebdata/")),
+            Process(pid: 95258, kind: .renderer, tabIDs: [1, 2], memoryFootprint: 30 << 20,
+                    details: .init(subframeTabIDs: [1, 2], site: "https://google.com/")),
+        ]
+    }
+
+    private func linkedInStacks() -> [TaskManagerStack] {
+        stacks(linkedInProcesses, directory: linkedInDirectory)
+    }
+
+    func testAClickOnOneLinkedInTabLightsThatTabOnly() throws {
+        let stacks = linkedInStacks()
+        let profile = try XCTUnwrap(stacks.first { $0.id == "tab/1" })
+        let other = try XCTUnwrap(stacks.first { $0.id == "tab/2" })
+        XCTAssertEqual(profile.pids, [84221, 94782, 95258, 96507])
+        XCTAssertEqual(other.pids, [84221, 94782, 95258])
+        XCTAssertTrue(Set(other.pids).isSubset(of: profile.pids), "the case: B's processes are all among A's")
+
+        for expanded: Set<String> in [[], ["tab/1"], ["tab/1", "tab/2"]] {
+            let rows = TaskManagerRows.rows(stacks, expanded: expanded)
+            let keys = rows.map(\.selectionKeys)
+            let a = try XCTUnwrap(rows.firstIndex { $0.id == "tab/1" })
+            let b = try XCTUnwrap(rows.firstIndex { $0.id == "tab/2" })
+            XCTAssertEqual(Array(TaskManagerSelection.rows(proposed: [a], current: [], keys: keys, toggles: false)), [a],
+                           "A lights A only (open: \(expanded))")
+            XCTAssertEqual(Array(TaskManagerSelection.rows(proposed: [b], current: [], keys: keys, toggles: false)), [b])
+            XCTAssertEqual(Array(TaskManagerSelection.selected(keys: keys, by: [.row("tab/1")])), [a],
+                           "a rebuild lights A only")
+            XCTAssertEqual(TaskManagerSelection.rows(proposed: [a, b], current: [a], keys: keys, toggles: true), IndexSet([a, b]),
+                           "⌘-click selects both")
+        }
+        // Both open: the linkedin.com frame's process row lights the other tab's page row, never a tab's row.
+        let rows = TaskManagerRows.rows(stacks, expanded: ["tab/1", "tab/2"])
+        let frame = try XCTUnwrap(rows.firstIndex { $0.id == "tab/1/84221" })
+        let lit = TaskManagerSelection.rows(proposed: [frame], current: [], keys: rows.map(\.selectionKeys), toggles: false)
+        XCTAssertEqual(Set(lit.map { rows[$0].id }), ["tab/1/84221", "tab/2/84221"])
+    }
+
+    func testEndTaskOnOneLinkedInTabEndsOnlyItsOwnProcess() throws {
+        let stacks = linkedInStacks()
+        let profile = TaskManagerEndPlan(selection: [.row("tab/1")], stacks: stacks)
+        XCTAssertEqual(profile.pids, [96507], "its page; the frames' processes the other tab also uses keep running")
+        XCTAssertNil(profile.confirmation, "nothing of the other tab is ended")
+
+        // The other tab's page runs in the process of A's linkedin.com frame: ending it blanks that frame.
+        let other = TaskManagerEndPlan(selection: [.row("tab/2")], stacks: stacks)
+        XCTAssertEqual(other.pids, [84221])
+        let question = try XCTUnwrap(other.confirmation)
+        XCTAssertEqual(question.title, "End task on “(3) Darni B…”?")
+        XCTAssertEqual(question.message, "A frame in “Dr. Khaled A. | LinkedIn” runs in the same process as “(3) Darni B…”, "
+            + "and goes blank. What stops stays blank until you reload it, and anything not saved in it is lost.")
+
+        let both = TaskManagerEndPlan(selection: [.row("tab/1"), .row("tab/2")], stacks: stacks)
+        XCTAssertEqual(both.pids, [84221, 96507])
+        XCTAssertNil(both.confirmation, "it reaches no tab the person did not choose")
+
+        // A process's row ends that process, and asks: it works for both tabs.
+        let process = TaskManagerEndPlan(selection: [.process(84221)], stacks: stacks)
+        XCTAssertEqual(process.pids, [84221])
+        XCTAssertEqual(process.confirmation?.title, "End the process behind 2 tabs?")
+        XCTAssertEqual(process.confirmation?.message, "“(3) Darni B…” and “Dr. Khaled A. | LinkedIn” share a process. "
+            + "They stop until you reload them, and anything not saved in them is lost.")
+
+        let rows = TaskManagerRows.rows(stacks)
+        XCTAssertEqual(rows.filter { $0.level == 0 }.map(\.isKillable), [false, true, true])
     }
 
     // MARK: End task
 
+    func testEndTaskOnATabEndsItsPageAndTheFramesNoOtherTabUses() {
+        let stacks = gmailStacks()
+        XCTAssertEqual(stacks.first { $0.id == "tab/1" }?.endablePIDs, [400, 420], "not 410: Calendar has a frame there")
+        let plan = TaskManagerEndPlan(selection: [.row("tab/1")], stacks: stacks)
+        XCTAssertEqual(plan.pids, [400, 420])
+        XCTAssertNil(plan.confirmation)
+        XCTAssertEqual(TaskManagerEndPlan(selection: [.row("tab/2")], stacks: stacks).pids, [430])
+        XCTAssertEqual(TaskManagerEndPlan(selection: [.row("darni"), .row("unloaded/A-1")], stacks: stacks).pids, [],
+                       "Darni's own stack and an unloaded tab end nothing")
+        XCTAssertEqual(TaskManagerEndPlan(selection: [.process(100)], stacks: stacks).pids, [], "never Darni itself")
+    }
+
+    func testAFrameProcessWithAnotherPagesFrameIsLeftRunning() {
+        // 420 also holds a frame of a page the shell does not list (tab 9): it is not Gmail's alone.
+        var processes = gmailProcesses
+        processes[2].tabIDs = [1, 9]
+        let stacks = stacks(processes, usage: gmailUsage, directory: gmailDirectory)
+        XCTAssertEqual(TaskManagerEndPlan(selection: [.row("tab/1")], stacks: stacks).pids, [400])
+    }
+
+    func testEndTaskOnATabWhosePageProcessAnotherTabSharesAsksAndNamesIt() throws {
+        // Mail and News: Chromium put both pages in process 300.
+        let plan = TaskManagerEndPlan(selection: [.row("tab/1")], stacks: stacks())
+        XCTAssertEqual(plan.pids, [300], "ending Mail's page ends the process News's page runs in")
+        let question = try XCTUnwrap(plan.confirmation)
+        XCTAssertEqual(question.title, "End task on “Mail”?")
+        XCTAssertEqual(question.message, "“News” runs in the same process as “Mail”, so it stops too. "
+            + "What stops stays blank until you reload it, and anything not saved in it is lost.")
+        XCTAssertNil(TaskManagerEndPlan(selection: [.row("tab/1"), .row("tab/2")], stacks: stacks()).confirmation,
+                     "both chosen: nothing to ask")
+        // A private tab's own process: nothing shared.
+        XCTAssertEqual(TaskManagerEndPlan(selection: [.row("tab/3")], stacks: stacks()), TaskManagerEndPlan(selection: [.process(310)], stacks: stacks()))
+        XCTAssertNil(TaskManagerEndPlan(selection: [.row("tab/3")], stacks: stacks()).confirmation)
+        XCTAssertEqual(TaskManagerEndPlan(selection: [.row("extension/abcd")], stacks: stacks()).pids, [320])
+    }
+
+    func testTheQuestionNamesSeveralTabsAndCutsALongListShort() {
+        let several = TaskManagerEndConfirmation(ending: ["A", "B"], alsoStopping: ["C", "D"], framesIn: ["E"])
+        XCTAssertEqual(several.title, "End task on 2 tabs?")
+        XCTAssertEqual(several.message, "“C” and “D” run in the same process as them, so they stop too. "
+            + "A frame in “E” runs in that process, and goes blank. "
+            + "What stops stays blank until you reload it, and anything not saved in it is lost.")
+        let long = TaskManagerEndConfirmation(ending: ["A"], alsoStopping: (1 ... 6).map { "T\($0)" }, framesIn: [])
+        XCTAssertEqual(long.message, "“T1”, “T2”, “T3”, “T4” and 2 more run in the same process as “A”, so they stop too. "
+            + "What stops stays blank until you reload it, and anything not saved in it is lost.")
+        XCTAssertEqual(TaskManagerEndConfirmation(ending: ["A", "Extension: K"], allTabs: false, alsoStopping: ["B"], framesIn: []).title,
+                       "End task on 2 tasks?")
+    }
+
     func testEndingAProcessOfOneTabDoesNotAsk() {
-        let groups = groups()
-        XCTAssertNil(TaskManagerEndConfirmation(ending: groups.filter { [310, 200, 320, 330].contains($0.pid) }))
-        XCTAssertNil(TaskManagerEndConfirmation(ending: []))
+        let plan = TaskManagerEndPlan(selection: [.process(310), .process(200), .process(320), .process(330)], stacks: stacks())
+        XCTAssertEqual(plan.pids, [200, 310, 320, 330])
+        XCTAssertNil(plan.confirmation)
+        XCTAssertNil(TaskManagerEndPlan(selection: [], stacks: stacks()).confirmation)
     }
 
     func testEndingAProcessOfSeveralTabsAsksAndNamesThem() throws {
-        let question = try XCTUnwrap(TaskManagerEndConfirmation(ending: groups().filter { [300, 310].contains($0.pid) }))
+        let question = try XCTUnwrap(TaskManagerEndPlan(selection: [.process(300), .process(310)], stacks: stacks()).confirmation)
         XCTAssertEqual(question.title, "End the process behind 2 tabs?")
         XCTAssertEqual(question.message,
                        "“Mail” and “News” share a process. They stop until you reload them, and anything not saved in them is lost.")
@@ -691,11 +830,9 @@ final class TaskManagerTests: XCTestCase {
     func testALongListOfTabsIsCutShort() throws {
         var directory = TaskManagerDirectory()
         for id in 1 ... 6 as ClosedRange<UInt64> { directory.tabs[id] = .init(title: "T\(id)") }
-        let groups = TaskManagerRows.groups(
-            processes: [Process(pid: 1, kind: .renderer, tabIDs: [1, 2, 3]), Process(pid: 2, kind: .renderer, tabIDs: [4, 5, 6])],
-            directory: directory
-        )
-        let question = try XCTUnwrap(TaskManagerEndConfirmation(ending: groups))
+        let processes = [Process(pid: 1, kind: .renderer, tabIDs: [1, 2, 3]), Process(pid: 2, kind: .renderer, tabIDs: [4, 5, 6])]
+        let plan = TaskManagerEndPlan(selection: [.process(1), .process(2)], stacks: stacks(processes, directory: directory))
+        let question = try XCTUnwrap(plan.confirmation)
         XCTAssertEqual(question.title, "End the processes behind 6 tabs?")
         XCTAssertEqual(question.message,
                        "“T1”, “T2”, “T3”, “T4” and 2 more share processes. They stop until you reload them, and anything not saved in them is lost.")

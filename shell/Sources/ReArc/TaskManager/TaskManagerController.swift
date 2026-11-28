@@ -131,9 +131,12 @@ final class TaskManagerController {
     var expanded: Set<String> = []
     /// False until the first reading has arrived, so the window does not open on "No tasks".
     private(set) var hasReading = false
-    /// What is selected: processes (a click on any row of a process selects
-    /// every row of it), or a row with no process to end of its own.
+    /// What is selected: stacks' rows, each by itself, and processes (a
+    /// click on a process's row under an open stack selects every row of that process).
     var selection: Set<TaskManagerSelectionKey> = []
+    /// End task's question, shown as Darni's sheet over the window; nil: none.
+    private(set) var endQuestion: TaskManagerEndConfirmation?
+    @ObservationIgnored private var endAnswer: ((Bool) -> Void)?
     /// List, Heat grid or Memory map; saved when it changes.
     var viewMode: TaskManagerViewMode {
         didSet { if viewMode != oldValue { viewMode.save(to: defaults) } }
@@ -250,7 +253,7 @@ final class TaskManagerController {
         if !selection.isSubset(of: live) { selection.formIntersection(live) }
         // The inspected tab was unloaded or loaded again: its row is a new one; keep it selected.
         if selection.isEmpty, let stack = focusedStack {
-            selection = Set(stack.selectsProcesses ? stack.pids.map(TaskManagerSelectionKey.process) : [.row(stack.id)])
+            selection = [.row(stack.id)]
         }
     }
 
@@ -417,8 +420,8 @@ final class TaskManagerController {
 
     var isInspectorShown: Bool { focusedStack != nil && !isInspectorCollapsed }
 
-    /// A click in the list, the heat grid or the memory map: the stack is
-    /// selected (its processes, as a click on its row does) and inspected.
+    /// A click in the list, the heat grid or the memory map: the stack's row
+    /// is selected, by itself, and inspected.
     func focus(_ stack: TaskManagerStack?) {
         guard let stack else {
             focusedKey = nil
@@ -426,7 +429,7 @@ final class TaskManagerController {
         }
         focusedKey = stack.historyKey
         isInspectorCollapsed = false
-        selection = Set(stack.selectsProcesses ? stack.pids.map(TaskManagerSelectionKey.process) : [.row(stack.id)])
+        selection = [.row(stack.id)]
     }
 
     /// The table's selection changed: the inspector follows the clicked row's stack.
@@ -478,22 +481,47 @@ final class TaskManagerController {
 
     // MARK: End task
 
-    /// The selected processes End task would end: never ReArc itself.
-    var endableSelection: [TaskManagerGroup] {
-        groups.filter { selection.contains(.process($0.pid)) && $0.isKillable }
-    }
+    /// What End task would end for the selection, and what it asks first (`TaskManagerEndPlan`).
+    var endPlan: TaskManagerEndPlan { TaskManagerEndPlan(selection: selection, stacks: stacks) }
+
+    /// The processes End task would end: never ReArc itself.
+    var endableSelection: [TaskManagerGroup] { targets(of: endPlan) }
 
     var canEndSelection: Bool { !endableSelection.isEmpty }
 
-    /// End task. A process that runs several tabs is ended only after
-    /// `confirm` calls back with true.
+    private func targets(of plan: TaskManagerEndPlan) -> [TaskManagerGroup] {
+        let pids = Set(plan.pids)
+        return groups.filter { pids.contains($0.pid) && $0.isKillable }
+    }
+
+    /// End task. When it reaches a tab the person did not choose, the
+    /// processes are ended only after `confirm` calls back with true. What it
+    /// ends is fixed when End task is chosen: a reading meanwhile changes nothing.
     func endSelection(confirm: (TaskManagerEndConfirmation, @escaping (Bool) -> Void) -> Void) {
-        let targets = endableSelection
+        let plan = endPlan
+        let targets = targets(of: plan)
         guard !targets.isEmpty else { return }
-        guard let question = TaskManagerEndConfirmation(ending: targets) else { return end(targets) }
+        guard let question = plan.confirmation else { return end(targets) }
         confirm(question) { [weak self] accepted in
             if accepted { self?.end(targets) }
         }
+    }
+
+    /// The window's End task button: a question waits in `endQuestion` for Darni's sheet.
+    func endTask() {
+        guard endQuestion == nil else { return }
+        endSelection { [weak self] question, answer in
+            self?.endQuestion = question
+            self?.endAnswer = answer
+        }
+    }
+
+    /// The sheet's End task (true) or Cancel (false); the window closing cancels.
+    func answerEndQuestion(_ accepted: Bool) {
+        let answer = endAnswer
+        endAnswer = nil
+        if endQuestion != nil { endQuestion = nil }
+        answer?(accepted)
     }
 
     private func end(_ targets: [TaskManagerGroup]) {
