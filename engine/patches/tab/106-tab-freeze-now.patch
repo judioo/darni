@@ -1,0 +1,584 @@
+From: ReArc Authors
+Subject: [PATCH] P-TAB-001 tab sleep: the person's Sleep freezes at once (ABI 1.74, bridge 0.87.0)
+
+With tab/103, the sidebar's Sleep Tab and the Task Manager's Sleep asked
+for the same freeze as the automatic tab sleep: Chromium's FreezingPolicy
+then kept the page running while it was "recently visible"
+(CannotFreezeReason::kRecentlyVisible, five minutes after the tab was last
+on screen). Right after the person left a tab and chose Sleep, the Task
+Manager showed "Falling asleep" for up to five minutes. The owner approved,
+on 2026-11-28, that a Sleep the person chooses stops the tab at once, and
+that the automatic tab sleep keeps the five minutes.
+
+What this patch does.
+
+- ReArcTabFreezeNow(tab): the person's Sleep. The same request as
+  ReArcTabFreeze, with the same refusals (invalid_state, busy,
+  unsupported) and the same end, and one difference: the vote it holds is
+  of kind FreezingVote::Kind::kPersonInitiated.
+- Chromium (components/performance_manager, upstream files): a
+  FreezingVote has a Kind, kDefault unless said otherwise, so every other
+  caller is as it was. FreezingPolicy counts the person's votes beside all
+  votes (PageFreezingState::num_person_initiated_freeze_votes), and has a
+  fourth FreezingType, kPersonInitiatedVoting: kVoting's reasons without
+  kRecentlyVisible, the one reason Chromium's own kInfiniteTabs freezing
+  drops (CannotFreezeReasonsForType). A browsing instance is frozen by it
+  only while every one of its pages has the person's vote and none has any
+  other reason. A mix of votes is frozen by kVoting's rule, the stricter.
+  chrome://discards shows the count (num_person_initiated_freeze_votes).
+- Nothing is faked: the time the page was last visible, the timer that
+  ends kRecentlyVisible and the launch time are not touched. The reason is
+  still set and still ends at its time; the person's type does not look at
+  it.
+- Every other reason applies to the person's Sleep exactly as to the
+  automatic one (kVoting's): visible; audible and audible in the last five
+  minutes; camera, microphone, window and display capture; being mirrored;
+  WebRTC; a Web Lock or IndexedDB lock; a USB, Bluetooth, HID or serial
+  device; loading; notification permission; the origin trial opt-out and
+  the policy opt-out; WebUI. And so does every refusal of the bridge's
+  (tab/103): presented or visibility intent, not hidden, discarded,
+  crashed, loading or no committed entry, captured (the shared tab too),
+  audible or playing media, picture-in-picture or fullscreen, an open
+  permission or passkey request, a download of its own in progress; busy
+  while a script or snapshot of the host's runs; unsupported for a hosted
+  DevTools frontend.
+- Where the skip ends. The person's request is a FreezeHold as any other,
+  so it ends where tab/103's ends: when the tab is shown (that is the
+  first), navigates, starts media or sound, enters picture-in-picture, is
+  discarded, crashes, is shared or closed, when the host runs a script in
+  it or sends a media action, and with ReArcTabUnfreeze. Nothing of it is
+  kept: a tab shown and hidden again is recently visible for the full five
+  minutes, and the next automatic Freeze waits them.
+- A Freeze request already held (the automatic one, still waiting) becomes
+  the person's with FreezeNow, after the same checks; the person's vote is
+  cast before the first one goes, so a frozen page stays frozen. Freeze on
+  a tab with the person's request returns OK and leaves it the person's.
+  ReArcTabGetFreezeState reports either as requested.
+- Feature "tab_freeze_now", ABI 1.74, bridge 0.87.0. One function, no
+  struct, no callback, no event. The host calls it for the person's Sleep
+  only, never for the automatic tab sleep.
+
+Why a new patch and not tab/103 edited in place. tab/105 (ABI 1.73) and
+tab/104 sit on top of tab/103 in the series and in the built overlay, and
+both change the same header, export lists and bridge version. Editing
+tab/103 would put an ABI 1.74 function inside the ABI 1.71 patch, under
+tab/105's 1.73, and would need the overlay commits a3b96b217d, 30c30a1c8d,
+577e70cef2 and faf0faf7a4 rewritten in the built tree. A new patch after
+tab/104 keeps the series and the overlay as they are, and the minors in
+order.
+
+State. Nothing is persisted: no preference, no content setting, no file.
+A vote lives in the browser process and ends with the request or the tab.
+
+Tests: engine/tests/c_abi_freeze_now_host.mm (run_c_abi.py freeze_now).
+Unlike `freeze`, the runner passes no freezing_visible_protection_time or
+freezing_audio_protection_time: Chromium's release five minutes apply. A
+tab hidden this moment is frozen within seconds with FreezeNow, and with
+Freeze is still running after fifteen; Freeze turned into FreezeNow freezes
+it; showing the tab ends the request, and a Freeze once it is hidden again
+waits; a tab that holds a Web Lock is not frozen by FreezeNow until it lets
+the lock go; a tab heard a moment ago is not frozen by FreezeNow
+(kRecentlyAudible); refusals as Freeze's. engine/tests/check_abi174_imports.py:
+the struct layouts of 1.73 are unchanged, one function is added, no struct
+and no callback type. The shell's self-test step "tab freezing now"
+(ChromiumSelfTest.tabFreezeNowChecks) drives the same through the model.
+
+Touches: components/performance_manager/public/freezing/freezing.h,
+components/performance_manager/freezing/freezing.cc, freezing_policy.h and
+freezing_policy.cc (upstream: a vote kind and a freezing type); the bridge's
+freeze_adapter.cc, rearc_engine_abi.{h,mm}, rearc_engine_entry_mac.mm; the
+name in chrome/app/framework.exports and framework.order.
+
+Type-checked with the tree's clang (out/ReArc-codecs-arm64 flags, Chromium's
+plugins, -fsyntax-only): freeze_adapter.cc, freezing.cc, freezing_policy.cc
+and freezing_policy_unittest.cc. Then built in out/ReArc-codecs-arm64 on
+2026-11-28: overlay c7fa9acc3b on faf0faf7a4.
+
+Run on that build (run_c_abi.py freeze_now, REARC_CHROMIUM_OUT the release
+out dir, nothing on screen, no protection time shortened): FreezeNow froze a
+tab hidden that moment in 0.9 s, and it was silent for two seconds; Freeze on
+another tab hidden that moment held the request with the page running (15
+ticks) for 15 s, and FreezeNow then froze it in 0.1 s; Freeze on the
+person's request left it frozen; showing the tab ended the request at once
+and the page ran; hidden again, Freeze held for 15 s with the page running;
+FreezeNow then froze it again in 0.1 s; a tab hidden that moment holding a
+Web Lock was not frozen by FreezeNow for 5 s and froze 0.7 s after its page
+let the lock go (8.7 s after it took it); a tab heard was refused nine times
+while heard, and once silent FreezeNow held the request with the page running
+for 8 s (kRecentlyAudible). The network audit shows loopback only. The runner
+passes --disable-audio-output for it, not --mute-audio: Chromium zeroes muted
+samples before it measures them, so under --mute-audio a page is never
+audible to its freezing policy (the `freeze` kind's sound tab is refused by
+the bridge's media session check, never by Chromium's audible reasons).
+Also run on it, unchanged and passing: freeze (tab/103), display_capture,
+dark_mode, local_passkeys; check_abi173 and check_abi174; replay_overlay.py
+124/124. Not run: the shell's self-test step, which needs the screen.
+
+Last rebased: 2026-11-28 onto Chromium 156.0.8078.114 (overlay faf0faf7a4).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+diff --git a/chrome/app/framework.exports b/chrome/app/framework.exports
+index edaddc1fd6..86edd15a29 100644
+--- a/chrome/app/framework.exports
++++ b/chrome/app/framework.exports
+@@ -149,6 +149,7 @@ _ReArcTabGetDiscardState
+ _ReArcTabFreeze
+ _ReArcTabUnfreeze
+ _ReArcTabGetFreezeState
++_ReArcTabFreezeNow
+ _ReArcEngineSetFullscreenCallback
+ _ReArcEngineSetFullscreenCallback2
+ _ReArcTabExitFullscreen
+diff --git a/chrome/app/framework.order b/chrome/app/framework.order
+index bb9ae34025..0c316cad6c 100644
+--- a/chrome/app/framework.order
++++ b/chrome/app/framework.order
+@@ -162,6 +162,7 @@ _ReArcTabGetDiscardState
+ _ReArcTabFreeze
+ _ReArcTabUnfreeze
+ _ReArcTabGetFreezeState
++_ReArcTabFreezeNow
+ _ReArcEngineSetFullscreenCallback
+ _ReArcEngineSetFullscreenCallback2
+ _ReArcTabExitFullscreen
+diff --git a/chrome/browser/rearc_bridge/freeze_adapter.cc b/chrome/browser/rearc_bridge/freeze_adapter.cc
+index 1531d461f4..153ea820de 100644
+--- a/chrome/browser/rearc_bridge/freeze_adapter.cc
++++ b/chrome/browser/rearc_bridge/freeze_adapter.cc
+@@ -13,9 +13,18 @@
+ // Bluetooth, HID or serial device, loading, notification permission, WebUI)
+ // and thaws it the moment one starts. What Chromium does not know about a
+ // bridge tab is checked here.
++//
++// tab_freeze_now (ABI 1.74, tab/106): the person's Sleep. The same request,
++// with a vote of kind kPersonInitiated: Chromium's policy then skips one
++// reason, kRecentlyVisible (the five minutes after the tab was last on
++// screen), as its own kInfiniteTabs freezing does. Every other reason and
++// every refusal here stays. The request ends as any other, so showing the tab
++// ends the skip, and a later automatic request waits the five minutes again.
+ 
+ #include <pthread.h>
+ 
++#include <memory>
++
+ #include "base/check.h"
+ #include "base/memory/weak_ptr.h"
+ #include "chrome/browser/rearc_bridge/media_adapter.h"
+@@ -51,8 +60,26 @@ namespace {
+ class FreezeHold : public content::WebContentsUserData<FreezeHold>,
+                    public content::WebContentsObserver {
+  public:
++  using Kind = performance_manager::freezing::FreezingVote::Kind;
++
+   ~FreezeHold() override = default;
+ 
++  bool person_initiated() const { return kind_ == Kind::kPersonInitiated; }
++
++  // tab/106: the person's Sleep on a tab the host has already asked to be
++  // frozen. The person's vote is cast before the first one goes, so a page
++  // that is frozen stays frozen.
++  void MakePersonInitiated() {
++    if (person_initiated()) {
++      return;
++    }
++    // The first vote goes at the end of this scope, after the person's.
++    auto first_vote = std::move(vote_);
++    vote_ = std::make_unique<performance_manager::freezing::FreezingVote>(
++        web_contents(), Kind::kPersonInitiated);
++    kind_ = Kind::kPersonInitiated;
++  }
++
+   // content::WebContentsObserver:
+   void OnVisibilityChanged(content::Visibility visibility) override {
+     if (visibility != content::Visibility::HIDDEN) {
+@@ -88,15 +115,19 @@ class FreezeHold : public content::WebContentsUserData<FreezeHold>,
+ 
+  private:
+   friend class content::WebContentsUserData<FreezeHold>;
+-  explicit FreezeHold(content::WebContents* contents)
++  FreezeHold(content::WebContents* contents, Kind kind)
+       : content::WebContentsUserData<FreezeHold>(*contents),
+         content::WebContentsObserver(contents),
+-        vote_(contents) {}
++        vote_(std::make_unique<performance_manager::freezing::FreezingVote>(
++            contents,
++            kind)),
++        kind_(kind) {}
+ 
+   // Deletes this.
+   void Drop() { web_contents()->RemoveUserData(UserDataKey()); }
+ 
+-  performance_manager::freezing::FreezingVote vote_;
++  std::unique_ptr<performance_manager::freezing::FreezingVote> vote_;
++  Kind kind_;
+   WEB_CONTENTS_USER_DATA_KEY_DECL();
+ };
+ WEB_CONTENTS_USER_DATA_KEY_IMPL(FreezeHold);
+@@ -130,52 +161,71 @@ bool HasOpenRequest(content::WebContents* contents) {
+   return AuthenticatorRequestScheduler::GetRequestDelegate(contents) != nullptr;
+ }
+ 
+-}  // namespace
+-
+-void ABIDropFreezeVote(uint64_t tab_id) {
+-  CHECK(pthread_main_np());
+-  TabSession* session = TabRegistry::Get().FindSession(tab_id);
+-  if (session && session->web_contents()) {
+-    session->web_contents()->RemoveUserData(FreezeHold::UserDataKey());
+-  }
+-}
+-
+-}  // namespace rearc
+-
+-ReArcStatus ReArcTabFreeze(uint64_t tab) {
++// Freeze and FreezeNow. `kind` is the vote's: kPersonInitiated only for the
++// person's Sleep (FreezeNow).
++ReArcStatus RequestFreeze(uint64_t tab, FreezeHold::Kind kind) {
+   CHECK(pthread_main_np());
+-  rearc::TabSession* session;
+-  if (auto status = rearc::ABICheckTab(tab, &session)) return status;
++  TabSession* session;
++  if (auto status = ABICheckTab(tab, &session)) return status;
+   auto* contents = session->web_contents();
+-  if (rearc::IsHostedDevTools(contents)) return REARC_UNSUPPORTED;
++  if (IsHostedDevTools(contents)) return REARC_UNSUPPORTED;
+   if (!performance_manager::PerformanceManager::IsAvailable() ||
+       !performance_manager::PerformanceManager::GetPrimaryPageNodeForWebContents(
+           contents)) {
+     return REARC_UNSUPPORTED;
+   }
+-  if (rearc::FreezeHold::FromWebContents(contents)) return REARC_OK;
++  const bool person_initiated = kind == FreezeHold::Kind::kPersonInitiated;
++  FreezeHold* hold = FreezeHold::FromWebContents(contents);
++  // A request held stays as it is: the host's Freeze never takes the
++  // person's skip away, and asks for nothing more.
++  if (hold && (!person_initiated || hold->person_initiated())) return REARC_OK;
+   auto& controller = contents->GetController();
+   // The tab is on screen, or in use in a way a frozen page would break. The
+   // shared tab is one of them: a tab that is shared while nobody looks at it
+   // is a hidden capturer's (tab/102), which Chromium's policy does not see.
+-  if (contents->WasDiscarded() || rearc::ABIHasVisibilityIntent(tab) ||
++  // The person's request (tab/106) is checked the same, also when it turns a
++  // held request into the person's.
++  if (contents->WasDiscarded() || ABIHasVisibilityIntent(tab) ||
+       contents->GetVisibility() != content::Visibility::HIDDEN ||
+       contents->IsLoading() || controller.GetPendingEntry() ||
+       contents->HasUncommittedNavigationInPrimaryMainFrame() ||
+       !controller.GetLastCommittedEntry() || contents->IsCrashed() ||
+       !contents->GetPrimaryMainFrame()->IsRenderFrameLive() ||
+       contents->IsBeingCaptured() || contents->IsCurrentlyAudible() ||
+-      rearc::MediaIsPlaying(tab) || contents->HasPictureInPictureVideo() ||
++      MediaIsPlaying(tab) || contents->HasPictureInPictureVideo() ||
+       contents->HasPictureInPictureDocument() || contents->IsFullscreen() ||
+-      rearc::HasOpenRequest(contents) ||
+-      rearc::HasDownloadInProgress(contents)) {
++      HasOpenRequest(contents) || HasDownloadInProgress(contents)) {
+     return REARC_INVALID_STATE;
+   }
+-  if (rearc::ABIDiscardServicesBusy(tab)) return REARC_BUSY;
+-  rearc::FreezeHold::CreateForWebContents(contents);
++  if (ABIDiscardServicesBusy(tab)) return REARC_BUSY;
++  if (hold) {
++    hold->MakePersonInitiated();
++  } else {
++    FreezeHold::CreateForWebContents(contents, kind);
++  }
+   return REARC_OK;
+ }
+ 
++}  // namespace
++
++void ABIDropFreezeVote(uint64_t tab_id) {
++  CHECK(pthread_main_np());
++  TabSession* session = TabRegistry::Get().FindSession(tab_id);
++  if (session && session->web_contents()) {
++    session->web_contents()->RemoveUserData(FreezeHold::UserDataKey());
++  }
++}
++
++}  // namespace rearc
++
++ReArcStatus ReArcTabFreeze(uint64_t tab) {
++  return rearc::RequestFreeze(tab, rearc::FreezeHold::Kind::kDefault);
++}
++
++ReArcStatus ReArcTabFreezeNow(uint64_t tab) {
++  return rearc::RequestFreeze(tab, rearc::FreezeHold::Kind::kPersonInitiated);
++}
++
+ ReArcStatus ReArcTabUnfreeze(uint64_t tab) {
+   CHECK(pthread_main_np());
+   rearc::TabSession* session;
+diff --git a/chrome/browser/rearc_bridge/rearc_engine_abi.h b/chrome/browser/rearc_bridge/rearc_engine_abi.h
+index 5991e58f22..d146addd3a 100644
+--- a/chrome/browser/rearc_bridge/rearc_engine_abi.h
++++ b/chrome/browser/rearc_bridge/rearc_engine_abi.h
+@@ -42,7 +42,7 @@ enum {
+   REARC_SCRIPT_ERROR = 17,
+   REARC_TIMEOUT = 18
+ };
+-enum { REARC_ABI_VERSION = 1, REARC_ABI_MINOR_VERSION = 73, REARC_MAX_BLOB_BYTES = 16777216 };
++enum { REARC_ABI_VERSION = 1, REARC_ABI_MINOR_VERSION = 74, REARC_MAX_BLOB_BYTES = 16777216 };
+ 
+ // kind: 0 created, 1 updated, 2 closed, 3 navigation committed, 4 failed.
+ // ABI 1.25 adds kind 5 discarded, 6 discard cleared (also on state refresh).
+@@ -434,6 +434,21 @@ REARC_ENGINE_EXPORT ReArcStatus ReArcTabUnfreeze(uint64_t tab_id);
+ REARC_ENGINE_EXPORT ReArcStatus ReArcTabGetFreezeState(uint64_t tab_id,
+                                                        bool* requested,
+                                                        bool* frozen);
++// tab_freeze_now (ABI 1.74, tab/106): the person put this tab to sleep. As
++// Freeze, with the same refusals and the same end, except that Chromium does
++// not wait the five minutes after the tab was last visible: the page is frozen
++// within a moment of the request, while it is hidden. That one reason is
++// skipped, and only for this request; every other reason of Chromium's
++// applies as for Freeze (audible or audible in the last five minutes, camera,
++// microphone, WebRTC, being mirrored, locks, devices, loading, notification
++// permission, WebUI, and every page of the browsing instance asked the same),
++// and so does every refusal of the bridge's. A Freeze request already held
++// becomes the person's (checked again first); Freeze on a tab with the
++// person's request leaves it the person's. Showing the tab ends the request,
++// as any other: a later Freeze waits Chromium's full five minutes again.
++// Never for an automatic sleep. GetFreezeState reports either request as
++// requested.
++REARC_ENGINE_EXPORT ReArcStatus ReArcTabFreezeNow(uint64_t tab_id);
+ 
+ // HTML fullscreen (html_fullscreen, ABI 1.27). Element.requestFullscreen()
+ // in a presented tab enters Chromium tab fullscreen; the event asks the host
+diff --git a/chrome/browser/rearc_bridge/rearc_engine_abi.mm b/chrome/browser/rearc_bridge/rearc_engine_abi.mm
+index b479a2b15b..a8781dacf5 100644
+--- a/chrome/browser/rearc_bridge/rearc_engine_abi.mm
++++ b/chrome/browser/rearc_bridge/rearc_engine_abi.mm
+@@ -972,6 +972,7 @@ bool ReArcEngineHasFeature(const char* feature) {
+          std::string(feature) == "password_prompts" ||
+          std::string(feature) == "tab_discard" ||
+          std::string(feature) == "tab_freeze" ||
++         std::string(feature) == "tab_freeze_now" ||
+          std::string(feature) == "html_fullscreen" ||
+          std::string(feature) == "printing" ||
+          std::string(feature) == "page_drops" ||
+diff --git a/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm b/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm
+index cf1ae290a2..8efc074cbc 100644
+--- a/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm
++++ b/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm
+@@ -45,7 +45,7 @@ bool HandleTerminateCancel() override {
+ 
+ const char* ReArcEngineBridgeVersion(void) {
+   CHECK([NSThread isMainThread]);
+-  return "0.86.0";
++  return "0.87.0";
+ }
+ 
+ void ReArcEngineSetLifecycleCallbacks(
+diff --git a/components/performance_manager/freezing/freezing.cc b/components/performance_manager/freezing/freezing.cc
+index aa74b418bc..1f9ada346e 100644
+--- a/components/performance_manager/freezing/freezing.cc
++++ b/components/performance_manager/freezing/freezing.cc
+@@ -10,14 +10,16 @@
+ 
+ namespace performance_manager::freezing {
+ 
+-FreezingVote::FreezingVote(content::WebContents* web_contents)
++FreezingVote::FreezingVote(content::WebContents* web_contents, Kind kind)
+     : page_node_(
+-          PerformanceManager::GetPrimaryPageNodeForWebContents(web_contents)) {
++          PerformanceManager::GetPrimaryPageNodeForWebContents(web_contents)),
++      kind_(kind) {
+   CHECK(page_node_);
+   // Balanced with `RemoveFreezeVote()` in destructor.
+   auto* freezing_policy =
+       PerformanceManager::GetGraph()->GetRegisteredObjectAs<FreezingPolicy>();
+-  CHECK_DEREF(freezing_policy).AddFreezeVote(page_node_.get());
++  CHECK_DEREF(freezing_policy)
++      .AddFreezeVote(page_node_.get(), kind_ == Kind::kPersonInitiated);
+ }
+ 
+ FreezingVote::~FreezingVote() {
+@@ -28,7 +30,8 @@ FreezingVote::~FreezingVote() {
+ 
+   auto* freezing_policy =
+       PerformanceManager::GetGraph()->GetRegisteredObjectAs<FreezingPolicy>();
+-  CHECK_DEREF(freezing_policy).RemoveFreezeVote(page_node_.get());
++  CHECK_DEREF(freezing_policy)
++      .RemoveFreezeVote(page_node_.get(), kind_ == Kind::kPersonInitiated);
+ }
+ 
+ CanFreezeDetails::CanFreezeDetails() = default;
+diff --git a/components/performance_manager/freezing/freezing_policy.cc b/components/performance_manager/freezing/freezing_policy.cc
+index 407ceb2c97..25b162b992 100644
+--- a/components/performance_manager/freezing/freezing_policy.cc
++++ b/components/performance_manager/freezing/freezing_policy.cc
+@@ -177,6 +177,10 @@ struct FreezingPolicy::PageFreezingState
+   // Number of votes to freeze the page.
+   int num_freeze_votes = 0;
+ 
++  // ReArc (tab/106): how many of `num_freeze_votes` are the person's
++  // (`FreezingVote::Kind::kPersonInitiated`).
++  int num_person_initiated_freeze_votes = 0;
++
+   // Phase for periodic unfreezing. Use a random value so that different tabs
+   // are unfrozen at different tabs as much as possible, but also cannot learn
+   // anything about other unrelated tabs.
+@@ -320,22 +324,31 @@ void FreezingPolicy::SetFreezingEnabledByUser(bool enabled) {
+   UpdateAllPagesFrozenState(now);
+ }
+ 
+-void FreezingPolicy::AddFreezeVote(PageNode* page_node) {
+-  int prev_num_freeze_votes = GetFreezingState(page_node).num_freeze_votes++;
++void FreezingPolicy::AddFreezeVote(PageNode* page_node, bool person_initiated) {
++  auto& state = GetFreezingState(page_node);
++  const bool first_vote = state.num_freeze_votes++ == 0;
++  const bool first_person_initiated_vote =
++      person_initiated && state.num_person_initiated_freeze_votes++ == 0;
+   // A browsing instance may be frozen if there is at least one freeze vote.
+   // Therefore, it's only necessary to update the frozen state when adding the
+-  // first freeze vote.
+-  if (prev_num_freeze_votes == 0) {
++  // first freeze vote, or the person's first (tab/106).
++  if (first_vote || first_person_initiated_vote) {
+     UpdateFrozenState(page_node);
+   }
+ }
+ 
+-void FreezingPolicy::RemoveFreezeVote(PageNode* page_node) {
+-  int num_freeze_votes = --GetFreezingState(page_node).num_freeze_votes;
++void FreezingPolicy::RemoveFreezeVote(PageNode* page_node,
++                                      bool person_initiated) {
++  auto& state = GetFreezingState(page_node);
++  const bool last_vote = --state.num_freeze_votes == 0;
++  const bool last_person_initiated_vote =
++      person_initiated && --state.num_person_initiated_freeze_votes == 0;
++  CHECK_GE(state.num_person_initiated_freeze_votes, 0);
++  CHECK_GE(state.num_freeze_votes, state.num_person_initiated_freeze_votes);
+   // A browsing instance may be frozen if there is at least one freeze vote.
+   // Therefore, it's only necessary to update the frozen state when removing the
+-  // last freeze vote.
+-  if (num_freeze_votes == 0) {
++  // last freeze vote, or the person's last (tab/106).
++  if (last_vote || last_person_initiated_vote) {
+     UpdateFrozenState(page_node);
+   }
+ }
+@@ -375,6 +388,12 @@ CannotFreezeReasonSet FreezingPolicy::CannotFreezeReasonsForType(
+   } else {
+     reasons.Remove(CannotFreezeReason::kMostRecentlyUsed);
+   }
++  if (type == FreezingPolicy::FreezingType::kPersonInitiatedVoting) {
++    // ReArc (tab/106): the person chose to put these pages to sleep, so the
++    // five minutes after a page was last visible do not wait for them. This is
++    // the one reason removed; the rest are `kVoting`'s.
++    reasons.Remove(CannotFreezeReason::kRecentlyVisible);
++  }
+   return reasons;
+ }
+ 
+@@ -463,6 +482,7 @@ void FreezingPolicy::UpdateFrozenState(
+   bool eligible_for_freezing_on_battery_saver = false;
+   bool is_in_periodic_unfreeze = false;
+   bool all_pages_have_freeze_vote = true;
++  bool all_pages_have_person_initiated_freeze_vote = true;
+ 
+   const double high_cpu_proportion = features::kFreezingHighCPUProportion.Get();
+ 
+@@ -476,6 +496,9 @@ void FreezingPolicy::UpdateFrozenState(
+     if (page_freezing_state.num_freeze_votes == 0) {
+       all_pages_have_freeze_vote = false;
+     }
++    if (page_freezing_state.num_person_initiated_freeze_votes == 0) {
++      all_pages_have_person_initiated_freeze_vote = false;
++    }
+ 
+     if (is_periodic_unfreezing_active &&
+         page_freezing_state.IsInUnfreezePeriod(now)) {
+@@ -500,6 +523,10 @@ void FreezingPolicy::UpdateFrozenState(
+   if (all_pages_have_freeze_vote &&
+       can_freeze_per_type_tracker.CanFreeze(FreezingType::kVoting)) {
+     should_be_frozen = true;
++  } else if (all_pages_have_person_initiated_freeze_vote &&
++             can_freeze_per_type_tracker.CanFreeze(
++                 FreezingType::kPersonInitiatedVoting)) {
++    should_be_frozen = true;
+   } else if (eligible_for_freezing_on_battery_saver &&
+              can_freeze_per_type_tracker.CanFreeze(
+                  FreezingType::kBatterySaver)) {
+@@ -1012,6 +1039,8 @@ base::DictValue FreezingPolicy::DescribePageNodeData(
+ 
+   // Present number of freeze votes for this page.
+   ret.Set("num_freeze_votes", page_freezing_state.num_freeze_votes);
++  ret.Set("num_person_initiated_freeze_votes",
++          page_freezing_state.num_person_initiated_freeze_votes);
+ 
+   // Present browsing instances for this page.
+   {
+diff --git a/components/performance_manager/freezing/freezing_policy.h b/components/performance_manager/freezing/freezing_policy.h
+index ea9c96f58e..cef3481ef7 100644
+--- a/components/performance_manager/freezing/freezing_policy.h
++++ b/components/performance_manager/freezing/freezing_policy.h
+@@ -69,9 +69,14 @@ class FreezingPolicy : public PageNodeObserver,
+     // Freezing of tabs which aren't in the set of most recently used, to
+     // scale to infinite tabs.
+     kInfiniteTabs,
++    // ReArc (tab/106): freezing requested by the person for these pages
++    // (`FreezingVote::Kind::kPersonInitiated` on every page of the browsing
++    // instance). As `kVoting`, without `CannotFreezeReason::kRecentlyVisible`.
++    kPersonInitiatedVoting,
+   };
+-  using FreezingTypeSet = base::
+-      EnumSet<FreezingType, FreezingType::kVoting, FreezingType::kInfiniteTabs>;
++  using FreezingTypeSet = base::EnumSet<FreezingType,
++                                        FreezingType::kVoting,
++                                        FreezingType::kPersonInitiatedVoting>;
+ 
+   explicit FreezingPolicy(
+       std::unique_ptr<freezing::Discarder> discarder,
+@@ -101,9 +106,11 @@ class FreezingPolicy : public PageNodeObserver,
+ 
+   // Add or remove a freezing vote for `page_node`. A browsing instance is
+   // frozen if all its pages have a freezing vote and none have a
+-  // `CannotFreezeReason`.
+-  void AddFreezeVote(PageNode* page_node);
+-  void RemoveFreezeVote(PageNode* page_node);
++  // `CannotFreezeReason`. ReArc (tab/106): `person_initiated` votes also
++  // count as votes; while every page has one, the browsing instance is frozen
++  // when none has a `CannotFreezeReason` of `kPersonInitiatedVoting`.
++  void AddFreezeVote(PageNode* page_node, bool person_initiated = false);
++  void RemoveFreezeVote(PageNode* page_node, bool person_initiated = false);
+ 
+   // Returns details about whether a page can be frozen.
+   freezing::CanFreezeDetails GetCanFreezeDetails(const PageNode* page_node);
+diff --git a/components/performance_manager/public/freezing/freezing.h b/components/performance_manager/public/freezing/freezing.h
+index 9badbb81fe..25d8776d54 100644
+--- a/components/performance_manager/public/freezing/freezing.h
++++ b/components/performance_manager/public/freezing/freezing.h
+@@ -30,7 +30,22 @@ namespace performance_manager::freezing {
+ // and no `CannotFreezeReason` applies.
+ class FreezingVote {
+  public:
+-  explicit FreezingVote(content::WebContents* web_contents);
++  // ReArc (tab/106): who asked. A vote of the person (`kPersonInitiated`: they
++  // chose to put this tab to sleep) lets the browsing instance be frozen while
++  // its pages are still `CannotFreezeReason::kRecentlyVisible`, as
++  // `FreezingPolicy::FreezingType::kInfiniteTabs` does; every other
++  // `CannotFreezeReason` still applies. It applies only while every page of
++  // the browsing instance has such a vote. The policy keeps no memory of it:
++  // its owner ends it (the ReArc bridge does when the tab is shown), and a
++  // page hidden again is `kRecentlyVisible` for the full time for any other
++  // vote.
++  enum class Kind {
++    kDefault,
++    kPersonInitiated,
++  };
++
++  explicit FreezingVote(content::WebContents* web_contents,
++                        Kind kind = Kind::kDefault);
+   ~FreezingVote();
+ 
+   FreezingVote(const FreezingVote& other) = delete;
+@@ -38,6 +53,7 @@ class FreezingVote {
+ 
+  private:
+   const base::WeakPtr<performance_manager::PageNode> page_node_;
++  const Kind kind_;
+ };
+ 
+ // Used to discard frozen pages with growing private memory footprint.

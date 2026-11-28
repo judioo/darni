@@ -79,6 +79,7 @@ struct ChromiumCapabilities: Equatable {
     static let displayCaptureFeature = "display_capture"
     static let displayCaptureHiddenTabFeature = "display_capture_hidden_tab"
     static let tabFreezeFeature = "tab_freeze"
+    static let tabFreezeNowFeature = "tab_freeze_now"
     static let websiteDarkModeFeature = "website_dark_mode"
     static let localPasskeysFeature = "local_passkeys"
 
@@ -150,6 +151,7 @@ struct ChromiumCapabilities: Equatable {
         // Bridge 0.82.0 (engine patch tab/102): a behaviour of the 1.70 calls, no new minor.
         displayCaptureHiddenTabFeature: 70,
         tabFreezeFeature: 71,
+        tabFreezeNowFeature: 74,
         websiteDarkModeFeature: 73,
         // Numbered 1.72 and applied to the engine after 1.73's patch: the minor says an engine
         // may have it (72 or more), and only the feature's name says it does.
@@ -214,6 +216,11 @@ struct ChromiumCapabilities: Equatable {
     /// 1.71, engine patch `tab/103`): a hidden page is frozen before it is
     /// unloaded. Without it pages run until the unload.
     var tabFreeze: Bool
+    /// `ReArcTabFreezeNow` (ABI 1.74, engine patch `tab/106`): the person's
+    /// Sleep freezes a hidden page at once, without Chromium's five minutes
+    /// after the tab was last on screen; requires `tabFreeze`. Without it the
+    /// person's Sleep asks as the automatic one does.
+    var tabFreezeNow: Bool
     /// Default search provider, input classification and `ReArcAutocompleteStart`.
     var searchAutocomplete: Bool
     /// Page fullscreen requests (`ReArcEngineSetFullscreenCallback`, `ReArcTabExitFullscreen`).
@@ -369,6 +376,7 @@ struct ChromiumCapabilities: Equatable {
         dangerousDownloads = downloads && adopted(Self.dangerousDownloadsFeature)
         tabDiscard = adopted(Self.tabDiscardFeature)
         tabFreeze = adopted(Self.tabFreezeFeature)
+        tabFreezeNow = tabFreeze && adopted(Self.tabFreezeNowFeature)
         searchAutocomplete = adopted(Self.searchAutocompleteFeature)
         htmlFullscreen = adopted(Self.htmlFullscreenFeature)
         printing = adopted(Self.printingFeature)
@@ -468,6 +476,7 @@ struct ChromiumCapabilities: Equatable {
             (Self.dangerousDownloadsFeature, dangerousDownloads),
             (Self.tabDiscardFeature, tabDiscard),
             (Self.tabFreezeFeature, tabFreeze),
+            (Self.tabFreezeNowFeature, tabFreezeNow),
             (Self.searchAutocompleteFeature, searchAutocomplete),
             (Self.htmlFullscreenFeature, htmlFullscreen),
             (Self.printingFeature, printing),

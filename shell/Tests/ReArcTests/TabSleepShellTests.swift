@@ -61,6 +61,13 @@ private final class SleepEngine: WebEngine, TabDiscarding, TabFreezing {
         return freezeAnswer
     }
 
+    /// The person's Sleep (Chromium `ReArcTabFreezeNow`): the same answer, its own call.
+    func freezeNow() -> FreezeOutcome {
+        calls.append("freezeNow")
+        if freezeAnswer == .requested { isFreezeRequested = true }
+        return freezeAnswer
+    }
+
     func unfreeze() {
         calls.append("unfreeze")
         isFreezeRequested = false
@@ -213,7 +220,10 @@ final class TabSleepShellTests: XCTestCase {
             let last = try XCTUnwrap(selfTest.last { $0.hasPrefix("--enable-features=") })
             XCTAssertEqual(last, ChromiumLaunchArguments.selfTestFreezeSwitch)
             let features = last.dropFirst("--enable-features=".count).split(separator: ",").map(String.init)
-            XCTAssertTrue(features.contains("CPUMeasurementInFreezingPolicy:freezing_visible_protection_time/1s/freezing_audio_protection_time/1s"))
+            // Twenty seconds after a tab was on screen: the step "tab freezing now" sees the rule wait
+            // and the person's Sleep not wait. One second after it was heard.
+            XCTAssertTrue(features.contains("CPUMeasurementInFreezingPolicy:freezing_visible_protection_time/20s/freezing_audio_protection_time/1s"))
+            XCTAssertEqual(ChromiumLaunchArguments.selfTestVisibleProtectionSeconds, 20)
             // It replaces the launch's own switch, so it carries what every launch turns on.
             for feature in ChromiumLaunchArguments.persistedProfileFeatureNames + ChromiumLaunchArguments.enabledEngineFeatureNames {
                 XCTAssertTrue(features.contains(feature), feature)
@@ -478,17 +488,17 @@ final class TabSleepShellTests: XCTestCase {
         XCTAssertFalse(model.canSleepTab(tabs["front"]!.id), "on screen")
         XCTAssertTrue(model.canSleepTab(id))
         XCTAssertTrue(model.sleepTab(id))
-        XCTAssertEqual(engines["idle"]!.calls, ["freeze"])
+        XCTAssertEqual(engines["idle"]!.calls, ["freezeNow"])
         XCTAssertFalse(model.canSleepTab(id), "already asleep")
         XCTAssertEqual(events(model, tabs["idle"]!), ["fellAsleep taskManager"])
         // The rule's next check finds it "not due" and leaves it asleep.
         model.runAutoFreeze(now: now.addingTimeInterval(60))
-        XCTAssertEqual(engines["idle"]!.calls, ["freeze"])
+        XCTAssertEqual(engines["idle"]!.calls, ["freezeNow"])
         XCTAssertTrue(model.isTabFrozen(id))
         // In use: it runs again.
         model.captureStateByTab[id] = MediaCaptureState(isCapturingAudio: true)
         model.runAutoFreeze(now: now.addingTimeInterval(120))
-        XCTAssertEqual(engines["idle"]!.calls, ["freeze", "unfreeze"])
+        XCTAssertEqual(engines["idle"]!.calls, ["freezeNow", "unfreeze"])
         XCTAssertEqual(events(model, tabs["idle"]!), ["fellAsleep taskManager", "woke rule"])
         XCTAssertFalse(model.canSleepTab(id), "in use")
     }
@@ -527,6 +537,7 @@ final class TabSleepShellTests: XCTestCase {
         // The control: a tab with none of them sleeps.
         XCTAssertTrue(model.canSleepTab(id("idle")))
         XCTAssertTrue(model.sleepTab(id("idle")))
+        XCTAssertEqual(engines["idle"]!.calls, ["freezeNow"])
     }
 
     func testAnEngineThatCannotFreezeOffersNoSleep() throws {
@@ -1024,7 +1035,7 @@ final class TabSleepShellTests: XCTestCase {
         model.taskManager.startPolling()
         defer { model.taskManager.stopPolling() }
         model.sleepTabFromSidebar(id)
-        XCTAssertEqual(engines["idle"]!.calls, ["freeze"])
+        XCTAssertEqual(engines["idle"]!.calls, ["freezeNow"])
         XCTAssertEqual(events(model, tabs["idle"]!), ["fellAsleep sidebar"])
         XCTAssertEqual(TaskManagerTabEvent.Cause.sidebar.title, "from the sidebar")
         XCTAssertEqual(model.sleepTabUnavailable(id), .asleep, "the item is off once it sleeps")
@@ -1035,8 +1046,9 @@ final class TabSleepShellTests: XCTestCase {
 
     /// Darni 1485: a tab put to sleep from the sidebar sat at "Falling asleep" for 9 minutes while
     /// the heat grid and the strip counted it asleep. Both Sleeps take one path; the engine decides
-    /// when the page freezes (it keeps a page shown in the last 5 minutes running), and every surface
-    /// of the Task Manager reads the same state from it.
+    /// when the page freezes (since tab/106 at once for the person's Sleep, unless a lock, a load or
+    /// recent sound keeps it running), and every surface of the Task Manager reads the same state
+    /// from it.
     func testSidebarSleepAndTaskManagerSleepTakeOnePathAndTheTaskManagerAgreesWithItself() throws {
         let (model, tabs, engines) = makeModel(["bySidebar", "byTaskManager"], shown: 2)
         let sidebar = tabs["bySidebar"]!.id, manager = tabs["byTaskManager"]!.id
@@ -1045,8 +1057,8 @@ final class TabSleepShellTests: XCTestCase {
         XCTAssertTrue(model.sleepTab(sidebar, cause: .sidebar))
         XCTAssertTrue(model.sleepTab(manager, cause: .taskManager))
         model.sleepTabFromSidebar(sidebar)  // the menu's action, again: already asleep, nothing more
-        XCTAssertEqual(engines["bySidebar"]!.calls, ["freeze"])
-        XCTAssertEqual(engines["byTaskManager"]!.calls, ["freeze"], "the same engine call")
+        XCTAssertEqual(engines["bySidebar"]!.calls, ["freezeNow"])
+        XCTAssertEqual(engines["byTaskManager"]!.calls, ["freezeNow"], "the same engine call")
         XCTAssertEqual(events(model, tabs["bySidebar"]!), ["fellAsleep sidebar"])
         XCTAssertEqual(events(model, tabs["byTaskManager"]!), ["fellAsleep taskManager"], "only the cause differs")
         XCTAssertTrue(model.tabsSleptByHand.isSuperset(of: [sidebar, manager]))
@@ -1099,9 +1111,107 @@ final class TabSleepShellTests: XCTestCase {
         // A row outside it gets its own menu and its own Sleep Tab.
         XCTAssertEqual(model.store.menuTargets(for: tabs["outside"]!.id, in: nil), [tabs["outside"]!.id])
         model.sleepTabFromSidebar(tabs["outside"]!.id)
-        XCTAssertEqual(engines["outside"]!.calls, ["freeze"])
+        XCTAssertEqual(engines["outside"]!.calls, ["freezeNow"])
         XCTAssertEqual(engines["a"]!.calls, [], "the selection is not put to sleep with it")
         XCTAssertEqual(engines["b"]!.calls, [])
+    }
+
+    // MARK: The person's Sleep freezes at once (owner, 2026-11-28; engine tab/106)
+
+    func testTabFreezeNowNeedsABIMinor74ItsFeatureAndTabFreeze() {
+        let all: (String) -> Bool = { _ in true }
+        XCTAssertTrue(ChromiumCapabilities(abiMinorVersion: 74, hasFeature: all).tabFreezeNow)
+        XCTAssertFalse(ChromiumCapabilities(abiMinorVersion: 73, hasFeature: all).tabFreezeNow, "an engine before tab/106")
+        XCTAssertTrue(ChromiumCapabilities(abiMinorVersion: 73, hasFeature: all).tabFreeze, "which still freezes")
+        XCTAssertFalse(ChromiumCapabilities(abiMinorVersion: 74, hasFeature: { $0 != "tab_freeze_now" }).tabFreezeNow)
+        XCTAssertFalse(ChromiumCapabilities(abiMinorVersion: 74, hasFeature: { $0 != "tab_freeze" }).tabFreezeNow,
+                       "the person's Sleep is a way of asking for a freeze: without tab_freeze there is none")
+        XCTAssertFalse(ChromiumCapabilities(abiMinorVersion: nil, hasFeature: all).tabFreezeNow)
+        XCTAssertTrue(ChromiumCapabilities(abiMinorVersion: 74, hasFeature: all).summary.contains("tab_freeze_now=1"))
+        XCTAssertTrue(ChromiumCapabilities(abiMinorVersion: 73, hasFeature: all).summary.contains("tab_freeze_now=0"))
+    }
+
+    func testThePersonsSleepAsksTheEngineToFreezeNowAndTheRuleNeverDoes() {
+        // "chosen" was on screen 2 minutes ago, "idle" 45: the rule freezes only "idle".
+        let (model, tabs, engines) = makeModel(["idle"])
+        let chosen = model.store.addTab(kind: .today, title: "chosen", url: URL(string: "https://chosen.test/")!)
+        let chosenEngine = SleepEngine(url: chosen.url)
+        model.engineHost.adopt(chosenEngine, for: chosen, profileID: model.profileID(for: chosen))
+        model.tabLastShown[chosen.id] = ago(2)
+
+        XCTAssertTrue(model.sleepTab(chosen.id, cause: .sidebar))
+        XCTAssertEqual(chosenEngine.calls, ["freezeNow"], "the person's Sleep: no wait after the tab was on screen")
+        XCTAssertEqual(model.runAutoFreeze(now: now), [tabs["idle"]!.id])
+        XCTAssertEqual(engines["idle"]!.calls, ["freeze"], "the rule asks as before: the engine keeps its wait")
+        XCTAssertEqual(chosenEngine.calls, ["freezeNow"], "the rule leaves the person's Sleep alone")
+        // The Task Manager's Sleep is the person's too.
+        let other = model.store.addTab(kind: .today, title: "other", url: URL(string: "https://other.test/")!)
+        let otherEngine = SleepEngine(url: other.url)
+        model.engineHost.adopt(otherEngine, for: other, profileID: model.profileID(for: other))
+        XCTAssertTrue(model.sleepTab(other.id, cause: .taskManager))
+        XCTAssertEqual(otherEngine.calls, ["freezeNow"])
+    }
+
+    func testThePersonsSleepRefusedByTheEngineLeavesTheTabAwakeAndUnmarked() {
+        let (model, tabs, engines) = makeModel(["idle"], shown: 1)
+        let id = tabs["idle"]!.id
+        engines["idle"]!.freezeAnswer = .refusedForNow
+        XCTAssertFalse(model.sleepTab(id, cause: .sidebar))
+        XCTAssertEqual(engines["idle"]!.calls, ["freezeNow"])
+        XCTAssertFalse(model.isTabFrozen(id))
+        XCTAssertFalse(model.tabsSleptByHand.contains(id))
+    }
+
+    func testShowingATabThePersonPutToSleepEndsItAndTheRuleWaitsItsFullTimeAgain() {
+        let (model, tabs, engines) = makeModel(["idle"], shown: 2)
+        let id = tabs["idle"]!.id
+        XCTAssertTrue(model.sleepTab(id, cause: .sidebar))
+        XCTAssertTrue(model.tabsSleptByHand.contains(id))
+        // Shown: the request ends (the engine ends it too), and nothing of it is kept.
+        model.selectTab(id)
+        XCTAssertEqual(engines["idle"]!.calls, ["freezeNow", "unfreeze"])
+        XCTAssertFalse(model.isTabFrozen(id))
+        XCTAssertFalse(model.tabsSleptByHand.contains(id))
+        model.selectTab(tabs["front"]!.id)
+        engines["idle"]!.calls = []
+        // Hidden again: the rule waits its own time, and asks as the rule.
+        XCTAssertEqual(model.runAutoFreeze(), [], "hidden a moment ago: not due")
+        XCTAssertEqual(engines["idle"]!.calls, [])
+        let due = Date().addingTimeInterval(31 * 60)
+        XCTAssertEqual(model.runAutoFreeze(now: due), [id])
+        XCTAssertEqual(engines["idle"]!.calls, ["freeze"], "never freezeNow for the rule")
+    }
+
+    func testAnEngineWithoutFreezeNowTakesThePersonsSleepAsTheRulesRequest() {
+        /// An engine before tab/106: it has `freeze` only.
+        final class OlderEngine: TabFreezing {
+            var calls: [String] = []
+            var isFreezeRequested = false
+            func freeze() -> FreezeOutcome { calls.append("freeze"); isFreezeRequested = true; return .requested }
+            func unfreeze() { calls.append("unfreeze"); isFreezeRequested = false }
+        }
+        let older = OlderEngine()
+        XCTAssertEqual(older.freezeNow(), .requested)
+        XCTAssertEqual(older.calls, ["freeze"])
+        XCTAssertTrue(older.isFreezeRequested)
+    }
+
+    func testSleepSaysTheTabStopsUntilYouOpenItAndFallingAsleepSaysWhoWaits() {
+        XCTAssertEqual(TabSleepUnavailable.sleepHelp, "Stops the tab now: it stays in memory and runs nothing until you open it.")
+        let falling = TaskManagerTabState.fallingAsleep.explanation
+        XCTAssertTrue(falling.contains("When tab sleep asks, the engine keeps a page running for 5 minutes after it was on screen"), falling)
+        XCTAssertTrue(falling.contains("when you choose Sleep, it doesn't wait for that"), falling)
+        XCTAssertTrue(falling.contains("loads, holds a lock or keeps a live connection"), falling)
+        XCTAssertTrue(falling.contains("5 minutes after it played sound"), falling)
+        let help = TaskManagerHelp.state(nil)
+        XCTAssertTrue(help.contains("when you choose Sleep, it doesn't wait for that"), help)
+        // One asleep rule: the person's Sleep is asleep only once the engine froze the page.
+        let candidate = TabUnloadCandidate(tabID: UUID(), lastActive: Date(), isVisible: false, isAudible: false,
+                                           isUnloaded: false, hasPendingPrompt: false, isCapturing: false, isShared: false,
+                                           hasDownload: false, isTransient: false, isFrozen: true)
+        XCTAssertEqual(TaskManagerTabState.of(candidate, isDiscarded: false, isPageFrozen: false), .fallingAsleep)
+        XCTAssertEqual(TaskManagerTabState.of(candidate, isDiscarded: false, isPageFrozen: true), .sleeping)
+        XCTAssertFalse(TaskManagerTabState.fallingAsleep.isAsleep)
     }
 
     // MARK: The selection menu's Sleep N Tabs and Unload N Tabs (owner, 2026-11-28)
@@ -1180,8 +1290,8 @@ final class TabSleepShellTests: XCTestCase {
         let ids = ["front", "idle", "idle2", "heard", "asleep", "gone"].map { tabs[$0]!.id }
         let result = model.sleepTabs(ids)
         XCTAssertEqual(result, TabBatchResult(action: .sleep, done: 2, skipped: [.onScreen, .inUse(.playingSound)]))
-        XCTAssertEqual(engines["idle"]!.calls, ["freeze"])
-        XCTAssertEqual(engines["idle2"]!.calls, ["freeze"])
+        XCTAssertEqual(engines["idle"]!.calls, ["freezeNow"])
+        XCTAssertEqual(engines["idle2"]!.calls, ["freezeNow"])
         for name in ["front", "heard", "asleep", "gone"] {
             XCTAssertEqual(engines[name]!.calls, [], "\(name) is left as it was")
         }
@@ -1276,8 +1386,8 @@ final class TabSleepShellTests: XCTestCase {
         let result = model.sleepTabs(rows)
         XCTAssertEqual(result.done, 5)
         XCTAssertEqual(engines["folderHeard"]!.calls, [])
-        XCTAssertEqual(engines["paneA"]!.calls, ["freeze"])
-        XCTAssertEqual(engines["grouped"]!.calls, ["freeze"])
+        XCTAssertEqual(engines["paneA"]!.calls, ["freezeNow"])
+        XCTAssertEqual(engines["grouped"]!.calls, ["freezeNow"])
         XCTAssertNotNil(store.tabGroup(withID: group.groupID), "the group is untouched")
         XCTAssertEqual(store.kind(of: id("pinned")), .pinned, "sleep moves nothing")
     }
@@ -1291,8 +1401,8 @@ final class TabSleepShellTests: XCTestCase {
         let plan = model.sleepPlan(for: targets)
         XCTAssertTrue(plan.tabs.contains(tabs["a"]!.id) && plan.tabs.contains(tabs["b"]!.id))
         model.sleepTabs(targets)
-        XCTAssertEqual(engines["a"]!.calls, ["freeze"])
-        XCTAssertEqual(engines["b"]!.calls, ["freeze"])
+        XCTAssertEqual(engines["a"]!.calls, ["freezeNow"])
+        XCTAssertEqual(engines["b"]!.calls, ["freezeNow"])
         XCTAssertEqual(engines["outside"]!.calls, [], "only the selection")
         XCTAssertNotNil(model.store.multiSelectedIDs(in: nil), "the selection stays, for Unload next")
     }

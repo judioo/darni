@@ -1498,6 +1498,7 @@ final class ChromiumSelfTest {
         try await passkeyHiddenLittleArcChecks(model: model, shell: shell, store: store, base: base)
         try await screenShareChecks(model: model, store: store, window: first, base: base)
         try await tabFreezeChecks(model: model, store: store, base: base)
+        try await tabFreezeNowChecks(model: model, store: store, base: base)
         try await websiteDarkModeChecks(model: model, store: store, base: base)
         try await localPasskeyChecks(model: model)
         if runtime.capabilities.htmlFullscreen {
@@ -2009,7 +2010,7 @@ final class ChromiumSelfTest {
     /// one resume. A page that plays is not frozen, by the model's check or
     /// by the engine when asked. Turning the setting to Never thaws a frozen
     /// tab. The launch carries `selfTestFreezeSwitch`, so Chromium's five
-    /// minutes of protection after a tab was on screen are one second here.
+    /// minutes of protection after a tab was on screen are twenty seconds here.
     @MainActor
     private func tabFreezeChecks(model: BrowserViewModel, store: SidebarStore, base: String) async throws {
         guard runtime.capabilities.tabFreeze, ChromiumTabFreezeCalls.shared != nil else {
@@ -2125,7 +2126,8 @@ final class ChromiumSelfTest {
         try check(direct == .refusedForNow && playerEngine.queryFreezeState()?.requested == false,
                   "the engine took a freeze request for a playing tab: \(direct)")
 
-        // Hidden again and due: frozen again once Chromium's protection time is over; Never thaws it.
+        // Hidden again and due: frozen again once Chromium's protection time (twenty seconds
+        // here) is over; Never thaws it.
         model.selectTab(player.id)
         model.tabLastShown[sleeper.id] = Date().addingTimeInterval(-31 * 60)
         // The engine refuses while the page is still leaving the screen: the check asks again.
@@ -2133,7 +2135,7 @@ final class ChromiumSelfTest {
             model.runAutoFreeze()
             return model.isTabFrozen(sleeper.id)
         }
-        try await wait("the page is frozen again", timeout: 30) { engine.queryFreezeState()?.frozen == true }
+        try await wait("the page is frozen again", timeout: 45) { engine.queryFreezeState()?.frozen == true }
         let again = ticks()
         model.tabFreezeThreshold = .never
         try check(!model.isTabFrozen(sleeper.id), "Never left a tab frozen")
@@ -2147,6 +2149,101 @@ final class ChromiumSelfTest {
         log("PASS tab freezing (ABI 1.71): a tab unseen for 31 minutes -> frozen by the check (timer \(frozenAt) -> \(silentTicks) ticks in 3 s, "
             + "row not dimmed, Task Manager: Sleeping with its process); the player kept awake; shown -> running at once in the same document (longest gap \(shown[2]) ms, one freeze and one resume event, "
             + "no load); a playing tab -> not asked, engine \(direct); hidden again -> frozen again; Never -> thawed")
+    }
+
+    // MARK: The person's Sleep freezes at once (ABI 1.74)
+
+    /// The person's Sleep (ABI 1.74, engine patch `tab/106`, owner 2026-11-28):
+    /// the sidebar's Sleep Tab freezes a tab left a moment ago within seconds,
+    /// without Chromium's wait after a tab was on screen (twenty seconds in
+    /// this launch, five minutes in a release). Showing the tab ends it, and
+    /// tab sleep's rule, asking for the same tab once it is hidden again,
+    /// waits Chromium's full time: falling asleep first (not asleep: one
+    /// asleep rule), frozen once the time is over.
+    @MainActor
+    private func tabFreezeNowChecks(model: BrowserViewModel, store: SidebarStore, base: String) async throws {
+        guard runtime.capabilities.tabFreezeNow, ChromiumTabFreezeCalls.shared?.freezeNow != nil else {
+            return log("ABI-GAP \(ChromiumCapabilities.tabFreezeNowFeature) not advertised: the person's Sleep waits as tab sleep's rule does")
+        }
+        let previous = store.selectedTab?.id
+        let savedDefaults = model.tabUnloadDefaults
+        let savedThreshold = model.tabFreezeThreshold
+        let scratchName = "darni-selftest-sleep-now-\(UUID().uuidString)"
+        guard let scratch = UserDefaults(suiteName: scratchName) else { throw Failure(description: "no scratch defaults for the freeze-now step") }
+        model.tabUnloadDefaults = scratch
+        model.tabFreezeThreshold = .thirtyMinutes
+        defer {
+            model.tabFreezeThreshold = savedThreshold
+            model.tabUnloadDefaults = savedDefaults
+            scratch.removePersistentDomain(forName: scratchName)
+        }
+        let protection = ChromiumLaunchArguments.selfTestVisibleProtectionSeconds
+        let within: TimeInterval = 5
+        try check(within * 2 < protection, "the step needs Chromium's protection time well above \(within) s")
+
+        let sleepURL = URL(string: "\(base)/sleep")!
+        let other = store.addTab(kind: .today, title: "Awake", url: URL(string: "\(base)/a")!)
+        let chosen = store.addTab(kind: .today, title: "Chosen", url: sleepURL)
+        _ = model.engineHost.engine(for: chosen, profileID: model.profileID(for: chosen))
+        let engine = try shellEngine(model, chosen)
+        func ticks() -> Int { Int((engine.pageTitle ?? "").dropFirst("sleep ".count)) ?? -1 }
+        model.selectTab(chosen.id)
+        engine.load(sleepURL)
+        try await wait("the sleep fixture's timer runs on screen", timeout: 30) { ticks() >= 2 && !engine.isLoading }
+
+        // Left a moment ago, put to sleep by the person: frozen within seconds.
+        model.selectTab(other.id)
+        let leftAt = Date()
+        // The engine refuses while the page is still leaving the screen: Sleep is chosen again.
+        try await wait("the person's Sleep is taken for a tab left a moment ago", timeout: within) {
+            model.canSleepTab(chosen.id) && model.sleepTab(chosen.id, cause: .sidebar)
+        }
+        try await wait("the person's Sleep freezes the page within \(Int(within)) s", timeout: within) {
+            engine.queryFreezeState()?.frozen == true
+        }
+        let frozeAfter = -leftAt.timeIntervalSinceNow
+        try check(frozeAfter < protection, "the person's Sleep waited Chromium's time: \(frozeAfter) s")
+        try check(model.taskManagerTabSleep().byTab[chosen.id]?.state == .sleeping && model.tabsSleptByHand.contains(chosen.id),
+                  "the Task Manager's state after the person's Sleep: \(String(describing: model.taskManagerTabSleep().byTab[chosen.id]))")
+        let frozenTicks = ticks()
+        try await Task.sleep(nanoseconds: 2_000_000_000)
+        try check(ticks() <= frozenTicks + 1, "the page the person put to sleep ran: \(frozenTicks) -> \(ticks()) ticks in 2 s")
+
+        // Shown: the request ends, the page runs.
+        model.selectTab(chosen.id)
+        try await wait("the tab the person put to sleep wakes when shown", timeout: 10) {
+            engine.queryFreezeState().map { !$0.requested && !$0.frozen } == true
+        }
+        try await wait("its timer runs again", timeout: 20) { ticks() > frozenTicks + 1 }
+        try check(!model.tabsSleptByHand.contains(chosen.id), "showing the tab left it marked as slept by hand")
+
+        // Hidden again and due by the rule: the rule asks with Freeze, and Chromium waits its time.
+        model.selectTab(other.id)
+        let hiddenAgainAt = Date()
+        model.tabLastShown[chosen.id] = Date().addingTimeInterval(-31 * 60)
+        try await wait("the rule's request is taken for the tab hidden again", timeout: within) {
+            model.runAutoFreeze()
+            return model.isTabFrozen(chosen.id)
+        }
+        let running = ticks()
+        try await Task.sleep(nanoseconds: UInt64((within + 3) * 1_000_000_000))
+        try check(engine.queryFreezeState().map { $0.requested && !$0.frozen } == true && ticks() > running,
+                  "the rule's request did not wait after the person's Sleep was ended by showing the tab: \(String(describing: engine.queryFreezeState()))")
+        try check(model.taskManagerTabSleep().byTab[chosen.id]?.state == .fallingAsleep,
+                  "the Task Manager's state while the rule waits: \(String(describing: model.taskManagerTabSleep().byTab[chosen.id]))")
+        try await wait("the rule's request freezes the page once Chromium's time is over", timeout: protection + 25) {
+            engine.queryFreezeState()?.frozen == true
+        }
+        let ruleFrozeAfter = -hiddenAgainAt.timeIntervalSinceNow
+        try check(ruleFrozeAfter >= protection - 1, "the rule's request froze before Chromium's time: \(ruleFrozeAfter) s")
+
+        model.closeTab(chosen.id)
+        model.closeTab(other.id)
+        try await wait("the freeze-now tabs closed") { store.tab(withID: chosen.id) == nil && store.tab(withID: other.id) == nil }
+        if let previous { model.selectTab(previous) }
+        log(String(format: "PASS tab freezing now (ABI 1.74): the person's Sleep froze a tab left a moment ago in %.1f s (Chromium's time here: %.0f s); "
+            + "shown -> awake, no longer slept by hand; hidden again, the rule's request waited (falling asleep) and froze after %.1f s",
+            frozeAfter, protection, ruleFrozeAfter))
     }
 
     // MARK: "This Mac" passkeys in Settings (ABI 1.72)

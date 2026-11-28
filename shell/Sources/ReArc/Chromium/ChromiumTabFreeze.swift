@@ -15,21 +15,31 @@ import ReArcEngine
 ///
 /// An engine without the feature or without all three symbols freezes
 /// nothing: its pages run until they are unloaded.
+///
+/// `freezeNow` (ABI 1.74, feature `tab_freeze_now`, engine patch
+/// `tab/106-tab-freeze-now`) is the person's Sleep: the same request, frozen
+/// at once instead of after Chromium's five minutes since the tab was on
+/// screen; every other reason not to freeze still applies. nil on an older
+/// engine: the person's Sleep then asks with `freeze`.
 struct ChromiumTabFreezeCalls {
     typealias Ask = @convention(c) (UInt64) -> ReArcStatus
     typealias State = @convention(c) (UInt64, UnsafeMutablePointer<Bool>?, UnsafeMutablePointer<Bool>?) -> ReArcStatus
 
     static let symbols = ["ReArcTabFreeze", "ReArcTabUnfreeze", "ReArcTabGetFreezeState"]
+    static let freezeNowSymbol = "ReArcTabFreezeNow"
 
     let freeze: Ask
     let unfreeze: Ask
     let state: State
+    let freezeNow: Ask?
 
     static func resolve() -> ChromiumTabFreezeCalls? {
         guard let found = ChromiumSymbols.resolve(symbols) else { return nil }
+        let now = ChromiumSymbols.resolve([freezeNowSymbol])?.first
         return ChromiumTabFreezeCalls(freeze: unsafeBitCast(found[0], to: Ask.self),
                                       unfreeze: unsafeBitCast(found[1], to: Ask.self),
-                                      state: unsafeBitCast(found[2], to: State.self))
+                                      state: unsafeBitCast(found[2], to: State.self),
+                                      freezeNow: now.map { unsafeBitCast($0, to: Ask.self) })
     }
 
     static var missingSymbols: [String] {
