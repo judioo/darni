@@ -253,7 +253,7 @@ final class TaskManagerController {
         if !selection.isSubset(of: live) { selection.formIntersection(live) }
         // The inspected tab was unloaded or loaded again: its row is a new one; keep it selected.
         if selection.isEmpty, let stack = focusedStack {
-            selection = [.row(stack.id)]
+            selection = Set(stack.selectionKeys)
         }
     }
 
@@ -429,7 +429,7 @@ final class TaskManagerController {
         }
         focusedKey = stack.historyKey
         isInspectorCollapsed = false
-        selection = [.row(stack.id)]
+        selection = Set(stack.selectionKeys)
     }
 
     /// The table's selection changed: the inspector follows the clicked row's stack.
@@ -624,8 +624,9 @@ extension BrowserViewModel {
     func taskManagerPageHolders(sleep byTab: [Tab.ID: TaskManagerTabSleep]) -> [ObjectIdentifier: TaskManagerPageHolder] {
         func key(_ engine: any WebEngine) -> ObjectIdentifier { ObjectIdentifier(engine as AnyObject) }
         var holders: [ObjectIdentifier: TaskManagerPageHolder] = [:]
-        for (id, profile, engine) in engineHost.allTabEngines() {
-            guard let tab = store.tab(withID: id), profile == profileID(for: tab), let sleep = byTab[id] else { continue }
+        // A tab's own engine, in its profile (`liveEngine(for:)`): never another profile's, which the next reconcile drops.
+        for (id, sleep) in byTab {
+            guard let engine = liveEngine(for: id) else { continue }
             holders[key(engine)] = .sidebarTab(sleep)
         }
         for spare in engineHost.spareEngines { holders[key(spare.engine)] = .spare(spare.name) }

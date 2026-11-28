@@ -290,10 +290,7 @@ public enum TaskManagerHelp {
                 + "It stays in memory, which is why it's still listed here, but runs nothing: no scripts, no timers. "
                 + "It wakes at once when you show it, without reloading.")
             lines.append("Falling asleep: Darni asked the tab to sleep, and the engine hasn't frozen it yet. "
-                + "When tab sleep asks, the engine keeps a page running for 5 minutes after it was on screen; "
-                + "when you choose Sleep, it doesn't wait for that. Either way a page keeps running while it loads, "
-                + "holds a lock or keeps a live connection, and for 5 minutes after it played sound. "
-                + "Until then it isn't counted as asleep.")
+                + engineFreezeWaits + "Until then it isn't counted as asleep.")
         } else {
             lines.append("Sleeping: off. Choose when tabs sleep in Settings › General.")
         }
@@ -328,10 +325,14 @@ public enum TaskManagerHelp {
 
     /// The State cell's tooltip for a tab asked to sleep that the engine hasn't frozen.
     public static let fallingAsleep = "Darni asked the page to sleep, and the engine hasn't frozen it yet. "
-        + "When tab sleep asks, the engine keeps a page running for 5 minutes after it was on screen; "
+        + engineFreezeWaits + "It runs until then, so it isn't counted as asleep."
+
+    /// When the engine freezes a page it was asked to, for both texts that
+    /// explain Falling asleep (the column header and the State cell): written
+    /// once, so a change in the engine's rules is one edit.
+    static let engineFreezeWaits = "When tab sleep asks, the engine keeps a page running for 5 minutes after it was on screen; "
         + "when you choose Sleep, it doesn't wait for that. Either way a page keeps running while it loads, "
         + "holds a lock or keeps a live connection, and for 5 minutes after it played sound. "
-        + "It runs until then, so it isn't counted as asleep."
 
     public static let notLoadedGroup = "Tabs not opened in this session and last opened more than a day ago (or never in Darni). "
         + "They use no memory and are left out of every total. Unloaded tabs, and tabs opened within the last day, keep their own rows."
@@ -462,6 +463,11 @@ public struct TaskManagerStack: Equatable, Identifiable, Sendable {
     public var hasChildren: Bool {
         !folded.isEmpty || members.count > 1 || members.contains { $0.task.kind != ownKind }
     }
+
+    /// What a click on this stack's row selects, wherever the click is (the
+    /// list, the heat grid, the memory map): the row alone, so a click never
+    /// lights another tab that shares a process with this one.
+    public var selectionKeys: [TaskManagerSelectionKey] { [.row(id)] }
 
     /// What End task ends for this stack's row (`TaskManagerEndPlan`): its
     /// own process (the tab's page, the extension's), even when another tab
@@ -816,8 +822,7 @@ extension TaskManagerRows {
         return TaskManagerRow(
             id: stack.id, title: stack.title, icon: stack.icon, kind: alone?.task.kind ?? stack.ownKind, level: level, stackID: stack.id,
             disclosure: disclosure, pids: pids,
-            // The row alone: a click never lights another tab that shares a process with this one.
-            selectionKeys: [.row(stack.id)],
+            selectionKeys: stack.selectionKeys,
             profile: stack.profile, memoryFootprint: stack.memoryFootprint, usage: stack.usage, isEstimate: stack.isEstimate,
             sharedBy: alone?.sharedBy ?? 1, sleep: stack.sleep, context: nil,
             isKillable: !stack.endablePIDs.isEmpty, tab: stack.tab,

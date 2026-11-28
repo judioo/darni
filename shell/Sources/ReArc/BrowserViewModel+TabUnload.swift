@@ -320,10 +320,12 @@ extension BrowserViewModel {
         guard let freezing = engine as? TabFreezing else { return .engineCannotFreeze }
         if freezing.isFreezeRequested { return .asleep }
         guard let candidate = candidates[id] else { return .notLoaded }
-        if candidate.isVisible { return .onScreen }
-        if let reason = candidate.keptAwakeReason { return .inUse(reason) }
-        if candidate.isInUse { return .notNow }
-        return nil
+        switch candidate.hold {
+        case .onScreen?: return .onScreen
+        case .keptAwake(let reason)?: return .inUse(reason)
+        case .transient?: return .notNow
+        case nil: return nil
+        }
     }
 
     /// The sidebar menu's Sleep Tab.
@@ -363,9 +365,12 @@ extension BrowserViewModel {
 
     private func unloadVerdict(_ id: Tab.ID, candidates: [Tab.ID: TabUnloadCandidate]) -> TabBatchVerdict {
         guard canUnloadTab(id), let engine = liveEngine(for: id), let candidate = candidates[id] else { return .nothingToDo }
-        if candidate.isVisible { return .skip(.onScreen) }
-        if let reason = candidate.keptAwakeReason { return .skip(.inUse(reason)) }
-        if candidate.isTransient { return .skip(.busy) }
+        switch candidate.hold {
+        case .onScreen?: return .skip(.onScreen)
+        case .keptAwake(let reason)?: return .skip(.inUse(reason))
+        case .transient?: return .skip(.busy)
+        case nil: break
+        }
         if engine.isLoading { return .skip(.loading) }
         return .applies
     }

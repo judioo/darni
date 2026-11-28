@@ -216,7 +216,8 @@ enum ChromiumLaunchArguments {
     /// feature a launch turns on too. A release keeps the five minutes: no launch but the
     /// self-test's names them.
     static let selfTestVisibleProtectionSeconds: TimeInterval = 20
-    static let selfTestFreezeProtection = "CPUMeasurementInFreezingPolicy:freezing_visible_protection_time/20s/freezing_audio_protection_time/1s"
+    static let selfTestFreezeProtection = "CPUMeasurementInFreezingPolicy:freezing_visible_protection_time/"
+        + "\(Int(selfTestVisibleProtectionSeconds))s/freezing_audio_protection_time/1s"
     static let selfTestFreezeSwitch = "--enable-features="
         + (persistedProfileFeatureNames + enabledEngineFeatureNames + [selfTestFreezeProtection]).joined(separator: ",")
 
