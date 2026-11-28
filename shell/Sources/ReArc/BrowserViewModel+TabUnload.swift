@@ -162,12 +162,15 @@ extension BrowserViewModel {
         sleepTabUnavailable(id) == nil
     }
 
-    /// Freezes the tab now, as the rule would after its wait. It sleeps until
-    /// it is shown or used; the rule's "no longer due" does not wake it.
+    /// The person's Sleep: freezes the tab now, without the wait the engine
+    /// keeps after a tab was on screen (`TabFreezing.freezeNow`). It sleeps
+    /// until it is shown or used; the rule's "no longer due" does not wake it.
+    /// The rule never comes here: it asks with `freeze`, and the engine keeps
+    /// its wait.
     @discardableResult
     func sleepTab(_ id: Tab.ID, cause: TaskManagerTabEvent.Cause = .taskManager) -> Bool {
         guard canSleepTab(id), let freezing = liveEngine(for: id) as? TabFreezing,
-              requestFreeze(id, freezing, cause: cause) else { return false }
+              requestFreeze(id, freezing, byPerson: true, cause: cause) else { return false }
         tabsSleptByHand.insert(id)
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.freezeObservationDelay) { [weak self] in self?.observeTabFreezes() }
         return true
@@ -175,9 +178,12 @@ extension BrowserViewModel {
 
     /// Asks the engine to freeze the tab's page; when it takes the request,
     /// tab sleep's file log and the Task Manager's history say so. The rule
-    /// and Sleep Tab both freeze through here.
-    private func requestFreeze(_ id: Tab.ID, _ freezing: any TabFreezing, cause: TaskManagerTabEvent.Cause) -> Bool {
-        guard freezing.freeze() == .requested else { return false }
+    /// and Sleep Tab both freeze through here: `byPerson` (Sleep Tab, the Task
+    /// Manager's Sleep) asks with `freezeNow`, the rule with `freeze`.
+    private func requestFreeze(_ id: Tab.ID, _ freezing: any TabFreezing, byPerson: Bool,
+                               cause: TaskManagerTabEvent.Cause) -> Bool {
+        let outcome = byPerson ? freezing.freezeNow() : freezing.freeze()
+        guard outcome == .requested else { return false }
         tabSleepLog.write(tabFreezeJournal.freezeRequested(id))
         taskManager.noteTabControl(.fellAsleep, sidebarID: id.uuidString, cause: cause)
         return true
@@ -275,7 +281,7 @@ extension BrowserViewModel {
         var frozen: [Tab.ID] = []
         for id in TabUnloadPolicy.tabsToFreeze(candidates, threshold: tabFreezeThreshold, now: now) {
             guard let freezing = liveEngine(for: id) as? TabFreezing else { continue }
-            if requestFreeze(id, freezing, cause: .automatic) { frozen.append(id) }
+            if requestFreeze(id, freezing, byPerson: false, cause: .automatic) { frozen.append(id) }
         }
         if !frozen.isEmpty {
             // The renderer reports the freeze a moment later: a line for it then, not five minutes on.

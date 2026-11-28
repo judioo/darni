@@ -460,6 +460,21 @@ final class ChromiumEngine: WebEngine, NavigationCommitReporting, TabDiscarding,
         guard let calls = freezeCalls, !isDiscarded else { return .unsupported }
         let status = calls.freeze(tabID)
         ChromiumLog.info("tab \(tabID) freeze -> \(status.rearcName)")
+        return Self.freezeOutcome(status)
+    }
+
+    /// `ReArcTabFreezeNow` (ABI 1.74): the person's Sleep. The same refusals,
+    /// and the page is frozen at once instead of five minutes after the tab
+    /// was last on screen. An engine without it asks as `freeze` does.
+    func freezeNow() -> FreezeOutcome {
+        guard let calls = freezeCalls, !isDiscarded else { return .unsupported }
+        guard runtime.capabilities.tabFreezeNow, let now = calls.freezeNow else { return freeze() }
+        let status = now(tabID)
+        ChromiumLog.info("tab \(tabID) freeze now -> \(status.rearcName)")
+        return Self.freezeOutcome(status)
+    }
+
+    private static func freezeOutcome(_ status: ReArcStatus) -> FreezeOutcome {
         switch status {
         case .rearcOK: return .requested
         case ReArcStatus(REARC_INVALID_STATE), ReArcStatus(REARC_BUSY): return .refusedForNow

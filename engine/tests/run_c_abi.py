@@ -684,6 +684,8 @@ def audit_netlog(path, label):
 # longest gap between two of them, says each tick in its title (the host hears a title change
 # without asking the page anything: a script of the host's would thaw it), and counts the page
 # lifecycle events. arm() is the page that asks for things from a timer; ask() shares a tab.
+# The person's Sleep (c_abi_freeze_now_host.mm, tab/106) uses the same page: lock() holds a Web
+# Lock for a while, soundFor() is heard for a while and then stops.
 FREEZE_PAGE = b"""<!doctype html><html><head><title>freeze-ready</title></head>
 <body style="margin:0;background:#26a"><div id="box" style="width:50px;height:50px;background:#fff"></div>
 <video id="v" muted autoplay playsinline style="width:200px"></video><script>
@@ -712,6 +714,21 @@ function sound() {
   var o = audio.createOscillator(), g = audio.createGain();
   g.gain.value = 0.05; o.connect(g); g.connect(audio.destination); o.start();
   return audio.state;
+}
+var locked = 'idle';
+function lock(ms) {
+  locked = 'asking';
+  navigator.locks.request('freeze-now', function () {
+    locked = 'held';
+    return new Promise(function (done) { setTimeout(function () { locked = 'released'; done(); }, ms); });
+  });
+  return true;
+}
+function lockState() { return locked; }
+function soundFor(ms) {
+  var state = sound();
+  setTimeout(function () { audio.close(); }, ms);
+  return state;
 }
 function guard() { window.onbeforeunload = function (e) { e.preventDefault(); return 'unsaved'; }; return true; }
 function ask() {
@@ -766,7 +783,7 @@ def main():
     worker = threading.Thread(target=server.serve_forever, daemon=True)
     worker.start()
     try:
-        for kind in (sys.argv[1:] or ("launch", "devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "history", "danger", "discard", "passwords", "context", "permissions", "files", "dialogs", "helpers", "find", "downloads", "webui", "migration", "shutdown", "shutdown_veto", "fast_quit", "core", "services", "urls", "eval", "scheme_return", "profiles", "containers", "identity", "zoom", "messages", "branding", "theme", "display_capture", "dark_mode", "freeze", "local_passkeys")):
+        for kind in (sys.argv[1:] or ("launch", "devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "history", "danger", "discard", "passwords", "context", "permissions", "files", "dialogs", "helpers", "find", "downloads", "webui", "migration", "shutdown", "shutdown_veto", "fast_quit", "core", "services", "urls", "eval", "scheme_return", "profiles", "containers", "identity", "zoom", "messages", "branding", "theme", "display_capture", "dark_mode", "freeze", "freeze_now", "local_passkeys")):
             source = ENGINE / f"tests/c_abi_{kind}_host.mm"
             refuse_offline_unsafe_host(kind, source.read_text(errors="replace"), OUT)
             subprocess.run([
@@ -825,19 +842,27 @@ def main():
                 quiet_local_state(profile)
                 with log.open("wb") as output:
                     result = subprocess.run(merge_disabled_features([
-                        "timeout", "-k", "5", "300" if kind == "freeze" else "120" if kind in ("devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "helpers", "webui", "urls", "profiles", "migration", "dialogs", "files", "permissions", "context", "passwords", "display_capture", "dark_mode") else "45", str(executable),
+                        "timeout", "-k", "5", "300" if kind in ("freeze", "freeze_now") else "120" if kind in ("devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "helpers", "webui", "urls", "profiles", "migration", "dialogs", "files", "permissions", "context", "passwords", "display_capture", "dark_mode") else "45", str(executable),
                         f"--user-data-dir={profile}", "--use-mock-keychain", f"--log-net-log={netlog}",
                         "--enable-logging=stderr",  # so an ignored test switch shows in the log (below)
                         *NO_OUTSIDE_NETWORK,
                         *(["--process-per-site", *(["--disable-features=WebContentsDiscard"] if phase else [])] if kind == "discard" else []),
                         *(["--safebrowsing-manual-download-blacklist=" + hashlib.sha256(b"a" * 65536).hexdigest()] if kind == "danger" else []),
                         *(["--remote-debugging-port=0", "--enable-logging=stderr", "--vmodule=close_controller=1,rearc_keep_alive=1,keep_alive_registry=1,devtools_ui_bindings=1"] if kind in ("display_capture", "devtools", "webui", "helpers", "permissions", "passwords", "fullscreen", "pip", "extensions", "autofill", "leak", "save", "interstitials") else []),
-                        *(["--disable-backgrounding-occluded-windows"] if kind in ("freeze", "display_capture", "dark_mode", "theme", "devtools", "helpers", "permissions", "passwords", "fullscreen", "pip", "pip_embedded", "perf", "extensions", "autofill", "leak", "save", "interstitials") else []),
+                        *(["--disable-backgrounding-occluded-windows"] if kind in ("freeze", "freeze_now", "display_capture", "dark_mode", "theme", "devtools", "helpers", "permissions", "passwords", "fullscreen", "pip", "pip_embedded", "perf", "extensions", "autofill", "leak", "save", "interstitials") else []),
                         *(["--use-fake-device-for-media-stream"] if kind == "permissions" else []),
                         # Chromium's own parameters: a tab hidden a second ago may be frozen (a release
-                        # keeps five minutes). The sound of the page that must not be frozen goes nowhere.
+                        # keeps five minutes). The sound of the page that must not be frozen goes to a
+                        # fake output stream, not --mute-audio (see freeze_now below), so Chromium's own
+                        # audible and recently-audible reasons are exercised too.
                         *(["--enable-features=CPUMeasurementInFreezingPolicy:freezing_visible_protection_time/1s/freezing_audio_protection_time/1s",
-                           "--mute-audio", "--autoplay-policy=no-user-gesture-required"] if kind == "freeze" else []),
+                           "--disable-audio-output", "--autoplay-policy=no-user-gesture-required"] if kind == "freeze" else []),
+                        # The person's Sleep (tab/106) is tested at the release times: no protection
+                        # time is shortened, so Chromium waits its five minutes after a tab was last
+                        # visible or heard. The sound goes to a fake output stream, no device: not
+                        # --mute-audio, which zeroes the samples before Chromium measures them, so a
+                        # page would never be audible (or recently audible) to its freezing policy.
+                        *(["--disable-audio-output", "--autoplay-policy=no-user-gesture-required"] if kind == "freeze_now" else []),
                         *(["--autoplay-policy=no-user-gesture-required"] if kind in ("pip", "pip_embedded") else []),
                         *([f"--mark_as_phishing=http://127.0.0.1:{server.server_port}/phishing-a,http://localhost:{server.server_port}/phishing-b"] if kind == "interstitials" else []),
                         # The locked test session never makes the window key; Chromium
