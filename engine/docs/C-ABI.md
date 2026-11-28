@@ -206,7 +206,7 @@ Advertised features: `native_view`, `navigation`, `navigation_extended`, `media_
 `pip_embedded` (1.43), `perf_metrics` (1.44), `early_window` (1.45),
 `media_capture` and `search_engines` (1.46) and `extension_side_panels`
 (1.47); later ones are named in their sections (`site_permissions` 1.67,
-`webauthn_prompts` 1.68, `display_capture` 1.70, `tab_freeze` 1.71). `pip_control`, `pip_native`
+`webauthn_prompts` 1.68, `display_capture` 1.70, `tab_freeze` 1.71, `tab_freeze_now` 1.74). `pip_control`, `pip_native`
 and `script_opener` remain unadvertised names. Unknown optional operations are unsupported.
 
 | Function | Semantics |
@@ -3383,6 +3383,62 @@ minor is stacked on the tree). The shell's self-test step "tab freezing"
 minutes, its timer stops and its row is not dimmed; showing it runs it at once in the same
 document; a playing tab is not asked and is refused by the engine; Never thaws. **The shell's
 step has not run** (it needs the screen).
+
+Found on 2026-11-28 (tab/106): the runner's `--mute-audio` zeroes the samples before Chromium
+measures them, so the `freeze` kind's sound tab is never audible to Chromium's policy; it is
+refused by the bridge's media session check (`MediaIsPlaying`). Chromium's audible reasons are
+checked by `freeze_now` (below), which passes `--disable-audio-output` instead.
+
+## The person's Sleep (ABI 1.74, bridge 0.87.0)
+
+Patch `tab/106-tab-freeze-now`, feature `tab_freeze_now`. Gate on minor >= 74 and the feature;
+a host reaches the call by symbol lookup. **Built and run** (out/ReArc-codecs-arm64, overlay
+c7fa9acc3b, 2026-11-28). No struct, no callback, no event.
+
+| Function | Contract |
+|---|---|
+| `ReArcTabFreezeNow(tab)` | The person put the tab to sleep. As `ReArcTabFreeze`: the same refusals, the same `ok` (the request is held), the same end. The difference: Chromium freezes the page without waiting the five minutes after the tab was last visible. |
+
+**What is skipped, and only that.** The bridge holds a `FreezingVote` of kind
+`kPersonInitiated`. Chromium's `FreezingPolicy` (patched upstream files: `freezing.h`,
+`freezing.cc`, `freezing_policy.{h,cc}`) has a freezing type for it, `kPersonInitiatedVoting`:
+the reasons of `kVoting` without `CannotFreezeReason::kRecentlyVisible`, the one reason
+Chromium's own `kInfiniteTabs` freezing drops. It applies while every page of the browsing
+instance has the person's vote. Every other reason holds as for `ReArcTabFreeze`: visible;
+audible, and audible in the last five minutes; camera, microphone, window or display capture;
+being mirrored; WebRTC; a Web Lock or IndexedDB lock; a device; loading; notification
+permission; the opt-outs; WebUI. So does every refusal of the bridge's (see "Tab freezing").
+Nothing is faked: the last-visible time, its timer and the launch time are untouched.
+
+**Where it ends.** As any freeze request: when the tab is shown (the first), navigates, starts
+media or sound, enters picture-in-picture, is discarded, crashes, is shared or closed, when the
+host runs a script in it or sends a media action, and with `ReArcTabUnfreeze`. Nothing is kept:
+a tab shown and hidden again is recently visible for the full five minutes, and the next
+`ReArcTabFreeze` waits them.
+
+**With a request held.** `ReArcTabFreezeNow` on a tab with a `ReArcTabFreeze` request checks
+the tab again and makes the request the person's (the person's vote is cast before the first
+goes, so a frozen page stays frozen). `ReArcTabFreeze` on a tab with the person's request
+returns `ok` and leaves it the person's. `ReArcTabGetFreezeState` reports both as requested.
+
+**The host** calls it for a Sleep the person chooses (the sidebar's Sleep Tab, Sleep N Tabs,
+the Task Manager's Sleep), never for the automatic tab sleep. **State:** nothing persisted.
+
+**Tests:** `engine/tests/c_abi_freeze_now_host.mm` (`run_c_abi.py freeze_now`; off-screen
+window, no input, sound to a fake output stream with `--disable-audio-output`), at the release
+times: the runner shortens no protection time and the host checks its command line. A tab
+hidden that moment: `FreezeNow` frozen in 0.9 s and silent; `Freeze` held, page running, for
+15 s, then `FreezeNow` frozen in 0.1 s; showing the tab ends the request, and `Freeze` once it
+is hidden again waits 15 s with the page running; a tab holding a Web Lock is not frozen by
+`FreezeNow` until its page lets it go; a tab heard a moment ago is refused while heard and,
+once silent, not frozen by `FreezeNow` (recently audible). Passed 2026-11-28; `freeze`,
+`display_capture`, `dark_mode` and `local_passkeys` pass on the same build.
+`engine/tests/check_abi174_imports.py`: the 61 struct layouts of 1.73 are unchanged, one
+function is added, no struct and no callback type. The shell's self-test step "tab freezing now"
+(`ChromiumSelfTest.tabFreezeNowChecks`; the self-test's visible protection is 20 s): Sleep Tab
+freezes a tab left a moment ago within 5 s, showing it wakes it, and the rule's request once it
+is hidden again waits (falling asleep) and freezes after 20 s. **The shell's step has not run**
+(it needs the screen).
 
 ## Dark mode for websites (ABI 1.73, bridge 0.85.0)
 
