@@ -58,6 +58,14 @@ final class EngineHost {
         return spares
     }
 
+    /// The blank pages kept ready now, with what each is for (`spares`).
+    var spareEngines: [(name: String, engine: any WebEngine)] {
+        var spares: [(name: String, engine: any WebEngine)] = []
+        if let peek = preparedPeek { spares.append(("Peek", peek.engine)) }
+        if let littleArc = preparedLittleArc { spares.append(("Little \(Brand.name)", littleArc.engine)) }
+        return spares
+    }
+
     /// Move the spare, including its ABI shell identity, into live ownership.
     func takePreparedLittleArc(profileID: Profile.ID) -> UUID? {
         guard let prepared = preparedLittleArc, prepared.profileID == profileID else { return nil }

@@ -104,6 +104,17 @@ public struct TaskManagerProcess: Equatable, Sendable {
     }
 }
 
+/// What holds a live page's engine, as the Task Manager lists the page
+/// (`TaskManagerDirectory.Tab.live`). A page held by none of these is a leftover.
+public enum TaskManagerPageHolder: Equatable, Sendable {
+    /// A tab of a space, with tab sleep's State and Idle.
+    case sidebarTab(TaskManagerTabSleep)
+    /// A blank page Darni keeps ready ("Peek", "Little Darni").
+    case spare(String)
+    /// A page in another role the person uses (In use).
+    case page(TaskManagerPage)
+}
+
 /// What the shell calls the things the engine lists by ID.
 public struct TaskManagerDirectory: Equatable, Sendable {
     public struct Tab: Equatable, Sendable {
@@ -112,8 +123,9 @@ public struct TaskManagerDirectory: Equatable, Sendable {
         public var isPrivate: Bool
         /// The extension whose page this tab shows (a popup, a side panel, an options page).
         public var extensionID: String?
-        /// Tab sleep: a tab of the sidebar's. nil for the others (a private
-        /// window's, Developer Tools).
+        /// The State and Idle cells: tab sleep's for a tab of the sidebar's,
+        /// In use for a page in another role (`page`). nil only for a spare
+        /// page and a leftover, which are listed in Darni's own stack.
         public var sleep: TaskManagerTabSleep?
         /// The shell's tab this page is (its `TaskManagerUnloadedTab.id`), so
         /// a tab listed with a page is not also listed as unloaded.
@@ -128,10 +140,19 @@ public struct TaskManagerDirectory: Equatable, Sendable {
         /// the person's. Its process is listed in Darni's own stack as
         /// "Spare page: Peek", not as a tab.
         public var spare: String?
+        /// A page the person uses that is not a tab of a space (a Peek, a
+        /// Little Darni window...): its row says what it is ("Peek: Wikipedia")
+        /// and its State is In use.
+        public var page: TaskManagerPage?
+        /// A page nothing of Darni's holds any more: no tab, Peek, window,
+        /// tool or spare. Not a page of the person's: its process is listed
+        /// in Darni's own stack as "Leftover page: <title>", never as a tab with no State.
+        public var isLeftover: Bool
 
         public init(
             title: String, isPrivate: Bool = false, extensionID: String? = nil, sleep: TaskManagerTabSleep? = nil,
-            sidebarID: String? = nil, pageURL: String? = nil, isLoading: Bool = false, spare: String? = nil
+            sidebarID: String? = nil, pageURL: String? = nil, isLoading: Bool = false, spare: String? = nil,
+            page: TaskManagerPage? = nil, isLeftover: Bool = false
         ) {
             self.title = title
             self.isPrivate = isPrivate
@@ -141,16 +162,44 @@ public struct TaskManagerDirectory: Equatable, Sendable {
             self.pageURL = pageURL
             self.isLoading = isLoading
             self.spare = spare
+            self.page = page
+            self.isLeftover = isLeftover
         }
 
         /// A spare page Darni keeps ready (`spare`).
         public static func spare(_ name: String) -> Tab { Tab(title: name, spare: name) }
 
+        /// A live page, by what holds its engine (`TaskManagerPageHolder`; nil:
+        /// nothing does, a leftover). A sidebar tab has tab sleep's State; a
+        /// page in another role is In use; a spare and a leftover are Darni's
+        /// own. Every page the Tabs filter lists has a State.
+        public static func live(
+            title: String, holder: TaskManagerPageHolder?, isPrivate: Bool = false, extensionID: String? = nil,
+            sidebarID: String? = nil, pageURL: String? = nil, isLoading: Bool = false
+        ) -> Tab {
+            switch holder {
+            case .spare(let name)?:
+                return .spare(name)
+            case .sidebarTab(let sleep)?:
+                return Tab(title: title, isPrivate: isPrivate, extensionID: extensionID, sleep: sleep, sidebarID: sidebarID,
+                           pageURL: pageURL, isLoading: isLoading)
+            case .page(let page)?:
+                return Tab(title: title, isPrivate: isPrivate, extensionID: extensionID, sleep: TaskManagerTabSleep(state: .inUse(page)),
+                           sidebarID: sidebarID, pageURL: pageURL, isLoading: isLoading, page: page)
+            case nil:
+                return Tab(title: title, isPrivate: isPrivate, extensionID: extensionID, sidebarID: sidebarID, pageURL: pageURL,
+                           isLoading: isLoading, isLeftover: true)
+            }
+        }
+
+        /// The row's title before the page's own: "Tab", "Private tab", "Peek".
+        public var label: String { page?.label ?? (isPrivate ? "Private tab" : "Tab") }
+
         /// Unloaded: Chromium's discard keeps the tab's main frame, emptied,
         /// in its renderer, so the engine still lists the tab in that
         /// process. Nothing of the page is in memory: no task of the process.
-        /// A spare page is not a page of the person's either.
-        public var hasPage: Bool { sleep?.state != .unloaded && spare == nil }
+        /// A spare page and a leftover are not pages of the person's either.
+        public var hasPage: Bool { sleep?.state != .unloaded && spare == nil && !isLeftover }
     }
 
     /// By engine tab ID. A tab the shell has no page for is left out.
@@ -467,7 +516,7 @@ public enum TaskManagerRows {
         var tabTitles: [String] = []
         for (id, tab) in known where mainFrames?.contains(id) ?? true {
             tasks.append(TaskManagerTask(
-                id: "\(pid)/tab/\(id)", title: "\(tab.isPrivate ? "Private tab" : "Tab"): \(tab.title)", icon: .tab(id), kind: .tab, site: site
+                id: "\(pid)/tab/\(id)", title: "\(tab.label): \(tab.title)", icon: .tab(id), kind: .tab, site: site
             ))
             tabTitles.append(tab.title)
         }
@@ -489,7 +538,8 @@ public enum TaskManagerRows {
     /// holds, so a process listed there says why. A blank page Darni keeps
     /// ready for Peek or Little Darni ("Spare page: Peek"); the process an
     /// unloaded tab left behind (Chromium keeps the discarded tab's emptied
-    /// frame in its renderer: "Renderer kept after unload: Mail"); Chromium's
+    /// frame in its renderer: "Renderer kept after unload: Mail"); a page
+    /// nothing of Darni's holds any more ("Leftover page: Mail"); Chromium's
     /// own warmed-up spare; or a renderer the shell has no name for.
     static func helperRendererTitle(_ process: TaskManagerProcess, directory: TaskManagerDirectory) -> String {
         let tabs = process.tabIDs.compactMap { directory.tabs[$0] }
@@ -497,6 +547,8 @@ public enum TaskManagerRows {
         if !spares.isEmpty { return "Spare page: " + spares.joined(separator: ", ") }
         let unloaded = tabs.filter { $0.sleep?.state == .unloaded }.map(\.title)
         if !unloaded.isEmpty { return "Renderer kept after unload: " + unloaded.joined(separator: ", ") }
+        let leftovers = tabs.filter(\.isLeftover).map(\.title)
+        if !leftovers.isEmpty { return "Leftover page: " + leftovers.joined(separator: ", ") }
         return process.details?.isSpare == true ? "Spare renderer" : "Renderer"
     }
 

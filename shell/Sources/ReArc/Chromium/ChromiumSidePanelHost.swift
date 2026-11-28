@@ -27,6 +27,9 @@ final class ChromiumSidePanelHost: ExtensionSidePanelBackend {
         self.model = model
     }
 
+    /// The engine tab is a side panel this host shows (the Task Manager's In use).
+    func showsPanel(tab: UInt64) -> Bool { engines[tab] != nil }
+
     private var controller: ExtensionSidePanelController? { model?.extensions.sidePanels }
 
     func install() {

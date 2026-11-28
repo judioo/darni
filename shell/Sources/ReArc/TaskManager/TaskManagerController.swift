@@ -495,15 +495,28 @@ final class TaskManagerController {
     }
 
     /// End task. When it reaches a tab the person did not choose, the
-    /// processes are ended only after `confirm` calls back with true. What it
-    /// ends is fixed when End task is chosen: a reading meanwhile changes nothing.
-    func endSelection(confirm: (TaskManagerEndConfirmation, @escaping (Bool) -> Void) -> Void) {
-        let plan = endPlan
+    /// processes are ended only after `confirm` calls back with true. At the
+    /// answer the plan is made again for the same selection: if a reading
+    /// meanwhile changed what would end or whom it stops (Chromium put another
+    /// tab's page in one of the processes), nothing ends and the new plan is
+    /// asked about as if End task had been chosen again (security TM-01).
+    func endSelection(confirm: @escaping (TaskManagerEndConfirmation, @escaping (Bool) -> Void) -> Void) {
+        endSelection(of: selection, confirm: confirm)
+    }
+
+    private func endSelection(of chosen: Set<TaskManagerSelectionKey>, confirm: @escaping (TaskManagerEndConfirmation, @escaping (Bool) -> Void) -> Void) {
+        let plan = TaskManagerEndPlan(selection: chosen, stacks: stacks)
         let targets = targets(of: plan)
         guard !targets.isEmpty else { return }
         guard let question = plan.confirmation else { return end(targets) }
         confirm(question) { [weak self] accepted in
-            if accepted { self?.end(targets) }
+            guard accepted, let self else { return }
+            let now = TaskManagerEndPlan(selection: chosen, stacks: self.stacks)
+            if now == plan {
+                self.end(self.targets(of: now))
+            } else {
+                self.endSelection(of: chosen, confirm: confirm)
+            }
         }
     }
 
@@ -598,6 +611,31 @@ extension BrowserViewModel {
             ))
         }
         return (byTab, unloaded)
+    }
+
+    /// What holds each live page's engine, by the engine's identity
+    /// (`ObjectIdentifier`), for the Task Manager's rows: a tab of a space
+    /// with tab sleep's State (`byTab`, from `taskManagerTabSleep`), the open
+    /// Peek, a Little Darni window, a private window, a spare page. An engine
+    /// in none of these is a page nothing of Darni's holds any more (a
+    /// leftover). Engines are matched by identity, not shell ID: a tab's
+    /// engine of another profile, which the next reconcile drops, never takes
+    /// the State of the tab's current one.
+    func taskManagerPageHolders(sleep byTab: [Tab.ID: TaskManagerTabSleep]) -> [ObjectIdentifier: TaskManagerPageHolder] {
+        func key(_ engine: any WebEngine) -> ObjectIdentifier { ObjectIdentifier(engine as AnyObject) }
+        var holders: [ObjectIdentifier: TaskManagerPageHolder] = [:]
+        for (id, profile, engine) in engineHost.allTabEngines() {
+            guard let tab = store.tab(withID: id), profile == profileID(for: tab), let sleep = byTab[id] else { continue }
+            holders[key(engine)] = .sidebarTab(sleep)
+        }
+        for spare in engineHost.spareEngines { holders[key(spare.engine)] = .spare(spare.name) }
+        if let peek = peekEngine { holders[key(peek)] = .page(.peek) }
+        for window in store.littleArcLiveWindows {
+            guard let engine = engineHost.existingLittleArcEngine(window.id, profileID: window.profileID) else { continue }
+            holders[key(engine)] = .page(.littleDarni)
+        }
+        for window in privateWindows.values { holders[key(window.engine)] = .page(.privateWindow) }
+        return holders
     }
 
     /// Tab sleep's settings for the Task Manager's help.

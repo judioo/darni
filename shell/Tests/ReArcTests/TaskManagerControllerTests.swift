@@ -393,6 +393,37 @@ final class TaskManagerControllerTests: XCTestCase {
         XCTAssertEqual(source.ended, [300], "an answer with no question ends nothing")
     }
 
+    /// Security TM-01: while the card waits, Chromium puts another tab's page
+    /// in a process End task would end. The answer ends nothing and the card
+    /// asks again, naming that tab.
+    func testAnAnswerAfterAnotherTabMovedIntoTheProcessAsksAgainAndEndsNothing() async throws {
+        let source = linkedInSource()
+        let controller = makeController(source)
+        controller.apply(sample(source), at: 50)
+        controller.selection = [.row("tab/2")]
+
+        controller.endTask()
+        let first = try XCTUnwrap(controller.endQuestion)
+        XCTAssertFalse(first.message.contains("Jobs"))
+
+        // A third LinkedIn tab opens, and its page goes into 84221.
+        source.directory.tabs[3] = .init(title: "Jobs | LinkedIn", sleep: .init(state: .active, idle: 5), sidebarID: "J")
+        source.processes[2].tabIDs = [1, 2, 3]
+        source.processes[2].details?.mainFrameTabIDs = [2, 3]
+        controller.apply(sample(source), at: 51)
+
+        controller.answerEndQuestion(true)
+        for _ in 0 ..< 20 { await Task.yield() }
+        XCTAssertEqual(source.ended, [], "the plan changed under the card: nothing ends")
+        let again = try XCTUnwrap(controller.endQuestion, "the new plan is asked about")
+        XCTAssertNotEqual(again, first)
+        XCTAssertTrue(again.message.contains("“Jobs | LinkedIn”"), again.message)
+
+        controller.answerEndQuestion(true)
+        await settle("the process to end") { source.ended == [84221] }
+        XCTAssertNil(controller.endQuestion)
+    }
+
     func testTheEndQuestionIsDarnisOwnSheet() {
         let question = TaskManagerEndConfirmation(ending: ["Mail"], alsoStopping: ["News"], framesIn: [])
         var answers: [Bool] = []

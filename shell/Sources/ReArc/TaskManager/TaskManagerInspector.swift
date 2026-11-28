@@ -367,6 +367,7 @@ struct TaskManagerTabControlsCard: View {
         case .fallingAsleep, .sleeping: return "moon.zzz.fill"
         case .unloaded: return "arrow.down.to.line"
         case .notLoaded: return "tray"
+        case .inUse: return "macwindow"
         }
     }
 
@@ -382,11 +383,13 @@ struct TaskManagerTabControlsCard: View {
     /// Why Sleep or Unload is off for this tab.
     static func unavailable(_ stack: TaskManagerStack, action: String) -> String {
         guard let sleep = stack.sleep else { return "Only a tab of a space can \(action) from here." }
+        // A Peek, a Little Darni window...: tab sleep leaves it alone, and its State's tooltip says why.
+        if case .inUse = sleep.state { return sleep.state.explanation }
         if action == "sleep" { return sleepUnavailable(sleep).text }
         switch sleep.state {
         case .unloaded: return "Already unloaded."
         case .notLoaded: return "Not loaded: nothing in memory to unload."
-        case .keptAwake: return sleep.state.explanation
+        case .keptAwake, .inUse: return sleep.state.explanation
         case .active where sleep.isOnScreen: return "On screen. A tab unloads once you leave it."
         case .sleeping, .fallingAsleep, .active: return "Can't unload this tab now."
         }
@@ -400,6 +403,7 @@ struct TaskManagerTabControlsCard: View {
         case .sleeping, .fallingAsleep: return .asleep
         case .keptAwake(let reason): return .inUse(reason)
         case .active: return sleep.isOnScreen ? .onScreen : .engineCannotFreeze
+        case .inUse: return .notNow
         }
     }
 }

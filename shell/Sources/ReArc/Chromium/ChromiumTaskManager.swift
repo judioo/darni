@@ -143,9 +143,10 @@ final class ChromiumTaskManagerSource: TaskManagerSource {
     private func directory(for processes: [ChromiumProcessInfo]) -> TaskManagerDirectory {
         var directory = TaskManagerDirectory()
         let sleep = model.taskManagerTabSleep()
+        let holders = model.taskManagerPageHolders(sleep: sleep.byTab)
         let listed = Set(processes.flatMap(\.tabIDs))
         for id in listed {
-            directory.tabs[id] = tab(id, sleep: sleep.byTab)
+            directory.tabs[id] = tab(id, holders: holders)
         }
         // A discarded tab is still in the engine's list (its emptied main
         // frame stays in the renderer): the rows tell it by its State, and
@@ -161,14 +162,21 @@ final class ChromiumTaskManagerSource: TaskManagerSource {
         return directory
     }
 
-    private func tab(_ id: UInt64, sleep: [Tab.ID: TaskManagerTabSleep]) -> TaskManagerDirectory.Tab? {
-        guard let engine = runtime.engine(forTab: id) else {
-            // DevTools windows are engine tabs with no page of the shell's.
-            let isDevTools = runtime.devToolsFrontends.contains(id) || runtime.devToolsToolboxes.contains(id)
-            return isDevTools ? TaskManagerDirectory.Tab(title: "Developer Tools") : nil
+    /// A listed engine tab by what holds its page (`BrowserViewModel.taskManagerPageHolders`):
+    /// a sidebar tab with tab sleep's State; the open Peek, a Little Darni
+    /// window, a private window's page, Developer Tools or an extension's
+    /// popup or side panel, In use; a spare page; else a leftover, listed in
+    /// Darni's own stack. No page is a tab row with no State.
+    private func tab(_ id: UInt64, holders: [ObjectIdentifier: TaskManagerPageHolder]) -> TaskManagerDirectory.Tab? {
+        // DevTools windows are engine tabs with no page of the shell's (their engine, if any, is the window's).
+        if runtime.devToolsFrontends.contains(id) || runtime.devToolsToolboxes.contains(id) {
+            return .live(title: "Developer Tools", holder: .page(.devTools))
         }
-        // A blank page kept ready for Peek or Little Darni: Darni's own, not a tab.
-        if let spare = model.engineHost.spareName(forShellID: engine.shellID) { return .spare(spare) }
+        guard let engine = runtime.engine(forTab: id) else { return nil }
+        var holder = holders[ObjectIdentifier(engine)]
+        if holder == nil, (model.extensions.backend as? ChromiumExtensionHost)?.showsExtensionPage(tab: id) == true {
+            holder = .page(.extensionPage)
+        }
         let url = engine.currentURL
         let saved = model.store.tab(withID: engine.shellID)?.displayTitle
         // Chrome's order: the page's title, else its address.
@@ -176,9 +184,9 @@ final class ChromiumTaskManagerSource: TaskManagerSource {
         // The page's address for the history's growth rule: without its fragment, which is no new page.
         var page = url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }
         page?.fragment = nil
-        return TaskManagerDirectory.Tab(
-            title: title, isPrivate: engine.profileKey.isOffTheRecord,
-            extensionID: url?.scheme == "chrome-extension" ? url?.host : nil, sleep: sleep[engine.shellID],
+        return .live(
+            title: title, holder: holder, isPrivate: engine.profileKey.isOffTheRecord,
+            extensionID: url?.scheme == "chrome-extension" ? url?.host : nil,
             sidebarID: engine.shellID.uuidString, pageURL: page?.string, isLoading: engine.isLoading
         )
     }
