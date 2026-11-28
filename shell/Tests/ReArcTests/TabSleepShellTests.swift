@@ -1092,7 +1092,7 @@ final class TabSleepShellTests: XCTestCase {
         let (model, tabs, engines) = makeModel(["a", "b", "outside"])
         _ = model.handleSelectionClick(on: tabs["a"]!.id, in: nil, modifiers: .command)
         _ = model.handleSelectionClick(on: tabs["b"]!.id, in: nil, modifiers: .command)
-        // A row of the selection gets the selection's menu, which (as for Unload Tab) has no Sleep.
+        // A row of the selection gets the selection's menu (its Sleep N Tabs: below).
         let targets = model.store.menuTargets(for: tabs["a"]!.id, in: nil)
         XCTAssertGreaterThan(targets.count, 1)
         XCTAssertTrue(targets.contains(tabs["b"]!.id))
@@ -1102,5 +1102,198 @@ final class TabSleepShellTests: XCTestCase {
         XCTAssertEqual(engines["outside"]!.calls, ["freeze"])
         XCTAssertEqual(engines["a"]!.calls, [], "the selection is not put to sleep with it")
         XCTAssertEqual(engines["b"]!.calls, [])
+    }
+
+    // MARK: The selection menu's Sleep N Tabs and Unload N Tabs (owner, 2026-11-28)
+
+    /// A model whose tabs `heard` plays sound, `asleep` is asleep, `gone` is unloaded and
+    /// `loading` still loads, beside idle ones and the tab on screen (`front`).
+    private func makeBatchModel(_ extra: [String] = []) -> (model: BrowserViewModel, tabs: [String: Tab], engines: [String: SleepEngine]) {
+        let made = makeModel(["idle", "idle2", "heard", "asleep", "gone", "loading"] + extra, shown: 5)
+        made.model.mediaStateByTab[made.tabs["heard"]!.id] = WebMediaState(isAudible: true)
+        made.engines["asleep"]!.isFreezeRequested = true
+        made.model.unloadTab(made.tabs["gone"]!.id)
+        made.engines["loading"]!.isLoading = true
+        for engine in made.engines.values { engine.calls = [] }
+        return made
+    }
+
+    func testTheSelectionMenuCountsOnlyTheTabsEachItemActsOnAndSaysWhatItSkips() {
+        let (model, tabs, _) = makeBatchModel()
+        let ids = ["front", "idle", "idle2", "heard", "asleep", "gone", "loading"].map { tabs[$0]!.id }
+
+        let sleep = model.sleepPlan(for: ids)
+        // Loading does not stop the single Sleep Tab either: the engine holds the request until the page is done.
+        XCTAssertEqual(sleep.tabs, ["idle", "idle2", "loading"].map { tabs[$0]!.id })
+        XCTAssertEqual(sleep.skipped, [.onScreen, .inUse(.playingSound)], "asleep and unloaded tabs are nothing to do, not skips")
+        XCTAssertEqual(sleep.menuTitle, "Sleep 3 Tabs")
+        XCTAssertTrue(sleep.isEnabled)
+        XCTAssertEqual(sleep.help, TabSleepUnavailable.sleepHelp + " Skips 2: on screen, playing sound.")
+
+        let unload = model.unloadPlan(for: ids)
+        // A frozen tab can still be unloaded; the unloaded one is nothing to do.
+        XCTAssertEqual(unload.tabs, ["idle", "idle2", "asleep"].map { tabs[$0]!.id })
+        XCTAssertEqual(unload.skipped, [.onScreen, .inUse(.playingSound), .loading])
+        XCTAssertEqual(unload.menuTitle, "Unload 3 Tabs")
+        XCTAssertEqual(unload.help, TabSleepUnavailable.unloadHelp + " Skips 3: on screen, playing sound and more.")
+
+        // Each tab's verdict is its single Sleep Tab's.
+        for id in ids {
+            XCTAssertEqual(sleep.tabs.contains(id), model.canSleepTab(id))
+        }
+    }
+
+    func testOneTabThatAppliesReadsAsTheRowMenusItem() {
+        let (model, tabs, _) = makeBatchModel()
+        let ids = ["front", "idle", "heard"].map { tabs[$0]!.id }
+        XCTAssertEqual(model.sleepPlan(for: ids).menuTitle, "Sleep Tab")
+        XCTAssertEqual(model.unloadPlan(for: ids).menuTitle, "Unload Tab")
+    }
+
+    func testAnItemIsOffWithItsReasonWhenNoSelectedTabCanTakeIt() {
+        let (model, tabs, _) = makeBatchModel()
+        let done = model.sleepPlan(for: ["asleep", "gone"].map { tabs[$0]!.id })
+        XCTAssertFalse(done.isEnabled)
+        XCTAssertEqual(done.menuTitle, "Sleep Tabs")
+        XCTAssertEqual(done.help, "Already asleep or not loaded.")
+
+        let refused = model.sleepPlan(for: ["front", "heard"].map { tabs[$0]!.id })
+        XCTAssertFalse(refused.isEnabled)
+        XCTAssertEqual(refused.help, "None can sleep now: on screen, playing sound.")
+
+        let unload = model.unloadPlan(for: ["gone"].map { tabs[$0]!.id })
+        XCTAssertFalse(unload.isEnabled)
+        XCTAssertEqual(unload.menuTitle, "Unload Tabs")
+        XCTAssertEqual(unload.help, "Already unloaded or not loaded.")
+        XCTAssertEqual(model.unloadPlan(for: ["front", "loading"].map { tabs[$0]!.id }).help, "None can unload now: on screen, loading.")
+
+        // Off means off: the action does nothing to a tab that refuses.
+        let result = model.sleepTabs(["front", "heard"].map { tabs[$0]!.id })
+        XCTAssertEqual(result.done, 0)
+        XCTAssertEqual(model.toast?.message, "No Tabs Put to Sleep · 2 skipped: on screen, playing sound")
+    }
+
+    func testSleepNTabsSleepsEachAsSleepTabDoesSkipsTheRestAndTheHistorySaysFromTheSidebar() {
+        let (model, tabs, engines) = makeBatchModel()
+        model.taskManager.startPolling()
+        defer { model.taskManager.stopPolling() }
+        let ids = ["front", "idle", "idle2", "heard", "asleep", "gone"].map { tabs[$0]!.id }
+        let result = model.sleepTabs(ids)
+        XCTAssertEqual(result, TabBatchResult(action: .sleep, done: 2, skipped: [.onScreen, .inUse(.playingSound)]))
+        XCTAssertEqual(engines["idle"]!.calls, ["freeze"])
+        XCTAssertEqual(engines["idle2"]!.calls, ["freeze"])
+        for name in ["front", "heard", "asleep", "gone"] {
+            XCTAssertEqual(engines[name]!.calls, [], "\(name) is left as it was")
+        }
+        XCTAssertEqual(events(model, tabs["idle"]!), ["fellAsleep sidebar"])
+        XCTAssertEqual(events(model, tabs["idle2"]!), ["fellAsleep sidebar"])
+        XCTAssertEqual(events(model, tabs["heard"]!), [])
+        XCTAssertTrue(model.tabsSleptByHand.isSuperset(of: [tabs["idle"]!.id, tabs["idle2"]!.id]), "they hold until shown or used")
+        XCTAssertEqual(model.toast?.message, "Put 2 Tabs to Sleep · 2 skipped: on screen, playing sound")
+        XCTAssertEqual(model.toast?.systemImage, "moon.zzz.fill")
+    }
+
+    func testATabWhoseEngineSaysNotNowIsSkippedAsBusy() {
+        let (model, tabs, engines) = makeBatchModel()
+        engines["idle2"]!.freezeAnswer = .refusedForNow
+        let result = model.sleepTabs(["idle", "idle2"].map { tabs[$0]!.id })
+        XCTAssertEqual(result.done, 1)
+        XCTAssertEqual(result.skipped, [.busy])
+        XCTAssertFalse(model.tabsSleptByHand.contains(tabs["idle2"]!.id))
+        XCTAssertEqual(model.toast?.message, "Put 1 Tab to Sleep · 1 skipped: busy")
+    }
+
+    func testUnloadNTabsSkipsEveryTabInUseOnScreenOrLoadingAndTheHistorySaysFromTheSidebar() {
+        let (model, tabs, engines) = makeBatchModel(["call", "download"])
+        model.captureStateByTab[tabs["call"]!.id] = MediaCaptureState(isCapturingVideo: true)
+        let created = DownloadEvent(kind: .created, guid: "batch", url: "https://download.test/big.zip", targetPath: "/tmp/big.zip", totalBytes: 100)
+        model.downloads.apply(created, source: .webKit)
+        model.downloads.noteOrigin(DownloadOrigin(page: TidyDownloads.Origin(), isPrivate: false, engine: ObjectIdentifier(engines["download"]!)), for: "batch")
+        model.taskManager.startPolling()
+        defer { model.taskManager.stopPolling() }
+        let selected = model.store.selectedTabID
+        let ids = ["front", "idle", "asleep", "heard", "loading", "call", "download", "gone"].map { tabs[$0]!.id }
+
+        let result = model.unloadTabs(ids)
+        XCTAssertEqual(result.done, 2)
+        XCTAssertEqual(result.skipped, [.onScreen, .inUse(.playingSound), .loading, .inUse(.capturing), .inUse(.downloading)])
+        XCTAssertEqual(engines["idle"]!.calls, ["discard"])
+        XCTAssertEqual(engines["asleep"]!.calls, ["discard"])
+        for name in ["front", "heard", "loading", "call", "download", "gone"] {
+            XCTAssertEqual(engines[name]!.calls, [], "\(name) is left loaded")
+        }
+        XCTAssertTrue(model.isTabUnloaded(tabs["idle"]!.id))
+        XCTAssertEqual(model.store.selectedTabID, selected, "the tab on screen stays on screen: nothing moves the selection")
+        XCTAssertEqual(events(model, tabs["idle"]!), ["unloaded sidebar"])
+        XCTAssertEqual(events(model, tabs["asleep"]!), ["unloaded sidebar"])
+        XCTAssertEqual(model.toast?.message, "Unloaded 2 Tabs · 5 skipped: on screen, playing sound and more")
+        XCTAssertEqual(model.toast?.systemImage, "arrow.down.to.line")
+    }
+
+    /// One tab's Unload Tab drops a page that won't be discarded; several at once never do.
+    func testUnloadNTabsNeverForcesAPageTheEngineWontDiscard() throws {
+        let (model, tabs, engines) = makeBatchModel()
+        engines["idle2"]!.discardAnswer = .refusedForNow
+        let result = model.unloadTabs(["idle", "idle2"].map { tabs[$0]!.id })
+        XCTAssertEqual(result, TabBatchResult(action: .unload, done: 1, skipped: [.busy]))
+        XCTAssertEqual(engines["idle2"]!.calls, ["discard"], "asked once, no retry")
+        let refused = tabs["idle2"]!
+        XCTAssertTrue(model.engineHost.engine(forTabID: refused.id, profileID: model.profileID(for: refused)) === engines["idle2"]!,
+                      "the page stays loaded")
+        XCTAssertFalse(model.isTabUnloaded(refused.id))
+        XCTAssertEqual(model.toast?.message, "Unloaded 1 Tab · 1 skipped: busy")
+        // Nothing comes back later to drop it.
+        let expectation = expectation(description: "retry window")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { expectation.fulfill() }
+        wait(for: [expectation], timeout: 2)
+        XCTAssertEqual(engines["idle2"]!.calls, ["discard"])
+    }
+
+    func testPinnedFolderSplitAndTabGroupTabsFollowTheSingleTabRules() throws {
+        let (model, tabs, engines) = makeModel(["pinned", "inFolder", "paneA", "paneB", "grouped", "folderHeard"], shown: 5)
+        let store = model.store
+        let id = { (name: String) in tabs[name]!.id }
+        store.pinTabs([id("pinned"), id("inFolder"), id("folderHeard")])
+        let folder = try XCTUnwrap(store.createFolder(containing: [id("inFolder"), id("folderHeard")]))
+        model.mediaStateByTab[id("folderHeard")] = WebMediaState(isAudible: true)
+        let split = try XCTUnwrap(store.split(selection: [id("paneA"), id("paneB")]))
+        let group = try XCTUnwrap(store.createTabGroup(containing: [id("grouped")]))
+        XCTAssertNotNil(store.tabGroupID(holding: id("grouped")))
+        model.selectTab(id("front"))
+        for engine in engines.values { engine.calls = [] }
+
+        // The rows: a pinned tab, a folder (its tabs), a split (its panes) and a tab group's tab.
+        let rows = [id("pinned"), folder.id, split.id, id("grouped")]
+        let sleep = model.sleepPlan(for: rows)
+        XCTAssertEqual(Set(sleep.tabs), Set(["pinned", "inFolder", "paneA", "paneB", "grouped"].map(id)))
+        XCTAssertEqual(sleep.skipped, [.inUse(.playingSound)], "a folder's tab in use is skipped as on its own")
+        XCTAssertEqual(sleep.menuTitle, "Sleep 5 Tabs")
+        for tabID in store.carriedTabIDs(rows) {
+            XCTAssertEqual(sleep.tabs.contains(tabID), model.canSleepTab(tabID))
+        }
+        XCTAssertEqual(model.unloadPlan(for: rows).menuTitle, "Unload 5 Tabs")
+
+        let result = model.sleepTabs(rows)
+        XCTAssertEqual(result.done, 5)
+        XCTAssertEqual(engines["folderHeard"]!.calls, [])
+        XCTAssertEqual(engines["paneA"]!.calls, ["freeze"])
+        XCTAssertEqual(engines["grouped"]!.calls, ["freeze"])
+        XCTAssertNotNil(store.tabGroup(withID: group.groupID), "the group is untouched")
+        XCTAssertEqual(store.kind(of: id("pinned")), .pinned, "sleep moves nothing")
+    }
+
+    func testARowOfTheSelectionGetsTheSelectionsSleepAndUnload() {
+        let (model, tabs, engines) = makeModel(["a", "b", "outside"], shown: 5)
+        _ = model.handleSelectionClick(on: tabs["a"]!.id, in: nil, modifiers: .command)
+        _ = model.handleSelectionClick(on: tabs["b"]!.id, in: nil, modifiers: .command)
+        let targets = model.store.menuTargets(for: tabs["a"]!.id, in: nil)
+        XCTAssertTrue(targets.contains(tabs["b"]!.id))
+        let plan = model.sleepPlan(for: targets)
+        XCTAssertTrue(plan.tabs.contains(tabs["a"]!.id) && plan.tabs.contains(tabs["b"]!.id))
+        model.sleepTabs(targets)
+        XCTAssertEqual(engines["a"]!.calls, ["freeze"])
+        XCTAssertEqual(engines["b"]!.calls, ["freeze"])
+        XCTAssertEqual(engines["outside"]!.calls, [], "only the selection")
+        XCTAssertNotNil(model.store.multiSelectedIDs(in: nil), "the selection stays, for Unload next")
     }
 }
