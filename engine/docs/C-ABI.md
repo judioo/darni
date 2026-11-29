@@ -3596,7 +3596,7 @@ folders are one, under the user data folder; bad names are refused. The same run
 `--use-fake-native-screen-capture-picker` and `--use-fake-dmserver` and requires a release engine
 to drop both (tab/078). `engine/tests/check_abi175_imports.py`: layouts kept, one function added.
 Shell: `EngineDiagnosticsTests`, and the self-test step "native messaging folder".
-Built on 2026-11-29 in `out/ReArc-codecs-arm64` (overlay 21a56e06d5 within 310f9514c3); the host
+Built on 2026-11-29 in `out/ReArc-codecs-arm64` (overlay 21a56e06d5 within 42149a632d); the host
 and the import check pass on that release engine. The self-test step has not run yet (screen).
 
 ## Safe Browsing on a tab (ABI 1.76, bridge 0.89.0)
@@ -3626,5 +3626,38 @@ not find a bridge tab.
 **Tests.** `engine/tests/c_abi_safe_browsing_state_host.mm` (`run_c_abi.py safe_browsing_state`):
 a tab of the default profile and a tab of a private profile. `engine/tests/check_abi176_imports.py`.
 Shell: `EngineDiagnosticsTests`, and the self-test step "Safe Browsing on a tab".
-Built on 2026-11-29 in `out/ReArc-codecs-arm64` (overlay 310f9514c3); the host and the import
+Built on 2026-11-29 in `out/ReArc-codecs-arm64` (overlay 310f9514c3 within 42149a632d); the host and the import
+check pass on that release engine. The self-test step has not run yet (screen).
+
+## External extensions folder (ABI 1.77, bridge 0.90.0)
+
+Feature `external_extensions_own_directory`, engine patch `tab/109-external-extensions-own-directory`,
+security finding EX-01. First engine: Chromium 159.0.8154.34.
+
+For every profile Chromium has two providers of "external extensions": files (`<extension id>.json`,
+or one `external_extensions.json`) that each name an extension to install. One reads the user
+folder, `<user data>/External Extensions`. The other reads a system-wide folder, which on the Mac
+is the literal `/Library/Application Support/Google/Chrome/External Extensions`: Google Chrome's,
+in a build that is not Chrome too. The engine points the second provider at
+`<user data>/NoSystemExternalExtensions` when it starts, before any profile or extension loads.
+Nothing creates that folder, so the provider finds no file. The user folder is unchanged.
+
+| Function | Contract |
+|---|---|
+| `ReArcEngineCopyExternalExtensionsState(&json)` | For tests and the self-test. `*json`, to free with `ReArcBufferFree`: `"user_data_directory"`; `"user_directory"` and `"system_directory"` as Chromium resolves them now; `"own"`: the system folder is inside the user data folder; `"system_files"`: the names of the files the system provider would take from its folder now (`external_extensions.json` and every other `*.json` in it), sorted. Main thread. It lists one folder and nothing else. |
+
+- **Refused:** a null `json` (`invalid_argument`).
+- **Fails closed.** If the override cannot be installed the engine stops at startup (`CHECK`):
+  it never runs reading Google Chrome's folder.
+- **Test switch.** `--rearc-test-system-external-extensions-dir=<absolute folder>` stands for the
+  system folder before the engine replaces it, so a test can put files "in the system folder"
+  without writing under `/Library`. It widens nothing, in any build.
+- **Persisted state.** None, and no folder is created.
+
+**Tests.** `engine/tests/c_abi_external_extensions_host.mm` (`run_c_abi.py external_extensions`):
+two files in a stand-in system folder are not taken; the provider's folder is the one inside the
+user data folder and does not exist; the profile holds nothing of the planted extension.
+`engine/tests/check_abi177_imports.py`: layouts kept, one function added. Shell:
+`EngineDiagnosticsTests`, and the self-test step "external extensions folder".
+Built on 2026-11-29 in `out/ReArc-codecs-arm64` (overlay 42149a632d); the host and the import
 check pass on that release engine. The self-test step has not run yet (screen).
