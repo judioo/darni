@@ -28,21 +28,25 @@ can-make-default flags; ReArcSearchSetDefaultEngine makes one the
 user-selected default. framework.exports and framework.order list the five
 new functions. Existing ABI layouts remain unchanged.
 
-Last rebased: 2026-11-06 onto Chromium 156.0.8078.74 (d331de35ca).
+Chromium 159 (2026-11-29): TemplateURLID is a typed ID (base::IdType64): the
+engine list takes its value, and ReArcProfileSetDefaultSearchEngine makes
+one from the host's number.
+
+Last rebased: 2026-11-29 onto Chromium 159.0.8154.34 (4deb883708).
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- chrome/app/framework.exports                  |   5 +
- chrome/app/framework.order                    |   5 +
- chrome/browser/BUILD.gn                       |   1 +
- .../browser/rearc_bridge/rearc_abi_internal.h |   3 +
- .../browser/rearc_bridge/rearc_engine_abi.h   |  75 ++++-
- .../browser/rearc_bridge/rearc_engine_abi.mm  |   2 +
- .../rearc_bridge/rearc_engine_entry_mac.mm    |   2 +-
- .../rearc_bridge/rearc_media_capture.cc       | 310 ++++++++++++++++++
- .../browser/rearc_bridge/rearc_search_abi.cc  |  83 +++++
- .../rearc_bridge/rearc_services_abi.cc        |   2 +
- 10 files changed, 486 insertions(+), 2 deletions(-)
+ chrome/app/framework.exports                       |   5 +
+ chrome/app/framework.order                         |   5 +
+ chrome/browser/BUILD.gn                            |   1 +
+ chrome/browser/rearc_bridge/rearc_abi_internal.h   |   3 +
+ chrome/browser/rearc_bridge/rearc_engine_abi.h     |  75 ++++-
+ chrome/browser/rearc_bridge/rearc_engine_abi.mm    |   2 +
+ .../browser/rearc_bridge/rearc_engine_entry_mac.mm |   2 +-
+ chrome/browser/rearc_bridge/rearc_media_capture.cc | 310 ++++++++++++++++++++
+ chrome/browser/rearc_bridge/rearc_search_abi.cc    |  85 ++++++
+ chrome/browser/rearc_bridge/rearc_services_abi.cc  |   2 +
+ 10 files changed, 488 insertions(+), 2 deletions(-)
  create mode 100644 chrome/browser/rearc_bridge/rearc_media_capture.cc
 
 diff --git a/chrome/app/framework.exports b/chrome/app/framework.exports
@@ -78,10 +82,10 @@ index 349e6351c4..cc9bd71d39 100644
  _ReArcEngineRun
  _ReArcEngineShutdown
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index 6beb031e43..316ae195e9 100644
+index 9671bc4d89..e6390143e5 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1493,6 +1493,7 @@ source_set("core") {
+@@ -1768,6 +1768,7 @@ source_set("core") {
        "rearc_bridge/rearc_fullscreen.h",
        "rearc_bridge/rearc_key_equivalents.cc",
        "rearc_bridge/rearc_key_equivalents.h",
@@ -545,10 +549,10 @@ index 0000000000..37d5aa0a4b
 +  return watch->SetMuted(device, muted);
 +}
 diff --git a/chrome/browser/rearc_bridge/rearc_search_abi.cc b/chrome/browser/rearc_bridge/rearc_search_abi.cc
-index 5291cce1fd..ac7495771c 100644
+index 5291cce1fd..ece3d909e9 100644
 --- a/chrome/browser/rearc_bridge/rearc_search_abi.cc
 +++ b/chrome/browser/rearc_bridge/rearc_search_abi.cc
-@@ -470,3 +470,86 @@ ReArcStatus ReArcAutocompleteStop(uint64_t profile_id) {
+@@ -470,3 +470,88 @@ ReArcStatus ReArcAutocompleteStop(uint64_t profile_id) {
    state->Cancel();
    return REARC_OK;
  }
@@ -578,7 +582,8 @@ index 5291cce1fd..ac7495771c 100644
 +          for (TemplateURL* url : urls->GetTemplateURLs()) {
 +            if (!urls->ShowInDefaultList(url)) continue;
 +            engines.push_back(
-+                {url->id(), base::UTF16ToUTF8(url->short_name()),
++                {url->id().GetUnsafeValue(),
++                 base::UTF16ToUTF8(url->short_name()),
 +                 base::UTF16ToUTF8(url->keyword()),
 +                 rearc::Resolve(url->url_ref(), urls->search_terms_data()),
 +                 url->favicon_url().is_valid() ? url->favicon_url().spec()
@@ -621,7 +626,8 @@ index 5291cce1fd..ac7495771c 100644
 +         void* context, ReArcStatus status) {
 +        if (!status) {
 +          TemplateURLService* urls = rearc::States().at(id)->service();
-+          TemplateURL* url = urls->GetTemplateURLForId(engine_id);
++          TemplateURL* url = urls->GetTemplateURLForId(
++              TemplateURLID::FromUnsafeValue(engine_id));
 +          if (!url) {
 +            status = REARC_NOT_FOUND;
 +          } else if (urls->is_default_search_managed() ||
@@ -655,6 +661,3 @@ index aa3ff0fc3f..4557529825 100644
    Pages().erase(id);
  }
  bool ABIHasServiceFeature(const char* feature) {
--- 
-2.54.0 (Apple Git-157)
-

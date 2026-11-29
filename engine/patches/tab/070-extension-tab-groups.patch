@@ -32,6 +32,8 @@ ABI 1.50 extension_tab_groups, no new functions or structs. Bridge 0.53.0.
 Chromium 159 (2026-11-29): Its two windows.* hunks (windows.create accepting
 the popup type, windows.update through the host) are in windows_api.cc with
 tab/054's; the tabs.group and tabs.ungroup hunks stay in tabs_api.cc.
+extensions::Event takes its arguments as a shared EventArgs
+(base::RefCountedData<base::ListValue>).
 
 Last rebased: 2026-11-29 onto Chromium 159.0.8154.34 (4deb883708).
 
@@ -260,7 +262,7 @@ index 0dcef70e62..dfd479c9f4 100644
  
  void ReArcEngineSetLifecycleCallbacks(
 diff --git a/chrome/browser/rearc_bridge/rearc_extension_windows.cc b/chrome/browser/rearc_bridge/rearc_extension_windows.cc
-index ef8119c071..99fad0b2a9 100644
+index ef8119c071..955e9cb2ca 100644
 --- a/chrome/browser/rearc_bridge/rearc_extension_windows.cc
 +++ b/chrome/browser/rearc_bridge/rearc_extension_windows.cc
 @@ -10,6 +10,7 @@
@@ -305,12 +307,12 @@ index ef8119c071..99fad0b2a9 100644
  auto& Requests() { static base::NoDestructor<std::map<uint64_t, Request>> r; return *r; }
 +void Broadcast(content::BrowserContext* browser_context, extensions::events::HistogramValue histogram, const std::string& name, base::ListValue args) {
 +  if (auto* router = extensions::EventRouter::Get(browser_context))
-+    router->BroadcastEvent(std::make_unique<extensions::Event>(histogram, name, std::move(args), browser_context));
++    router->BroadcastEvent(std::make_unique<extensions::Event>(histogram, name, base::MakeRefCounted<extensions::EventArgs>(std::move(args)), browser_context));
 +}
 +// The tab is looked up again when the event reaches each extension, as
 +// TabsEventRouter does, but by ID: a lazy listener may run after the tab closed.
 +void BroadcastTab(content::WebContents* c, extensions::events::HistogramValue histogram, const std::string& name, std::set<std::string> keys) {
-+  auto event = std::make_unique<extensions::Event>(histogram, name, base::ListValue(), c->GetBrowserContext());
++  auto event = std::make_unique<extensions::Event>(histogram, name, base::MakeRefCounted<extensions::EventArgs>(), c->GetBrowserContext());
 +  event->user_gesture = extensions::EventRouter::UserGestureState::kNotEnabled;
 +  event->will_dispatch_callback = base::BindRepeating([](int id, const std::set<std::string>& keys, bool created,
 +      content::BrowserContext* browser_context, extensions::mojom::ContextType target, const extensions::Extension* extension,

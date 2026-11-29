@@ -14,20 +14,25 @@ the page's acknowledgement to the host: consumed when the page took the key,
 otherwise unconsumed, so the host runs its own shortcut. ABI 1.42 / bridge
 0.44.0 (key_equivalent_events). Existing ABI layouts remain unchanged.
 
-Last rebased: 2026-11-04 onto Chromium 156.0.8078.74 (d331de35ca).
+Chromium 159 (2026-11-29): The set of watched widgets holds
+raw_ptr<content::RenderWidgetHost>: Chromium's plugin refuses a raw pointer
+as a container's element (an error at 159). Each widget is taken out in
+RenderWidgetHostDestroyed, as before.
+
+Last rebased: 2026-11-29 onto Chromium 159.0.8154.34 (4deb883708).
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- chrome/app/framework.exports                  |   1 +
- chrome/app/framework.order                    |   1 +
- chrome/browser/BUILD.gn                       |   2 +
- .../browser/rearc_bridge/rearc_engine_abi.h   |  20 ++-
- .../browser/rearc_bridge/rearc_engine_abi.mm  |   1 +
- .../rearc_bridge/rearc_engine_entry_mac.mm    |   2 +-
- .../rearc_bridge/rearc_key_equivalents.cc     | 129 ++++++++++++++++++
- .../rearc_bridge/rearc_key_equivalents.h      |  19 +++
- chrome/browser/rearc_bridge/tab_delegate.cc   |   2 +
- 9 files changed, 175 insertions(+), 2 deletions(-)
+ chrome/app/framework.exports                       |   1 +
+ chrome/app/framework.order                         |   1 +
+ chrome/browser/BUILD.gn                            |   2 +
+ chrome/browser/rearc_bridge/rearc_engine_abi.h     |  20 ++-
+ chrome/browser/rearc_bridge/rearc_engine_abi.mm    |   1 +
+ .../browser/rearc_bridge/rearc_engine_entry_mac.mm |   2 +-
+ .../browser/rearc_bridge/rearc_key_equivalents.cc  | 130 ++++++++++++++++++++
+ .../browser/rearc_bridge/rearc_key_equivalents.h   |  19 +++
+ chrome/browser/rearc_bridge/tab_delegate.cc        |   2 +
+ 9 files changed, 176 insertions(+), 2 deletions(-)
  create mode 100644 chrome/browser/rearc_bridge/rearc_key_equivalents.cc
  create mode 100644 chrome/browser/rearc_bridge/rearc_key_equivalents.h
 
@@ -56,10 +61,10 @@ index 85e3707996..a6f1d3f562 100644
  _ReArcEngineRun
  _ReArcEngineShutdown
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index 939e95f78e..e0997e0299 100644
+index fd12b7284c..ec3f05c63a 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1491,6 +1491,8 @@ source_set("core") {
+@@ -1766,6 +1766,8 @@ source_set("core") {
        "rearc_bridge/rearc_search_abi.cc",
        "rearc_bridge/rearc_fullscreen.cc",
        "rearc_bridge/rearc_fullscreen.h",
@@ -133,10 +138,10 @@ index 88370e1f38..fcaeb874c7 100644
  void ReArcEngineSetLifecycleCallbacks(
 diff --git a/chrome/browser/rearc_bridge/rearc_key_equivalents.cc b/chrome/browser/rearc_bridge/rearc_key_equivalents.cc
 new file mode 100644
-index 0000000000..7031d55a14
+index 0000000000..d0b91c6489
 --- /dev/null
 +++ b/chrome/browser/rearc_bridge/rearc_key_equivalents.cc
-@@ -0,0 +1,129 @@
+@@ -0,0 +1,130 @@
 +// Copyright 2026 The ReArc Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -150,6 +155,7 @@ index 0000000000..7031d55a14
 +
 +#include "base/check.h"
 +#include "base/functional/bind.h"
++#include "base/memory/raw_ptr.h"
 +#include "base/strings/utf_string_conversions.h"
 +#include "chrome/browser/rearc_bridge/rearc_abi_internal.h"
 +#include "chrome/browser/rearc_bridge/tab_registry.h"
@@ -180,7 +186,7 @@ index 0000000000..7031d55a14
 +                public content::RenderWidgetHostObserver {
 + public:
 +  ~KeyAcks() override {
-+    for (auto* widget : widgets_) {
++    for (content::RenderWidgetHost* widget : widgets_) {
 +      widget->RemoveInputEventObserver(this);
 +      widget->RemoveObserver(this);
 +    }
@@ -246,7 +252,7 @@ index 0000000000..7031d55a14
 +  explicit KeyAcks(content::WebContents* contents)
 +      : content::WebContentsUserData<KeyAcks>(*contents) {}
 +  uint64_t tab_id_ = 0;
-+  std::set<content::RenderWidgetHost*> widgets_;
++  std::set<raw_ptr<content::RenderWidgetHost>> widgets_;
 +  WEB_CONTENTS_USER_DATA_KEY_DECL();
 +};
 +WEB_CONTENTS_USER_DATA_KEY_IMPL(KeyAcks);
@@ -292,7 +298,7 @@ index 0000000000..cef74a4aa6
 +
 +#endif  // CHROME_BROWSER_REARC_BRIDGE_REARC_KEY_EQUIVALENTS_H_
 diff --git a/chrome/browser/rearc_bridge/tab_delegate.cc b/chrome/browser/rearc_bridge/tab_delegate.cc
-index 054055dc97..25487f52a0 100644
+index 737f8b408d..b225d3df31 100644
 --- a/chrome/browser/rearc_bridge/tab_delegate.cc
 +++ b/chrome/browser/rearc_bridge/tab_delegate.cc
 @@ -7,6 +7,7 @@
@@ -303,7 +309,7 @@ index 054055dc97..25487f52a0 100644
  #include "chrome/browser/rearc_bridge/rearc_pip.h"
  #include "chrome/browser/rearc_bridge/rearc_extension_actions.h"
  #include "chrome/browser/rearc_bridge/rearc_extension_windows.h"
-@@ -216,6 +217,7 @@ bool ReArcTabDelegate::IsFullscreenForTabOrPending(
+@@ -203,6 +204,7 @@ bool ReArcTabDelegate::IsFullscreenForTabOrPending(
  content::KeyboardEventProcessingResult ReArcTabDelegate::PreHandleKeyboardEvent(
      content::WebContents* source,
      const input::NativeWebKeyboardEvent& event) {
@@ -311,6 +317,3 @@ index 054055dc97..25487f52a0 100644
    return HandleHostFullscreenKey(source, event)
               ? content::KeyboardEventProcessingResult::HANDLED
               : content::KeyboardEventProcessingResult::NOT_HANDLED;
--- 
-2.54.0 (Apple Git-157)
-

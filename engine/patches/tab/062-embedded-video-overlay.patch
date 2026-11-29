@@ -23,25 +23,28 @@ bits, and a media event now follows every change of them. ABI 1.43 /
 bridge 0.45.0 (pip_embedded); framework.exports and framework.order list
 the six new functions. Existing ABI layouts remain unchanged.
 
-Last rebased: 2026-11-05 onto Chromium 156.0.8078.74 (d331de35ca).
+Chromium 159 (2026-11-29): gfx::ToRoundedSize needs its own include
+(ui/gfx/geometry/size_conversions.h).
+
+Last rebased: 2026-11-29 onto Chromium 159.0.8154.34 (4deb883708).
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- chrome/app/framework.exports                  |   6 +
- chrome/app/framework.order                    |   6 +
- chrome/browser/BUILD.gn                       |   4 +
- .../browser/chrome_content_browser_client.cc  |   7 +
- chrome/browser/rearc_bridge/media_adapter.cc  |  39 +-
- chrome/browser/rearc_bridge/media_adapter.h   |   2 +
- .../browser/rearc_bridge/rearc_engine_abi.h   |  80 ++-
- .../browser/rearc_bridge/rearc_engine_abi.mm  |   1 +
- .../rearc_bridge/rearc_engine_entry_mac.mm    |   2 +-
- chrome/browser/rearc_bridge/rearc_pip.cc      |   8 +
- chrome/browser/rearc_bridge/rearc_pip.h       |   4 +
- .../rearc_bridge/rearc_services_abi.cc        |  11 +
- .../rearc_bridge/rearc_video_overlay.h        |  22 +
- .../rearc_bridge/rearc_video_overlay.mm       | 610 ++++++++++++++++++
- 14 files changed, 799 insertions(+), 3 deletions(-)
+ chrome/app/framework.exports                       |   6 +
+ chrome/app/framework.order                         |   6 +
+ chrome/browser/BUILD.gn                            |   4 +
+ chrome/browser/chrome_content_browser_client.cc    |   7 +
+ chrome/browser/rearc_bridge/media_adapter.cc       |  39 +-
+ chrome/browser/rearc_bridge/media_adapter.h        |   2 +
+ chrome/browser/rearc_bridge/rearc_engine_abi.h     |  80 ++-
+ chrome/browser/rearc_bridge/rearc_engine_abi.mm    |   1 +
+ .../browser/rearc_bridge/rearc_engine_entry_mac.mm |   2 +-
+ chrome/browser/rearc_bridge/rearc_pip.cc           |   8 +
+ chrome/browser/rearc_bridge/rearc_pip.h            |   4 +
+ chrome/browser/rearc_bridge/rearc_services_abi.cc  |  11 +
+ chrome/browser/rearc_bridge/rearc_video_overlay.h  |  22 +
+ chrome/browser/rearc_bridge/rearc_video_overlay.mm | 611 ++++++++++++++++++++
+ 14 files changed, 800 insertions(+), 3 deletions(-)
  create mode 100644 chrome/browser/rearc_bridge/rearc_video_overlay.h
  create mode 100644 chrome/browser/rearc_bridge/rearc_video_overlay.mm
 
@@ -80,10 +83,10 @@ index a6f1d3f562..7d6bec39bf 100644
  _ReArcEngineRun
  _ReArcEngineShutdown
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index e0997e0299..04e690932c 100644
+index ec3f05c63a..2985ab5921 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1499,6 +1499,8 @@ source_set("core") {
+@@ -1774,6 +1774,8 @@ source_set("core") {
        "rearc_bridge/rearc_drop_policy.mm",
        "rearc_bridge/rearc_pip.cc",
        "rearc_bridge/rearc_pip.h",
@@ -92,7 +95,7 @@ index e0997e0299..04e690932c 100644
        "rearc_bridge/rearc_extension_prompts.cc",
        "rearc_bridge/rearc_extension_prompts.h",
        "rearc_bridge/rearc_extension_actions.cc",
-@@ -1528,6 +1530,8 @@ source_set("core") {
+@@ -1803,6 +1805,8 @@ source_set("core") {
        "rearc_bridge/rearc_password_prompt.cc",
        "rearc_bridge/rearc_password_prompt.h",
      ]
@@ -102,10 +105,10 @@ index e0997e0299..04e690932c 100644
  
    if (is_win) {
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
-index 146d67ae10..59d8883833 100644
+index ad1e9a853f..f6bcef532a 100644
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
-@@ -179,6 +179,7 @@
+@@ -188,6 +188,7 @@
  // like the rearc_bridge sources it references; guarded so the file keeps
  // compiling on other platforms.
  #include "chrome/browser/rearc_bridge/engine_mode.h"
@@ -113,7 +116,7 @@ index 146d67ae10..59d8883833 100644
  #include "chrome/browser/rearc_bridge/web_contents_view_delegate_mac.h"
  #endif
  #include "chrome/browser/renderer_host/chrome_navigation_ui_data.h"
-@@ -7517,6 +7518,12 @@ bool ChromeContentBrowserClient::HandleExternalProtocol(
+@@ -7741,6 +7742,12 @@ bool ChromeContentBrowserClient::HandleExternalProtocol(
  std::unique_ptr<content::VideoOverlayWindow>
  ChromeContentBrowserClient::CreateWindowForVideoPictureInPicture(
      content::VideoPictureInPictureWindowController* controller) {
@@ -422,10 +425,10 @@ index 0000000000..9c7c2e8d50
 +#endif  // CHROME_BROWSER_REARC_BRIDGE_REARC_VIDEO_OVERLAY_H_
 diff --git a/chrome/browser/rearc_bridge/rearc_video_overlay.mm b/chrome/browser/rearc_bridge/rearc_video_overlay.mm
 new file mode 100644
-index 0000000000..88d3902542
+index 0000000000..6b54fca3e8
 --- /dev/null
 +++ b/chrome/browser/rearc_bridge/rearc_video_overlay.mm
-@@ -0,0 +1,610 @@
+@@ -0,0 +1,611 @@
 +// Copyright 2026 The ReArc Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -471,6 +474,7 @@ index 0000000000..88d3902542
 +#include "ui/display/screen.h"
 +#include "ui/gfx/geometry/dip_util.h"
 +#include "ui/gfx/geometry/rect.h"
++#include "ui/gfx/geometry/size_conversions.h"
 +#include "ui/gfx/mac/coordinate_conversion.h"
 +
 +namespace rearc {
@@ -1036,6 +1040,3 @@ index 0000000000..88d3902542
 +  if (it == rearc::Overlays().end()) return REARC_NOT_FOUND;
 +  return it->second->ReadPixel(callback, context);
 +}
--- 
-2.54.0 (Apple Git-157)
-
