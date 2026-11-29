@@ -86,6 +86,17 @@ extension BrowserViewModel {
         readerImageMode(forPage: tab.id, engine: engine)
     }
 
+    /// Whether opening this page's reader asks the page to load the article's
+    /// lazy pictures first (`ReaderScripts.lazyPicturesSource`). Only
+    /// `toggleReader` asks: the person's own opening, of the page they are
+    /// looking at. A page put to sleep is not asked (it runs nothing until it
+    /// is shown again), nor one whose reader shows no pictures.
+    func readerAsksForLazyPictures(forPage id: UUID, engine: any WebEngine) -> Bool {
+        let freezing = engine as? any TabFreezing
+        let asleep = freezing?.isFreezeRequested == true || freezing?.isPageFrozen == true
+        return ReaderLazyPictures.asksPage(images: readerImageMode(forPage: id, engine: engine), pageIsAsleep: asleep)
+    }
+
     // MARK: Open and leave
 
     /// The menu item and ⌥⌘R: the reader of the page the key window shows.
@@ -102,17 +113,23 @@ extension BrowserViewModel {
             closeReader(pageID: pageID)
             return
         }
+        // Already on its way (the page may be loading its pictures): a second press changes nothing.
+        guard !reader.opening.contains(pageID) else { return }
         guard let engine = readerEngine(forPage: pageID), let evaluator = engine as? any ReaderScriptEvaluating,
               let url = engine.currentURL, !engine.isLoading else { return }
         let images = readerImageMode(forPage: pageID, engine: engine)
+        let lazyPictures = readerAsksForLazyPictures(forPage: pageID, engine: engine)
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                try await self.reader.open(tabID: pageID, url: url, engine: evaluator, images: images) { [weak self] link, inNewTab in
+                try await self.reader.open(tabID: pageID, url: url, engine: evaluator, images: images,
+                                           askingForLazyPictures: lazyPictures, currentURL: { engine.currentURL }) { [weak self] link, inNewTab in
                     self?.openReaderLink(link, fromPage: pageID, inNewTab: inNewTab)
                 }
             } catch ReaderCenter.OpenError.noArticle {
                 self.showToast("No article to show in the reader", systemImage: "doc.plaintext")
+            } catch ReaderCenter.OpenError.abandoned, ReaderCenter.OpenError.alreadyOpening {
+                // The tab is gone or shows another page, or its reader is already on its way: nothing to tell anyone.
             } catch {
                 self.showToast("The reader could not open this page", systemImage: "doc.plaintext")
             }

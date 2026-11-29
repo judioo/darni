@@ -294,6 +294,11 @@ final class EngineHost {
         ephemeralEngines[EphemeralEngineKey(id: id, profileID: profileID)]
     }
 
+    /// Puts an engine made outside `makeEngine` in a Peek's place (tests drive a Peek's page with one).
+    func adoptEphemeral(_ engine: any WebEngine, id: UUID, profileID: Profile.ID) {
+        ephemeralEngines[EphemeralEngineKey(id: id, profileID: profileID)] = engine
+    }
+
     func removeEphemeral(id: UUID, profileID: Profile.ID) {
         ephemeralEngines[EphemeralEngineKey(id: id, profileID: profileID)] = nil
     }

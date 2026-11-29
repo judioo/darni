@@ -28,6 +28,13 @@ enum WindowList {
         }
     }
 
+    /// The app's modal alerts on screen: windows at the modal-panel level (an NSAlert run
+    /// modally; Arx's "could not open").
+    static func alerts(pid: pid_t) -> [WindowInfo] {
+        let modal = Int(CGWindowLevelForKey(.modalPanelWindow))
+        return onScreen(pid: pid).filter { $0.layer == modal }
+    }
+
     /// Ordinary (layer 0) windows of the app.
     static func normal(pid: pid_t) -> [WindowInfo] { onScreen(pid: pid).filter { $0.layer == 0 } }
 

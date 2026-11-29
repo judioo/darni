@@ -238,7 +238,7 @@ enum ToastSharePicker {
 }
 
 /// A thin accent bar that follows load progress, then fills and fades.
-private struct PageLoadBar: View {
+struct PageLoadBar: View {
     let activity: TabActivity
     @State private var shownFraction: Double = 0
     @State private var isVisible = false

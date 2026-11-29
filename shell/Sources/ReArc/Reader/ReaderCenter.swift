@@ -31,6 +31,10 @@ final class ReaderCenter {
         case notReadable
         case noArticle
         case failed
+        /// The tab went away, or went to another page, while its reader was being made: nothing to say to anyone.
+        case abandoned
+        /// The tab's reader is already being made: this asking changes nothing.
+        case alreadyOpening
     }
 
     private(set) var sessions: [UUID: Session] = [:]
@@ -120,21 +124,40 @@ final class ReaderCenter {
     /// Extracts the page's article and opens its reader. `url` is the address
     /// the engine reports, never one the page's script gave. `onLink` gets a
     /// link the person clicked in the reader.
+    ///
+    /// `askingForLazyPictures` is for the person's own opening of the reader
+    /// (`BrowserViewModel.toggleReader`) and for nothing else: the page is
+    /// first asked to load the article's pictures it was keeping for later,
+    /// and the reader waits a moment for them (`loadLazyPictures`).
+    ///
+    /// `currentURL` gives the address the page shows now. Reading the article
+    /// takes a moment (with pictures to wait for, up to three seconds more): a
+    /// page that went somewhere else meanwhile, or whose tab was closed, gets no reader.
     @MainActor
     @discardableResult
     func open(tabID: UUID, url: URL, engine: any ReaderScriptEvaluating, images: ReaderImageMode,
+              askingForLazyPictures: Bool = false, currentURL: (@MainActor () -> URL?)? = nil,
               onLink: @escaping (URL, Bool) -> Void) async throws -> Session {
         guard ReaderURLPolicy.isReadable(url) else { throw OpenError.notReadable }
         if let existing = sessions[tabID] { return existing }
-        guard !opening.contains(tabID) else { throw OpenError.failed }
+        guard !opening.contains(tabID) else { throw OpenError.alreadyOpening }
         opening.insert(tabID)
         defer { opening.remove(tabID) }
+        lastLazyPictureLoad = LazyPictureLoad()
+        @MainActor func stillWanted() -> Bool { opening.contains(tabID) && (currentURL.map { $0() == url } ?? true) }
+        // A reader that shows no pictures (a private window's, a container's) asks for none.
+        if askingForLazyPictures, images == .loadedByPage {
+            await loadLazyPictures(engine)
+            guard stillWanted() else { throw OpenError.abandoned }
+        }
         let json: String
         do {
             json = try await engine.evaluateReaderScript(try ReaderScripts.extraction(), timeoutMS: ReaderScripts.extractionTimeoutMS)
         } catch {
-            throw OpenError.failed
+            throw stillWanted() ? OpenError.failed : OpenError.abandoned
         }
+        // The answer is the page's that was asked: nothing of it is kept for a page that has gone.
+        guard stillWanted() else { throw OpenError.abandoned }
         let article: ReaderArticle
         do {
             article = try ReaderExtraction.article(json: json, pageURL: url, images: images)
@@ -146,6 +169,43 @@ final class ReaderCenter {
         }
         answers[tabID] = (url, .article)
         return show(article, tabID: tabID, onLink: onLink)
+    }
+
+    /// What the last opening asked a page for, and how it ended (tests and the self-test).
+    struct LazyPictureLoad: Equatable {
+        /// Pictures the page was asked to load.
+        var asked = 0
+        /// Of those, the ones that had not arrived when the reader stopped waiting.
+        var leftWaiting = 0
+        /// Times the page was asked whether they had arrived.
+        var looks = 0
+    }
+
+    @ObservationIgnored private(set) var lastLazyPictureLoad = LazyPictureLoad()
+
+    /// Asks the page to load its own lazy article pictures (`ReaderScripts.lazyPicturesSource`),
+    /// then waits until they have arrived or failed, `ReaderScripts.lazyPictureWait` at most.
+    /// Nothing here can fail an opening: with no answer the reader goes on at once
+    /// and shows what the page had loaded, as it always did.
+    @MainActor
+    private func loadLazyPictures(_ engine: any ReaderScriptEvaluating) async {
+        var load = LazyPictureLoad()
+        defer { lastLazyPictureLoad = load }
+        guard let source = try? ReaderScripts.lazyPictures(),
+              let answer = try? await engine.evaluateReaderScript(source, timeoutMS: ReaderScripts.lazyPicturesTimeoutMS) else { return }
+        load.asked = ReaderLazyPictures.asked(json: answer)
+        guard load.asked > 0 else { return }
+        load.leftWaiting = load.asked
+        let deadline = ContinuousClock.now + ReaderScripts.lazyPictureWait
+        while load.leftWaiting > 0 {
+            try? await Task.sleep(for: ReaderScripts.lazyPicturePoll)
+            let last = ContinuousClock.now >= deadline
+            load.looks += 1
+            guard let answer = try? await engine.evaluateReaderScript(ReaderScripts.lazyPicturesWaiting(last: last),
+                                                                      timeoutMS: ReaderScripts.lazyPicturePollTimeoutMS) else { return }
+            load.leftWaiting = ReaderLazyPictures.waiting(json: answer)
+            if last { return }
+        }
     }
 
     /// Opens a reader on an article already made (tests, and `open`).
@@ -172,9 +232,10 @@ final class ReaderCenter {
         close(tabID: tabID)
     }
 
-    /// A tab is gone: its reader and its answer go with it.
+    /// A tab is gone: its reader and its answer go with it, and so does a reader still being made.
     func forget(tabID: UUID) {
         close(tabID: tabID)
         answers[tabID] = nil
+        opening.remove(tabID)
     }
 }

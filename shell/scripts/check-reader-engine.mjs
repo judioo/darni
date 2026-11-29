@@ -7,7 +7,10 @@
 // ReArcTabEvaluateScript with world 0: evaluates the script in an isolated
 // world of the page. It checks the answers, that the page's own world and
 // document are untouched, and writes the raw answers for the Swift side to
-// sanitise (ReaderEngineAnswerTests).
+// sanitise (ReaderEngineAnswerTests). On the lazy articles it does the
+// reader's lazy pictures step as ReaderCenter does and checks, by the server's
+// request log and the page's own MutationObserver, what was asked for, by
+// whom, and what the page could see of it.
 //
 // usage: node check-reader-engine.mjs --chromium <binary> --fixtures <dir> --profile <dir> --out <dir>
 
@@ -25,7 +28,11 @@ for (const name of ["chromium", "fixtures", "profile", "out"]) {
 }
 const fixture = (name) => readFileSync(join(args.fixtures, name));
 const pages = { "/reader/article": "article.html", "/reader/plain": "plain.html", "/reader/hostile": "hostile.html",
-                "/reader/picture-article": "picture-article.html" };
+                "/reader/picture-article": "picture-article.html", "/reader/lazy-many": "lazy-many.html" };
+const facts = JSON.parse(fixture("lazy.json").toString("utf8"));
+// Every request under /reader/lazy/, with the headers that say who asked.
+const lazyRequests = [];
+const lazyCount = (path) => lazyRequests.filter((r) => r.path === path).length;
 const pictureRequests = {};
 const beacons = {};
 let failures = 0;
@@ -42,6 +49,20 @@ const server = createServer((request, response) => {
     beacons[id] = (beacons[id] ?? 0) + 1;
     response.writeHead(200, { "Content-Type": "image/gif", "Cache-Control": "no-store" });
     return response.end(Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64"));
+  }
+  if (url.pathname.startsWith("/reader/lazy/")) {
+    lazyRequests.push({ path: url.pathname, host: request.headers.host, referer: request.headers.referer, cookie: request.headers.cookie });
+    if (url.pathname.endsWith(".png")) {
+      response.writeHead(200, { "Content-Type": "image/png", "Cache-Control": "no-store" });
+      return response.end(fixture("picture.png"));
+    }
+    response.writeHead(200, { "Content-Type": url.pathname.endsWith("/frame") ? "text/html" : "application/octet-stream", "Cache-Control": "no-store" });
+    return response.end(url.pathname.endsWith("/frame") ? "<!doctype html><title>frame</title><p>A frame.</p>" : "");
+  }
+  if (url.pathname === "/reader/lazy-article") {
+    // The page gives its visitor a cookie: a request that carries it came from the tab.
+    response.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Set-Cookie": "reader_tab=1; Path=/" });
+    return response.end(fixture("lazy-article.html").toString("utf8").replaceAll(facts.otherHostPlaceholder, `localhost:${server.address().port}`));
   }
   // The <picture> article's images, counted: the check below says which were asked for.
   const pictureArticleImage = url.pathname.startsWith("/reader/picture-") && url.pathname.endsWith(".png");
@@ -64,7 +85,7 @@ mkdirSync(args.profile, { recursive: true });
 mkdirSync(args.out, { recursive: true });
 const browser = spawn(args.chromium, [
   "--headless=new", `--user-data-dir=${args.profile}`, "--no-first-run", "--no-default-browser-check", "--use-mock-keychain",
-  "--remote-debugging-port=0", "--remote-allow-origins=*", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+  "--remote-debugging-port=0", "--remote-allow-origins=*", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost",
   "--disable-background-networking", "--disable-component-update", "--disable-sync", "about:blank",
 ], { stdio: "ignore", env: { ...process.env, BREAKPAD_DUMP_LOCATION: join(args.profile, "crashes") } });
 let exitCode = 1;
@@ -175,6 +196,98 @@ try {
   check(!pictureRequests["/reader/picture-unused-source.png"] && !pictureRequests["/reader/picture-fallback.png"],
         `the page asked for no other source: ${JSON.stringify(pictureRequests)}`);
   writeFileSync(join(args.out, "picture.json"), JSON.stringify({ url: base + "/reader/picture-article", answer: pictureText }));
+
+  // The page's own lazy pictures (security/MERGE-7e6ad206..4283bc78.md, "Pre-read"). What the
+  // reader does on the person's opening, as ReaderCenter.loadLazyPictures does it: ask, then look
+  // every 100 ms until the pictures have arrived, for the wait at most.
+  const lazyPictures = fixture("lazy-pictures.js").toString("utf8");
+  const lazyWaiting = fixture("lazy-waiting.js").toString("utf8");
+  const lazyWaitingLast = fixture("lazy-waiting-last.js").toString("utf8");
+  async function askForLazyPictures() {
+    const started = Date.now();
+    const asked = JSON.parse(await isolated(lazyPictures)).asked;
+    let waiting = asked, looks = 0;
+    while (waiting > 0) {
+      await sleep(100);
+      const last = Date.now() - started >= facts.waitMS;
+      waiting = JSON.parse(await isolated(last ? lazyWaitingLast : lazyWaiting)).waiting;
+      looks += 1;
+      if (last) break;
+    }
+    return { asked, waiting, looks, ms: Date.now() - started };
+  }
+  const otherHost = `localhost:${server.address().port}`;
+  const lazyURL = `/reader/lazy-article?other=${otherHost}`;
+  const loadingAttributes = `JSON.stringify(Array.prototype.map.call(document.querySelectorAll("[loading]"), function (e) { return e.id + "=" + e.getAttribute("loading"); }))`;
+
+  await load(lazyURL);
+  await sleep(800);
+  check(lazyRequests.length === 0, `the control: the page kept every lazy picture for later (asked for: ${JSON.stringify(lazyRequests.map((r) => r.path))})`);
+  check(JSON.parse(await isolated(detection)).article === true && lazyRequests.length === 0 && (await page("window.lazySeen.length")) === 0,
+        "asking whether the page is an article loads none of them and changes nothing a site can see");
+  const lazyBeforeText = await isolated(extraction);
+  check(lazyRequests.length === 0, "nor does reading the article");
+  writeFileSync(join(args.out, "lazy-before.json"), JSON.stringify({ url: base + lazyURL, answer: lazyBeforeText }));
+  const lazyHTML = await page("document.documentElement.outerHTML");
+  const lazyLoading = await page(loadingAttributes);
+
+  const first = await askForLazyPictures();
+  check(first.asked === 4 && first.waiting === 0, `the page was asked for its 4 lazy article pictures and they arrived: ${JSON.stringify(first)}`);
+  check(first.ms < facts.waitMS, `the reader did not wait the whole ${facts.waitMS} ms for them (${first.ms} ms)`);
+  await sleep(600);
+  const askedPaths = [...facts.asked, facts.other];
+  check(askedPaths.every((path) => lazyCount(path) === 1), `each was asked for once: ${JSON.stringify(lazyRequests.map((r) => r.path))}`);
+  check(facts.never.every((path) => lazyCount(path) === 0),
+        `nothing else was: no picture outside the article, no data-src address, no frame, video, sound or background (${JSON.stringify(facts.never.filter((path) => lazyCount(path) > 0))})`);
+  check(lazyRequests.length === askedPaths.length, `${lazyRequests.length} requests in all under /reader/lazy/`);
+  check(lazyRequests.every((r) => typeof r.referer === "string" && r.referer.startsWith(base)),
+        `every request is the tab's own, with the page as its referrer: ${JSON.stringify(lazyRequests.map((r) => r.referer))}`);
+  check(lazyRequests.filter((r) => r.host.startsWith("127.0.0.1")).every((r) => (r.cookie ?? "").includes("reader_tab=1")),
+        "and with the page's cookie");
+  check(await page("document.documentElement.outerHTML") === lazyHTML && await page(loadingAttributes) === lazyLoading,
+        `the page's document is as it was, every loading attribute too: ${lazyLoading}`);
+  const seen = await page("JSON.stringify(window.lazySeen)");
+  const expectedSeen = ["lazy-src:loading:lazy>lazy", "lazy-src:loading:eager>lazy", "lazy-srcset:loading:LAZY>LAZY", "lazy-srcset:loading:eager>LAZY",
+                        "lazy-picture:loading:lazy>lazy", "lazy-picture:loading:eager>lazy", "lazy-other:loading:lazy>lazy", "lazy-other:loading:eager>lazy"];
+  check(JSON.stringify(JSON.parse(seen).sort()) === JSON.stringify([...expectedSeen].sort()),
+        `a site that watches its attributes sees loading change twice on each of the four, and nothing else: ${seen}`);
+  check(await page(`typeof Readability + '/' + typeof ${facts.name} + '/' + typeof module`) === "undefined/undefined/undefined",
+        "nothing of the scripts is in the page's own world");
+  check(await isolated(`typeof globalThis.${facts.name}`) === "undefined", "the reader's world dropped its list of pictures once they had arrived");
+  const again = await askForLazyPictures();
+  check(again.asked === 0 && lazyRequests.length === askedPaths.length, `asked again, the page has nothing left to ask for: ${JSON.stringify(again)}`);
+  writeFileSync(join(args.out, "lazy-after.json"), JSON.stringify({ url: base + lazyURL, answer: await isolated(extraction) }));
+
+  // A blocked host stays blocked: the request is the tab's, so what blocks the tab blocks it.
+  // (Here the DevTools protocol blocks the host; the shell's own blocker is the self-test's.)
+  lazyRequests.length = 0;
+  await send("Network.enable");
+  await send("Network.setBlockedURLs", { urls: [`*localhost:${server.address().port}*`] });
+  await load(lazyURL);
+  await sleep(800);
+  const blocked = await askForLazyPictures();
+  // (Blocked here, the picture has already failed in the page, so it is not among those asked for: 3.
+  // A blocker that only acts once the request starts would let it be asked for, 4, and stop it then.)
+  check((blocked.asked === 3 || blocked.asked === 4) && blocked.waiting === 0 && blocked.ms < facts.waitMS,
+        `with the other host blocked, the blocked picture is not waited for: ${JSON.stringify(blocked)}`);
+  await sleep(600);
+  check(lazyCount(facts.other) === 0 && facts.asked.every((path) => lazyCount(path) === 1),
+        `the blocked host was never asked; the other three were: ${JSON.stringify(lazyRequests.map((r) => r.path))}`);
+  writeFileSync(join(args.out, "lazy-blocked.json"), JSON.stringify({ url: base + lazyURL, answer: await isolated(extraction) }));
+  await send("Network.setBlockedURLs", { urls: [] });
+  await send("Network.disable");
+
+  // More lazy pictures than one opening asks for.
+  lazyRequests.length = 0;
+  await load("/reader/lazy-many");
+  await sleep(800);
+  check(lazyRequests.length === 0, "the control: the page of many kept all its pictures for later");
+  const many = await askForLazyPictures();
+  await sleep(600);
+  check(many.asked === facts.cap && many.waiting === 0, `of ${facts.manyCount} lazy pictures ${facts.cap} were asked for: ${JSON.stringify(many)}`);
+  check(facts.many.slice(0, facts.cap).every((path) => lazyCount(path) === 1) && facts.many.slice(facts.cap).every((path) => lazyCount(path) === 0)
+        && lazyRequests.length === facts.cap, `the first ${facts.cap}, once each, and none of the rest (${lazyRequests.length} requests)`);
+  writeFileSync(join(args.out, "lazy-many.json"), JSON.stringify({ url: base + "/reader/lazy-many", answer: await isolated(extraction) }));
 
   socket.close();
   exitCode = failures === 0 ? 0 : 1;

@@ -3,8 +3,9 @@ import XCTest
 @testable import SidebarModel
 
 /// The two ends of scripts/check-reader-engine.sh, which runs the reader's
-/// page scripts in a real Chromium with nothing on screen. Both tests are
-/// skipped in an ordinary `swift test`.
+/// page scripts in a real Chromium with nothing on screen, and the far end of
+/// scripts/probe-reader-live.sh, which does it on live pages. All three tests
+/// are skipped in an ordinary `swift test`.
 final class ReaderEngineAnswerTests: XCTestCase {
     /// Writes the real scripts and the fixture pages for the engine check to serve and run.
     func testWriteTheScriptsAndFixturesForTheEngineCheck() throws {
@@ -20,7 +21,51 @@ final class ReaderEngineAnswerTests: XCTestCase {
         try Data(SelfTestReaderFixture.hostileHTML.utf8).write(to: directory.appendingPathComponent("hostile.html"))
         try SelfTestReaderFixture.picturePNG.write(to: directory.appendingPathComponent("picture.png"))
         try Data(SelfTestReaderFixture.pictureArticleHTML.utf8).write(to: directory.appendingPathComponent("picture-article.html"))
+        // The page's own lazy pictures: the three scripts, the two articles, and what each may ask for.
+        try Data(try ReaderScripts.lazyPictures().utf8).write(to: directory.appendingPathComponent("lazy-pictures.js"))
+        try Data(ReaderScripts.lazyPicturesWaiting(last: false).utf8).write(to: directory.appendingPathComponent("lazy-waiting.js"))
+        try Data(ReaderScripts.lazyPicturesWaiting(last: true).utf8).write(to: directory.appendingPathComponent("lazy-waiting-last.js"))
+        try Data(SelfTestReaderFixture.lazyArticleHTML(otherHost: Self.otherHostPlaceholder).utf8)
+            .write(to: directory.appendingPathComponent("lazy-article.html"))
+        try Data(SelfTestReaderFixture.lazyManyHTML.utf8).write(to: directory.appendingPathComponent("lazy-many.html"))
+        let facts: [String: Any] = [
+            "asked": SelfTestReaderFixture.lazyAskedPaths, "other": SelfTestReaderFixture.lazyOtherPath,
+            "never": SelfTestReaderFixture.lazyNeverPaths, "otherHostPlaceholder": Self.otherHostPlaceholder,
+            "manyCount": SelfTestReaderFixture.lazyManyCount, "cap": ReaderScripts.maxLazyPictures,
+            "many": (0..<SelfTestReaderFixture.lazyManyCount).map(SelfTestReaderFixture.lazyManyPicturePath),
+            "name": ReaderScripts.lazyPicturesName,
+            "waitMS": Int(ReaderScripts.lazyPictureWait.components.seconds) * 1000,
+        ]
+        try JSONSerialization.data(withJSONObject: facts).write(to: directory.appendingPathComponent("lazy.json"))
     }
+
+    /// The far end of scripts/probe-reader-live.sh: for each live page it opened, what the reader
+    /// shows of it before and after the page was asked for its lazy pictures. It asserts nothing
+    /// about the sites (they change by the hour); a page whose answer is no article says so.
+    func testPrintWhatTheReaderShowsOfLivePages() throws {
+        guard let path = ProcessInfo.processInfo.environment["DARNI_READER_LIVE_ANSWERS"] else {
+            throw XCTSkip("only for scripts/probe-reader-live.sh")
+        }
+        let directory = URL(fileURLWithPath: path, isDirectory: true)
+        func shown(_ file: URL) throws -> (url: URL, text: String) {
+            let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: String])
+            let url = try XCTUnwrap(URL(string: try XCTUnwrap(object["url"])))
+            guard let article = try? ReaderExtraction.article(json: try XCTUnwrap(object["answer"]), pageURL: url, images: .loadedByPage) else {
+                return (url, "no article")
+            }
+            return (url, "\(article.imagesShown) shown, \(article.imagesWithheld) not shown")
+        }
+        let names = try FileManager.default.contentsOfDirectory(atPath: path).filter { $0.hasSuffix("-before.json") }.sorted()
+        XCTAssertFalse(names.isEmpty, "no page was opened")
+        for name in names {
+            let before = try shown(directory.appendingPathComponent(name))
+            let after = try shown(directory.appendingPathComponent(name.replacingOccurrences(of: "-before.json", with: "-after.json")))
+            print("reader: \(before.url.absoluteString)\nreader:   pictures before: \(before.text); after: \(after.text)")
+        }
+    }
+
+    /// Stands in the dumped lazy article for the other host; the engine check writes `localhost:<port>` there.
+    static let otherHostPlaceholder = "OTHER-HOST.invalid:1"
 
     /// What Chromium answered goes through the same checks as any answer, and gives the same reader.
     func testAnswersFromTheEngineGiveTheSameReader() throws {
@@ -76,5 +121,38 @@ final class ReaderEngineAnswerTests: XCTestCase {
         for forbidden in ["srcset", "<source", "<picture", SelfTestReaderFixture.pictureUnusedSourcePath, SelfTestReaderFixture.pictureFallbackPath] {
             XCTAssertFalse(pictureBody.contains(forbidden), "\(forbidden) in \(pictureBody)")
         }
+
+        // The lazy article. Before the page was asked: only the picture it had loaded.
+        let lazyBefore = try answer("lazy-before.json")
+        let before = try ReaderExtraction.article(json: lazyBefore.json, pageURL: lazyBefore.url, images: .loadedByPage)
+        XCTAssertEqual(before.imagesShown, 1)
+        XCTAssertEqual(before.imagesWithheld, 6)
+        // After Chromium loaded the article's own lazy pictures: those four more, and the script loader's two still withheld.
+        let lazyAfter = try answer("lazy-after.json")
+        let after = try ReaderExtraction.article(json: lazyAfter.json, pageURL: lazyAfter.url, images: .loadedByPage)
+        let afterBody = ReaderHTML.fragment(for: after.body)
+        XCTAssertEqual(after.imagesShown, 5, afterBody)
+        XCTAssertEqual(after.imagesWithheld, 2, afterBody)
+        for path in SelfTestReaderFixture.lazyAskedPaths + [SelfTestReaderFixture.lazyOtherPath] {
+            XCTAssertTrue(afterBody.contains(path), "\(path) is not shown: \(afterBody)")
+        }
+        for path in SelfTestReaderFixture.lazyNeverPaths + ["data-darni", "loading"] {
+            XCTAssertFalse(afterBody.contains(path), "\(path) in \(afterBody)")
+        }
+        // With the other host blocked: its picture stays withheld.
+        let lazyBlocked = try answer("lazy-blocked.json")
+        let blocked = try ReaderExtraction.article(json: lazyBlocked.json, pageURL: lazyBlocked.url, images: .loadedByPage)
+        XCTAssertEqual(blocked.imagesShown, 4)
+        XCTAssertEqual(blocked.imagesWithheld, 3)
+        XCTAssertFalse(ReaderHTML.fragment(for: blocked.body).contains(SelfTestReaderFixture.lazyOtherPath))
+        // A private window's reader shows none of them, whatever the page had loaded.
+        let off = try ReaderExtraction.article(json: lazyAfter.json, pageURL: lazyAfter.url, images: .off)
+        XCTAssertEqual(off.imagesShown, 0)
+        XCTAssertFalse(ReaderHTML.fragment(for: off.body).contains("<img"))
+        // More pictures than one opening asks for: the cap's worth are shown.
+        let lazyMany = try answer("lazy-many.json")
+        let many = try ReaderExtraction.article(json: lazyMany.json, pageURL: lazyMany.url, images: .loadedByPage)
+        XCTAssertEqual(many.imagesShown, ReaderScripts.maxLazyPictures)
+        XCTAssertEqual(many.imagesWithheld, SelfTestReaderFixture.lazyManyCount - ReaderScripts.maxLazyPictures)
     }
 }

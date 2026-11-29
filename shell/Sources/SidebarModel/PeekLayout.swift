@@ -185,6 +185,8 @@ public enum PeekMotion {
     public static let closeDuration = 0.12
     /// Reduce Motion: a plain fade, no growth.
     public static let fadeDuration = 0.15
+    /// The card's cover fading out over its page's first frame (`PeekPageCover`).
+    public static let coverFadeDuration = 0.12
     /// The card at its smallest, as a share of its full size, when it grows
     /// out of a click.
     public static let originScale = 0.1

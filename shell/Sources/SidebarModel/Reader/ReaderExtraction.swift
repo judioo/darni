@@ -18,6 +18,37 @@ public enum ReaderImageMode: Equatable, Sendable {
     case loadedByPage
 }
 
+/// The page's own lazy pictures: what the reader's scripts answer when the
+/// page is asked to load the article's pictures it was keeping for later
+/// (JSON text made in the page, so untrusted). The answers only say how long
+/// the reader waits; nothing in them is shown or followed.
+public enum ReaderLazyPictures {
+    /// The most pictures one opening asks a page for.
+    public static let maxAsked = 40
+
+    /// `{"asked": n}`: how many pictures the page was asked for. Anything else is none.
+    public static func asked(json: String) -> Int { count(json, "asked") }
+
+    /// `{"waiting": n}`: how many of them have not arrived. Anything else is none.
+    public static func waiting(json: String) -> Int { count(json, "waiting") }
+
+    /// A whole number from 0 to `maxAsked` (a larger one is `maxAsked`); a
+    /// true or false, a fraction, text or a missing field is 0.
+    private static func count(_ json: String, _ field: String) -> Int {
+        guard let object = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+              let number = object[field] as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+              let value = Int(exactly: number.doubleValue), value > 0 else { return 0 }
+        return min(value, maxAsked)
+    }
+
+    /// Whether opening a reader asks the page for its lazy pictures: only a
+    /// reader that shows pictures (not a private window's or a container's,
+    /// which show none), and only a page that is awake.
+    public static func asksPage(images: ReaderImageMode, pageIsAsleep: Bool) -> Bool {
+        images == .loadedByPage && !pageIsAsleep
+    }
+}
+
 /// Turns the extraction script's answer (JSON text made in the page, so
 /// untrusted) into a `ReaderArticle`. Nothing in the answer is used before it
 /// is checked here: the body by `ReaderSanitiser`, the rest as plain text with

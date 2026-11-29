@@ -1430,6 +1430,7 @@ final class ChromiumSelfTest {
         try await wait("peek dismissed") { model.peekSession == nil && runtime.liveLeaseCount(forTab: peek.tabID) == 0 }
 
         try await peekChromeChecks(model: model, store: store, base: base, window: first, tabA: tabA, engineA: engineA)
+        try await peekCoverChecks(model: model, base: base, window: first, tabA: tabA)
         try await automaticPeekChecks(model: model, store: store, base: base, window: first)
         model.selectTab(tabA.id)
 
@@ -1528,6 +1529,7 @@ final class ChromiumSelfTest {
         try await taskManagerChecks(model: model, store: store, window: first)
         try await contentBlockingChecks(model: model, store: store)
         try await readerViewChecks(model: model, store: store)
+        try await readerLazyPicturesChecks(model: model, store: store)
         try await contentBlockingBlockedListChecks(model: model, store: store, shell: shell)
         try hostSitesChecks()
         try await siteNamesUsersChecks(model: model, store: store)
@@ -1593,6 +1595,7 @@ final class ChromiumSelfTest {
         let againCookies = try await cookies(againEngine)
         try check(againEngine.engineProfileID != privateProfileID && !againCookies.contains("rearc_private_window"),
                   "new private session: engine profile \(againEngine.engineProfileID), cookies '\(againCookies)'")
+        try await readerLazyPicturesPrivateWindowCheck(model: model, window: again, engine: againEngine)
         if let againWindow = again.hostWindow { shell.closeWindow(againWindow) }
         try await wait("second private session closed", timeout: 20) {
             model.privateWindows.isEmpty && runtime.engineProfileID(for: againEngine.profileKey) == nil
@@ -4999,6 +5002,169 @@ extension ChromiumSelfTest {
         }
     }
 
+    // MARK: Reader view: the page's own lazy pictures
+
+    /// The reader asking a page to load its own lazy article pictures, on the engine
+    /// (security/MERGE-7e6ad206..4283bc78.md "Pre-read", conditions 1 to 7), on the lazy
+    /// article of the reader fixture (`SelfTestReaderFixture.lazyArticleHTML`), through the
+    /// model's own command. "Was it asked for" is the fixture server's word.
+    ///
+    /// - The control: the page itself keeps every lazy picture for later. Asking whether it
+    ///   is an article loads none.
+    /// - The person opens the reader: the article's four lazy pictures (a `src`, a `srcset`,
+    ///   a `<picture>`, one from another host) are asked for by the tab, once each, and the
+    ///   reader shows them. A lazy picture outside the article, the `data-src` addresses, the
+    ///   lazy frame, the video, the sound and the hidden background are never asked for.
+    /// - The page is as it was (its `loading` attributes too); a site that watches its
+    ///   attributes saw `loading` change twice on each of the four and nothing else.
+    /// - A blocked host stays blocked: with the built-in blocker on (and seen to block in
+    ///   this tab), the picture from a tracker's host never reaches the server, is not
+    ///   waited for, and the reader does not show it.
+    ///
+    /// The private window's part is `readerLazyPicturesPrivateWindowCheck`.
+    @MainActor
+    private func readerLazyPicturesChecks(model: BrowserViewModel, store: SidebarStore) async throws {
+        typealias Fixture = SelfTestReaderFixture
+        guard runtime.capabilities.scriptEvaluation else { return }
+        guard let port = URL(string: serverBase)?.port else { throw Failure(description: "reader lazy pictures: no port in \(serverBase)") }
+        @MainActor func settled() async throws { try await Task.sleep(for: .milliseconds(1200)) }
+        @MainActor func pageText(_ engine: ChromiumEngine, _ script: String) async throws -> String {
+            try await engine.evaluate(script, in: .page) as? String ?? "?"
+        }
+        /// Opens the reader on the lazy article the tab shows and gives what the page was asked for.
+        @MainActor func openReader(_ tab: Tab, _ engine: ChromiumEngine, _ what: String) async throws -> (load: ReaderCenter.LazyPictureLoad, article: ReaderArticle) {
+            model.detectReaderArticle(for: tab, engine: engine)
+            try await wait("the reader button on the lazy article (\(what))") { model.readerButtonState(for: tab, engine: engine) == .available }
+            model.toggleReader(tabID: tab.id)
+            try await wait("the reader on the lazy article (\(what))") { model.reader.isShowing(tab.id) }
+            guard let article = model.reader.session(for: tab.id)?.article else { throw Failure(description: "reader lazy pictures: no article") }
+            return (model.reader.lastLazyPictureLoad, article)
+        }
+        @MainActor func showLazyArticle(_ tab: Tab, _ engine: ChromiumEngine, other: String) async throws {
+            let url = URL(string: "\(serverBase)\(Fixture.lazyArticlePath)?other=\(other):\(port)")!
+            loadShellTab(model, tab, engine, url)
+            try await wait("the lazy article (other host \(other))") {
+                engine.currentURL == url && engine.pageTitle?.contains(Fixture.articleTitle) == true && !engine.isLoading
+            }
+            try await settled()
+        }
+
+        try await withFixtureTab(model, store, title: "Reader lazy", path: Fixture.plainPath) { tab, engine in
+            // 1. An ordinary tab, nothing blocked.
+            Fixture.resetLazyRequests()
+            try await showLazyArticle(tab, engine, other: "localhost")
+            try check(Fixture.lazyRequests.isEmpty,
+                      "reader lazy pictures: the page had already asked for \(Fixture.lazyRequests.keys.sorted()); the fixture does not test the reader")
+            try check(model.readerAsksForLazyPictures(forPage: tab.id, engine: engine), "reader lazy pictures: an ordinary tab's page would not be asked")
+            let before = try await pageText(engine, "document.documentElement.outerHTML")
+            let loadingBefore = try await pageText(engine, "Array.prototype.map.call(document.querySelectorAll('[loading]'), function (e) { return e.id + '=' + e.getAttribute('loading'); }).join(' ')")
+            model.detectReaderArticle(for: tab, engine: engine)
+            try await wait("the reader button on the lazy article") { model.readerButtonState(for: tab, engine: engine) == .available }
+            try await settled()
+            try check(Fixture.lazyRequests.isEmpty, "reader lazy pictures: asking whether the page is an article loaded \(Fixture.lazyRequests.keys.sorted())")
+
+            let started = ContinuousClock.now
+            let opened = try await openReader(tab, engine, "nothing blocked")
+            let took = ContinuousClock.now - started
+            let asked = Fixture.lazyAskedPaths + [Fixture.lazyOtherPath]
+            try check(opened.load.asked == asked.count && opened.load.leftWaiting == 0,
+                      "reader lazy pictures: the page was asked for \(opened.load.asked) pictures and \(opened.load.leftWaiting) had not arrived (wanted \(asked.count) and 0)")
+            try check(opened.article.imagesShown == 5 && opened.article.imagesWithheld == 2,
+                      "reader lazy pictures: \(opened.article.imagesShown) pictures shown, \(opened.article.imagesWithheld) withheld (wanted 5 and 2: the script loader's two stay withheld)")
+            // The reader's own view then loads each shown picture once more.
+            try await wait("the reader's own view to load the pictures") { asked.allSatisfy { (Fixture.lazyRequests[$0] ?? 0) >= 2 } }
+            try await settled()
+            let requests = Fixture.lazyRequests
+            try check(asked.allSatisfy { requests[$0] == 2 }, "reader lazy pictures: each picture once by the tab and once by the reader, not \(requests)")
+            let never = Fixture.lazyNeverPaths.filter { requests[$0] != nil }
+            try check(never.isEmpty && requests.count == asked.count, "reader lazy pictures: asked for what must be left alone: \(never), all requests \(requests.keys.sorted())")
+            let after = try await pageText(engine, "document.documentElement.outerHTML")
+            let loadingAfter = try await pageText(engine, "Array.prototype.map.call(document.querySelectorAll('[loading]'), function (e) { return e.id + '=' + e.getAttribute('loading'); }).join(' ')")
+            try check(before == after && loadingBefore == loadingAfter && !after.contains("darni"),
+                      "reader lazy pictures: the page is not as it was (loading attributes \(loadingBefore) -> \(loadingAfter))")
+            let seen = try await pageText(engine, "window.lazySeen.slice().sort().join(' ')")
+            let expected = ["lazy-src", "lazy-picture", "lazy-other"].flatMap { ["\($0):loading:lazy>lazy", "\($0):loading:eager>lazy"] }
+                + ["lazy-srcset:loading:LAZY>LAZY", "lazy-srcset:loading:eager>LAZY"]
+            try check(seen == expected.sorted().joined(separator: " "), "reader lazy pictures: the page saw \(seen), not only loading changing twice on the four pictures")
+            let leaked = try await pageText(engine, "typeof Readability + '/' + typeof \(ReaderScripts.lazyPicturesName)")
+            try check(leaked == "undefined/undefined", "reader lazy pictures: the scripts left names in the page's own world: \(leaked)")
+            log("PASS reader lazy pictures: on the person's opening the tab asked for the article's \(asked.count) lazy pictures, once each, in \(took); "
+                + "the reader shows 5 and withholds the script loader's 2; nothing else was asked for (no picture outside the article, no data-src "
+                + "address, no frame, video, sound or background); the page is as it was and saw only: \(seen)")
+            model.closeReader(tabID: tab.id)
+
+            // 2. A blocked host stays blocked, with the built-in blocker.
+            guard model.contentBlocking.isAvailable, model.contentBlocking.bundle != nil else {
+                log("ABI-GAP reader lazy pictures: no built-in blocking on this engine, so a blocked host is not checked here")
+                return
+            }
+            let profileID = model.profileID(for: tab)
+            let saved = store.contentBlocking(for: profileID)
+            defer {
+                store.setContentBlocking(saved, for: profileID)
+                model.contentBlockingSettingsChanged()
+            }
+            // The tracker's host is served by the fixture server when nothing blocks it (the blocking
+            // step's own control, `contentBlockingChecks`), and a lazy picture from another host is
+            // asked for and shown when nothing blocks it (part 1 above, from localhost). The reader is
+            // not opened on this article with blocking off: its own view would then look the tracker's
+            // name up for real, outside the engine's resolver rule, and nothing here may leave the Mac.
+            // So the blocker is first seen to be blocking in this very tab (`waitForBlocking`).
+            model.setContentBlockingEnabled(true, for: profileID)
+            model.setContentBlockingStrength(.adsAndTrackers, for: profileID)
+            for host in store.contentBlocking(for: profileID).exceptions { model.removeContentBlockingException(host, for: profileID) }
+            model.setContentBlockingOwnRules("", for: profileID)
+            _ = try await waitForBlocking("on, before the reader's lazy pictures", model, tab, engine, tracker: true, ad: true, timeout: 90)
+            Fixture.resetLazyRequests()
+            try await showLazyArticle(tab, engine, other: SelfTestBlockingFixture.trackerHost)
+            let blockedStarted = ContinuousClock.now
+            let blocked = try await openReader(tab, engine, "blocking on")
+            let blockedTook = ContinuousClock.now - blockedStarted
+            try await wait("the reader's own view to load the other pictures") { Fixture.lazyAskedPaths.allSatisfy { (Fixture.lazyRequests[$0] ?? 0) >= 2 } }
+            try await settled()
+            try check(Fixture.lazyRequests[Fixture.lazyOtherPath] == nil,
+                      "reader lazy pictures: the blocked host \(SelfTestBlockingFixture.trackerHost) was asked \(Fixture.lazyRequests[Fixture.lazyOtherPath] ?? 0) time(s)")
+            try check(blocked.article.imagesShown == 4 && blocked.article.imagesWithheld == 3 && blocked.load.leftWaiting == 0,
+                      "reader lazy pictures, blocking on: shown \(blocked.article.imagesShown), withheld \(blocked.article.imagesWithheld), "
+                        + "\(blocked.load.leftWaiting) not arrived (wanted 4, 3 and 0: a blocked picture is not waited for)")
+            // The reader looks every 100 ms for three seconds at most: far fewer looks means it did not wait the blocked picture out.
+            try check(blocked.load.looks < 20, "reader lazy pictures: the reader looked \(blocked.load.looks) times (\(blockedTook)) with a blocked picture among them")
+            log("PASS reader lazy pictures: a blocked host stays blocked: with the built-in blocker on, the page was asked for \(blocked.load.asked) pictures, "
+                + "\(SelfTestBlockingFixture.trackerHost) was never reached, the reader shows the other 4 and opened in \(blockedTook)")
+            model.closeReader(tabID: tab.id)
+        }
+    }
+
+    /// A private window's reader shows no pictures, so its page is asked for none
+    /// (condition 7's private window): on the lazy article in a private window, the person's
+    /// opening makes no request for a lazy picture and changes nothing the page can see.
+    @MainActor
+    private func readerLazyPicturesPrivateWindowCheck(model: BrowserViewModel, window: PrivateWindowModel, engine: ChromiumEngine) async throws {
+        typealias Fixture = SelfTestReaderFixture
+        guard runtime.capabilities.scriptEvaluation, let port = URL(string: serverBase)?.port else { return }
+        let url = URL(string: "\(serverBase)\(Fixture.lazyArticlePath)?other=localhost:\(port)")!
+        engine.load(url)
+        try await wait("the lazy article in the private window") {
+            engine.currentURL == url && engine.pageTitle?.contains(Fixture.articleTitle) == true && !engine.isLoading
+        }
+        try await Task.sleep(for: .milliseconds(1200))
+        Fixture.resetLazyRequests()
+        try check(!model.readerAsksForLazyPictures(forPage: window.id, engine: engine) && model.readerImageMode(forPage: window.id, engine: engine) == .off,
+                  "reader lazy pictures: a private window's page would be asked for its pictures")
+        model.detectReaderArticle(forPage: window.id, engine: engine)
+        try await wait("the reader button in the private window") { model.readerButtonState(forPage: window.id, engine: engine) == .available }
+        model.toggleReader(pageID: window.id)
+        try await wait("the reader in the private window") { model.reader.isShowing(window.id) }
+        guard let article = model.reader.session(for: window.id)?.article else { throw Failure(description: "reader lazy pictures: no article in the private window") }
+        try await Task.sleep(for: .milliseconds(1500))
+        let seen = try await engine.evaluate("window.lazySeen.join(' ')", in: .page) as? String
+        try check(Fixture.lazyRequests.isEmpty && model.reader.lastLazyPictureLoad == .init() && article.imagesOff && article.imagesShown == 0 && seen == "",
+                  "reader lazy pictures, private window: requests \(Fixture.lazyRequests), asked \(model.reader.lastLazyPictureLoad.asked), "
+                    + "pictures off \(article.imagesOff), the page saw [\(seen ?? "?")]")
+        log("PASS reader lazy pictures: a private window's reader shows no pictures and its page was asked for none (no request, nothing for the page to see)")
+        model.closeReader(pageID: window.id)
+    }
+
     /// Built-in ad and tracker blocking (CONTENT-BLOCKING.md §8 "Self-test",
     /// security CB-02). An engine without `content_blocking` (before ABI
     /// 1.66, patch `tab/095-content-blocker-component`) logs the gap, and
@@ -7451,6 +7617,66 @@ extension ChromiumSelfTest {
         try check(late == ReArcStatus(REARC_NOT_FOUND), "a second reply to the offer returned \(late.rearcName)")
         log("PASS address save offer (ABI 1.37): '\(offer.title)' \(offer.summaryLines) -> No Thanks (declined; nothing stored), "
             + "second reply -> \(late.rearcName)")
+    }
+
+    /// The Peek's cover (`PeekPageCover`): the card keeps its own surface
+    /// over its page until the engine's page has drawn something, so a
+    /// loading Peek shows no blank white view. A page that draws while it is
+    /// still loading is uncovered by its first paint, which the engine
+    /// reports (`PagePaintProbe`), not by the end of its load; a page whose
+    /// server has not answered stays covered, with the load bar.
+    @MainActor
+    private func peekCoverChecks(model: BrowserViewModel, base: String, window: NSWindow, tabA: Tab) async throws {
+        func openPeek(_ path: String) throws -> ChromiumEngine {
+            model.showPeek(url: URL(string: "\(base)\(path)")!, sourceTabID: tabA.id)
+            guard let session = model.peekSession,
+                  let peek = model.engineHost.ephemeralEngine(withID: session.engineID, profileID: session.profileID) as? ChromiumEngine else {
+                throw Failure(description: "Peek created no Chromium engine")
+            }
+            return peek
+        }
+        func close(_ peek: ChromiumEngine) async throws {
+            let tab = peek.tabID
+            model.dismissPeek(animated: false)
+            try await wait("the Peek closed") { model.peekSession == nil && runtime.liveLeaseCount(forTab: tab) == 0 }
+            try check(peek.onFirstPaint == nil && model.peekCoverPhase == .clear && model.peekCoverTimer == nil,
+                      "a closed Peek left its cover (phase \(model.peekCoverPhase)) or its engine still asked for a paint")
+        }
+        model.selectTab(tabA.id)
+
+        // 1. A page that draws at once and keeps loading (its picture is held back for
+        // `slowResponseDelay`): covered from the start, uncovered by its first paint.
+        var peek = try openPeek("/peek-paint")
+        try check(model.peekCoverPhase == .plain && !model.peekCover.isLifted && peek.onFirstPaint != nil,
+                  "a new Peek is not covered (phase \(model.peekCoverPhase)) or its engine is not asked for the first paint")
+        let opened = ProcessInfo.processInfo.systemUptime
+        try await wait("the Peek's page is in its card and its first paint lifts the cover", timeout: 20) {
+            peek.attachmentID != nil && peek.leaseHolder?.window === window && model.peekCoverPhase == .clear
+        }
+        let uncovered = ProcessInfo.processInfo.systemUptime - opened
+        try check(model.peekCover.lift == .painted && peek.firstPaintsReported == 1,
+                  "the cover lifted by \(String(describing: model.peekCover.lift)) with \(peek.firstPaintsReported) paint reports, "
+                      + "not by the page's first paint")
+        try check(peek.isLoading && peek.pageTitle == "peek-paint",
+                  "the cover waited for the end of the load (loading \(peek.isLoading), title '\(peek.pageTitle ?? "")')")
+        try check(peek.onFirstPaint == nil && model.peekCoverTimer == nil, "the engine was still asked for a paint after the cover lifted")
+        let entries = try await peek.evaluate("performance.getEntriesByType('paint').map(e => e.name).join(',')", in: .editor) as? String
+        try check(entries?.contains("first-paint") == true, "the page reports no first paint of its own ('\(entries ?? "")')")
+        try await close(peek)
+
+        // 2. A page whose server has not answered: nothing to draw, so the card stays
+        // covered, with the load bar after a moment, and no paint is reported.
+        peek = try openPeek("/slow")
+        try await wait("the held-back Peek is in its card, covered, with the load bar", timeout: 10) {
+            peek.attachmentID != nil && peek.leaseHolder?.window === window && model.peekCoverPhase == .loading && peek.isLoading
+        }
+        try check(model.peekCoverShown == .loading && peek.firstPaintsReported == 0 && !model.peekCover.isLifted
+                      && model.peekCover.committedAt == nil && model.peekCoverTimer != nil,
+                  "a Peek with no document yet: cover \(model.peekCover), \(peek.firstPaintsReported) paint reports")
+        try await close(peek)
+        log(String(format: "PASS Peek cover: a page that draws while loading is uncovered by its first paint "
+                       + "(%.2f s after the Peek opened, load still running, paint entries %@); a held-back page stays covered "
+                       + "with the load bar and reports no paint; a closed Peek leaves no cover", uncovered, entries ?? ""))
     }
 
     /// Arc's Peek chrome: a click outside the card (here on the sidebar)
