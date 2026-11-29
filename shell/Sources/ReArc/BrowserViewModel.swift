@@ -1504,13 +1504,20 @@ final class BrowserViewModel {
         title == "about:blank" && url.absoluteString != "about:blank"
     }
 
+    /// A new engine's empty first document (about:blank) committing in place
+    /// of `intended`, the page it was made for: not that page. A tab and a
+    /// Peek both ignore it.
+    static func isEmptyFirstDocument(_ committed: URL?, standingInFor intended: URL) -> Bool {
+        committed?.absoluteString == "about:blank" && intended.absoluteString != "about:blank"
+    }
+
     func handleTabNavigationCommit(tabID: Tab.ID, url: URL?, title: String?) {
         boostSessionApplyByTab[tabID] = BoostSessionApplyMap()
         lastNavigationAt[tabID] = Date()
         guard let url else { return }
         // That empty document commits before the tab's page: not the tab going
         // to about:blank, so its URL and title stay (break check 426).
-        if url.absoluteString == "about:blank", let tab = store.tab(withID: tabID), tab.url.absoluteString != "about:blank",
+        if let tab = store.tab(withID: tabID), Self.isEmptyFirstDocument(url, standingInFor: tab.url),
            engineHost.engine(forTabID: tabID, profileID: profileID(for: tab))?.canGoBack != true { return }
         let title = Self.isBlankDocumentTitle(title, for: url) ? nil : title
         if let tab = store.tab(withID: tabID) { websiteDarkModePageCommitted(.tab(tabID), profile: profileID(for: tab), url: url) }
@@ -1755,7 +1762,7 @@ final class BrowserViewModel {
                 else if let navURL { session.title = navURL.host() ?? session.title }
                 self.peekSession = session
                 // A new engine's first document can be an empty about:blank: not the Peek's page.
-                if navURL?.absoluteString != "about:blank" || url.absoluteString == "about:blank" {
+                if !Self.isEmptyFirstDocument(navURL, standingInFor: url) {
                     self.peekPageNavigated(engineID: engineID, url: navURL, isLoading: engine?.isLoading ?? false)
                 }
             }
