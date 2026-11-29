@@ -1430,6 +1430,7 @@ final class ChromiumSelfTest {
         try await wait("peek dismissed") { model.peekSession == nil && runtime.liveLeaseCount(forTab: peek.tabID) == 0 }
 
         try await peekChromeChecks(model: model, store: store, base: base, window: first, tabA: tabA, engineA: engineA)
+        try await peekCoverChecks(model: model, base: base, window: first, tabA: tabA)
         try await automaticPeekChecks(model: model, store: store, base: base, window: first)
         model.selectTab(tabA.id)
 
@@ -7372,6 +7373,66 @@ extension ChromiumSelfTest {
         try check(late == ReArcStatus(REARC_NOT_FOUND), "a second reply to the offer returned \(late.rearcName)")
         log("PASS address save offer (ABI 1.37): '\(offer.title)' \(offer.summaryLines) -> No Thanks (declined; nothing stored), "
             + "second reply -> \(late.rearcName)")
+    }
+
+    /// The Peek's cover (`PeekPageCover`): the card keeps its own surface
+    /// over its page until the engine's page has drawn something, so a
+    /// loading Peek shows no blank white view. A page that draws while it is
+    /// still loading is uncovered by its first paint, which the engine
+    /// reports (`PagePaintProbe`), not by the end of its load; a page whose
+    /// server has not answered stays covered, with the load bar.
+    @MainActor
+    private func peekCoverChecks(model: BrowserViewModel, base: String, window: NSWindow, tabA: Tab) async throws {
+        func openPeek(_ path: String) throws -> ChromiumEngine {
+            model.showPeek(url: URL(string: "\(base)\(path)")!, sourceTabID: tabA.id)
+            guard let session = model.peekSession,
+                  let peek = model.engineHost.ephemeralEngine(withID: session.engineID, profileID: session.profileID) as? ChromiumEngine else {
+                throw Failure(description: "Peek created no Chromium engine")
+            }
+            return peek
+        }
+        func close(_ peek: ChromiumEngine) async throws {
+            let tab = peek.tabID
+            model.dismissPeek(animated: false)
+            try await wait("the Peek closed") { model.peekSession == nil && runtime.liveLeaseCount(forTab: tab) == 0 }
+            try check(peek.onFirstPaint == nil && model.peekCoverPhase == .clear && model.peekCoverTimer == nil,
+                      "a closed Peek left its cover (phase \(model.peekCoverPhase)) or its engine still asked for a paint")
+        }
+        model.selectTab(tabA.id)
+
+        // 1. A page that draws at once and keeps loading (its picture is held back for
+        // `slowResponseDelay`): covered from the start, uncovered by its first paint.
+        var peek = try openPeek("/peek-paint")
+        try check(model.peekCoverPhase == .plain && !model.peekCover.isLifted && peek.onFirstPaint != nil,
+                  "a new Peek is not covered (phase \(model.peekCoverPhase)) or its engine is not asked for the first paint")
+        let opened = ProcessInfo.processInfo.systemUptime
+        try await wait("the Peek's page is in its card and its first paint lifts the cover", timeout: 20) {
+            peek.attachmentID != nil && peek.leaseHolder?.window === window && model.peekCoverPhase == .clear
+        }
+        let uncovered = ProcessInfo.processInfo.systemUptime - opened
+        try check(model.peekCover.lift == .painted && peek.firstPaintsReported == 1,
+                  "the cover lifted by \(String(describing: model.peekCover.lift)) with \(peek.firstPaintsReported) paint reports, "
+                      + "not by the page's first paint")
+        try check(peek.isLoading && peek.pageTitle == "peek-paint",
+                  "the cover waited for the end of the load (loading \(peek.isLoading), title '\(peek.pageTitle ?? "")')")
+        try check(peek.onFirstPaint == nil && model.peekCoverTimer == nil, "the engine was still asked for a paint after the cover lifted")
+        let entries = try await peek.evaluate("performance.getEntriesByType('paint').map(e => e.name).join(',')", in: .editor) as? String
+        try check(entries?.contains("first-paint") == true, "the page reports no first paint of its own ('\(entries ?? "")')")
+        try await close(peek)
+
+        // 2. A page whose server has not answered: nothing to draw, so the card stays
+        // covered, with the load bar after a moment, and no paint is reported.
+        peek = try openPeek("/slow")
+        try await wait("the held-back Peek is in its card, covered, with the load bar", timeout: 10) {
+            peek.attachmentID != nil && peek.leaseHolder?.window === window && model.peekCoverPhase == .loading && peek.isLoading
+        }
+        try check(model.peekCoverShown == .loading && peek.firstPaintsReported == 0 && !model.peekCover.isLifted
+                      && model.peekCover.committedAt == nil && model.peekCoverTimer != nil,
+                  "a Peek with no document yet: cover \(model.peekCover), \(peek.firstPaintsReported) paint reports")
+        try await close(peek)
+        log(String(format: "PASS Peek cover: a page that draws while loading is uncovered by its first paint "
+                       + "(%.2f s after the Peek opened, load still running, paint entries %@); a held-back page stays covered "
+                       + "with the load bar and reports no paint; a closed Peek leaves no cover", uncovered, entries ?? ""))
     }
 
     /// Arc's Peek chrome: a click outside the card (here on the sidebar)
