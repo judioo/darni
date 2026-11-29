@@ -34,28 +34,28 @@ not budgeted.
 
 Bridge 0.51.0. No ABI change: ABI 1.48 layouts and functions are unchanged.
 
-Last rebased: 2026-11-07 onto Chromium 156.0.8078.74 (d331de35ca).
+Last rebased: 2026-11-29 onto Chromium 159.0.8154.34 (4deb883708).
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- .../chrome_download_manager_delegate.cc       |   6 +
- chrome/browser/download/download_history.cc   | 172 +++++++++++++++++-
- chrome/browser/download/download_history.h    |  27 +++
- .../download/download_status_updater_mac.mm   |  21 ++-
- .../extensions/api/downloads/downloads_api.cc |  45 +++++
- .../browser/rearc_bridge/rearc_engine_abi.h   |  12 +-
- .../browser/rearc_bridge/rearc_engine_abi.mm  |  20 +-
- .../rearc_bridge/rearc_engine_entry_mac.mm    |   2 +-
- chrome/browser/ui/cocoa/dock_icon.mm          |   9 +-
- .../webui/downloads/downloads_list_tracker.cc |  11 +-
- .../ui/webui/downloads/downloads_ui.cc        |   7 +
+ .../download/chrome_download_manager_delegate.cc   |   6 +
+ chrome/browser/download/download_history.cc        | 172 +++++++++++++++++++-
+ chrome/browser/download/download_history.h         |  27 +++
+ .../download/download_status_updater_mac.mm        |  21 ++-
+ .../extensions/api/downloads/downloads_api.cc      |  45 +++++
+ chrome/browser/rearc_bridge/rearc_engine_abi.h     |  12 +-
+ chrome/browser/rearc_bridge/rearc_engine_abi.mm    |  20 ++-
+ .../browser/rearc_bridge/rearc_engine_entry_mac.mm |   2 +-
+ chrome/browser/ui/cocoa/dock_icon.mm               |   9 +-
+ .../ui/webui/downloads/downloads_list_tracker.cc   |  11 +-
+ chrome/browser/ui/webui/downloads/downloads_ui.cc  |   7 +
  11 files changed, 313 insertions(+), 19 deletions(-)
 
 diff --git a/chrome/browser/download/chrome_download_manager_delegate.cc b/chrome/browser/download/chrome_download_manager_delegate.cc
-index e02fd70ae8..6481af8b30 100644
+index d6e47b381b..6b94498857 100644
 --- a/chrome/browser/download/chrome_download_manager_delegate.cc
 +++ b/chrome/browser/download/chrome_download_manager_delegate.cc
-@@ -2761,6 +2761,12 @@ void ChromeDownloadManagerDelegate::CancelAllEphemeralWarnings() {
+@@ -2846,6 +2846,12 @@ void ChromeDownloadManagerDelegate::CancelAllEphemeralWarnings() {
    content::DownloadManager::DownloadVector downloads;
    download_manager_->GetAllDownloads(&downloads);
    for (download::DownloadItem* download : downloads) {
@@ -69,10 +69,10 @@ index e02fd70ae8..6481af8b30 100644
      if (model->IsEphemeralWarning() &&
          model->GetState() != download::DownloadItem::CANCELLED) {
 diff --git a/chrome/browser/download/download_history.cc b/chrome/browser/download/download_history.cc
-index b283283c81..303392a286 100644
+index 7c4577be83..9697c0ead4 100644
 --- a/chrome/browser/download/download_history.cc
 +++ b/chrome/browser/download/download_history.cc
-@@ -43,6 +43,8 @@
+@@ -49,6 +49,8 @@
  #include "base/supports_user_data.h"
  #include "base/task/thread_pool.h"
  #include "build/build_config.h"
@@ -81,7 +81,7 @@ index b283283c81..303392a286 100644
  #include "chrome/browser/download/download_crx_util.h"
  #include "chrome/browser/profiles/profile.h"
  #include "components/download/public/common/download_features.h"
-@@ -302,6 +304,11 @@ struct DownloadHistory::PreparedLoad {
+@@ -451,6 +453,11 @@ struct DownloadHistory::PreparedLoad {
    size_t created = 0;
  };
  
@@ -93,7 +93,7 @@ index b283283c81..303392a286 100644
  // static
  void DownloadHistory::SetLoadPolicy(content::BrowserContext* context,
                                      size_t live_limit,
-@@ -711,17 +718,38 @@ size_t DownloadHistory::RemoveArchivedRows(
+@@ -921,17 +928,38 @@ size_t DownloadHistory::RemoveArchivedRows(
      return 0;
    }
    // Published rows are immutable: a removal publishes a new vector.
@@ -137,7 +137,7 @@ index b283283c81..303392a286 100644
    }
    archived_rows_ = kept.empty()
                         ? nullptr
-@@ -730,7 +758,7 @@ size_t DownloadHistory::RemoveArchivedRows(
+@@ -940,7 +968,7 @@ size_t DownloadHistory::RemoveArchivedRows(
    for (Observer& observer : observers_) {
      observer.OnDownloadsRemoved(removed);
    }
@@ -146,7 +146,7 @@ index b283283c81..303392a286 100644
  }
  
  void DownloadHistory::RemoveArchivedRowsByURLAndTime(
-@@ -759,6 +787,138 @@ void DownloadHistory::RemoveArchivedRowsByURLAndTime(
+@@ -969,6 +997,138 @@ void DownloadHistory::RemoveArchivedRowsByURLAndTime(
    RemoveArchivedRows(guids);
  }
  
@@ -283,13 +283,13 @@ index b283283c81..303392a286 100644
 +}
 +
  void DownloadHistory::MaybeAddToHistory(download::DownloadItem* item) {
-   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+   CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
  
 diff --git a/chrome/browser/download/download_history.h b/chrome/browser/download/download_history.h
-index 4d66154ee2..648a7466b1 100644
+index cf6e5159cf..8a2d76b852 100644
 --- a/chrome/browser/download/download_history.h
 +++ b/chrome/browser/download/download_history.h
-@@ -156,8 +156,21 @@ class DownloadHistory : public download::AllDownloadItemNotifier::Observer {
+@@ -168,8 +168,21 @@ class DownloadHistory : public download::AllDownloadItemNotifier::Observer {
        base::Time remove_begin,
        base::Time remove_end);
  
@@ -311,9 +311,9 @@ index 4d66154ee2..648a7466b1 100644
    // Callback from |history_| containing all entries in the downloads database
    // table.
    void QueryCallback(std::vector<history::DownloadRow> rows);
-@@ -179,6 +192,14 @@ class DownloadHistory : public download::AllDownloadItemNotifier::Observer {
-   // Creates items for the prepared rows until the slice's budget is spent.
-   void LoadHistorySlice();
+@@ -193,6 +206,14 @@ class DownloadHistory : public download::AllDownloadItemNotifier::Observer {
+   // Upstream's histograms of the loaded rows, then frees the rows (worker).
+   static void RecordLoadMetrics(std::unique_ptr<PreparedLoad> load);
  #endif
 +  // ReArc: RestoreArchivedRows' steps.
 +  static std::unique_ptr<RestoreLoad> PrepareRestoreRows(
@@ -326,7 +326,7 @@ index 4d66154ee2..648a7466b1 100644
    // Creates the item for one row; false when the row was dropped instead.
    bool LoadHistoryRow(const history::DownloadRow& row,
                        const base::FilePath& display_name);
-@@ -242,6 +263,12 @@ class DownloadHistory : public download::AllDownloadItemNotifier::Observer {
+@@ -256,6 +277,12 @@ class DownloadHistory : public download::AllDownloadItemNotifier::Observer {
    size_t live_row_count_ = 0;
    scoped_refptr<ArchivedRows> archived_rows_;
    std::vector<base::OnceClosure> after_load_;
@@ -391,7 +391,7 @@ index 6153a5f418..34e1a07f08 100644
  
  CrNSProgressUserData* CreateOrGetNSProgress(download::DownloadItem* download) {
 diff --git a/chrome/browser/extensions/api/downloads/downloads_api.cc b/chrome/browser/extensions/api/downloads/downloads_api.cc
-index 778884804c..eaa0ae2bac 100644
+index 98c6033f2a..ad457e4fc0 100644
 --- a/chrome/browser/extensions/api/downloads/downloads_api.cc
 +++ b/chrome/browser/extensions/api/downloads/downloads_api.cc
 @@ -39,6 +39,7 @@
@@ -569,10 +569,10 @@ index 131cbaeb42..a7f4283323 100644
  
  void ReArcEngineSetLifecycleCallbacks(
 diff --git a/chrome/browser/ui/cocoa/dock_icon.mm b/chrome/browser/ui/cocoa/dock_icon.mm
-index 3cb3285ab0..5027157aad 100644
+index 4813226a96..bfff0dff4a 100644
 --- a/chrome/browser/ui/cocoa/dock_icon.mm
 +++ b/chrome/browser/ui/cocoa/dock_icon.mm
-@@ -9,6 +9,8 @@
+@@ -10,6 +10,8 @@
  #include "base/apple/bundle_locations.h"
  #include "base/apple/foundation_util.h"
  #include "base/check_op.h"
@@ -581,7 +581,7 @@ index 3cb3285ab0..5027157aad 100644
  #include "base/time/time.h"
  #include "content/public/browser/browser_thread.h"
  #include "ui/gfx/scoped_ns_graphics_context_save_gstate_mac.h"
-@@ -135,9 +137,10 @@ - (void)drawRect:(NSRect)dirtyRect {
+@@ -139,9 +141,10 @@ - (void)drawRect:(NSRect)dirtyRect {
      [strokePath stroke];
    }
  
@@ -596,10 +596,10 @@ index 3cb3285ab0..5027157aad 100644
    CGFloat countFontSize = 24;
    NSSize countSize = NSZeroSize;
 diff --git a/chrome/browser/ui/webui/downloads/downloads_list_tracker.cc b/chrome/browser/ui/webui/downloads/downloads_list_tracker.cc
-index 3db0daa4c7..6e753d6b93 100644
+index 23f2c87882..180826004c 100644
 --- a/chrome/browser/ui/webui/downloads/downloads_list_tracker.cc
 +++ b/chrome/browser/ui/webui/downloads/downloads_list_tracker.cc
-@@ -591,8 +591,15 @@ void DownloadsListTracker::InsertItem(const SortedSet::iterator& insert) {
+@@ -595,8 +595,15 @@ void DownloadsListTracker::InsertItem(const SortedSet::iterator& insert) {
      return;
    }
  
@@ -618,7 +618,7 @@ index 3db0daa4c7..6e753d6b93 100644
    }
  
 diff --git a/chrome/browser/ui/webui/downloads/downloads_ui.cc b/chrome/browser/ui/webui/downloads/downloads_ui.cc
-index 8955c4bf86..5023b2cd06 100644
+index 3a8177373f..f985c55e26 100644
 --- a/chrome/browser/ui/webui/downloads/downloads_ui.cc
 +++ b/chrome/browser/ui/webui/downloads/downloads_ui.cc
 @@ -8,6 +8,7 @@
@@ -636,7 +636,7 @@ index 8955c4bf86..5023b2cd06 100644
 +#include "chrome/browser/download/download_history.h"
  #include "chrome/browser/enterprise/connectors/connectors_service.h"
  #include "chrome/browser/profiles/profile.h"
- #include "chrome/browser/safe_browsing/advanced_protection_status_manager.h"
+ #include "chrome/browser/safe_browsing/advanced_protection/advanced_protection_status_manager.h"
 @@ -306,6 +308,11 @@ void DownloadsUI::CreatePageHandler(
      service->InitializeHistory(
          DownloadCoreService::DownloadHistoryLoadTrigger::kDownloadsPage);
@@ -649,6 +649,3 @@ index 8955c4bf86..5023b2cd06 100644
    DownloadManager* dlm = profile->GetDownloadManager();
  
    page_handler_ = std::make_unique<DownloadsDOMHandler>(
--- 
-2.54.0 (Apple Git-157)
-

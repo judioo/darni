@@ -13,7 +13,7 @@ replaced when a reloaded frontend opens a new one, and closed with its
 frontend. No upstream file changes; without a callback the
 frontend URL and behaviour are tab/058's.
 
-Last rebased: 2026-11-09 onto Chromium 156.0.8078.74 (d331de35ca).
+Last rebased: 2026-11-29 onto Chromium 159.0.8154.34 (4deb883708).
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
@@ -42,7 +42,7 @@ index 3cea8f03f6..b9b8811de5 100644
  _ReArcTabGetMediaActions
  _ReArcEngineSetVideoOverlayCallback
 diff --git a/chrome/browser/rearc_bridge/rearc_devtools.cc b/chrome/browser/rearc_bridge/rearc_devtools.cc
-index 99cfb45f72..1fd17ed76e 100644
+index c47b20a767..abb90e236d 100644
 --- a/chrome/browser/rearc_bridge/rearc_devtools.cc
 +++ b/chrome/browser/rearc_bridge/rearc_devtools.cc
 @@ -4,9 +4,14 @@
@@ -89,10 +89,10 @@ index 99cfb45f72..1fd17ed76e 100644
    void InspectElementCompleted() override {}
 -  void SetIsDocked(bool) override {}
 +  void SetIsDocked(bool docked) override { SetDocked(frontend_, docked); }
-   void OpenInNewTab(const std::string&) override {}
+   void OpenInNewTab(const std::string&,
+                     const std::optional<std::string>&) override {}
    void OpenSearchResultsInNewTab(const std::string&) override {}
-   void SetWhitelistedShortcuts(const std::string&) override {}
-@@ -86,6 +99,15 @@ class TargetWatch : public content::WebContentsObserver {
+@@ -87,6 +100,15 @@ class TargetWatch : public content::WebContentsObserver {
  class HostedFrontend : public content::WebContentsObserver,
                         public content::WebContentsUserData<HostedFrontend> {
   public:
@@ -108,7 +108,7 @@ index 99cfb45f72..1fd17ed76e 100644
    void Configure(DevToolsUIBindings* bindings) {
      bindings->SetHostedMode();
      bindings->SetDelegate(new HostedDelegate(frontend_, target_));
-@@ -95,17 +117,82 @@ class HostedFrontend : public content::WebContentsObserver,
+@@ -96,17 +118,82 @@ class HostedFrontend : public content::WebContentsObserver,
    }
   private:
    friend class content::WebContentsUserData<HostedFrontend>;
@@ -193,7 +193,7 @@ index 99cfb45f72..1fd17ed76e 100644
  class FrontendNavigation : public content::NavigationThrottle {
   public:
    explicit FrontendNavigation(content::NavigationThrottleRegistry& registry)
-@@ -117,10 +204,13 @@ class FrontendNavigation : public content::NavigationThrottle {
+@@ -118,10 +205,13 @@ class FrontendNavigation : public content::NavigationThrottle {
   private:
    ThrottleCheckResult Check() {
      const auto& url = navigation_handle()->GetURL();
@@ -209,7 +209,7 @@ index 99cfb45f72..1fd17ed76e 100644
      }
      return url.SchemeIs("devtools") ||
                     (url.SchemeIs("chrome") && url.host() == "devtools")
-@@ -131,14 +221,64 @@ class FrontendNavigation : public content::NavigationThrottle {
+@@ -132,14 +222,64 @@ class FrontendNavigation : public content::NavigationThrottle {
  
  void ConfigureHostedDevToolsBindings(DevToolsUIBindings* bindings) {
    if (auto* hosted = HostedFrontend::FromWebContents(bindings->web_contents())) hosted->Configure(bindings);
@@ -275,7 +275,7 @@ index 99cfb45f72..1fd17ed76e 100644
    for (uint64_t id : TabRegistry::Get().SessionIds()) {
      if (TabRegistry::Get().FindSession(id)->web_contents() == contents) {
        registry.AddThrottle(std::make_unique<FrontendNavigation>(registry));
-@@ -158,7 +298,7 @@ ReArcStatus ReArcTabOpenDevTools(uint64_t target_tab_id, uint64_t* frontend_tab_
+@@ -159,7 +299,7 @@ ReArcStatus ReArcTabOpenDevTools(uint64_t target_tab_id, uint64_t* frontend_tab_
    if (rearc::IsHostedDevTools(inspected)) return REARC_UNSUPPORTED;
    auto* profile = Profile::FromBrowserContext(inspected->GetBrowserContext());
    if (!IsInspectionAllowed(profile, inspected)) return REARC_UNSUPPORTED;
@@ -284,7 +284,7 @@ index 99cfb45f72..1fd17ed76e 100644
    content::WebContents::CreateParams params(profile,
        content::SiteInstance::CreateForURL(profile, url));
    params.initially_hidden = true;
-@@ -170,7 +310,7 @@ ReArcStatus ReArcTabOpenDevTools(uint64_t target_tab_id, uint64_t* frontend_tab_
+@@ -171,7 +311,7 @@ ReArcStatus ReArcTabOpenDevTools(uint64_t target_tab_id, uint64_t* frontend_tab_
    args.order_index = target->order_index();
    auto* raw = contents.get();
    const uint64_t id = rearc::TabRegistry::Get().AdoptSession(args, std::move(contents));
@@ -293,7 +293,7 @@ index 99cfb45f72..1fd17ed76e 100644
    rearc::TabEvent event;
    event.kind = rearc::TabEventKind::kTabCreated;
    event.tab_id = id;
-@@ -185,3 +325,9 @@ ReArcStatus ReArcTabOpenDevTools(uint64_t target_tab_id, uint64_t* frontend_tab_
+@@ -186,3 +326,9 @@ ReArcStatus ReArcTabOpenDevTools(uint64_t target_tab_id, uint64_t* frontend_tab_
    *frontend_tab_id = id;
    return REARC_OK;
  }
@@ -398,7 +398,7 @@ index 097854f94d..adc2115dc1 100644
  
  void ReArcEngineSetLifecycleCallbacks(
 diff --git a/chrome/browser/rearc_bridge/tab_delegate.cc b/chrome/browser/rearc_bridge/tab_delegate.cc
-index 25487f52a0..48271215b9 100644
+index b225d3df31..1629f33963 100644
 --- a/chrome/browser/rearc_bridge/tab_delegate.cc
 +++ b/chrome/browser/rearc_bridge/tab_delegate.cc
 @@ -95,7 +95,8 @@ content::WebContents* ReArcTabDelegate::AddNewContents(
@@ -411,7 +411,7 @@ index 25487f52a0..48271215b9 100644
      return nullptr;
    }
    // Chromium retains navigation/opener policy. Popup bounds are deliberately
-@@ -252,6 +253,7 @@ void ReArcTabDelegate::WebContentsCreated(
+@@ -239,6 +240,7 @@ void ReArcTabDelegate::WebContentsCreated(
    // Mirrors Browser::WebContentsCreated: renderer driver bindings for the new
    // frame must find their factories. Unadopted contents die with helpers.
    AttachBrowserlessTabHelpers(new_contents);

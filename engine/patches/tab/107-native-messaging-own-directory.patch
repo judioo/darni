@@ -1,0 +1,345 @@
+From: ReArc Authors
+Subject: [PATCH] P-TAB-001 native messaging hosts are found in the user data folder only (security NM-01; ABI 1.75, bridge 0.88.0)
+
+Chromium looks a native messaging host up in two folders: the user folder,
+chrome::DIR_USER_NATIVE_MESSAGING (<user data>/NativeMessagingHosts), and
+then the system folder, chrome::DIR_NATIVE_MESSAGING. For an unbranded Mac
+build the system folder is a literal path,
+/Library/Application Support/Chromium/NativeMessagingHosts: real Chromium's
+(chrome/common/chrome_paths.cc). LaunchContext::FindManifest looks there
+whenever the user folder has no manifest for the host.
+
+Darni decides which native hosts its extensions may reach: it copies an
+allowlist of hosts into the user folder, and any other host needs a switch
+the person turns on (2026-11-15). A host an installer put into the system
+folder for Chromium was found all the same, for any Darni extension its
+manifest allows (security NM-01, low: writing that folder needs an
+administrator).
+
+What this patch does.
+
+- rearc::UseOwnNativeMessagingDirectory() overrides
+  chrome::DIR_NATIVE_MESSAGING with the user folder. It runs once, when the
+  bridge takes over the application (InstallReArcAppDelegateAndMenu, from
+  ChromeBrowserMainPartsMac::PreCreateThreads): the user data folder is
+  final, ChromeBrowserMainParts has just created the user folder, and no
+  profile or extension is loaded. Both lookups then land in the one folder
+  the host application fills. It fails closed (CHECK): without the override
+  the system folder would be read. Stock Chromium, with no engine host,
+  never calls it.
+- ReArcEngineCopyNativeMessagingState(host_name, &json): the two folders as
+  Chromium resolves them, whether they are one, and the manifest file the
+  lookup of chrome.runtime.connectNative finds for a host name (or null). For
+  tests and the host's self-test; it launches nothing. The name must be a
+  native host name (NativeMessagingHostManifest::IsValidName).
+- For tests only, --rearc-test-system-native-messaging-dir=<absolute folder>
+  stands for the system folder before the override runs, so a test can put a
+  manifest "in the system folder" without writing under /Library. It cannot
+  widen anything: the override replaces it like the literal, in every build.
+- Feature "native_messaging_own_directory", ABI 1.75, bridge 0.88.0. One
+  function, no struct, no callback, no event.
+
+State. Nothing is persisted: a path lookup in the browser process. An engine
+without this patch reads the system folder again.
+
+Not changed: the per-user folder (it was always under the user data folder,
+whatever CrProductDirName says), and what the shell copies into it.
+
+Tests: engine/tests/c_abi_native_messaging_host.mm (run_c_abi.py
+native_messaging): with a manifest only in the stand-in system folder and one
+only in the user folder, the first is not found and the second is; the two
+folders are one, under the user data folder; names that are no host names are
+refused. engine/tests/check_abi175_imports.py: the struct layouts of 1.74 are
+unchanged, one function is added. The shell's self-test step "native
+messaging folder" (ChromiumSelfTest.nativeMessagingFolderChecks) asks the
+same of the running app.
+
+Touches (bridge only, no upstream file but the two export lists):
+chrome/browser/rearc_bridge/rearc_native_messaging.{h,cc} (new),
+rearc_app_delegate_mac.mm, rearc_engine_abi.{h,mm}, rearc_engine_entry_mac.mm;
+chrome/browser/BUILD.gn (the two sources); chrome/app/framework.exports and
+framework.order.
+
+First applied: 2026-11-29 onto Chromium 159.0.8154.34 (4deb883708).
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+
+diff --git a/chrome/app/framework.exports b/chrome/app/framework.exports
+index 86edd15a29..fbbe466eba 100644
+--- a/chrome/app/framework.exports
++++ b/chrome/app/framework.exports
+@@ -83,6 +83,7 @@ _ReArcDownloadGetTimes
+ _ReArcEngineConfigure
+ _ReArcEngineAllowTestSwitches
+ _ReArcEngineSafeBrowsingAvailable
++_ReArcEngineCopyNativeMessagingState
+ _ReArcEngineRun
+ _ReArcEngineShutdown
+ _ReArcEngineDefaultProfile
+diff --git a/chrome/app/framework.order b/chrome/app/framework.order
+index 0c316cad6c..b5e2be9aec 100644
+--- a/chrome/app/framework.order
++++ b/chrome/app/framework.order
+@@ -92,6 +92,7 @@ _ReArcDownloadGetTimes
+ _ReArcEngineConfigure
+ _ReArcEngineAllowTestSwitches
+ _ReArcEngineSafeBrowsingAvailable
++_ReArcEngineCopyNativeMessagingState
+ _ReArcEngineRun
+ _ReArcEngineShutdown
+ _ReArcEngineDefaultProfile
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+index 567e4ee5a3..d9d3e3f229 100644
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1774,6 +1774,8 @@ source_set("core") {
+       "rearc_bridge/rearc_local_passkeys.cc",
+       "rearc_bridge/rearc_webauthn.cc",
+       "rearc_bridge/rearc_webauthn.h",
++      "rearc_bridge/rearc_native_messaging.cc",
++      "rearc_bridge/rearc_native_messaging.h",
+       "rearc_bridge/rearc_display_capture.cc",
+       "rearc_bridge/rearc_display_capture.h",
+       "rearc_bridge/rearc_fullscreen.cc",
+diff --git a/chrome/browser/rearc_bridge/rearc_app_delegate_mac.mm b/chrome/browser/rearc_bridge/rearc_app_delegate_mac.mm
+index 214be5384d..b644ce123d 100644
+--- a/chrome/browser/rearc_bridge/rearc_app_delegate_mac.mm
++++ b/chrome/browser/rearc_bridge/rearc_app_delegate_mac.mm
+@@ -9,6 +9,7 @@
+ #include "base/check_op.h"
+ #include "base/logging.h"
+ #include "chrome/browser/rearc_bridge/rearc_engine_lifecycle.h"
++#include "chrome/browser/rearc_bridge/rearc_native_messaging.h"
+ 
+ @implementation ReArcAppDelegate
+ 
+@@ -46,6 +47,9 @@ void InstallReArcAppDelegateAndMenu() {
+   // Mirrors the upstream PreCreateThreads invariant: nothing may have
+   // installed a delegate before this point.
+   CHECK_EQ(nil, NSApp.delegate);
++  // Security NM-01 (tab/107): before any profile or extension loads, native
++  // messaging hosts are found in the user data folder only.
++  UseOwnNativeMessagingDirectory();
+   // Retained for the life of the process; the host outlives registration.
+   static ReArcAppDelegate* delegate = [[ReArcAppDelegate alloc] init];
+   NSApp.delegate = delegate;
+diff --git a/chrome/browser/rearc_bridge/rearc_engine_abi.h b/chrome/browser/rearc_bridge/rearc_engine_abi.h
+index 075f6822fe..f3f5765ce4 100644
+--- a/chrome/browser/rearc_bridge/rearc_engine_abi.h
++++ b/chrome/browser/rearc_bridge/rearc_engine_abi.h
+@@ -42,7 +42,7 @@ enum {
+   REARC_SCRIPT_ERROR = 17,
+   REARC_TIMEOUT = 18
+ };
+-enum { REARC_ABI_VERSION = 1, REARC_ABI_MINOR_VERSION = 74, REARC_MAX_BLOB_BYTES = 16777216 };
++enum { REARC_ABI_VERSION = 1, REARC_ABI_MINOR_VERSION = 75, REARC_MAX_BLOB_BYTES = 16777216 };
+ 
+ // kind: 0 created, 1 updated, 2 closed, 3 navigation committed, 4 failed.
+ // ABI 1.25 adds kind 5 discarded, 6 discard cleared (also on state refresh).
+@@ -131,6 +131,24 @@ REARC_ENGINE_EXPORT ReArcStatus ReArcEngineAllowTestSwitches(void);
+ // placeholder Google rejects. False before ready. The profile's protection
+ // level is a separate preference; show it only when this is true.
+ REARC_ENGINE_EXPORT bool ReArcEngineSafeBrowsingAvailable(void);
++// native_messaging_own_directory (ABI 1.75, tab/107, security NM-01): a
++// native messaging host is found in one folder only, <user data>/
++// NativeMessagingHosts, which the host application fills. Chromium's
++// system-wide folder (/Library/Application Support/Chromium/
++// NativeMessagingHosts, real Chromium's) is not read: the engine points that
++// lookup at the same user folder when it starts. This reports it, for tests
++// and the host's self-test. *json, to free with ReArcBufferFree:
++// {"user_directory", "system_directory": the two folders as Chromium resolves
++// them now; "own": they are the same folder; "manifest": the manifest file
++// Chromium would launch for utf8_host_name (the lookup of
++// chrome.runtime.connectNative: the user folder, then the system folder), or
++// null when there is none; the key is absent when utf8_host_name is null or
++// empty}. utf8_host_name must be a native host name (lower case letters,
++// digits, '_' and '.'), else invalid_argument. Main thread; it reads two
++// file names and nothing else. Nothing is persisted.
++REARC_ENGINE_EXPORT ReArcStatus ReArcEngineCopyNativeMessagingState(
++    const char* utf8_host_name,
++    char** json);
+ REARC_ENGINE_EXPORT int ReArcEngineRun(int argc, const char* const* argv);
+ REARC_ENGINE_EXPORT ReArcStatus ReArcEngineShutdown(bool force,
+                                                     ReArcCompletion completion,
+diff --git a/chrome/browser/rearc_bridge/rearc_engine_abi.mm b/chrome/browser/rearc_bridge/rearc_engine_abi.mm
+index 1e71ac9b27..933d8e1908 100644
+--- a/chrome/browser/rearc_bridge/rearc_engine_abi.mm
++++ b/chrome/browser/rearc_bridge/rearc_engine_abi.mm
+@@ -954,6 +954,7 @@ bool ReArcEngineHasFeature(const char* feature) {
+          std::string(feature) == "extension_background_tabs" ||
+          std::string(feature) == "launch_switch_filter" ||
+          std::string(feature) == "safe_browsing_tab_helpers" ||
++         std::string(feature) == "native_messaging_own_directory" ||
+          std::string(feature) == "context_menu_link_open" ||
+          std::string(feature) == "context_menu_save_link" ||
+          std::string(feature) == "fullscreen_origin" ||
+diff --git a/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm b/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm
+index 8efc074cbc..7059a6af31 100644
+--- a/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm
++++ b/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm
+@@ -45,7 +45,7 @@ bool HandleTerminateCancel() override {
+ 
+ const char* ReArcEngineBridgeVersion(void) {
+   CHECK([NSThread isMainThread]);
+-  return "0.87.0";
++  return "0.88.0";
+ }
+ 
+ void ReArcEngineSetLifecycleCallbacks(
+diff --git a/chrome/browser/rearc_bridge/rearc_native_messaging.cc b/chrome/browser/rearc_bridge/rearc_native_messaging.cc
+new file mode 100644
+index 0000000000..d7a37f9098
+--- /dev/null
++++ b/chrome/browser/rearc_bridge/rearc_native_messaging.cc
+@@ -0,0 +1,111 @@
++// Copyright 2026 The ReArc Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/rearc_bridge/rearc_native_messaging.h"
++
++#include <pthread.h>
++
++#include <cstdlib>
++#include <cstring>
++#include <optional>
++#include <string>
++
++#include "base/check.h"
++#include "base/command_line.h"
++#include "base/files/file_path.h"
++#include "base/json/json_writer.h"
++#include "base/path_service.h"
++#include "base/threading/thread_restrictions.h"
++#include "base/values.h"
++#include "chrome/browser/extensions/api/messaging/launch_context.h"  // nogncheck
++#include "chrome/browser/extensions/api/messaging/native_messaging_host_manifest.h"  // nogncheck
++#include "chrome/browser/rearc_bridge/rearc_engine_abi.h"
++#include "chrome/common/chrome_paths.h"
++
++namespace rearc {
++namespace {
++
++constexpr char kTestSystemDirectorySwitch[] =
++    "rearc-test-system-native-messaging-dir";
++
++// A reply for the host to free with ReArcBufferFree.
++ReArcStatus CopyReply(const std::string& text, char** out) {
++  char* copy = static_cast<char*>(malloc(text.size() + 1));
++  if (!copy) {
++    return REARC_INTERNAL;
++  }
++  std::memcpy(copy, text.c_str(), text.size() + 1);
++  *out = copy;
++  return REARC_OK;
++}
++
++}  // namespace
++
++void UseOwnNativeMessagingDirectory() {
++  CHECK(pthread_main_np());
++  const base::CommandLine& command_line =
++      *base::CommandLine::ForCurrentProcess();
++  if (command_line.HasSwitch(kTestSystemDirectorySwitch)) {
++    base::FilePath fake =
++        command_line.GetSwitchValuePath(kTestSystemDirectorySwitch);
++    if (fake.IsAbsolute()) {
++      base::PathService::OverrideAndCreateIfNeeded(
++          chrome::DIR_NATIVE_MESSAGING, fake, /*is_absolute=*/true,
++          /*create=*/false);
++    }
++  }
++  // Fails closed: without the override the system folder would be read.
++  base::FilePath user_directory;
++  CHECK(base::PathService::Get(chrome::DIR_USER_NATIVE_MESSAGING,
++                               &user_directory));
++  CHECK(user_directory.IsAbsolute());
++  // ChromeBrowserMainParts::PreCreateThreadsImpl has just created the folder.
++  CHECK(base::PathService::OverrideAndCreateIfNeeded(
++      chrome::DIR_NATIVE_MESSAGING, user_directory, /*is_absolute=*/true,
++      /*create=*/false));
++}
++
++}  // namespace rearc
++
++ReArcStatus ReArcEngineCopyNativeMessagingState(const char* utf8_host_name,
++                                                char** json) {
++  CHECK(pthread_main_np());
++  if (!json) {
++    return REARC_INVALID_ARGUMENT;
++  }
++  *json = nullptr;
++  std::string host_name = utf8_host_name ? utf8_host_name : "";
++  if (!host_name.empty() &&
++      !extensions::NativeMessagingHostManifest::IsValidName(host_name)) {
++    return REARC_INVALID_ARGUMENT;
++  }
++  base::FilePath user_directory;
++  base::FilePath system_directory;
++  if (!base::PathService::Get(chrome::DIR_USER_NATIVE_MESSAGING,
++                              &user_directory) ||
++      !base::PathService::Get(chrome::DIR_NATIVE_MESSAGING,
++                              &system_directory)) {
++    return REARC_INVALID_STATE;
++  }
++  base::DictValue reply;
++  reply.Set("user_directory", user_directory.AsUTF8Unsafe());
++  reply.Set("system_directory", system_directory.AsUTF8Unsafe());
++  reply.Set("own", system_directory == user_directory);
++  if (!host_name.empty()) {
++    // The lookup chrome.runtime.connectNative makes for a host an extension
++    // may reach at user level: the user folder, then the system folder. Two
++    // file checks, for tests and the host's self-test.
++    base::ScopedAllowBlockingForTesting allow_blocking;
++    std::string error;
++    base::FilePath manifest = extensions::LaunchContext::FindManifest(
++        host_name, /*allow_user_level_hosts=*/true, error);
++    if (manifest.empty()) {
++      reply.Set("manifest", base::Value());
++    } else {
++      reply.Set("manifest", manifest.AsUTF8Unsafe());
++    }
++  }
++  std::optional<std::string> text = base::WriteJson(reply);
++  return text ? rearc::CopyReply(*text, json) : REARC_INTERNAL;
++}
+diff --git a/chrome/browser/rearc_bridge/rearc_native_messaging.h b/chrome/browser/rearc_bridge/rearc_native_messaging.h
+new file mode 100644
+index 0000000000..ac28cc938e
+--- /dev/null
++++ b/chrome/browser/rearc_bridge/rearc_native_messaging.h
+@@ -0,0 +1,34 @@
++// Copyright 2026 The ReArc Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_REARC_BRIDGE_REARC_NATIVE_MESSAGING_H_
++#define CHROME_BROWSER_REARC_BRIDGE_REARC_NATIVE_MESSAGING_H_
++
++namespace rearc {
++
++// Security NM-01 (tab/107). Chromium looks a native messaging host up in the
++// user folder (chrome::DIR_USER_NATIVE_MESSAGING: <user data>/
++// NativeMessagingHosts) and then in the system folder
++// (chrome::DIR_NATIVE_MESSAGING), which for this build is the literal
++// /Library/Application Support/Chromium/NativeMessagingHosts: real Chromium's
++// folder. A host an installer put there for Chromium would be found for any
++// extension of the host application's that its manifest allows, outside the
++// host application's own list of native hosts.
++//
++// This points the system folder at the user folder, so the one folder the
++// host application fills is the only place a host is found. Called once, on
++// the main thread, when the bridge takes over the application (Chromium's
++// PreCreateThreads: the user data folder is final and no profile or
++// extension is loaded yet). Stock Chromium, with no engine host, never calls
++// it. Nothing is persisted.
++//
++// For tests only, --rearc-test-system-native-messaging-dir=<absolute folder>
++// stands for the system folder before this runs (a manifest in a scratch
++// folder instead of one under /Library). It cannot widen anything: this
++// function replaces it like the literal.
++void UseOwnNativeMessagingDirectory();
++
++}  // namespace rearc
++
++#endif  // CHROME_BROWSER_REARC_BRIDGE_REARC_NATIVE_MESSAGING_H_

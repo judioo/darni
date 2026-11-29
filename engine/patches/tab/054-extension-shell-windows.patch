@@ -6,30 +6,40 @@ Subject: [PATCH] P-TAB-001 wave 18g: route extension tabs and logical shell
 
 Expose host-reported extension window membership, active tab and focus, and bounded host creation/activation requests. Route registry tabs through tabs query/get/update/remove and read-only windows APIs with Chromium permission scrubbing; options and single-URL normal windows use the host instead of stock Browser creation. Removal joins the veto-aware tab close pipeline. ABI 1.36 / bridge 0.38.0 (extension_windows); build p89 and local MV3 routing fixture pass with no outside connections. Geometry, multi-URL windows, tab groups/move and windows mutations remain unsupported.
 
-Last rebased: 2026-11-10 onto Chromium 156.0.8078.96 (2ad9b7f5a8).
+Chromium 159 (2026-11-29): Upstream moved the windows.* functions out of
+tabs_api.cc into windows_api.cc (8522481) and replaced tabs_internal with
+tabs_util and file-local helpers (8521919). The six Windows*Function hunks
+are in windows_api.cc now, with that file's own ApiParameterExtractor; the
+tabs.* hunks stay in tabs_api.cc and call its local CreateTabObjectHelper.
+Every request still goes to the host through rearc::RequestExtensionTab,
+where the host's cap on extension tabs and windows applies (security FX-01,
+FX-02).
+
+Last rebased: 2026-11-29 onto Chromium 159.0.8154.34 (4deb883708).
 
 Co-Authored-By: Codex <noreply@openai.com>
 ---
- chrome/browser/BUILD.gn                       |   2 +
- .../runtime/chrome_runtime_api_delegate.cc    |   7 +-
- .../browser/extensions/api/tabs/tabs_api.cc   | 149 ++++++++++++
- .../browser/extensions/extension_tab_util.cc  |   4 +
- .../browser/rearc_bridge/rearc_engine_abi.h   |  34 ++-
- .../browser/rearc_bridge/rearc_engine_abi.mm  |   1 +
- .../rearc_bridge/rearc_engine_entry_mac.mm    |   2 +-
- .../rearc_bridge/rearc_extension_windows.cc   | 217 ++++++++++++++++++
- .../rearc_bridge/rearc_extension_windows.h    |  26 +++
- .../rearc_bridge/rearc_profile_registry.cc    |   2 +
- .../rearc_bridge/rearc_services_abi.cc        |   2 +
- 11 files changed, 443 insertions(+), 3 deletions(-)
+ chrome/browser/BUILD.gn                            |   2 +
+ .../api/runtime/chrome_runtime_api_delegate.cc     |   7 +-
+ chrome/browser/extensions/api/tabs/tabs_api.cc     |  72 +++++++
+ chrome/browser/extensions/api/tabs/windows_api.cc  |  86 ++++++++
+ chrome/browser/extensions/extension_tab_util.cc    |   4 +
+ chrome/browser/rearc_bridge/rearc_engine_abi.h     |  34 ++-
+ chrome/browser/rearc_bridge/rearc_engine_abi.mm    |   1 +
+ .../browser/rearc_bridge/rearc_engine_entry_mac.mm |   2 +-
+ .../rearc_bridge/rearc_extension_windows.cc        | 217 ++++++++++++++++++++
+ .../browser/rearc_bridge/rearc_extension_windows.h |  26 +++
+ .../browser/rearc_bridge/rearc_profile_registry.cc |   2 +
+ chrome/browser/rearc_bridge/rearc_services_abi.cc  |   2 +
+ 12 files changed, 452 insertions(+), 3 deletions(-)
  create mode 100644 chrome/browser/rearc_bridge/rearc_extension_windows.cc
  create mode 100644 chrome/browser/rearc_bridge/rearc_extension_windows.h
 
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index 4bfb5de9dd..75e227be04 100644
+index 22992c3331..b5a5ff896d 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1504,6 +1504,8 @@ source_set("core") {
+@@ -1779,6 +1779,8 @@ source_set("core") {
        "rearc_bridge/rearc_autofill_popup.cc",
        "rearc_bridge/rearc_autofill_popup.h",
        "rearc_bridge/rearc_password_leak_abi.cc",
@@ -39,7 +49,7 @@ index 4bfb5de9dd..75e227be04 100644
        "rearc_bridge/rearc_find_abi.cc",
        "rearc_bridge/rearc_file_chooser.cc",
 diff --git a/chrome/browser/extensions/api/runtime/chrome_runtime_api_delegate.cc b/chrome/browser/extensions/api/runtime/chrome_runtime_api_delegate.cc
-index 56661c0f0b..02db5d4db6 100644
+index b8252f2854..4983018da0 100644
 --- a/chrome/browser/extensions/api/runtime/chrome_runtime_api_delegate.cc
 +++ b/chrome/browser/extensions/api/runtime/chrome_runtime_api_delegate.cc
 @@ -5,6 +5,7 @@
@@ -50,7 +60,7 @@ index 56661c0f0b..02db5d4db6 100644
  #endif
  
  #include <memory>
-@@ -421,7 +422,11 @@ void ChromeRuntimeAPIDelegate::OpenOptionsPage(
+@@ -425,7 +426,11 @@ void ChromeRuntimeAPIDelegate::OpenOptionsPage(
  #if BUILDFLAG(IS_MAC)
      // ReArc wave 18f: no Chromium Browser window in the embedded engine.
      if (rearc::IsEngineEmbeddedMode()) {
@@ -64,10 +74,10 @@ index 56661c0f0b..02db5d4db6 100644
      }
  #endif
 diff --git a/chrome/browser/extensions/api/tabs/tabs_api.cc b/chrome/browser/extensions/api/tabs/tabs_api.cc
-index 2a631eb9fc..4721918e09 100644
+index aabe403010..95175e9ad1 100644
 --- a/chrome/browser/extensions/api/tabs/tabs_api.cc
 +++ b/chrome/browser/extensions/api/tabs/tabs_api.cc
-@@ -3,7 +3,14 @@
+@@ -3,6 +3,13 @@
  // found in the LICENSE file.
  
  #include "chrome/browser/extensions/api/tabs/tabs_api.h"
@@ -81,14 +91,133 @@ index 2a631eb9fc..4721918e09 100644
  
  #include "base/memory/weak_ptr.h"
  #include "base/metrics/histogram_functions.h"
- #include "base/metrics/histogram_macros.h"
-@@ -887,6 +894,17 @@ ExtensionFunction::ResponseAction WindowsGetFunction::Run() {
+@@ -589,6 +596,10 @@ ExtensionFunction::ResponseAction TabsQueryFunction::Run() {
+     }
+   }
+ 
++#if BUILDFLAG(IS_MAC)
++  if (rearc::IsEngineEmbeddedMode())
++    return RespondNow(WithArguments(rearc::QueryExtensionTabs(this, query_info_, url_patterns)));
++#endif
+   int window_id = extension_misc::kUnknownWindowId;
+   if (query_info_.window_id) {
+     window_id = *query_info_.window_id;
+@@ -924,6 +935,24 @@ ExtensionFunction::ResponseAction TabsCreateFunction::Run() {
+     }
+   }
+ 
++#if BUILDFLAG(IS_MAC)
++  if (rearc::IsEngineEmbeddedMode()) {
++    if (pinned_.value_or(false) || index_ || split_with_tab_id_)
++      return RespondNow(Error("Unsupported shell tab creation properties."));
++    auto* opener_session = rearc::ExtensionSession(opener);
++    int window_id = create_properties.window_id.value_or(0);
++    if (window_id == -2) window_id = 0;
++    if (window_id < 0 || (window_id && rearc::QueryExtensionWindows(this, window_id, false).empty()))
++      return RespondNow(Error("No matching shell window."));
++    rearc::RequestExtensionTab(Profile::FromBrowserContext(browser_context()), extension()->id(), validated_url_,
++      active_.value_or(true), opener_session ? opener_session->tab_id() : 0, window_id, 0, 0,
++      base::BindOnce([](scoped_refptr<TabsCreateFunction> self, content::WebContents* c) {
++        self->Respond(c ? self->ArgumentList(tabs::Get::Results::Create(CreateTabObjectHelper(
++          c, self->extension(), self->source_context_type(), nullptr, -1))) : self->Error(ExtensionTabUtil::kNoCurrentWindowError));;
++      }, base::WrapRefCounted(this)));
++    return RespondLater();
++  }
++#endif
+   // Try to find a suitable browser.
+   // TODO(https://crbug.com/468223125): This is a wild set of tangle
+   // conditions, most of which are inconsistent.
+@@ -1430,6 +1459,23 @@ ExtensionFunction::ResponseAction TabsUpdateFunction::Run() {
+     return RespondNow(Error(tabs_constants::kNotAllowedForDevToolsError));
+   }
+ 
++#if BUILDFLAG(IS_MAC)
++  if (auto* session = rearc::ExtensionSession(contents)) {
++    const auto& u = params->update_properties;
++    if (u.pinned || u.highlighted || u.muted || u.opener_tab_id || u.auto_discardable)
++      return RespondNow(Error("Unsupported shell tab update properties."));
++    if (u.url && !UpdateURL(contents, *u.url, tab_id, &error)) return RespondNow(Error(std::move(error)));
++    if (u.active.value_or(u.selected.value_or(false))) {
++      rearc::RequestExtensionTab(Profile::FromBrowserContext(contents->GetBrowserContext()), extension()->id(), GURL(),
++        true, 0, 0, 3, session->tab_id(),
++        base::BindOnce([](scoped_refptr<TabsUpdateFunction> self, content::WebContents* c) {
++          self->Respond(c ? self->GetResult(c) : self->Error("Shell activation cancelled."));;
++        }, base::WrapRefCounted(this)));
++      return RespondLater();
++    }
++    return RespondNow(GetResult(contents));
++  }
++#endif
+   // GetTabById may return a null window for prerender tabs.
+   if (!window || !ExtensionTabUtil::BrowserSupportsTabs(
+                      window->GetBrowserWindowInterface())) {
+@@ -1555,6 +1601,13 @@ ExtensionFunction::ResponseAction TabsUpdateFunction::Run() {
+ bool TabsUpdateFunction::ComputeDefaultTabId(int& tab_id,
+                                              content::WebContents*& contents,
+                                              std::string& error) {
++#if BUILDFLAG(IS_MAC)
++  if (rearc::IsEngineEmbeddedMode()) {
++    contents = rearc::ActiveExtensionContents(Profile::FromBrowserContext(browser_context()));
++    if (!contents) { error = ExtensionTabUtil::kNoCurrentWindowError; return false; }
++    tab_id = ExtensionTabUtil::GetTabId(contents); return true;
++  }
++#endif
+   const auto* window_controller =
+       ChromeExtensionFunctionDetails(this).GetCurrentWindowController();
+   if (!window_controller) {
+@@ -2064,6 +2117,25 @@ ExtensionFunction::ResponseAction TabsRemoveFunction::Run() {
+   std::optional<tabs::Remove::Params> params =
+       tabs::Remove::Params::Create(args());
+   EXTENSION_FUNCTION_VALIDATE(params);
++#if BUILDFLAG(IS_MAC)
++  if (rearc::IsEngineEmbeddedMode()) {
++    std::vector<int> ids;
++    if (params->tab_ids.as_integers) ids = *params->tab_ids.as_integers;
++    else if (params->tab_ids.as_integer) ids.push_back(*params->tab_ids.as_integer);
++    if (ids.size() != 1) return RespondNow(Error("Shell tabs.remove accepts one tab at a time."));
++    content::WebContents* c = nullptr;
++    if (!ExtensionTabUtil::GetTabById(ids[0], browser_context(), include_incognito_information(), &c))
++      return RespondNow(Error("No matching shell tab."));
++    auto* s = rearc::ExtensionSession(c);
++    if (!s) return RespondNow(Error("No matching shell tab."));
++    auto result = rearc::RequestTabClose(s->tab_id(), false,
++      base::BindOnce([](scoped_refptr<TabsRemoveFunction> self, rearc::CloseOutcome outcome) {
++        self->Respond(outcome == rearc::CloseOutcome::kClosed ? self->NoArguments() : self->Error("Tab close cancelled."));;
++      }, base::WrapRefCounted(this)));
++    if (result != rearc::CloseRequestResult::kStarted) return RespondNow(Error("Tab close busy."));
++    return RespondLater();
++  }
++#endif
+ 
+   std::string error;
+   if (params->tab_ids.as_integers) {
+diff --git a/chrome/browser/extensions/api/tabs/windows_api.cc b/chrome/browser/extensions/api/tabs/windows_api.cc
+index 06739fb174..624bb707f1 100644
+--- a/chrome/browser/extensions/api/tabs/windows_api.cc
++++ b/chrome/browser/extensions/api/tabs/windows_api.cc
+@@ -3,6 +3,15 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/extensions/api/tabs/windows_api.h"
++#if BUILDFLAG(IS_MAC)
++#include "base/functional/bind.h"
++#include "base/memory/scoped_refptr.h"
++#include "chrome/browser/rearc_bridge/engine_mode.h"
++#include "chrome/browser/rearc_bridge/rearc_engine_abi.h"
++#include "chrome/browser/rearc_bridge/rearc_extension_windows.h"
++#include "chrome/browser/rearc_bridge/tab_session.h"
++#include "content/public/browser/web_contents.h"
++#endif
+ 
+ #include <stdint.h>
+ 
+@@ -407,6 +416,17 @@ ExtensionFunction::ResponseAction WindowsGetFunction::Run() {
    std::optional<windows::Get::Params> params =
        windows::Get::Params::Create(args());
    EXTENSION_FUNCTION_VALIDATE(params);
 +#if BUILDFLAG(IS_MAC)
 +  if (rearc::IsEngineEmbeddedMode()) {
-+    tabs_internal::ApiParameterExtractor<windows::Get::Params> extractor(params);
++    ApiParameterExtractor<windows::Get::Params> extractor(params);
 +    auto values = rearc::QueryExtensionWindows(this, params->window_id, extractor.populate_tabs());
 +    auto filter = extractor.type_filters();
 +    if (filter && !(filter & WindowController::GetFilterFromWindowTypes({windows::WindowType::kNormal}))) values.clear();
@@ -98,15 +227,15 @@ index 2a631eb9fc..4721918e09 100644
 +#endif
 +
  
-   tabs_internal::ApiParameterExtractor<windows::Get::Params> extractor(params);
+   ApiParameterExtractor<windows::Get::Params> extractor(params);
    WindowController* window_controller = nullptr;
-@@ -909,6 +927,17 @@ ExtensionFunction::ResponseAction WindowsGetCurrentFunction::Run() {
+@@ -429,6 +449,17 @@ ExtensionFunction::ResponseAction WindowsGetCurrentFunction::Run() {
    std::optional<windows::GetCurrent::Params> params =
        windows::GetCurrent::Params::Create(args());
    EXTENSION_FUNCTION_VALIDATE(params);
 +#if BUILDFLAG(IS_MAC)
 +  if (rearc::IsEngineEmbeddedMode()) {
-+    tabs_internal::ApiParameterExtractor<windows::GetCurrent::Params> extractor(params);
++    ApiParameterExtractor<windows::GetCurrent::Params> extractor(params);
 +    auto values = rearc::QueryExtensionWindows(this, -2, extractor.populate_tabs());
 +    auto filter = extractor.type_filters();
 +    if (filter && !(filter & WindowController::GetFilterFromWindowTypes({windows::WindowType::kNormal}))) values.clear();
@@ -116,15 +245,15 @@ index 2a631eb9fc..4721918e09 100644
 +#endif
 +
  
-   tabs_internal::ApiParameterExtractor<windows::GetCurrent::Params> extractor(
-       params);
-@@ -932,6 +961,17 @@ ExtensionFunction::ResponseAction WindowsGetLastFocusedFunction::Run() {
+   ApiParameterExtractor<windows::GetCurrent::Params> extractor(params);
+   WindowController* window_controller = nullptr;
+@@ -451,6 +482,17 @@ ExtensionFunction::ResponseAction WindowsGetLastFocusedFunction::Run() {
    std::optional<windows::GetLastFocused::Params> params =
        windows::GetLastFocused::Params::Create(args());
    EXTENSION_FUNCTION_VALIDATE(params);
 +#if BUILDFLAG(IS_MAC)
 +  if (rearc::IsEngineEmbeddedMode()) {
-+    tabs_internal::ApiParameterExtractor<windows::GetLastFocused::Params> extractor(params);
++    ApiParameterExtractor<windows::GetLastFocused::Params> extractor(params);
 +    auto values = rearc::QueryExtensionWindows(this, -2, extractor.populate_tabs());
 +    auto filter = extractor.type_filters();
 +    if (filter && !(filter & WindowController::GetFilterFromWindowTypes({windows::WindowType::kNormal}))) values.clear();
@@ -134,15 +263,15 @@ index 2a631eb9fc..4721918e09 100644
 +#endif
 +
  
-   tabs_internal::ApiParameterExtractor<windows::GetLastFocused::Params>
-       extractor(params);
-@@ -964,6 +1004,16 @@ ExtensionFunction::ResponseAction WindowsGetAllFunction::Run() {
+   ApiParameterExtractor<windows::GetLastFocused::Params> extractor(params);
+ 
+@@ -482,6 +524,16 @@ ExtensionFunction::ResponseAction WindowsGetAllFunction::Run() {
    std::optional<windows::GetAll::Params> params =
        windows::GetAll::Params::Create(args());
    EXTENSION_FUNCTION_VALIDATE(params);
 +#if BUILDFLAG(IS_MAC)
 +  if (rearc::IsEngineEmbeddedMode()) {
-+    tabs_internal::ApiParameterExtractor<windows::GetAll::Params> extractor(params);
++    ApiParameterExtractor<windows::GetAll::Params> extractor(params);
 +    auto values = rearc::QueryExtensionWindows(this, -1, extractor.populate_tabs());
 +    auto filter = extractor.type_filters();
 +    if (filter && !(filter & WindowController::GetFilterFromWindowTypes({windows::WindowType::kNormal}))) values.clear();
@@ -151,11 +280,11 @@ index 2a631eb9fc..4721918e09 100644
 +#endif
 +
  
-   tabs_internal::ApiParameterExtractor<windows::GetAll::Params> extractor(
-       params);
-@@ -996,6 +1046,34 @@ ExtensionFunction::ResponseAction WindowsCreateFunction::Run() {
-   DCHECK(extension() || source_context_type() == mojom::ContextType::kWebUi ||
-          source_context_type() == mojom::ContextType::kUntrustedWebUi);
+   ApiParameterExtractor<windows::GetAll::Params> extractor(params);
+   base::ListValue window_list;
+@@ -514,6 +566,34 @@ ExtensionFunction::ResponseAction WindowsCreateFunction::Run() {
+             source_context_type() == mojom::ContextType::kUntrustedWebUi,
+         base::NotFatalUntil::M161);
    create_data_ = std::move(params->create_data);
 +#if BUILDFLAG(IS_MAC)
 +  if (rearc::IsEngineEmbeddedMode()) {
@@ -188,7 +317,7 @@ index 2a631eb9fc..4721918e09 100644
  
    // Look for optional url.
    if (create_data_ && create_data_->url) {
-@@ -1550,6 +1628,9 @@ void WindowsCreateFunction::OnBocaWindowCreatedAsynchronously(
+@@ -1045,6 +1125,9 @@ void WindowsCreateFunction::OnBocaWindowCreatedAsynchronously(
  #endif  // BUILDFLAG(IS_CHROMEOS)
  
  ExtensionFunction::ResponseAction WindowsUpdateFunction::Run() {
@@ -198,7 +327,7 @@ index 2a631eb9fc..4721918e09 100644
    std::optional<windows::Update::Params> params =
        windows::Update::Params::Create(args());
    EXTENSION_FUNCTION_VALIDATE(params);
-@@ -1708,6 +1789,9 @@ void WindowsUpdateFunction::UpdateWindowState(
+@@ -1233,6 +1316,9 @@ bool WindowsUpdateFunction::UpdateWindowState(
  }
  
  ExtensionFunction::ResponseAction WindowsRemoveFunction::Run() {
@@ -208,108 +337,8 @@ index 2a631eb9fc..4721918e09 100644
    std::optional<windows::Remove::Params> params =
        windows::Remove::Params::Create(args());
    EXTENSION_FUNCTION_VALIDATE(params);
-@@ -1862,6 +1946,10 @@ ExtensionFunction::ResponseAction TabsQueryFunction::Run() {
-     }
-   }
- 
-+#if BUILDFLAG(IS_MAC)
-+  if (rearc::IsEngineEmbeddedMode())
-+    return RespondNow(WithArguments(rearc::QueryExtensionTabs(this, query_info_, url_patterns)));
-+#endif
-   int window_id = extension_misc::kUnknownWindowId;
-   if (query_info_.window_id) {
-     window_id = *query_info_.window_id;
-@@ -2187,6 +2275,24 @@ ExtensionFunction::ResponseAction TabsCreateFunction::Run() {
-     }
-   }
- 
-+#if BUILDFLAG(IS_MAC)
-+  if (rearc::IsEngineEmbeddedMode()) {
-+    if (pinned_.value_or(false) || index_ || split_with_tab_id_)
-+      return RespondNow(Error("Unsupported shell tab creation properties."));
-+    auto* opener_session = rearc::ExtensionSession(opener);
-+    int window_id = create_properties.window_id.value_or(0);
-+    if (window_id == -2) window_id = 0;
-+    if (window_id < 0 || (window_id && rearc::QueryExtensionWindows(this, window_id, false).empty()))
-+      return RespondNow(Error("No matching shell window."));
-+    rearc::RequestExtensionTab(Profile::FromBrowserContext(browser_context()), extension()->id(), validated_url_,
-+      active_.value_or(true), opener_session ? opener_session->tab_id() : 0, window_id, 0, 0,
-+      base::BindOnce([](scoped_refptr<TabsCreateFunction> self, content::WebContents* c) {
-+        self->Respond(c ? self->ArgumentList(tabs::Get::Results::Create(tabs_internal::CreateTabObjectHelper(
-+          c, self->extension(), self->source_context_type(), nullptr, -1))) : self->Error(ExtensionTabUtil::kNoCurrentWindowError));;
-+      }, base::WrapRefCounted(this)));
-+    return RespondLater();
-+  }
-+#endif
-   // Try to find a suitable browser.
-   // TODO(https://crbug.com/468223125): This is a wild set of tangle
-   // conditions, most of which are inconsistent.
-@@ -2660,6 +2766,23 @@ ExtensionFunction::ResponseAction TabsUpdateFunction::Run() {
-     return RespondNow(Error(tabs_constants::kNotAllowedForDevToolsError));
-   }
- 
-+#if BUILDFLAG(IS_MAC)
-+  if (auto* session = rearc::ExtensionSession(contents)) {
-+    const auto& u = params->update_properties;
-+    if (u.pinned || u.highlighted || u.muted || u.opener_tab_id || u.auto_discardable)
-+      return RespondNow(Error("Unsupported shell tab update properties."));
-+    if (u.url && !UpdateURL(contents, *u.url, tab_id, &error)) return RespondNow(Error(std::move(error)));
-+    if (u.active.value_or(u.selected.value_or(false))) {
-+      rearc::RequestExtensionTab(Profile::FromBrowserContext(contents->GetBrowserContext()), extension()->id(), GURL(),
-+        true, 0, 0, 3, session->tab_id(),
-+        base::BindOnce([](scoped_refptr<TabsUpdateFunction> self, content::WebContents* c) {
-+          self->Respond(c ? self->GetResult(c) : self->Error("Shell activation cancelled."));;
-+        }, base::WrapRefCounted(this)));
-+      return RespondLater();
-+    }
-+    return RespondNow(GetResult(contents));
-+  }
-+#endif
-   // tabs_internal::GetTabById may return a null window for prerender tabs.
-   if (!window || !ExtensionTabUtil::BrowserSupportsTabs(
-                      window->GetBrowserWindowInterface())) {
-@@ -2784,6 +2907,13 @@ ExtensionFunction::ResponseAction TabsUpdateFunction::Run() {
- bool TabsUpdateFunction::ComputeDefaultTabId(int& tab_id,
-                                              content::WebContents*& contents,
-                                              std::string& error) {
-+#if BUILDFLAG(IS_MAC)
-+  if (rearc::IsEngineEmbeddedMode()) {
-+    contents = rearc::ActiveExtensionContents(Profile::FromBrowserContext(browser_context()));
-+    if (!contents) { error = ExtensionTabUtil::kNoCurrentWindowError; return false; }
-+    tab_id = ExtensionTabUtil::GetTabId(contents); return true;
-+  }
-+#endif
-   const auto* window_controller =
-       ChromeExtensionFunctionDetails(this).GetCurrentWindowController();
-   if (!window_controller) {
-@@ -3260,6 +3390,25 @@ ExtensionFunction::ResponseAction TabsRemoveFunction::Run() {
-   std::optional<tabs::Remove::Params> params =
-       tabs::Remove::Params::Create(args());
-   EXTENSION_FUNCTION_VALIDATE(params);
-+#if BUILDFLAG(IS_MAC)
-+  if (rearc::IsEngineEmbeddedMode()) {
-+    std::vector<int> ids;
-+    if (params->tab_ids.as_integers) ids = *params->tab_ids.as_integers;
-+    else if (params->tab_ids.as_integer) ids.push_back(*params->tab_ids.as_integer);
-+    if (ids.size() != 1) return RespondNow(Error("Shell tabs.remove accepts one tab at a time."));
-+    content::WebContents* c = nullptr;
-+    if (!ExtensionTabUtil::GetTabById(ids[0], browser_context(), include_incognito_information(), &c))
-+      return RespondNow(Error("No matching shell tab."));
-+    auto* s = rearc::ExtensionSession(c);
-+    if (!s) return RespondNow(Error("No matching shell tab."));
-+    auto result = rearc::RequestTabClose(s->tab_id(), false,
-+      base::BindOnce([](scoped_refptr<TabsRemoveFunction> self, rearc::CloseOutcome outcome) {
-+        self->Respond(outcome == rearc::CloseOutcome::kClosed ? self->NoArguments() : self->Error("Tab close cancelled."));;
-+      }, base::WrapRefCounted(this)));
-+    if (result != rearc::CloseRequestResult::kStarted) return RespondNow(Error("Tab close busy."));
-+    return RespondLater();
-+  }
-+#endif
- 
-   std::string error;
-   if (params->tab_ids.as_integers) {
 diff --git a/chrome/browser/extensions/extension_tab_util.cc b/chrome/browser/extensions/extension_tab_util.cc
-index 17dece6560..70acbfb55c 100644
+index 262f3d84c1..1fc4896a16 100644
 --- a/chrome/browser/extensions/extension_tab_util.cc
 +++ b/chrome/browser/extensions/extension_tab_util.cc
 @@ -5,6 +5,7 @@
@@ -702,6 +731,3 @@ index 0914501936..07ee936599 100644
    ABICancelContextMenu(id);
    ABICancelPermissions(id);
    ABICancelFileChooser(id);
--- 
-2.54.0 (Apple Git-157)
-

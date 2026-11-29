@@ -12,12 +12,12 @@ As Chrome's DevToolsToolboxDelegate::OpenURLFromTab, the toolbox now loads
 devtools:// URLs in place; tab/074's FrontendNavigation throttle still
 admits only its own page. Frontends still open nothing. No ABI change.
 
-Last rebased: 2026-11-10 onto Chromium 156.0.8078.74 (d331de35ca).
+Last rebased: 2026-11-29 onto Chromium 159.0.8154.34 (4deb883708).
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
 diff --git a/chrome/browser/rearc_bridge/rearc_devtools.cc b/chrome/browser/rearc_bridge/rearc_devtools.cc
-index 1fd17ed76e..a0185c5a44 100644
+index abb90e236d..febee67f9a 100644
 --- a/chrome/browser/rearc_bridge/rearc_devtools.cc
 +++ b/chrome/browser/rearc_bridge/rearc_devtools.cc
 @@ -22,10 +22,12 @@
@@ -33,7 +33,7 @@ index 1fd17ed76e..a0185c5a44 100644
  #include "extensions/browser/view_type_utils.h"
  #include "extensions/common/mojom/view_type.mojom.h"
  #include "ui/base/page_transition_types.h"
-@@ -273,6 +275,22 @@ bool AdoptHostedDevToolsToolbox(content::WebContents* source, std::unique_ptr<co
+@@ -274,6 +276,22 @@ bool AdoptHostedDevToolsToolbox(content::WebContents* source, std::unique_ptr<co
    return true;
  }
  
@@ -86,7 +86,7 @@ index 518b9b3d43..c9eb926f0d 100644
  }
  #endif
 diff --git a/chrome/browser/rearc_bridge/tab_delegate.cc b/chrome/browser/rearc_bridge/tab_delegate.cc
-index 48271215b9..8f51b0df70 100644
+index 1629f33963..223dfe7108 100644
 --- a/chrome/browser/rearc_bridge/tab_delegate.cc
 +++ b/chrome/browser/rearc_bridge/tab_delegate.cc
 @@ -45,7 +45,9 @@ content::WebContents* ReArcTabDelegate::OpenURLFromTab(
@@ -98,5 +98,5 @@ index 48271215b9..8f51b0df70 100644
 +    return OpenHostedDevToolsURL(source, params, std::move(navigation_handle_callback));
 +  }
    switch (params.disposition) {
-     case WindowOpenDisposition::CURRENT_TAB: {
+     case WindowOpenDisposition::kCurrentTab: {
        // Real same-tab routing from day one, following the minimal-embedder

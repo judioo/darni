@@ -6,36 +6,40 @@ Subject: [PATCH] P-TAB-001 wave 18c: surface Chromium permission requests
 
 Attach PermissionRequestManager and provide a host PermissionPrompt through ChromePermissionsClient. Route camera/microphone delegates through MediaCaptureDevicesDispatcher; keep screen capture unsupported. Carry an explicit persistence choice through PermissionPromptDecision, including duplicate requests, so PermissionContextBase can resolve without storing. Suppress embedded follow-up infobars/surveys. ABI 1.20 / bridge 0.22.0; builds p57-p59 and native permission host cover notifications, clipboard, MIDI, grouped camera/microphone, geolocation, persistence and cancellation. Wave 16 shutdown traits unchanged.
 
-Last rebased: 2026-11-04 onto Chromium 156.0.8078.74 (d331de35ca).
+Chromium 159 (2026-11-29): TriggerPromptHatsSurveyIfEnabled takes the
+profile from content::GetUserBrowserContext (upstream 8565062); the browser-
+less return stays before it.
+
+Last rebased: 2026-11-29 onto Chromium 159.0.8154.34 (4deb883708).
 
 Co-Authored-By: Codex <noreply@openai.com>
 ---
- chrome/browser/BUILD.gn                       |   2 +
- .../permissions/chrome_permissions_client.cc  |  15 +++
- .../rearc_bridge/browserless_tab_helpers.cc   |   2 +
- .../browser/rearc_bridge/rearc_abi_internal.h |   1 +
- .../browser/rearc_bridge/rearc_engine_abi.h   |  23 +++-
- .../browser/rearc_bridge/rearc_engine_abi.mm  |   1 +
- .../rearc_bridge/rearc_engine_entry_mac.mm    |   2 +-
- .../rearc_bridge/rearc_permission_prompt.cc   | 108 ++++++++++++++++++
- .../rearc_bridge/rearc_permission_prompt.h    |  11 ++
- .../rearc_bridge/rearc_services_abi.cc        |   1 +
- chrome/browser/rearc_bridge/tab_delegate.cc   |  20 ++++
- chrome/browser/rearc_bridge/tab_delegate.h    |   4 +
- .../permissions/permission_context_base.cc    |   3 +-
- .../permissions/permission_prompt_decision.h  |   2 +
- components/permissions/permission_request.cc  |   6 +-
- components/permissions/permission_request.h   |   3 +
- .../permissions/permission_request_manager.cc |  12 +-
+ chrome/browser/BUILD.gn                            |   2 +
+ .../permissions/chrome_permissions_client.cc       |  15 +++
+ .../rearc_bridge/browserless_tab_helpers.cc        |   2 +
+ chrome/browser/rearc_bridge/rearc_abi_internal.h   |   1 +
+ chrome/browser/rearc_bridge/rearc_engine_abi.h     |  23 ++++-
+ chrome/browser/rearc_bridge/rearc_engine_abi.mm    |   1 +
+ .../browser/rearc_bridge/rearc_engine_entry_mac.mm |   2 +-
+ .../rearc_bridge/rearc_permission_prompt.cc        | 108 ++++++++++++++++++++
+ .../browser/rearc_bridge/rearc_permission_prompt.h |  11 ++
+ chrome/browser/rearc_bridge/rearc_services_abi.cc  |   1 +
+ chrome/browser/rearc_bridge/tab_delegate.cc        |  20 ++++
+ chrome/browser/rearc_bridge/tab_delegate.h         |   4 +
+ components/permissions/permission_context_base.cc  |   3 +-
+ .../permissions/permission_prompt_decision.h       |   2 +
+ components/permissions/permission_request.cc       |   6 +-
+ components/permissions/permission_request.h        |   3 +
+ .../permissions/permission_request_manager.cc      |  12 ++-
  17 files changed, 207 insertions(+), 9 deletions(-)
  create mode 100644 chrome/browser/rearc_bridge/rearc_permission_prompt.cc
  create mode 100644 chrome/browser/rearc_bridge/rearc_permission_prompt.h
 
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index 22f47995a2..ba535580f4 100644
+index bcd28bb385..c91e79922d 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1490,6 +1490,8 @@ source_set("core") {
+@@ -1765,6 +1765,8 @@ source_set("core") {
        "rearc_bridge/rearc_find_abi.cc",
        "rearc_bridge/rearc_file_chooser.cc",
        "rearc_bridge/rearc_file_chooser.h",
@@ -45,7 +49,7 @@ index 22f47995a2..ba535580f4 100644
    }
  
 diff --git a/chrome/browser/permissions/chrome_permissions_client.cc b/chrome/browser/permissions/chrome_permissions_client.cc
-index 18110dccfe..3972974c24 100644
+index fee3e45e9e..16e6331009 100644
 --- a/chrome/browser/permissions/chrome_permissions_client.cc
 +++ b/chrome/browser/permissions/chrome_permissions_client.cc
 @@ -3,6 +3,10 @@
@@ -59,7 +63,7 @@ index 18110dccfe..3972974c24 100644
  
  #include <algorithm>
  #include <optional>
-@@ -234,6 +238,9 @@ bool ShouldShowInfobarOnPromptResolved(
+@@ -226,6 +230,9 @@ bool ShouldShowInfobarOnPromptResolved(
      std::optional<permissions::PermissionsClient::QuietUiReason>
          quiet_ui_reason,
      permissions::PermissionAction action) {
@@ -69,17 +73,17 @@ index 18110dccfe..3972974c24 100644
    if (!quiet_ui_reason ||
        (action != permissions::PermissionAction::GRANTED &&
         action != permissions::PermissionAction::GRANTED_ONCE) ||
-@@ -465,6 +472,9 @@ void ChromePermissionsClient::TriggerPromptHatsSurveyIfEnabled(
+@@ -457,6 +464,9 @@ void ChromePermissionsClient::TriggerPromptHatsSurveyIfEnabled(
      ContentSetting initial_permission_status,
      base::OnceCallback<void()> hats_shown_callback,
      PromptOptions prompt_options) {
 +#if BUILDFLAG(IS_MAC)
 +  if (rearc::IsBrowserlessTabContents(web_contents)) return;
 +#endif
-   Profile* profile =
-       Profile::FromBrowserContext(web_contents->GetBrowserContext());
+   Profile* profile = Profile::FromBrowserContext(
+       content::GetUserBrowserContext(*web_contents));
    std::optional<GURL> recorded_gurl =
-@@ -1060,6 +1070,11 @@ std::unique_ptr<permissions::PermissionPrompt>
+@@ -1045,6 +1055,11 @@ std::unique_ptr<permissions::PermissionPrompt>
  ChromePermissionsClient::CreatePrompt(
      content::WebContents* web_contents,
      permissions::PermissionPrompt::Delegate* delegate) {
@@ -333,7 +337,7 @@ index 809c440587..413404081f 100644
    ABICancelJavaScriptDialogs(id);
    ABIDetachFind(id);
 diff --git a/chrome/browser/rearc_bridge/tab_delegate.cc b/chrome/browser/rearc_bridge/tab_delegate.cc
-index 4d41bca27a..247e5953cd 100644
+index e9594cda95..1db4269488 100644
 --- a/chrome/browser/rearc_bridge/tab_delegate.cc
 +++ b/chrome/browser/rearc_bridge/tab_delegate.cc
 @@ -8,6 +8,9 @@
@@ -371,7 +375,7 @@ index 4d41bca27a..247e5953cd 100644
      scoped_refptr<content::FileSelectListener> listener,
      const blink::mojom::FileChooserParams& params) {
 diff --git a/chrome/browser/rearc_bridge/tab_delegate.h b/chrome/browser/rearc_bridge/tab_delegate.h
-index 5df0be2a5e..fbf243410f 100644
+index 4db3eb4938..968ce9a3ec 100644
 --- a/chrome/browser/rearc_bridge/tab_delegate.h
 +++ b/chrome/browser/rearc_bridge/tab_delegate.h
 @@ -64,6 +64,10 @@ class ReArcTabDelegate : public content::WebContentsDelegate {
@@ -386,10 +390,10 @@ index 5df0be2a5e..fbf243410f 100644
        scoped_refptr<content::FileSelectListener> listener,
        const blink::mojom::FileChooserParams& params) override;
 diff --git a/components/permissions/permission_context_base.cc b/components/permissions/permission_context_base.cc
-index e74cc6937b..ab021e3d22 100644
+index 1d66869835..5232c4946e 100644
 --- a/components/permissions/permission_context_base.cc
 +++ b/components/permissions/permission_context_base.cc
-@@ -676,7 +676,8 @@ void PermissionContextBase::PermissionDecided(
+@@ -685,7 +685,8 @@ void PermissionContextBase::PermissionDecided(
          content::WebContents::FromRenderFrameHost(rfh));
    }
  
@@ -413,10 +417,10 @@ index 235e896177..af0e5f86d9 100644
  
  }  // namespace permissions
 diff --git a/components/permissions/permission_request.cc b/components/permissions/permission_request.cc
-index 4e358a94a2..bede9f4d48 100644
+index e021114a22..921e0e1362 100644
 --- a/components/permissions/permission_request.cc
 +++ b/components/permissions/permission_request.cc
-@@ -515,7 +515,8 @@ void PermissionRequest::PermissionGranted(const PromptOptions& prompt_options,
+@@ -525,7 +525,8 @@ void PermissionRequest::PermissionGranted(const PromptOptions& prompt_options,
                                              ? PermissionDecision::kAllowThisTime
                                              : PermissionDecision::kAllow,
                                      .prompt_options = prompt_options,
@@ -426,7 +430,7 @@ index 4e358a94a2..bede9f4d48 100644
             /*request_data=*/*data_);
  }
  
-@@ -524,7 +525,8 @@ void PermissionRequest::PermissionDenied() {
+@@ -534,7 +535,8 @@ void PermissionRequest::PermissionDenied() {
        .Run(PermissionPromptDecision{.overall_decision =
                                          PermissionDecision::kDeny,
                                      .prompt_options = std::monostate(),
@@ -437,10 +441,10 @@ index 4e358a94a2..bede9f4d48 100644
  }
  
 diff --git a/components/permissions/permission_request.h b/components/permissions/permission_request.h
-index 528d64f665..b4ede67501 100644
+index 721eff44fd..c08b00b1ef 100644
 --- a/components/permissions/permission_request.h
 +++ b/components/permissions/permission_request.h
-@@ -193,6 +193,8 @@ class PermissionRequest {
+@@ -206,6 +206,8 @@ class PermissionRequest {
  
    // Called when the user has denied the requested permission.
    void PermissionDenied();
@@ -449,7 +453,7 @@ index 528d64f665..b4ede67501 100644
  
    // Called when the user has cancelled the permission request. This
    // corresponds to a denial, but is segregated in case the context needs to
-@@ -254,6 +256,7 @@ class PermissionRequest {
+@@ -267,6 +269,7 @@ class PermissionRequest {
    std::unique_ptr<PermissionRequestData> data_;
  
    // Called once a decision is made about the permission.
@@ -458,10 +462,10 @@ index 528d64f665..b4ede67501 100644
  
    // Called when the request is finished to perform bookkeeping tasks.
 diff --git a/components/permissions/permission_request_manager.cc b/components/permissions/permission_request_manager.cc
-index f331f4df78..8dbb8038bc 100644
+index 1eb6d7aa72..764e5c5a6e 100644
 --- a/components/permissions/permission_request_manager.cc
 +++ b/components/permissions/permission_request_manager.cc
-@@ -1595,14 +1595,16 @@ void PermissionRequestManager::PermissionGrantedIncludingDuplicates(
+@@ -1658,14 +1658,16 @@ void PermissionRequestManager::PermissionGrantedIncludingDuplicates(
    CHECK(RequestExistsExactlyOnce(request, pending_permission_requests_,
                                   requests_))
        << "Only requests in [pending_permission_]requests_ can have duplicates";
@@ -480,7 +484,7 @@ index f331f4df78..8dbb8038bc 100644
        request);
  }
  
-@@ -1611,12 +1613,14 @@ void PermissionRequestManager::PermissionDeniedIncludingDuplicates(
+@@ -1674,12 +1676,14 @@ void PermissionRequestManager::PermissionDeniedIncludingDuplicates(
    CHECK(RequestExistsExactlyOnce(request, pending_permission_requests_,
                                   requests_))
        << "Only requests in [pending_permission_]requests_ can have duplicates";
@@ -497,6 +501,3 @@ index f331f4df78..8dbb8038bc 100644
        request);
  }
  
--- 
-2.54.0 (Apple Git-157)
-

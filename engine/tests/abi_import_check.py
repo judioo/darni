@@ -18,6 +18,17 @@ from run_c_abi import BRIDGE, SRC
 HEADERS = ("rearc_engine_abi.h", "rearc_engine_entry_mac.h", "module.modulemap")
 
 
+def overlay_commit(patch):
+    """The overlay commit of one patch of the series in the checkout, by its subject
+    ("rearc overlay @ <pin> (<patch>)"). Since the Chromium 159 move the overlay is one commit
+    per patch, so a check names its patch and the one before it instead of two hashes, and stays
+    true when the overlay is rebuilt on another pin."""
+    found = subprocess.check_output(["git", "-C", str(SRC), "log", "-1", "--format=%H", "--fixed-strings",
+                                     f"--grep=({patch})", "HEAD"], text=True).strip()
+    assert found, f"no overlay commit for {patch} under HEAD of {SRC}"
+    return found
+
+
 def structs(header):
     return re.findall(r"typedef struct (\w+)\s*\{", header)
 

@@ -7,30 +7,35 @@ Admit history, downloads, password-manager and extensions through one exact-host
 
 Advertise webui_daily_pages in ABI 1.14 / bridge 0.16.0 with unchanged ABI 1.13 structs and symbols. Builds p47/p48, the native WebUI handler host and all original native hosts, G1-G5 and four stress processes / sixteen shutdown tabs pass in gates-tab032.log.
 
-Last rebased: 2026-11-03 onto Chromium 156.0.8078.74 (d331de35ca).
+Chromium 159 (2026-11-29): Upstream's DCHECK(browser) in
+PasswordsPrivateDelegateImpl::ShowAddShortcutDialog became CHECK(browser,
+NotFatalUntil::M161); this patch's early return replaces it, as it replaced
+the DCHECK.
+
+Last rebased: 2026-11-29 onto Chromium 159.0.8154.34 (4deb883708).
 
 Co-Authored-By: Codex <noreply@openai.com>
 ---
- .../passwords_private_delegate_impl.cc             |  4 +++-
- chrome/browser/rearc_bridge/rearc_abi_internal.h   |  2 ++
- chrome/browser/rearc_bridge/rearc_engine_abi.h     |  4 ++--
- chrome/browser/rearc_bridge/rearc_engine_abi.mm    | 10 ++++++++--
- .../browser/rearc_bridge/rearc_engine_entry_mac.mm |  2 +-
- chrome/browser/rearc_bridge/rearc_services_abi.cc  |  3 +--
- chrome/browser/ui/webui/history/history_ui.cc      | 14 +++++++++++---
- .../password_manager/notification_cards_handler.cc |  8 +++++++-
- .../ui/webui/password_manager/sync_handler.cc      |  4 +++-
+ .../passwords_private/passwords_private_delegate_impl.cc  |  4 +++-
+ chrome/browser/rearc_bridge/rearc_abi_internal.h          |  2 ++
+ chrome/browser/rearc_bridge/rearc_engine_abi.h            |  4 ++--
+ chrome/browser/rearc_bridge/rearc_engine_abi.mm           | 10 ++++++++--
+ chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm     |  2 +-
+ chrome/browser/rearc_bridge/rearc_services_abi.cc         |  3 +--
+ chrome/browser/ui/webui/history/history_ui.cc             | 14 +++++++++++---
+ .../webui/password_manager/notification_cards_handler.cc  |  8 +++++++-
+ chrome/browser/ui/webui/password_manager/sync_handler.cc  |  4 +++-
  9 files changed, 38 insertions(+), 13 deletions(-)
 
 diff --git a/chrome/browser/extensions/api/passwords_private/passwords_private_delegate_impl.cc b/chrome/browser/extensions/api/passwords_private/passwords_private_delegate_impl.cc
-index ff2ef365d8..84f353bc46 100644
+index 08af8fde9a..aafdbfbea0 100644
 --- a/chrome/browser/extensions/api/passwords_private/passwords_private_delegate_impl.cc
 +++ b/chrome/browser/extensions/api/passwords_private/passwords_private_delegate_impl.cc
-@@ -889,7 +889,9 @@ void PasswordsPrivateDelegateImpl::ShowAddShortcutDialog(
+@@ -878,7 +878,9 @@ void PasswordsPrivateDelegateImpl::ShowAddShortcutDialog(
      content::WebContents* web_contents) {
    BrowserWindowInterface* browser =
        GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(web_contents);
--  DCHECK(browser);
+-  CHECK(browser, base::NotFatalUntil::M161);
 +  if (!browser) {
 +    return;
 +  }
@@ -136,10 +141,10 @@ index 9ad8dfdd05..bccd791f4c 100644
    }
    bool MayAttachToRenderFrameHost(content::RenderFrameHost* frame) override {
 diff --git a/chrome/browser/ui/webui/history/history_ui.cc b/chrome/browser/ui/webui/history/history_ui.cc
-index 9891bee001..af03ac5168 100644
+index 42ef2a2a5e..32c9cebe18 100644
 --- a/chrome/browser/ui/webui/history/history_ui.cc
 +++ b/chrome/browser/ui/webui/history/history_ui.cc
-@@ -175,6 +175,12 @@ HistoryUI::HistoryUI(content::WebUI* web_ui)
+@@ -198,6 +198,12 @@ HistoryUI::HistoryUI(content::WebUI* web_ui)
    Profile* profile = Profile::FromWebUI(web_ui);
    content::WebUIDataSource* data_source =
        CreateAndAddHistoryUIHTMLSource(profile);
@@ -152,7 +157,7 @@ index 9891bee001..af03ac5168 100644
    history::InitializePlatformHandlers(web_ui, data_source);
    history::InitializePlatformRegistrars(
        pref_change_registrar_, profile,
-@@ -236,12 +242,14 @@ void HistoryUI::BindInterface(
+@@ -241,12 +247,14 @@ void HistoryUI::BindInterface(
  void HistoryUI::CreatePageHandler(
      mojo::PendingRemote<history_clusters::mojom::Page> page,
      mojo::PendingReceiver<history_clusters::mojom::PageHandler> receiver) {
@@ -171,7 +176,7 @@ index 9891bee001..af03ac5168 100644
  #endif  // !BUILDFLAG(IS_ANDROID)
  
 diff --git a/chrome/browser/ui/webui/password_manager/notification_cards_handler.cc b/chrome/browser/ui/webui/password_manager/notification_cards_handler.cc
-index 4daf771492..e9f69cc1a4 100644
+index 1fd7d36ac7..1ade9d66ec 100644
 --- a/chrome/browser/ui/webui/password_manager/notification_cards_handler.cc
 +++ b/chrome/browser/ui/webui/password_manager/notification_cards_handler.cc
 @@ -15,10 +15,12 @@
@@ -187,7 +192,7 @@ index 4daf771492..e9f69cc1a4 100644
  #include "ui/base/l10n/l10n_util.h"
  
  #if BUILDFLAG(GOOGLE_CHROME_BRANDING)
-@@ -224,7 +226,11 @@ void NotificationCardsHandler::RegisterMessages() {
+@@ -257,7 +259,11 @@ void NotificationCardsHandler::RegisterMessages() {
  }
  
  void NotificationCardsHandler::RestartChrome(const base::ListValue& args) {
@@ -199,7 +204,7 @@ index 4daf771492..e9f69cc1a4 100644
 +  }
  }
  
- void NotificationCardsHandler::HandleGetAvailableNotificationCard(
+ #if BUILDFLAG(ENABLE_DICE_SUPPORT)
 diff --git a/chrome/browser/ui/webui/password_manager/sync_handler.cc b/chrome/browser/ui/webui/password_manager/sync_handler.cc
 index 6a345fb2e4..b5cce58e65 100644
 --- a/chrome/browser/ui/webui/password_manager/sync_handler.cc
@@ -215,6 +220,3 @@ index 6a345fb2e4..b5cce58e65 100644
  }
  #endif
  
--- 
-2.54.0 (Apple Git-157)
-

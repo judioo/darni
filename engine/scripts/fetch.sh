@@ -72,10 +72,12 @@ GCLIENT
   [[ "$(git -C src remote get-url origin)" == "$SRC_URL" ]] || die 'unexpected src origin'
   # The listed sub-project checkouts carry ReArc's patch commits, which src sees as changed
   # gitlinks; gclient sync resets them and --apply-subprojects puts the patches back.
+  # (An empty list is usual after a pin move: macOS's bash 3.2 takes "${array[@]}" of an empty
+  # array for an unset variable under `set -u`, hence the ${array[@]+...} form below.)
   SUBPROJECT_EXCLUDES=()
   while IFS= read -r spec; do [[ -n "$spec" ]] && SUBPROJECT_EXCLUDES+=("$spec"); done \
     < <(subproject_excludes "$(subproject_entries "$ENGINE_DIR/patches/series-subprojects")")
-  git -C src diff --quiet -- . "${SUBPROJECT_EXCLUDES[@]}" && git -C src diff --cached --quiet -- . "${SUBPROJECT_EXCLUDES[@]}" \
+  git -C src diff --quiet -- . ${SUBPROJECT_EXCLUDES[@]+"${SUBPROJECT_EXCLUDES[@]}"} && git -C src diff --cached --quiet -- . ${SUBPROJECT_EXCLUDES[@]+"${SUBPROJECT_EXCLUDES[@]}"} \
     || die 'src has tracked changes; preserve/resolve them before syncing'
   if git -C src rev-parse --verify HEAD >/dev/null 2>&1; then
     EXPECTED="$(git -C src rev-parse --verify "refs/tags/$PIN^{commit}")" || die 'existing checkout has no pinned tag; rebase manually'

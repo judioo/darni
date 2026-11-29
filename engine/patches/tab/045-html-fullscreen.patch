@@ -5,27 +5,27 @@ Subject: [PATCH] P-TAB-001 wave 18e: route HTML tab fullscreen to the host
 
 Implement the browser-less WebContentsDelegate fullscreen contract: a presented tab with a registered host callback enters Chromium tab fullscreen, the host receives an entered event to make its window fullscreen, and the renderer is resynchronized so the page's request resolves. Escape, page exit, navigation, hiding, close, host exit and callback replacement leave fullscreen with a typed exit reason. Without a callback page requests are refused, as before. ABI 1.27 / bridge 0.29.0; build p73, native refusal, entry and host/escape/page/hidden/close exits pass.
 
-Last rebased: 2026-11-04 onto Chromium 156.0.8078.74 (d331de35ca).
+Last rebased: 2026-11-29 onto Chromium 159.0.8154.34 (4deb883708).
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- chrome/browser/BUILD.gn                       |   2 +
- .../browser/rearc_bridge/rearc_engine_abi.h   |  26 ++-
- .../browser/rearc_bridge/rearc_engine_abi.mm  |   1 +
- .../rearc_bridge/rearc_engine_entry_mac.mm    |   2 +-
- .../browser/rearc_bridge/rearc_fullscreen.cc  | 174 ++++++++++++++++++
- .../browser/rearc_bridge/rearc_fullscreen.h   |  25 +++
- chrome/browser/rearc_bridge/tab_delegate.cc   |  32 ++++
- chrome/browser/rearc_bridge/tab_delegate.h    |  12 ++
+ chrome/browser/BUILD.gn                            |   2 +
+ chrome/browser/rearc_bridge/rearc_engine_abi.h     |  26 ++-
+ chrome/browser/rearc_bridge/rearc_engine_abi.mm    |   1 +
+ .../browser/rearc_bridge/rearc_engine_entry_mac.mm |   2 +-
+ chrome/browser/rearc_bridge/rearc_fullscreen.cc    | 174 ++++++++++++++++++++
+ chrome/browser/rearc_bridge/rearc_fullscreen.h     |  25 +++
+ chrome/browser/rearc_bridge/tab_delegate.cc        |  32 ++++
+ chrome/browser/rearc_bridge/tab_delegate.h         |  12 ++
  8 files changed, 272 insertions(+), 2 deletions(-)
  create mode 100644 chrome/browser/rearc_bridge/rearc_fullscreen.cc
  create mode 100644 chrome/browser/rearc_bridge/rearc_fullscreen.h
 
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index 71bd6732d5..dd90f87ccc 100644
+index 7993f43edc..02890f8590 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1489,6 +1489,8 @@ source_set("core") {
+@@ -1764,6 +1764,8 @@ source_set("core") {
        "rearc_bridge/rearc_downloads_abi.cc",
        "rearc_bridge/rearc_history_abi.cc",
        "rearc_bridge/rearc_search_abi.cc",
@@ -315,7 +315,7 @@ index 0000000000..dafb57d569
 +}  // namespace rearc
 +#endif
 diff --git a/chrome/browser/rearc_bridge/tab_delegate.cc b/chrome/browser/rearc_bridge/tab_delegate.cc
-index 247e5953cd..a22c46f100 100644
+index 1db4269488..ca005576b3 100644
 --- a/chrome/browser/rearc_bridge/tab_delegate.cc
 +++ b/chrome/browser/rearc_bridge/tab_delegate.cc
 @@ -4,6 +4,7 @@
@@ -335,10 +335,10 @@ index 247e5953cd..a22c46f100 100644
  #include "content/public/browser/navigation_controller.h"
  #include "content/public/browser/navigation_handle.h"
  #include "content/public/browser/web_contents.h"
-@@ -171,6 +174,35 @@ void ReArcTabDelegate::FindReply(content::WebContents* web_contents,
-   }
+@@ -158,6 +161,35 @@ void ReArcTabDelegate::RunFileChooser(content::RenderFrameHost* frame,
+     const blink::mojom::FileChooserParams& params) {
+   RunHostFileChooser(frame, std::move(listener), params);
  }
- 
 +bool ReArcTabDelegate::CanEnterFullscreenModeForTab(
 +    content::RenderFrameHost* requesting_frame) {
 +  return CanEnterHostFullscreen(tab_id_, requesting_frame);
@@ -372,13 +372,13 @@ index 247e5953cd..a22c46f100 100644
      content::WebContents* source_contents,
      const content::GlobalRenderFrameHostId& opener_id,
 diff --git a/chrome/browser/rearc_bridge/tab_delegate.h b/chrome/browser/rearc_bridge/tab_delegate.h
-index fbf243410f..2caed991f8 100644
+index 968ce9a3ec..fc7806be4e 100644
 --- a/chrome/browser/rearc_bridge/tab_delegate.h
 +++ b/chrome/browser/rearc_bridge/tab_delegate.h
-@@ -78,6 +78,18 @@ class ReArcTabDelegate : public content::WebContentsDelegate {
-                  const gfx::Rect& selection_rect,
-                  int active_match_ordinal,
-                  bool final_update) override;
+@@ -71,6 +71,18 @@ class ReArcTabDelegate : public content::WebContentsDelegate {
+   void RunFileChooser(content::RenderFrameHost* frame,
+       scoped_refptr<content::FileSelectListener> listener,
+       const blink::mojom::FileChooserParams& params) override;
 +  // Wave 18e: tab fullscreen rendered by the host (html_fullscreen).
 +  bool CanEnterFullscreenModeForTab(
 +      content::RenderFrameHost* requesting_frame) override;
@@ -394,6 +394,3 @@ index fbf243410f..2caed991f8 100644
    // Wave 18b: attach browser-less helpers before the new contents navigates.
    void WebContentsCreated(content::WebContents* source_contents,
                            const content::GlobalRenderFrameHostId& opener_id,
--- 
-2.54.0 (Apple Git-157)
-

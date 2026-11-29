@@ -148,13 +148,17 @@ rearc_profile_registry.cc}.
 
 Bridge 0.76.0, ABI 1.66, feature content_blocking. No struct changes.
 
-Last rebased: 2026-11-18 onto Chromium 156.0.8078.109 (overlay 2ba09186f1).
+Chromium 159 (2026-11-29): DNRManifestData::GetManifestIDToRulesetMap is
+gone; the two places that looked a list up by its manifest ID use
+DNRManifestData::FindRulesetByManifestID.
+
+Last rebased: 2026-11-29 onto Chromium 159.0.8154.34 (4deb883708).
 
 Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
 diff --git a/chrome/app/framework.exports b/chrome/app/framework.exports
-index 0ab68d4..170cab9 100644
+index 0ab68d450a..170cab9869 100644
 --- a/chrome/app/framework.exports
 +++ b/chrome/app/framework.exports
 @@ -44,6 +44,12 @@ _ReArcEngineSetViewPresentationCallback
@@ -171,7 +175,7 @@ index 0ab68d4..170cab9 100644
  _ReArcEngineSetMediaCaptureCallback
  _ReArcTabGetMediaCapture
 diff --git a/chrome/app/framework.order b/chrome/app/framework.order
-index be0ed9c..05cb8f9 100644
+index be0ed9cd28..05cb8f98eb 100644
 --- a/chrome/app/framework.order
 +++ b/chrome/app/framework.order
 @@ -51,6 +51,12 @@ _ReArcEngineSetViewPresentationCallback
@@ -188,11 +192,11 @@ index be0ed9c..05cb8f9 100644
  _ReArcEngineSetMediaCaptureCallback
  _ReArcTabGetMediaCapture
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index ca79954..f51bf70 100644
+index e82efd17eb..39222565d1 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1486,6 +1486,8 @@ source_set("core") {
-     sources += [
+@@ -1763,6 +1763,8 @@ source_set("core") {
+       "rearc_bridge/browserless_tab.h",
        "rearc_bridge/browserless_tab_helpers.cc",
        "rearc_bridge/browserless_tab_helpers.h",
 +      "rearc_bridge/rearc_content_blocker.cc",
@@ -201,7 +205,7 @@ index ca79954..f51bf70 100644
        "rearc_bridge/rearc_history_abi.cc",
        "rearc_bridge/rearc_search_abi.cc",
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
-index 65be0fd..a316ec4 100644
+index 3dac0487f1..46b299997e 100644
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
 @@ -8,6 +8,7 @@
@@ -212,7 +216,7 @@ index 65be0fd..a316ec4 100644
  #endif
  
  #include <algorithm>
-@@ -5706,6 +5707,9 @@ void ChromeContentBrowserClient::CreateThrottlesForNavigation(
+@@ -5829,6 +5830,9 @@ void ChromeContentBrowserClient::CreateThrottlesForNavigation(
      content::NavigationThrottleRegistry& registry) {
  #if BUILDFLAG(IS_MAC)
    rearc::AddHostedDevToolsNavigationThrottle(registry);
@@ -223,7 +227,7 @@ index 65be0fd..a316ec4 100644
    CreateAndAddChromeThrottlesForNavigation(registry);
  }
 diff --git a/chrome/browser/extensions/api/chrome_extensions_api_client.cc b/chrome/browser/extensions/api/chrome_extensions_api_client.cc
-index e875b59..0a4a09c 100644
+index 6837969639..154313d60e 100644
 --- a/chrome/browser/extensions/api/chrome_extensions_api_client.cc
 +++ b/chrome/browser/extensions/api/chrome_extensions_api_client.cc
 @@ -16,6 +16,9 @@
@@ -234,9 +238,9 @@ index e875b59..0a4a09c 100644
 +#include "chrome/browser/rearc_bridge/rearc_content_blocker.h"
 +#endif
  #include "chrome/browser/extensions/api/automation_internal/chrome_automation_internal_api_delegate.h"
+ #include "chrome/browser/extensions/api/cookies/chrome_cookies_api_delegate.h"
  #include "chrome/browser/extensions/api/declarative_content/chrome_content_rules_registry.h"
- #include "chrome/browser/extensions/api/declarative_content/default_content_predicate_evaluators.h"
-@@ -266,6 +269,15 @@ void ChromeExtensionsAPIClient::UpdateActionCount(
+@@ -271,6 +274,15 @@ void ChromeExtensionsAPIClient::UpdateActionCount(
      int tab_id,
      int action_count,
      bool clear_badge_text) {
@@ -253,10 +257,10 @@ index e875b59..0a4a09c 100644
        ExtensionRegistry::Get(context)->enabled_extensions().GetByID(
            extension_id);
 diff --git a/chrome/browser/extensions/component_extensions_allowlist/allowlist.cc b/chrome/browser/extensions/component_extensions_allowlist/allowlist.cc
-index 4fb8aaa..db56af9 100644
+index 720671265e..3b38a80802 100644
 --- a/chrome/browser/extensions/component_extensions_allowlist/allowlist.cc
 +++ b/chrome/browser/extensions/component_extensions_allowlist/allowlist.cc
-@@ -64,6 +64,13 @@ bool IsComponentExtensionAllowlisted(const std::string& extension_id) {
+@@ -71,6 +71,13 @@ bool IsComponentExtensionAllowlisted(const std::string& extension_id) {
        extension_misc::kIndigoExtensionId,
        extension_misc::kDictationConnectorExtensionId,
  #endif  // !BUILDFLAG(IS_ANDROID)
@@ -271,7 +275,7 @@ index 4fb8aaa..db56af9 100644
  
    if (kAllowed.contains(extension_id)) {
 diff --git a/chrome/browser/rearc_bridge/rearc_abi_internal.h b/chrome/browser/rearc_bridge/rearc_abi_internal.h
-index 9667c06..9a3489e 100644
+index 9667c06aa0..9a3489e846 100644
 --- a/chrome/browser/rearc_bridge/rearc_abi_internal.h
 +++ b/chrome/browser/rearc_bridge/rearc_abi_internal.h
 @@ -45,5 +45,8 @@ bool ABIDiscardServicesBusy(uint64_t tab_id);
@@ -285,10 +289,10 @@ index 9667c06..9a3489e 100644
  #endif
 diff --git a/chrome/browser/rearc_bridge/rearc_content_blocker.cc b/chrome/browser/rearc_bridge/rearc_content_blocker.cc
 new file mode 100644
-index 0000000..7922dd3
+index 0000000000..5c89fdc4b2
 --- /dev/null
 +++ b/chrome/browser/rearc_bridge/rearc_content_blocker.cc
-@@ -0,0 +1,1376 @@
+@@ -0,0 +1,1374 @@
 +// Copyright 2026 The ReArc Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1026,14 +1030,13 @@ index 0000000..7922dd3
 +      bundle->version != version) {
 +    return;  // Unloaded or replaced since; the newer load applies its own.
 +  }
-+  const dnr::DNRManifestData::ManifestIDToRulesetMap& rulesets =
-+      dnr::DNRManifestData::GetManifestIDToRulesetMap(*loaded->extension);
 +  std::set<dnr::RulesetID> wanted;
 +  for (const std::string& id : WantedLists(*loaded->state, *bundle)) {
-+    auto found = rulesets.find(id);
++    const dnr::DNRManifestData::RulesetInfo* found =
++        dnr::DNRManifestData::FindRulesetByManifestID(*loaded->extension, id);
 +    // A list this bundle does not have is skipped.
-+    if (found != rulesets.end()) {
-+      wanted.insert(found->second->id);
++    if (found) {
++      wanted.insert(found->id);
 +    }
 +  }
 +  std::set<dnr::RulesetID> on;
@@ -1235,8 +1238,6 @@ index 0000000..7922dd3
 +      loaded->state->loaded[slot] != version || bundle->version != version) {
 +    return;
 +  }
-+  const dnr::DNRManifestData::ManifestIDToRulesetMap& rulesets =
-+      dnr::DNRManifestData::GetManifestIDToRulesetMap(*loaded->extension);
 +  std::set<dnr::RulesetID> on;
 +  if (dnr::CompositeMatcher* matcher =
 +          loaded->service->ruleset_manager()->GetMatcherForExtension(
@@ -1245,11 +1246,12 @@ index 0000000..7922dd3
 +  }
 +  bool any = false;
 +  for (const std::string& id : WantedLists(*loaded->state, *bundle)) {
-+    auto found = rulesets.find(id);
-+    if (found == rulesets.end()) {
++    const dnr::DNRManifestData::RulesetInfo* found =
++        dnr::DNRManifestData::FindRulesetByManifestID(*loaded->extension, id);
++    if (!found) {
 +      continue;  // Not in this bundle: ApplyRulesetDifference skips it too.
 +    }
-+    if (!on.contains(found->second->id)) {
++    if (!on.contains(found->id)) {
 +      return;  // Not all on: the hold lasts until the blocker is ready.
 +    }
 +    any = true;
@@ -1667,7 +1669,7 @@ index 0000000..7922dd3
 +}
 diff --git a/chrome/browser/rearc_bridge/rearc_content_blocker.h b/chrome/browser/rearc_bridge/rearc_content_blocker.h
 new file mode 100644
-index 0000000..6b9508c
+index 0000000000..6b9508c739
 --- /dev/null
 +++ b/chrome/browser/rearc_bridge/rearc_content_blocker.h
 @@ -0,0 +1,60 @@
@@ -1732,7 +1734,7 @@ index 0000000..6b9508c
 +
 +#endif  // CHROME_BROWSER_REARC_BRIDGE_REARC_CONTENT_BLOCKER_H_
 diff --git a/chrome/browser/rearc_bridge/rearc_engine_abi.h b/chrome/browser/rearc_bridge/rearc_engine_abi.h
-index 9fb894d..4c800f7 100644
+index 115d20ba67..2a8e2f8ffd 100644
 --- a/chrome/browser/rearc_bridge/rearc_engine_abi.h
 +++ b/chrome/browser/rearc_bridge/rearc_engine_abi.h
 @@ -42,7 +42,7 @@ enum {
@@ -1744,7 +1746,7 @@ index 9fb894d..4c800f7 100644
  
  // kind: 0 created, 1 updated, 2 closed, 3 navigation committed, 4 failed.
  // ABI 1.25 adds kind 5 discarded, 6 discard cleared (also on state refresh).
-@@ -1684,6 +1684,67 @@ typedef void (*ReArcProcessDetailsCallback)(void* context,
+@@ -1686,6 +1686,67 @@ typedef void (*ReArcProcessDetailsCallback)(void* context,
  REARC_ENGINE_EXPORT ReArcStatus ReArcEngineGetProcessDetails(
      ReArcProcessDetailsCallback completion, void* context);
  
@@ -1813,10 +1815,10 @@ index 9fb894d..4c800f7 100644
  }  // extern "C"
  #endif
 diff --git a/chrome/browser/rearc_bridge/rearc_engine_abi.mm b/chrome/browser/rearc_bridge/rearc_engine_abi.mm
-index 1b5c48d..07c8356 100644
+index d5ed65e900..c7194ceaac 100644
 --- a/chrome/browser/rearc_bridge/rearc_engine_abi.mm
 +++ b/chrome/browser/rearc_bridge/rearc_engine_abi.mm
-@@ -990,6 +990,7 @@ bool ReArcEngineHasFeature(const char* feature) {
+@@ -994,6 +994,7 @@ bool ReArcEngineHasFeature(const char* feature) {
           std::string(feature) == "key_equivalent_events" ||
           std::string(feature) == "perf_metrics" ||
           std::string(feature) == "task_manager" ||
@@ -1825,7 +1827,7 @@ index 1b5c48d..07c8356 100644
           std::string(feature) == "media_capture" ||
           std::string(feature) == "search_engines" ||
 diff --git a/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm b/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm
-index e6629d3..9cf2033 100644
+index e6629d372c..9cf2033442 100644
 --- a/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm
 +++ b/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm
 @@ -45,7 +45,7 @@ bool HandleTerminateCancel() override {
@@ -1838,7 +1840,7 @@ index e6629d3..9cf2033 100644
  
  void ReArcEngineSetLifecycleCallbacks(
 diff --git a/chrome/browser/rearc_bridge/rearc_extension_actions.cc b/chrome/browser/rearc_bridge/rearc_extension_actions.cc
-index 5aa5dd8..4801c51 100644
+index 5aa5dd8d74..4801c51eee 100644
 --- a/chrome/browser/rearc_bridge/rearc_extension_actions.cc
 +++ b/chrome/browser/rearc_bridge/rearc_extension_actions.cc
 @@ -19,6 +19,7 @@
@@ -1862,7 +1864,7 @@ index 5aa5dd8..4801c51 100644
        *extension);
    return *out ? extension : nullptr;
 diff --git a/chrome/browser/rearc_bridge/rearc_profile_registry.cc b/chrome/browser/rearc_bridge/rearc_profile_registry.cc
-index 4998198..5edf8b6 100644
+index 499819857e..5edf8b6be2 100644
 --- a/chrome/browser/rearc_bridge/rearc_profile_registry.cc
 +++ b/chrome/browser/rearc_bridge/rearc_profile_registry.cc
 @@ -61,6 +61,7 @@ void UnregisterBridgeProfile(Profile* profile) {

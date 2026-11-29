@@ -119,12 +119,15 @@ rearc_website_dark_mode.{h,cc}.
 Applies after tab/103 (its context is ABI 1.71, bridge 0.83.0) and before
 tab/104, as the overlay has them.
 
-Last rebased: 2026-11-25 onto Chromium 156.0.8078.114 (overlay a3b96b217d).
+Chromium 159 (2026-11-29): GetPreferredColorScheme takes the profile (its
+call in OverrideWebPreferences is upstream's; this patch's lines follow it).
+
+Last rebased: 2026-11-29 onto Chromium 159.0.8154.34 (4deb883708).
 
 Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
 
 diff --git a/chrome/app/framework.exports b/chrome/app/framework.exports
-index 3dc7e43..0f7cf01 100644
+index c2b50fb71f..12129f30bf 100644
 --- a/chrome/app/framework.exports
 +++ b/chrome/app/framework.exports
 @@ -48,6 +48,8 @@ _ReArcEngineSetBlocklistDirectory
@@ -137,7 +140,7 @@ index 3dc7e43..0f7cf01 100644
  _ReArcEngineSetBlockedCountCallback
  _ReArcTabGetSitePermissions
 diff --git a/chrome/app/framework.order b/chrome/app/framework.order
-index c64f290..7eb5f46 100644
+index 08e83364a7..58586a74de 100644
 --- a/chrome/app/framework.order
 +++ b/chrome/app/framework.order
 @@ -55,6 +55,8 @@ _ReArcEngineSetBlocklistDirectory
@@ -150,10 +153,10 @@ index c64f290..7eb5f46 100644
  _ReArcEngineSetBlockedCountCallback
  _ReArcTabGetSitePermissions
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index 5071c7d..3ff0b6c 100644
+index 726e06ebfe..0c27d13af8 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1491,6 +1491,8 @@ source_set("core") {
+@@ -1768,6 +1768,8 @@ source_set("core") {
        "rearc_bridge/rearc_downloads_abi.cc",
        "rearc_bridge/rearc_history_abi.cc",
        "rearc_bridge/rearc_search_abi.cc",
@@ -163,7 +166,7 @@ index 5071c7d..3ff0b6c 100644
        "rearc_bridge/rearc_webauthn.cc",
        "rearc_bridge/rearc_webauthn.h",
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
-index a316ec4..6235aac 100644
+index 46b299997e..2c7c29c13f 100644
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
 @@ -9,6 +9,7 @@
@@ -174,8 +177,8 @@ index a316ec4..6235aac 100644
  #endif
  
  #include <algorithm>
-@@ -4159,6 +4160,16 @@ GetPreferredColorScheme(const WebPreferences& web_prefs,
-       }
+@@ -4201,6 +4202,16 @@ GetPreferredColorScheme(const WebPreferences& web_prefs,
+               : blink::mojom::PreferredColorScheme::kLight;
      }
    }
 +  // ReArc tab/105: the host's dark mode for websites. A bridge tab's page
@@ -191,10 +194,10 @@ index a316ec4..6235aac 100644
    return {preferred_color_scheme, preferred_root_scrollbar_color_scheme};
  }
  
-@@ -4978,6 +4989,11 @@ void ChromeContentBrowserClient::OverrideWebPreferences(
-            web_prefs->preferred_root_scrollbar_color_scheme) =
-       GetPreferredColorScheme(
-           *web_prefs, main_frame_site.GetSecurityPrincipal(), web_contents);
+@@ -5073,6 +5084,11 @@ void ChromeContentBrowserClient::OverrideWebPreferences(
+       GetPreferredColorScheme(*web_prefs,
+                               main_frame_site.GetSecurityPrincipal(),
+                               web_contents, *profile);
 +  // ReArc tab/105: such a page is also darkened where it has no dark scheme
 +  // of its own (Blink's Auto Dark Mode).
 +  if (web_contents && rearc::WebsiteDarkModeApplies(web_contents)) {
@@ -203,7 +206,7 @@ index a316ec4..6235aac 100644
  
    web_prefs->root_scrollbar_theme_color =
        GetRootScrollbarThemeColor(web_contents);
-@@ -5121,6 +5137,19 @@ bool ChromeContentBrowserClient::OverrideWebPreferencesAfterNavigation(
+@@ -5218,6 +5234,19 @@ bool ChromeContentBrowserClient::OverrideWebPreferencesAfterNavigation(
        web_prefs->preferred_root_scrollbar_color_scheme !=
            old_preferred_root_scrollbar_color_scheme;
  
@@ -224,7 +227,7 @@ index a316ec4..6235aac 100644
    if (auto* theme_client =
            night_mode::WebContentsThemeClient::FromWebContents(web_contents)) {
 diff --git a/chrome/browser/rearc_bridge/rearc_engine_abi.h b/chrome/browser/rearc_bridge/rearc_engine_abi.h
-index a55ccaf..1a0d6cf 100644
+index 50dfb3e310..6fc891387f 100644
 --- a/chrome/browser/rearc_bridge/rearc_engine_abi.h
 +++ b/chrome/browser/rearc_bridge/rearc_engine_abi.h
 @@ -42,7 +42,7 @@ enum {
@@ -236,7 +239,7 @@ index a55ccaf..1a0d6cf 100644
  
  // kind: 0 created, 1 updated, 2 closed, 3 navigation committed, 4 failed.
  // ABI 1.25 adds kind 5 discarded, 6 discard cleared (also on state refresh).
-@@ -1597,6 +1597,49 @@ REARC_ENGINE_EXPORT ReArcStatus ReArcProfileGetPasswordLeakDetection(
+@@ -1599,6 +1599,49 @@ REARC_ENGINE_EXPORT ReArcStatus ReArcProfileGetPasswordLeakDetection(
  REARC_ENGINE_EXPORT ReArcStatus ReArcProfileSetPasswordLeakDetection(
      uint64_t profile_id, bool enabled);
  
@@ -287,10 +290,10 @@ index a55ccaf..1a0d6cf 100644
  // microseconds on mach_absolute_time's clock (base::TimeTicks on macOS), the
  // clock of CACurrentMediaTime() and NSEvent.timestamp: host and engine times
 diff --git a/chrome/browser/rearc_bridge/rearc_engine_abi.mm b/chrome/browser/rearc_bridge/rearc_engine_abi.mm
-index 9ec93b9..5821ab1 100644
+index d4f8c43571..c1bb2554a6 100644
 --- a/chrome/browser/rearc_bridge/rearc_engine_abi.mm
 +++ b/chrome/browser/rearc_bridge/rearc_engine_abi.mm
-@@ -992,6 +992,7 @@ bool ReArcEngineHasFeature(const char* feature) {
+@@ -996,6 +996,7 @@ bool ReArcEngineHasFeature(const char* feature) {
           std::string(feature) == "perf_metrics" ||
           std::string(feature) == "task_manager" ||
           std::string(feature) == "content_blocking" ||
@@ -299,7 +302,7 @@ index 9ec93b9..5821ab1 100644
           std::string(feature) == "host_sites" ||
           std::string(feature) == "site_permissions" ||
 diff --git a/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm b/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm
-index c788818..0c7374d 100644
+index c788818648..0c7374df70 100644
 --- a/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm
 +++ b/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm
 @@ -45,7 +45,7 @@ bool HandleTerminateCancel() override {
@@ -313,7 +316,7 @@ index c788818..0c7374d 100644
  void ReArcEngineSetLifecycleCallbacks(
 diff --git a/chrome/browser/rearc_bridge/rearc_website_dark_mode.cc b/chrome/browser/rearc_bridge/rearc_website_dark_mode.cc
 new file mode 100644
-index 0000000..ef9042f
+index 0000000000..ef9042f70d
 --- /dev/null
 +++ b/chrome/browser/rearc_bridge/rearc_website_dark_mode.cc
 @@ -0,0 +1,204 @@
@@ -523,7 +526,7 @@ index 0000000..ef9042f
 +}
 diff --git a/chrome/browser/rearc_bridge/rearc_website_dark_mode.h b/chrome/browser/rearc_bridge/rearc_website_dark_mode.h
 new file mode 100644
-index 0000000..f3e2f09
+index 0000000000..f3e2f0971d
 --- /dev/null
 +++ b/chrome/browser/rearc_bridge/rearc_website_dark_mode.h
 @@ -0,0 +1,24 @@

@@ -22,12 +22,19 @@
 # Gate: build-p14 green attempt 1; final build-p15 green attempt 2 after
 #   include-order cleanup; no compile failures. G1-G5 PASS (G3: grep -qa).
 # nm ReArcJavaScriptDialogManager/GetReArcJavaScriptDialogManager verified.
+#
+# Chromium 159 (2026-11-29): The chrome/browser/BUILD.gn hunk follows
+# upstream's certificate_manager block, which gained a mojom dependency; the
+# platform_util.cc block upstream had after it is gone.
+#
+# Last rebased: 2026-11-29 onto Chromium 159.0.8154.34 (4deb883708).
+
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index a35021ee3f..e1fd991a93 100644
+index 9b6e5db001..52e65ae24f 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1429,6 +1429,14 @@ source_set("core") {
-     deps += [ "//chrome/browser/ui/webui/certificate_manager" ]
+@@ -1709,6 +1709,14 @@ source_set("core") {
+     ]
    }
  
 +  if (is_mac) {
@@ -38,9 +45,9 @@ index a35021ee3f..e1fd991a93 100644
 +    ]
 +  }
 +
-   if (!is_android && !is_chromeos) {
-     sources += [ "platform_util.cc" ]
-     deps += [ "//chrome/browser/default_browser" ]
+   if (enable_background_mode) {
+     deps += [ "//chrome/browser/background/extensions" ]
+   }
 diff --git a/chrome/browser/rearc_bridge/rearc_javascript_dialog_manager.cc b/chrome/browser/rearc_bridge/rearc_javascript_dialog_manager.cc
 new file mode 100644
 index 0000000000..df33274e1f
@@ -160,7 +167,7 @@ index 0000000000..a6f31c40ec
 +
 +#endif  // CHROME_BROWSER_REARC_BRIDGE_REARC_JAVASCRIPT_DIALOG_MANAGER_H_
 diff --git a/chrome/browser/rearc_bridge/tab_delegate.cc b/chrome/browser/rearc_bridge/tab_delegate.cc
-index 2df7c424f6..00e364c48e 100644
+index ceac780102..126523c6e6 100644
 --- a/chrome/browser/rearc_bridge/tab_delegate.cc
 +++ b/chrome/browser/rearc_bridge/tab_delegate.cc
 @@ -8,6 +8,7 @@

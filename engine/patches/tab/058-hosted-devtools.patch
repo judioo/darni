@@ -5,28 +5,33 @@ Subject: [PATCH] P-TAB-001 wave 18h: host DevTools as registry tabs
 
 Own a bundled DevTools frontend in the tab registry, with restricted UI bindings, target attachment, URL admission and independent close semantics. ABI 1.40 / bridge 0.42.0 (devtools).
 
-Last rebased: 2026-11-04 onto Chromium 156.0.8078.74 (d331de35ca).
+Chromium 159 (2026-11-29): devtools_ui_bindings.cc: upstream's
+previous_bindings lookup in the constructor (8538408) and its refusal of
+extensions for remote frontends (8540755) are kept beside hosted_.
+DevToolsUIBindings::Delegate::OpenInNewTab takes the initiator id.
+
+Last rebased: 2026-11-29 onto Chromium 159.0.8154.34 (4deb883708).
 
 Co-Authored-By: Codex <noreply@openai.com>
 ---
- chrome/app/framework.exports                  |   1 +
- chrome/app/framework.order                    |   1 +
- chrome/browser/BUILD.gn                       |   2 +
- .../browser/chrome_content_browser_client.cc  |  10 +
- .../chrome_devtools_manager_delegate.cc       |   8 +
- .../browser/devtools/devtools_ui_bindings.cc  |  72 ++++++-
- .../browser/devtools/devtools_ui_bindings.h   |   9 +-
- .../rearc_bridge/browserless_tab_helpers.cc   |   4 +-
- .../browser/rearc_bridge/close_controller.cc  |   3 +-
- .../browser/rearc_bridge/discard_adapter.cc   |   2 +
- chrome/browser/rearc_bridge/rearc_devtools.cc | 187 ++++++++++++++++++
- chrome/browser/rearc_bridge/rearc_devtools.h  |  16 ++
- .../browser/rearc_bridge/rearc_engine_abi.h   |  10 +-
- .../browser/rearc_bridge/rearc_engine_abi.mm  |   1 +
- .../rearc_bridge/rearc_engine_entry_mac.mm    |   2 +-
- chrome/browser/rearc_bridge/tab_delegate.cc   |   6 +
- .../browser/ui/webui/devtools/devtools_ui.cc  |   7 +
- 17 files changed, 334 insertions(+), 7 deletions(-)
+ chrome/app/framework.exports                       |   1 +
+ chrome/app/framework.order                         |   1 +
+ chrome/browser/BUILD.gn                            |   2 +
+ chrome/browser/chrome_content_browser_client.cc    |  10 ++
+ .../devtools/chrome_devtools_manager_delegate.cc   |   8 +
+ chrome/browser/devtools/devtools_ui_bindings.cc    |  72 +++++++-
+ chrome/browser/devtools/devtools_ui_bindings.h     |   9 +-
+ .../rearc_bridge/browserless_tab_helpers.cc        |   4 +-
+ chrome/browser/rearc_bridge/close_controller.cc    |   3 +-
+ chrome/browser/rearc_bridge/discard_adapter.cc     |   2 +
+ chrome/browser/rearc_bridge/rearc_devtools.cc      | 188 ++++++++++++++++++++
+ chrome/browser/rearc_bridge/rearc_devtools.h       |  16 ++
+ chrome/browser/rearc_bridge/rearc_engine_abi.h     |  10 +-
+ chrome/browser/rearc_bridge/rearc_engine_abi.mm    |   1 +
+ .../browser/rearc_bridge/rearc_engine_entry_mac.mm |   2 +-
+ chrome/browser/rearc_bridge/tab_delegate.cc        |   6 +
+ chrome/browser/ui/webui/devtools/devtools_ui.cc    |   7 +
+ 17 files changed, 335 insertions(+), 7 deletions(-)
  create mode 100644 chrome/browser/rearc_bridge/rearc_devtools.cc
  create mode 100644 chrome/browser/rearc_bridge/rearc_devtools.h
 
@@ -55,10 +60,10 @@ index 0917fa7061..c93b467a5d 100644
  _ReArcEngineRun
  _ReArcEngineShutdown
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index 34a2f69277..f4caac3aed 100644
+index 348fb61b6f..78a73e436c 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1506,6 +1506,8 @@ source_set("core") {
+@@ -1781,6 +1781,8 @@ source_set("core") {
        "rearc_bridge/rearc_password_leak_abi.cc",
        "rearc_bridge/rearc_extension_windows.cc",
        "rearc_bridge/rearc_autofill_save.cc",
@@ -68,7 +73,7 @@ index 34a2f69277..f4caac3aed 100644
        "rearc_bridge/rearc_http_auth.h",
        "rearc_bridge/rearc_autofill_save.h",
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
-index 25e6ded1e1..ec6ee59395 100644
+index b173d2bfb8..9fd5b1f2ed 100644
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
 @@ -4,6 +4,10 @@
@@ -82,7 +87,7 @@ index 25e6ded1e1..ec6ee59395 100644
  #include <algorithm>
  #include <iterator>
  #include <map>
-@@ -5690,11 +5694,17 @@ void ChromeContentBrowserClient::RemovePresentationObserver(
+@@ -5813,11 +5817,17 @@ void ChromeContentBrowserClient::RemovePresentationObserver(
  
  void ChromeContentBrowserClient::CreateThrottlesForNavigation(
      content::NavigationThrottleRegistry& registry) {
@@ -101,7 +106,7 @@ index 25e6ded1e1..ec6ee59395 100644
  }
  
 diff --git a/chrome/browser/devtools/chrome_devtools_manager_delegate.cc b/chrome/browser/devtools/chrome_devtools_manager_delegate.cc
-index 37a83372ce..9d221b02c1 100644
+index a1bbacbb6a..1469cfb96c 100644
 --- a/chrome/browser/devtools/chrome_devtools_manager_delegate.cc
 +++ b/chrome/browser/devtools/chrome_devtools_manager_delegate.cc
 @@ -3,6 +3,9 @@
@@ -114,7 +119,7 @@ index 37a83372ce..9d221b02c1 100644
  
  #include <memory>
  #include <utility>
-@@ -326,6 +329,11 @@ std::string ChromeDevToolsManagerDelegate::GetTargetType(
+@@ -355,6 +358,11 @@ std::string ChromeDevToolsManagerDelegate::GetTargetType(
      return DevToolsAgentHost::kTypePage;
    }
  
@@ -127,7 +132,7 @@ index 37a83372ce..9d221b02c1 100644
  }
  
 diff --git a/chrome/browser/devtools/devtools_ui_bindings.cc b/chrome/browser/devtools/devtools_ui_bindings.cc
-index 15dd8f3328..8deeca40a6 100644
+index 833b788f58..40e3263018 100644
 --- a/chrome/browser/devtools/devtools_ui_bindings.cc
 +++ b/chrome/browser/devtools/devtools_ui_bindings.cc
 @@ -19,6 +19,7 @@
@@ -138,7 +143,7 @@ index 15dd8f3328..8deeca40a6 100644
  #include "base/json/string_escape.h"
  #include "base/memory/raw_ptr.h"
  #include "base/metrics/histogram_functions.h"
-@@ -850,7 +851,8 @@ bool IsAnyAidaPoweredFeatureEnabled() {
+@@ -883,7 +884,8 @@ bool IsAnyAidaPoweredFeatureEnabled() {
  }
  }  // namespace
  
@@ -148,17 +153,17 @@ index 15dd8f3328..8deeca40a6 100644
      : profile_(Profile::FromBrowserContext(web_contents->GetBrowserContext())),
        web_contents_(web_contents),
        delegate_(new DefaultBindingsDelegate(web_contents_)),
-@@ -859,7 +861,8 @@ DevToolsUIBindings::DevToolsUIBindings(content::WebContents* web_contents)
+@@ -892,7 +894,8 @@ DevToolsUIBindings::DevToolsUIBindings(content::WebContents* web_contents)
        devices_updates_enabled_(false),
        frontend_loaded_(false),
        settings_(profile_),
 -      http_service_registry_(std::make_unique<DevToolsHttpServiceRegistry>()) {
 +      http_service_registry_(std::make_unique<DevToolsHttpServiceRegistry>()),
 +      hosted_(hosted) {
+   DevToolsUIBindings* previous_bindings =
+       DevToolsUIBindings::ForWebContents(web_contents_);
    DevToolsUIBindings::GetDevToolsUIBindings().push_back(this);
-   frontend_contents_observer_ =
-       std::make_unique<FrontendWebContentsObserver>(this);
-@@ -933,6 +936,34 @@ void DevToolsUIBindings::HandleMessageFromDevToolsFrontend(
+@@ -977,6 +980,34 @@ void DevToolsUIBindings::HandleMessageFromDevToolsFrontend(
    if (params) {
      params_list = std::move(*params).TakeList();
    }
@@ -193,7 +198,7 @@ index 15dd8f3328..8deeca40a6 100644
    embedder_message_dispatcher_->Dispatch(
        base::BindOnce(&DevToolsUIBindings::SendMessageAck,
                       weak_factory_.GetWeakPtr(), id),
-@@ -982,7 +1013,16 @@ void DevToolsUIBindings::AgentHostClosed(
+@@ -1026,7 +1057,16 @@ void DevToolsUIBindings::AgentHostClosed(
    delegate_->InspectedContentsClosing();
  }
  
@@ -210,7 +215,7 @@ index 15dd8f3328..8deeca40a6 100644
    // Do not allow local file system access via the front-end on Chrome OS.
  #if BUILDFLAG(IS_CHROMEOS)
    return false;
-@@ -1270,6 +1310,12 @@ void DevToolsUIBindings::LoadNetworkResource(DispatchCallback callback,
+@@ -1310,6 +1350,12 @@ void DevToolsUIBindings::LoadNetworkResource(DispatchCallback callback,
                                               const std::string& headers,
                                               int stream_id) {
    GURL gurl(url);
@@ -223,7 +228,7 @@ index 15dd8f3328..8deeca40a6 100644
    if (!gurl.is_valid()) {
      base::DictValue response_dict;
      response_dict.Set("statusCode", 404);
-@@ -2403,6 +2449,27 @@ void DevToolsUIBindings::DispatchProtocolMessageFromDevToolsFrontend(
+@@ -2415,6 +2461,27 @@ void DevToolsUIBindings::DispatchProtocolMessageFromDevToolsFrontend(
    if (!agent_host_) {
      return;
    }
@@ -251,19 +256,19 @@ index 15dd8f3328..8deeca40a6 100644
    agent_host_->DispatchProtocolMessage(this, base::as_byte_span(message));
  }
  
-@@ -2932,6 +2999,7 @@ void DevToolsUIBindings::OnPermissionDialogResult(
+@@ -2953,6 +3020,7 @@ void DevToolsUIBindings::OnPermissionDialogResult(
  }
  
  void DevToolsUIBindings::AddDevToolsExtensionsToClient() {
 +  if (hosted_) return;
- #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
-   const extensions::ExtensionRegistry* registry =
-       extensions::ExtensionRegistry::Get(profile_->GetOriginalProfile());
+   // Remote frontends are untrusted: do not expose the installed extension
+   // inventory/policies or grant extension origins to their process.
+   if (!is_local_frontend_) {
 diff --git a/chrome/browser/devtools/devtools_ui_bindings.h b/chrome/browser/devtools/devtools_ui_bindings.h
-index 0b6b6d3642..98b89e7d02 100644
+index f91447ddf3..f36c010c35 100644
 --- a/chrome/browser/devtools/devtools_ui_bindings.h
 +++ b/chrome/browser/devtools/devtools_ui_bindings.h
-@@ -125,7 +125,9 @@ class DevToolsUIBindings : public DevToolsEmbedderMessageDispatcher::Delegate,
+@@ -137,7 +137,9 @@ class DevToolsUIBindings : public DevToolsEmbedderMessageDispatcher::Delegate,
                                      const std::string& flag_name,
                                      bool value);
  
@@ -274,7 +279,7 @@ index 0b6b6d3642..98b89e7d02 100644
  
    DevToolsUIBindings(const DevToolsUIBindings&) = delete;
    DevToolsUIBindings& operator=(const DevToolsUIBindings&) = delete;
-@@ -141,6 +143,8 @@ class DevToolsUIBindings : public DevToolsEmbedderMessageDispatcher::Delegate,
+@@ -156,6 +158,8 @@ class DevToolsUIBindings : public DevToolsEmbedderMessageDispatcher::Delegate,
    // Takes ownership over the |delegate|.
    void SetDelegate(Delegate* delegate);
    void TransferDelegate(DevToolsUIBindings& other);
@@ -283,7 +288,7 @@ index 0b6b6d3642..98b89e7d02 100644
    void CallClientMethod(
        const std::string& object_name,
        const std::string& method_name,
-@@ -204,6 +208,8 @@ class DevToolsUIBindings : public DevToolsEmbedderMessageDispatcher::Delegate,
+@@ -223,6 +227,8 @@ class DevToolsUIBindings : public DevToolsEmbedderMessageDispatcher::Delegate,
                                 base::span<const uint8_t> message) override;
    void AgentHostClosed(content::DevToolsAgentHost* agent_host) override;
    bool MayWriteLocalFiles() override;
@@ -291,15 +296,15 @@ index 0b6b6d3642..98b89e7d02 100644
 +  bool IsTrusted() override;
  
    // DevToolsEmbedderMessageDispatcher::Delegate implementation.
-   void ActivateWindow() override;
-@@ -517,6 +523,7 @@ class DevToolsUIBindings : public DevToolsEmbedderMessageDispatcher::Delegate,
+   bool IsLocalFrontend() const override;
+@@ -549,6 +555,7 @@ class DevToolsUIBindings : public DevToolsEmbedderMessageDispatcher::Delegate,
    std::unique_ptr<DevToolsHttpServiceRegistry> http_service_registry_;
  
    base::UnguessableToken session_id_for_logging_;
 +  bool hosted_;
    bool is_local_frontend_ = false;
+   bool has_previous_frontend_host_ = false;
    base::WeakPtrFactory<DevToolsUIBindings> weak_factory_{this};
- };
 diff --git a/chrome/browser/rearc_bridge/browserless_tab_helpers.cc b/chrome/browser/rearc_bridge/browserless_tab_helpers.cc
 index 41adaa1d56..8799ded462 100644
 --- a/chrome/browser/rearc_bridge/browserless_tab_helpers.cc
@@ -358,10 +363,10 @@ index fc5d49b8d6..97b758c28c 100644
        contents->GetVisibility() != content::Visibility::HIDDEN ||
 diff --git a/chrome/browser/rearc_bridge/rearc_devtools.cc b/chrome/browser/rearc_bridge/rearc_devtools.cc
 new file mode 100644
-index 0000000000..99cfb45f72
+index 0000000000..c47b20a767
 --- /dev/null
 +++ b/chrome/browser/rearc_bridge/rearc_devtools.cc
-@@ -0,0 +1,187 @@
+@@ -0,0 +1,188 @@
 +// Copyright 2026 The ReArc Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -421,7 +426,8 @@ index 0000000000..99cfb45f72
 +  void SetInspectedPageBounds(const gfx::Rect&) override {}
 +  void InspectElementCompleted() override {}
 +  void SetIsDocked(bool) override {}
-+  void OpenInNewTab(const std::string&) override {}
++  void OpenInNewTab(const std::string&,
++                    const std::optional<std::string>&) override {}
 +  void OpenSearchResultsInNewTab(const std::string&) override {}
 +  void SetWhitelistedShortcuts(const std::string&) override {}
 +  void SetEyeDropperActive(bool) override {}
@@ -625,7 +631,7 @@ index f82189264a..5410fc4101 100644
  
  void ReArcEngineSetLifecycleCallbacks(
 diff --git a/chrome/browser/rearc_bridge/tab_delegate.cc b/chrome/browser/rearc_bridge/tab_delegate.cc
-index fa1c9dac07..054055dc97 100644
+index f26664a33f..737f8b408d 100644
 --- a/chrome/browser/rearc_bridge/tab_delegate.cc
 +++ b/chrome/browser/rearc_bridge/tab_delegate.cc
 @@ -3,6 +3,7 @@
@@ -642,7 +648,7 @@ index fa1c9dac07..054055dc97 100644
          navigation_handle_callback) {
 +  if (IsHostedDevTools(source)) return nullptr;
    switch (params.disposition) {
-     case WindowOpenDisposition::CURRENT_TAB: {
+     case WindowOpenDisposition::kCurrentTab: {
        // Real same-tab routing from day one, following the minimal-embedder
 @@ -91,6 +93,10 @@ content::WebContents* ReArcTabDelegate::AddNewContents(
      const blink::mojom::WindowFeatures& window_features,
@@ -656,7 +662,7 @@ index fa1c9dac07..054055dc97 100644
    // not applied: accepted contents stage hidden until explicit shell placement.
    return AdoptNewTabContents(tab_id_, source, std::move(new_contents),
 diff --git a/chrome/browser/ui/webui/devtools/devtools_ui.cc b/chrome/browser/ui/webui/devtools/devtools_ui.cc
-index 2a4cdad9b2..0b3849a8ff 100644
+index d205602236..6d4af8b9ec 100644
 --- a/chrome/browser/ui/webui/devtools/devtools_ui.cc
 +++ b/chrome/browser/ui/webui/devtools/devtools_ui.cc
 @@ -5,6 +5,10 @@
@@ -668,9 +674,9 @@ index 2a4cdad9b2..0b3849a8ff 100644
 +#include "chrome/browser/rearc_bridge/rearc_devtools.h"  // nogncheck
 +#endif
  #include "base/strings/string_util.h"
- #include "base/strings/stringprintf.h"
  #include "build/util/chromium_git_revision.h"
-@@ -67,6 +71,9 @@ bool DevToolsUI::IsFrontendResourceURL(const GURL& url) {
+ #include "chrome/browser/devtools/devtools_availability_checker.h"
+@@ -68,6 +72,9 @@ bool DevToolsUI::IsFrontendResourceURL(const GURL& url) {
  
  DevToolsUI::DevToolsUI(content::WebUI* web_ui)
      : WebUIController(web_ui), bindings_(web_ui->GetWebContents()) {
@@ -680,6 +686,3 @@ index 2a4cdad9b2..0b3849a8ff 100644
    web_ui->SetBindings(content::BindingsPolicySet());
    content::BrowserContext* browser_context =
        web_ui->GetWebContents()->GetBrowserContext();
--- 
-2.54.0 (Apple Git-157)
-

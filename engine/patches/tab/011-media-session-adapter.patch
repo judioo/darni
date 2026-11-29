@@ -19,12 +19,15 @@
 #   tab.created. Isolated mac :core registration, no frozen-file edits.
 # Gate: build-p12 green attempt 1. G1-G5 PASS (G3: grep -qa).
 # nm AttachMediaAdapter/MediaSetPlayback/MediaSetMuted symbols verified.
+#
+# Last rebased: 2026-11-29 onto Chromium 159.0.8154.34 (4deb883708).
+
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index a4901355a0..64b865e64d 100644
+index 3da9ad6f69..3ce681c6f5 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1397,6 +1397,14 @@ source_set("core") {
-     deps += [ "//chrome/browser/ui/webui/feature_showcase" ]
+@@ -1674,6 +1674,14 @@ source_set("core") {
+     ]
    }
  
 +  if (is_mac) {

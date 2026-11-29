@@ -3565,3 +3565,62 @@ added, gated Swift adoption typechecks. Nothing in the tree makes a passkey: the
 fakes are test-only targets of Chromium, so the list with content and a real delete are
 tested in the shell with an injected store (`LocalPasskeysTests`), and unexercised in the
 engine.
+
+## Native messaging folder (ABI 1.75, bridge 0.88.0)
+
+Feature `native_messaging_own_directory`, engine patch `tab/107-native-messaging-own-directory`,
+security finding NM-01. First engine: Chromium 159.0.8154.34.
+
+Chromium looks a native messaging host up in two folders: `<user data>/NativeMessagingHosts`
+and then a system-wide folder, which for this build is the literal
+`/Library/Application Support/Chromium/NativeMessagingHosts`: real Chromium's. The engine
+points the second lookup at the first when it starts, before any profile or extension loads, so
+a host is found only in the folder the host application fills (its allowlist of copied hosts).
+
+| Function | Contract |
+|---|---|
+| `ReArcEngineCopyNativeMessagingState(utf8_host_name, &json)` | For tests and the self-test. `*json`, to free with `ReArcBufferFree`: `{"user_directory", "system_directory"}` as Chromium resolves them now; `"own"`: they are one folder; `"manifest"`: the manifest file the lookup of `chrome.runtime.connectNative` finds for the name, or `null`; absent when the name is null or empty. Launches nothing. |
+
+- **Refused:** a null `json`; a name that is no native host name (lower case letters, digits, `_`
+  and `.`): `invalid_argument`, and `*json` null.
+- **Fails closed.** If the override cannot be installed the engine stops at startup (`CHECK`):
+  it never runs reading the system folder.
+- **Test switch.** `--rearc-test-system-native-messaging-dir=<absolute folder>` stands for the
+  system folder before the engine replaces it, so a test can put a manifest "in the system
+  folder" without writing under `/Library`. It widens nothing, in any build.
+- **Persisted state.** None.
+
+**Tests.** `engine/tests/c_abi_native_messaging_host.mm` (`run_c_abi.py native_messaging`): a
+manifest only in the stand-in system folder is not found, one in the user folder is; the two
+folders are one, under the user data folder; bad names are refused. The same run passes
+`--use-fake-native-screen-capture-picker` and `--use-fake-dmserver` and requires a release engine
+to drop both (tab/078). `engine/tests/check_abi175_imports.py`: layouts kept, one function added.
+Shell: `EngineDiagnosticsTests`, and the self-test step "native messaging folder".
+
+## Safe Browsing on a tab (ABI 1.76, bridge 0.89.0)
+
+Feature `safe_browsing_tab_state`, engine patch `tab/108-safe-browsing-tab-state`. First
+engine: Chromium 159.0.8154.34.
+
+Since Chromium 159 Safe Browsing's tab observer, which owns the client-side phishing detection
+host, and its triggers hang on a `tabs::TabInterface`. A bridge tab has no browser window; the
+bridge gives it an interface of its own for exactly this (`tab/079`,
+`chrome/browser/rearc_bridge/browserless_tab.h`), and Chromium's general tab lookup still does
+not find a bridge tab.
+
+| Function | Contract |
+|---|---|
+| `ReArcTabCopySafeBrowsingState(tab_id, &json)` | `*json`, to free with `ReArcBufferFree`, all booleans: `compiled`, `navigation_observer`, `async_check_tracker`, `password_reuse_client`, `tab_observer`, `client_side_detection_host`, `trigger_creator`, `suspicious_site_trigger`, `chromium_tab`. Each helper is read through the lookup Chromium's own code uses for it. Changes nothing in the tab. |
+
+- **What a tab must report:** every key true except `suspicious_site_trigger` (Chromium starts
+  it only for a profile that may send reports) and `chromium_tab`, which must be **false**:
+  `TabInterface::MaybeGetFromContents` finds no tab for the contents.
+- **Refused:** a null `json` (`invalid_argument`); a tab that is unknown or closed
+  (`tab_not_found`).
+- `ReArcEngineSafeBrowsingAvailable` still says whether the engine can protect at all (the API
+  key). This says whether a tab holds the helpers.
+- **Persisted state.** None.
+
+**Tests.** `engine/tests/c_abi_safe_browsing_state_host.mm` (`run_c_abi.py safe_browsing_state`):
+a tab of the default profile and a tab of a private profile. `engine/tests/check_abi176_imports.py`.
+Shell: `EngineDiagnosticsTests`, and the self-test step "Safe Browsing on a tab".

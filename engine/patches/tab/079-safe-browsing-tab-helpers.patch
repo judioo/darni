@@ -15,7 +15,31 @@ in and google_apis::HasAPIKeyConfigured(): an engine built without a
 google_api_key sends dummytoken, which Google rejects, so the host must not
 claim protection.
 
-Last rebased: 2026-11-10 onto Chromium 156.0.8078.96 (2ad9b7f5a8).
+Chromium 159 (2026-11-29): Reworked: upstream moved SafeBrowsingTabObserver
+(the owner of the client-side phishing detection host) and TriggerCreator
+from WebContentsUserData to TabFeatures (8502927); both take a
+tabs::TabInterface and register on its UnownedUserDataHost, and six Safe
+Browsing headers moved into subfolders (8691769). A bridge tab has no
+TabModel. The bridge gives each tab a tabs::TabInterface of its own
+(browserless_tab.{h,cc}: contents, profile and the user data host; no
+window, no TabFeatures, no collection) and owns the tab observer and the
+trigger creator beside it, built in TabFeatures' order and under its
+condition. That interface is NOT registered with TabLookupFromWebContents:
+TabInterface::MaybeGetFromContents stays null for bridge tabs, as before
+159, so none of Chromium's other lookups takes a bridge tab for a tab with a
+window. Safe Browsing's own two lookups by WebContents
+(SafeBrowsingTabObserver::FromWebContents, used for the phishing scan on an
+unfamiliar login page, and SuspiciousSiteTrigger::FromWebContents) ask the
+new tabs::BrowserlessTabLookup (components/tabs, additive), which answers
+Chromium's tab when there is one and the bridge's otherwise. Nothing of Safe
+Browsing is dropped: navigation observer, async check tracker, password
+reuse client, tab observer with client-side detection, ad sampler and
+suspicious site triggers, safety tips.
+AsyncCheckTracker::CreateForWebContents lost its third argument. Not
+attached, as before: TailoredSecurityUrlObserver (a signed-in Google
+account's setting). Checked by tab/108 (ReArcTabCopySafeBrowsingState).
+
+Last rebased: 2026-11-29 onto Chromium 159.0.8154.34 (4deb883708).
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
@@ -43,11 +67,349 @@ index bde9c7ce56..c3dcd73d8e 100644
  _ReArcEngineRun
  _ReArcEngineShutdown
  _ReArcEngineDefaultProfile
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+index 9b29828b42..e82efd17eb 100644
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1759,6 +1759,8 @@ source_set("core") {
+   if (is_mac) {
+     # P-TAB-001 wave 18b: audited browser-less Chromium tab helpers.
+     sources += [
++      "rearc_bridge/browserless_tab.cc",
++      "rearc_bridge/browserless_tab.h",
+       "rearc_bridge/browserless_tab_helpers.cc",
+       "rearc_bridge/browserless_tab_helpers.h",
+       "rearc_bridge/rearc_downloads_abi.cc",
+diff --git a/chrome/browser/rearc_bridge/browserless_tab.cc b/chrome/browser/rearc_bridge/browserless_tab.cc
+new file mode 100644
+index 0000000000..cc332d7782
+--- /dev/null
++++ b/chrome/browser/rearc_bridge/browserless_tab.cc
+@@ -0,0 +1,196 @@
++// Copyright 2026 The ReArc Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/rearc_bridge/browserless_tab.h"
++
++#include <pthread.h>
++
++#include "base/check.h"
++#include "chrome/browser/profiles/profile.h"
++#include "content/public/browser/visibility.h"
++#include "content/public/browser/web_contents.h"
++
++namespace rearc {
++
++BrowserlessTab::BrowserlessTab(content::WebContents* contents)
++    : contents_(contents) {
++  CHECK(pthread_main_np());
++  CHECK(contents_);
++}
++
++BrowserlessTab::~BrowserlessTab() {
++  CHECK(pthread_main_np());
++}
++
++base::WeakPtr<tabs::TabInterface> BrowserlessTab::GetWeakPtr() {
++  return weak_factory_.GetWeakPtr();
++}
++
++content::WebContents* BrowserlessTab::GetContents() const {
++  return contents_;
++}
++
++void BrowserlessTab::LoadIfNeeded() {}
++
++std::u16string BrowserlessTab::GetTitle() const {
++  return contents_->GetTitle();
++}
++
++GURL BrowserlessTab::GetURL() const {
++  return contents_->GetLastCommittedURL();
++}
++
++base::Time BrowserlessTab::GetLastActiveTime() const {
++  return contents_->GetLastActiveTime();
++}
++
++Profile* BrowserlessTab::GetProfile() const {
++  return Profile::FromBrowserContext(contents_->GetBrowserContext());
++}
++
++// The host closes bridge tabs (ReArcTabClose and the close controller). No
++// code that holds this interface closes a tab.
++void BrowserlessTab::Close() {}
++
++base::CallbackListSubscription BrowserlessTab::RegisterWillDiscardContents(
++    WillDiscardContentsCallback callback) {
++  return {};
++}
++
++bool BrowserlessTab::IsActivated() const {
++  return false;
++}
++
++base::CallbackListSubscription BrowserlessTab::RegisterDidActivate(
++    DidActivateCallback callback) {
++  return {};
++}
++
++base::CallbackListSubscription BrowserlessTab::RegisterWillDeactivate(
++    WillDeactivateCallback callback) {
++  return {};
++}
++
++bool BrowserlessTab::IsVisible() const {
++  return contents_->GetVisibility() == content::Visibility::VISIBLE;
++}
++
++bool BrowserlessTab::IsSelected() const {
++  return false;
++}
++
++base::CallbackListSubscription BrowserlessTab::RegisterDidBecomeVisible(
++    DidBecomeVisibleCallback callback) {
++  return {};
++}
++
++base::CallbackListSubscription BrowserlessTab::RegisterWillBecomeHidden(
++    WillBecomeHiddenCallback callback) {
++  return {};
++}
++
++base::CallbackListSubscription BrowserlessTab::RegisterWillDetach(
++    WillDetach callback) {
++  return {};
++}
++
++base::CallbackListSubscription BrowserlessTab::RegisterDidInsert(
++    DidInsertCallback callback) {
++  return {};
++}
++
++base::CallbackListSubscription BrowserlessTab::RegisterPinnedStateChanged(
++    PinnedStateChangedCallback callback) {
++  return {};
++}
++
++base::CallbackListSubscription BrowserlessTab::RegisterGroupChanged(
++    GroupChangedCallback callback) {
++  return {};
++}
++
++base::CallbackListSubscription BrowserlessTab::RegisterBlockedStateChanged(
++    BlockedStateChangedCallback callback) {
++  return {};
++}
++
++// Tab-modal UI of Chromium's has no window to show in: the host renders the
++// bridge's prompts.
++bool BrowserlessTab::CanShowModalUI() const {
++  return false;
++}
++
++std::unique_ptr<tabs::ScopedTabModalUI> BrowserlessTab::ShowModalUI() {
++  return std::make_unique<tabs::ScopedTabModalUI>();
++}
++
++base::CallbackListSubscription BrowserlessTab::RegisterModalUIChanged(
++    TabInterfaceCallback callback) {
++  return {};
++}
++
++bool BrowserlessTab::IsInNormalWindow() const {
++  return false;
++}
++
++BrowserWindowInterface* BrowserlessTab::GetBrowserWindowInterface() {
++  return nullptr;
++}
++
++const BrowserWindowInterface* BrowserlessTab::GetBrowserWindowInterface()
++    const {
++  return nullptr;
++}
++
++tabs::TabFeatures* BrowserlessTab::GetTabFeatures() {
++  return nullptr;
++}
++
++const tabs::TabFeatures* BrowserlessTab::GetTabFeatures() const {
++  return nullptr;
++}
++
++bool BrowserlessTab::IsPinned() const {
++  return false;
++}
++
++bool BrowserlessTab::IsBlocked() const {
++  return false;
++}
++
++bool BrowserlessTab::IsSplit() const {
++  return false;
++}
++
++std::optional<tab_groups::TabGroupId> BrowserlessTab::GetGroup() const {
++  return std::nullopt;
++}
++
++std::optional<split_tabs::SplitTabId> BrowserlessTab::GetSplit() const {
++  return std::nullopt;
++}
++
++tabs::TabCollection* BrowserlessTab::GetParentCollection(
++    base::PassKey<tabs::TabCollection>) const {
++  return nullptr;
++}
++
++const tabs::TabCollection* BrowserlessTab::GetParentCollection() const {
++  return nullptr;
++}
++
++void BrowserlessTab::OnReparented(tabs::TabCollection* parent,
++                                  base::PassKey<tabs::TabCollection>) {}
++
++void BrowserlessTab::OnAncestorChanged(base::PassKey<tabs::TabCollection>) {}
++
++ui::UnownedUserDataHost& BrowserlessTab::GetUnownedUserDataHost() {
++  return unowned_user_data_host_;
++}
++
++const ui::UnownedUserDataHost& BrowserlessTab::GetUnownedUserDataHost() const {
++  return unowned_user_data_host_;
++}
++
++}  // namespace rearc
+diff --git a/chrome/browser/rearc_bridge/browserless_tab.h b/chrome/browser/rearc_bridge/browserless_tab.h
+new file mode 100644
+index 0000000000..0f724440d3
+--- /dev/null
++++ b/chrome/browser/rearc_bridge/browserless_tab.h
+@@ -0,0 +1,117 @@
++// Copyright 2026 The ReArc Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_REARC_BRIDGE_BROWSERLESS_TAB_H_
++#define CHROME_BROWSER_REARC_BRIDGE_BROWSERLESS_TAB_H_
++
++#include <memory>
++#include <optional>
++#include <string>
++
++#include "base/callback_list.h"
++#include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
++#include "base/time/time.h"
++#include "base/types/pass_key.h"
++#include "components/split_tabs/split_tab_id.h"
++#include "components/tab_groups/tab_group_id.h"
++#include "components/tabs/public/tab_interface.h"
++#include "ui/base/unowned_user_data/unowned_user_data_host.h"
++#include "url/gurl.h"
++
++namespace content {
++class WebContents;
++}  // namespace content
++
++namespace rearc {
++
++// tab/079 at Chromium 159: the tabs::TabInterface of a browser-less bridge
++// tab. Chromium's Safe Browsing tab observer (which owns client-side phishing
++// detection) and its triggers moved from WebContentsUserData to TabFeatures
++// and now take a TabInterface, on whose UnownedUserDataHost they register.
++// A bridge tab has no TabModel, so this is the tab those objects get.
++//
++// It is the adapter for exactly that: it serves the contents, the profile and
++// the user data host. It has no browser window, no TabFeatures, no tab strip,
++// no group or split and no collection, it never becomes "activated", and its
++// change callbacks never run. It is not registered with
++// TabLookupFromWebContents: TabInterface::MaybeGetFromContents() stays null
++// for bridge tabs, as before 159, and only code that asks
++// tabs::BrowserlessTabLookup (Safe Browsing's two lookups) finds it.
++//
++// Lifetime: owned by the bridge's per-contents helper data, destroyed with
++// the WebContents and after everything registered on its host. A bridge tab's
++// WebContents is never replaced (the bridge's discard keeps it), so
++// GetContents() is constant. Main thread only.
++class BrowserlessTab final : public tabs::TabInterface {
++ public:
++  explicit BrowserlessTab(content::WebContents* contents);
++  BrowserlessTab(const BrowserlessTab&) = delete;
++  BrowserlessTab& operator=(const BrowserlessTab&) = delete;
++  ~BrowserlessTab() override;
++
++  // tabs::TabInterface:
++  base::WeakPtr<tabs::TabInterface> GetWeakPtr() override;
++  content::WebContents* GetContents() const override;
++  void LoadIfNeeded() override;
++  std::u16string GetTitle() const override;
++  GURL GetURL() const override;
++  base::Time GetLastActiveTime() const override;
++  Profile* GetProfile() const override;
++  void Close() override;
++  base::CallbackListSubscription RegisterWillDiscardContents(
++      WillDiscardContentsCallback callback) override;
++  bool IsActivated() const override;
++  base::CallbackListSubscription RegisterDidActivate(
++      DidActivateCallback callback) override;
++  base::CallbackListSubscription RegisterWillDeactivate(
++      WillDeactivateCallback callback) override;
++  bool IsVisible() const override;
++  bool IsSelected() const override;
++  base::CallbackListSubscription RegisterDidBecomeVisible(
++      DidBecomeVisibleCallback callback) override;
++  base::CallbackListSubscription RegisterWillBecomeHidden(
++      WillBecomeHiddenCallback callback) override;
++  base::CallbackListSubscription RegisterWillDetach(
++      WillDetach callback) override;
++  base::CallbackListSubscription RegisterDidInsert(
++      DidInsertCallback callback) override;
++  base::CallbackListSubscription RegisterPinnedStateChanged(
++      PinnedStateChangedCallback callback) override;
++  base::CallbackListSubscription RegisterGroupChanged(
++      GroupChangedCallback callback) override;
++  base::CallbackListSubscription RegisterBlockedStateChanged(
++      BlockedStateChangedCallback callback) override;
++  bool CanShowModalUI() const override;
++  std::unique_ptr<tabs::ScopedTabModalUI> ShowModalUI() override;
++  base::CallbackListSubscription RegisterModalUIChanged(
++      TabInterfaceCallback callback) override;
++  bool IsInNormalWindow() const override;
++  BrowserWindowInterface* GetBrowserWindowInterface() override;
++  const BrowserWindowInterface* GetBrowserWindowInterface() const override;
++  tabs::TabFeatures* GetTabFeatures() override;
++  const tabs::TabFeatures* GetTabFeatures() const override;
++  bool IsPinned() const override;
++  bool IsBlocked() const override;
++  bool IsSplit() const override;
++  std::optional<tab_groups::TabGroupId> GetGroup() const override;
++  std::optional<split_tabs::SplitTabId> GetSplit() const override;
++  tabs::TabCollection* GetParentCollection(
++      base::PassKey<tabs::TabCollection>) const override;
++  const tabs::TabCollection* GetParentCollection() const override;
++  void OnReparented(tabs::TabCollection* parent,
++                    base::PassKey<tabs::TabCollection>) override;
++  void OnAncestorChanged(base::PassKey<tabs::TabCollection>) override;
++  ui::UnownedUserDataHost& GetUnownedUserDataHost() override;
++  const ui::UnownedUserDataHost& GetUnownedUserDataHost() const override;
++
++ private:
++  const raw_ptr<content::WebContents> contents_;
++  ui::UnownedUserDataHost unowned_user_data_host_;
++  base::WeakPtrFactory<BrowserlessTab> weak_factory_{this};
++};
++
++}  // namespace rearc
++
++#endif  // CHROME_BROWSER_REARC_BRIDGE_BROWSERLESS_TAB_H_
 diff --git a/chrome/browser/rearc_bridge/browserless_tab_helpers.cc b/chrome/browser/rearc_bridge/browserless_tab_helpers.cc
-index 02aede22cf..1a9c396016 100644
+index 02aede22cf..a4db836bba 100644
 --- a/chrome/browser/rearc_bridge/browserless_tab_helpers.cc
 +++ b/chrome/browser/rearc_bridge/browserless_tab_helpers.cc
-@@ -9,14 +9,20 @@
+@@ -9,9 +9,14 @@
  #include <memory>
  
  #include "base/check.h"
@@ -62,78 +424,115 @@ index 02aede22cf..1a9c396016 100644
  #include "chrome/browser/password_manager/chrome_password_manager_client.h"
  #include "chrome/browser/printing/printing_init.h"
  #include "chrome/browser/profiles/profile.h"
- #include "chrome/browser/profiles/profile_key.h"
- #include "chrome/browser/rearc_bridge/tab_registry.h"
-+#include "chrome/browser/safe_browsing/safe_browsing_navigation_observer_manager_factory.h"
- #include "chrome/browser/ui/autofill/autofill_client_provider.h"
- #include "chrome/browser/ui/autofill/autofill_client_provider_factory.h"
- #include "components/download/content/factory/navigation_monitor_factory.h"
-@@ -24,6 +30,10 @@
+@@ -24,6 +29,7 @@
  #include "components/find_in_page/find_tab_helper.h"
  #include "components/zoom/zoom_controller.h"
  #include "components/permissions/permission_request_manager.h"
 +#include "components/safe_browsing/buildflags.h"
-+#include "components/safe_browsing/content/browser/async_check_tracker.h"
-+#include "components/safe_browsing/content/browser/safe_browsing_navigation_observer.h"
-+#include "components/safe_browsing/content/browser/ui_manager.h"
  #include "components/sessions/content/session_tab_helper.h"
  #include "content/public/browser/web_contents.h"
  #include "content/public/browser/web_contents_user_data.h"
-@@ -31,6 +41,14 @@
+@@ -31,6 +37,21 @@
  #include "extensions/browser/view_type_utils.h"
  #include "extensions/common/mojom/view_type.mojom.h"
  
 +#if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
-+#include "chrome/browser/safe_browsing/chrome_password_reuse_detection_manager_client.h"
++#include "chrome/browser/rearc_bridge/browserless_tab.h"
 +#include "chrome/browser/safe_browsing/chrome_safe_browsing_tab_observer_delegate.h"
++#include "chrome/browser/safe_browsing/navigation_observer/safe_browsing_navigation_observer_manager_factory.h"
++#include "chrome/browser/safe_browsing/password_protection/chrome_password_reuse_detection_manager_client.h"
 +#include "chrome/browser/safe_browsing/safe_browsing_service.h"
-+#include "chrome/browser/safe_browsing/trigger_creator.h"
++#include "chrome/browser/safe_browsing/triggers/trigger_creator.h"
++#include "components/autofill/content/browser/content_autofill_client.h"
++#include "components/safe_browsing/content/browser/interstitials/ui_manager.h"
++#include "components/safe_browsing/content/browser/navigation_observer/safe_browsing_navigation_observer.h"
 +#include "components/safe_browsing/content/browser/safe_browsing_tab_observer.h"
++#include "components/safe_browsing/content/browser/url_checker/async_check_tracker.h"
++#include "components/tabs/public/browserless_tab_lookup.h"
 +#endif
 +
  namespace rearc {
  namespace {
  
-@@ -84,6 +102,11 @@ void AttachBrowserlessTabHelpers(content::WebContents* contents) {
+@@ -41,6 +62,45 @@ class BrowserlessTabHelpers
+  public:
+   ~BrowserlessTabHelpers() override = default;
+ 
++#if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
++  // ABI 1.57 (safe_browsing_tab_helpers), as TabFeatures builds them since
++  // Chromium 159: the navigation observer builds the referrer chains download
++  // and phishing checks send; SafeBrowsingTabObserver owns the
++  // ClientSideDetectionHost (client-side phishing detection), which observes
++  // PermissionRequestManager, AsyncCheckTracker and the ContentAutofillClient's
++  // managers in its constructor, so those exist first; TriggerCreator owns
++  // the ad sampler and suspicious site triggers. The tab observer and the
++  // triggers take a tabs::TabInterface now: the bridge tab's is tab_, and
++  // BrowserlessTabLookup lets their own lookups by WebContents find it.
++  void AttachSafeBrowsing(Profile* profile) {
++    content::WebContents* contents = &GetWebContents();
++    safe_browsing::SafeBrowsingNavigationObserver::MaybeCreateForWebContents(
++        contents, HostContentSettingsMapFactory::GetForProfile(profile),
++        safe_browsing::SafeBrowsingNavigationObserverManagerFactory::
++            GetForBrowserContext(profile),
++        profile->GetPrefs(), g_browser_process->safe_browsing_service(),
++        enterprise_connectors::IsReferrerChainNeededForEnterprise(profile));
++    if (g_browser_process->safe_browsing_service()) {
++      safe_browsing::AsyncCheckTracker::CreateForWebContents(
++          contents, g_browser_process->safe_browsing_service()->ui_manager());
++    }
++    tab_ = std::make_unique<BrowserlessTab>(contents);
++    tabs::BrowserlessTabLookup::CreateForWebContents(contents,
++                                                    tab_->GetWeakPtr());
++    // TabFeatures' own condition: without an autofill client there is no
++    // password reuse client and no client-side detection host to feed.
++    if (autofill::ContentAutofillClient::FromWebContents(contents)) {
++      safe_browsing_tab_observer_ =
++          std::make_unique<safe_browsing::SafeBrowsingTabObserver>(
++              *tab_, contents,
++              std::make_unique<
++                  safe_browsing::ChromeSafeBrowsingTabObserverDelegate>());
++    }
++    trigger_creator_ = std::make_unique<safe_browsing::TriggerCreator>(
++        *tab_, profile, contents);
++  }
++#endif
++
+  private:
+   friend class content::WebContentsUserData<BrowserlessTabHelpers>;
+   explicit BrowserlessTabHelpers(content::WebContents* contents)
+@@ -54,6 +114,13 @@ class BrowserlessTabHelpers
+ 
+   std::unique_ptr<download::DownloadNavigationObserver>
+       download_navigation_observer_;
++#if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
++  // In this order: the tab outlives what is registered on its user data host.
++  std::unique_ptr<BrowserlessTab> tab_;
++  std::unique_ptr<safe_browsing::SafeBrowsingTabObserver>
++      safe_browsing_tab_observer_;
++  std::unique_ptr<safe_browsing::TriggerCreator> trigger_creator_;
++#endif
+ 
+   WEB_CONTENTS_USER_DATA_KEY_DECL();
+ };
+@@ -84,6 +151,10 @@ void AttachBrowserlessTabHelpers(content::WebContents* contents) {
      // usage bookkeeping and the store are Chromium's.
      ChromePasswordManagerClient::CreateForWebContents(contents);
    }
 +#if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
-+  // ABI 1.57: password reuse warnings, as TabHelpers attaches it after the
-+  // password manager client.
++  // ABI 1.57: password reuse warnings, after the password manager client.
 +  ChromePasswordReuseDetectionManagerClient::CreateForWebContents(contents);
 +#endif
    // Stock policy: no history helper for off-the-record profiles, nor for
    // extension popups and side panels (ExtensionViewHost contents record no
    // history).
-@@ -98,6 +121,35 @@ void AttachBrowserlessTabHelpers(content::WebContents* contents) {
+@@ -98,6 +169,15 @@ void AttachBrowserlessTabHelpers(content::WebContents* contents) {
    }
    find_in_page::FindTabHelper::CreateForWebContents(contents);
    permissions::PermissionRequestManager::CreateForWebContents(contents);
 +#if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
-+  // ABI 1.57 (safe_browsing_tab_helpers): Safe Browsing's tab helpers in
-+  // TabHelpers::AttachTabHelpers order. The navigation observer builds the
-+  // referrer chains download and phishing checks send. ClientSideDetectionHost
-+  // (created by SafeBrowsingTabObserver) observes PermissionRequestManager,
-+  // AsyncCheckTracker and the ContentAutofillClient's managers in its
-+  // constructor, so those exist first.
-+  safe_browsing::SafeBrowsingNavigationObserver::MaybeCreateForWebContents(
-+      contents, HostContentSettingsMapFactory::GetForProfile(profile),
-+      safe_browsing::SafeBrowsingNavigationObserverManagerFactory::
-+          GetForBrowserContext(profile),
-+      profile->GetPrefs(), g_browser_process->safe_browsing_service(),
-+      enterprise_connectors::IsReferrerChainNeededForEnterprise(profile));
-+  if (g_browser_process->safe_browsing_service()) {
-+    safe_browsing::AsyncCheckTracker::CreateForWebContents(
-+        contents, g_browser_process->safe_browsing_service()->ui_manager(),
-+        safe_browsing::AsyncCheckTracker::
-+            IsPlatformEligibleForSyncCheckerCheckAllowlist());
-+  }
-+  safe_browsing::SafeBrowsingTabObserver::CreateForWebContents(
-+      contents,
-+      std::make_unique<safe_browsing::ChromeSafeBrowsingTabObserverDelegate>());
-+  safe_browsing::TriggerCreator::MaybeCreateTriggersForWebContents(profile,
-+                                                                   contents);
++  // ABI 1.57 (safe_browsing_tab_helpers): Safe Browsing's tab helpers, after
++  // the helpers its client-side detection host observes.
++  BrowserlessTabHelpers::FromWebContents(contents)->AttachSafeBrowsing(profile);
 +#endif
 +  // Lookalike reputation checks. Without a Browser window the safety tip
 +  // bubble is not shown (ShowSafetyTipDialog returns), as for other
@@ -143,7 +542,7 @@ index 02aede22cf..1a9c396016 100644
    // and system-dialog paths are routed to the host for registry tabs.
    printing::InitializePrintingForWebContents(contents);
 diff --git a/chrome/browser/rearc_bridge/rearc_engine_abi.h b/chrome/browser/rearc_bridge/rearc_engine_abi.h
-index 58e5611803..b4019757d5 100644
+index 565f647faf..25918e4014 100644
 --- a/chrome/browser/rearc_bridge/rearc_engine_abi.h
 +++ b/chrome/browser/rearc_bridge/rearc_engine_abi.h
 @@ -42,7 +42,7 @@ enum {
@@ -155,7 +554,7 @@ index 58e5611803..b4019757d5 100644
  
  // kind: 0 created, 1 updated, 2 closed, 3 navigation committed, 4 failed.
  // ABI 1.25 adds kind 5 discarded, 6 discard cleared (also on state refresh).
-@@ -121,6 +121,14 @@ ReArcEngineConfigure(uint32_t abi_version,
+@@ -123,6 +123,14 @@ ReArcEngineConfigure(uint32_t abi_version,
  // ReArcEngineAllowTestSwitches (after Configure, before Run) for its own
  // self-test. Debug engines pass every switch through for engine tests.
  REARC_ENGINE_EXPORT ReArcStatus ReArcEngineAllowTestSwitches(void);
@@ -171,7 +570,7 @@ index 58e5611803..b4019757d5 100644
  REARC_ENGINE_EXPORT ReArcStatus ReArcEngineShutdown(bool force,
                                                      ReArcCompletion completion,
 diff --git a/chrome/browser/rearc_bridge/rearc_engine_abi.mm b/chrome/browser/rearc_bridge/rearc_engine_abi.mm
-index 3a6251d731..03005c5ffe 100644
+index 7a42d10144..dbcc3e04f1 100644
 --- a/chrome/browser/rearc_bridge/rearc_engine_abi.mm
 +++ b/chrome/browser/rearc_bridge/rearc_engine_abi.mm
 @@ -54,7 +54,12 @@
@@ -187,7 +586,7 @@ index 3a6251d731..03005c5ffe 100644
  #include "content/public/browser/navigation_controller.h"
  #include "content/public/browser/web_contents.h"
  #include "ui/base/page_transition_types.h"
-@@ -746,6 +751,7 @@ bool ReArcEngineHasFeature(const char* feature) {
+@@ -750,6 +755,7 @@ bool ReArcEngineHasFeature(const char* feature) {
           std::string(feature) == "extension_bulk_install" ||
           std::string(feature) == "extension_background_tabs" ||
           std::string(feature) == "launch_switch_filter" ||
@@ -195,7 +594,7 @@ index 3a6251d731..03005c5ffe 100644
           std::string(feature) == "history_recording" ||
           std::string(feature) == "history_query" ||
           std::string(feature) == "search_autocomplete" ||
-@@ -920,6 +926,21 @@ int ReArcEngineRun(int argc, const char* const* argv) {
+@@ -924,6 +930,21 @@ int ReArcEngineRun(int argc, const char* const* argv) {
    }
    return result;
  }
@@ -230,3 +629,170 @@ index 0109f54bcb..83c696c252 100644
  }
  
  void ReArcEngineSetLifecycleCallbacks(
+diff --git a/components/safe_browsing/content/browser/safe_browsing_tab_observer.cc b/components/safe_browsing/content/browser/safe_browsing_tab_observer.cc
+index a20b6765a1..46e4e4c143 100644
+--- a/components/safe_browsing/content/browser/safe_browsing_tab_observer.cc
++++ b/components/safe_browsing/content/browser/safe_browsing_tab_observer.cc
+@@ -9,6 +9,7 @@
+ #include "components/safe_browsing/buildflags.h"
+ #include "components/safe_browsing/content/browser/client_side_detection_host.h"
+ #include "components/safe_browsing/content/browser/client_side_detection_service.h"
++#include "components/tabs/public/browserless_tab_lookup.h"
+ #include "components/tabs/public/tab_interface.h"
+ #include "content/public/browser/web_contents.h"
+ 
+@@ -54,8 +55,9 @@ SafeBrowsingTabObserver* SafeBrowsingTabObserver::From(
+ // static
+ SafeBrowsingTabObserver* SafeBrowsingTabObserver::FromWebContents(
+     content::WebContents* web_contents) {
++  // ReArc tab/079: also the tab of a browser-less embedder.
+   return web_contents
+-             ? From(tabs::TabInterface::MaybeGetFromContents(web_contents))
++             ? From(tabs::BrowserlessTabLookup::MaybeGetTab(web_contents))
+              : nullptr;
+ }
+ 
+diff --git a/components/safe_browsing/content/browser/triggers/suspicious_site_trigger.cc b/components/safe_browsing/content/browser/triggers/suspicious_site_trigger.cc
+index e69a42bb5c..5ace0f0edc 100644
+--- a/components/safe_browsing/content/browser/triggers/suspicious_site_trigger.cc
++++ b/components/safe_browsing/content/browser/triggers/suspicious_site_trigger.cc
+@@ -18,6 +18,7 @@
+ #include "components/safe_browsing/core/browser/referrer_chain_provider.h"
+ #include "components/security_interstitials/core/unsafe_resource.h"
+ #include "components/security_interstitials/core/unsafe_resource_locator.h"
++#include "components/tabs/public/browserless_tab_lookup.h"
+ #include "components/tabs/public/tab_interface.h"
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/browser/browser_task_traits.h"
+@@ -92,7 +93,8 @@ SuspiciousSiteTrigger* SuspiciousSiteTrigger::From(tabs::TabInterface* tab) {
+ // static
+ SuspiciousSiteTrigger* SuspiciousSiteTrigger::FromWebContents(
+     content::WebContents* web_contents) {
+-  return From(tabs::TabInterface::MaybeGetFromContents(web_contents));
++  // ReArc tab/079: also the tab of a browser-less embedder.
++  return From(tabs::BrowserlessTabLookup::MaybeGetTab(web_contents));
+ }
+ 
+ bool SuspiciousSiteTrigger::MaybeStartReport() {
+diff --git a/components/tabs/BUILD.gn b/components/tabs/BUILD.gn
+index 7cc9218826..33197ffe86 100644
+--- a/components/tabs/BUILD.gn
++++ b/components/tabs/BUILD.gn
+@@ -19,6 +19,7 @@ source_set("enum") {
+ 
+ source_set("public") {
+   sources = [
++    "public/browserless_tab_lookup.h",
+     "public/direct_child_walker.h",
+     "public/pinned_tab_collection.h",
+     "public/split_tab_collection.h",
+@@ -52,6 +53,7 @@ source_set("public") {
+ 
+ source_set("impl") {
+   sources = [
++    "impl/browserless_tab_lookup.cc",
+     "impl/pinned_tab_collection.cc",
+     "impl/split_tab_collection.cc",
+     "impl/split_tab_data.cc",
+diff --git a/components/tabs/impl/browserless_tab_lookup.cc b/components/tabs/impl/browserless_tab_lookup.cc
+new file mode 100644
+index 0000000000..5fe9e5746e
+--- /dev/null
++++ b/components/tabs/impl/browserless_tab_lookup.cc
+@@ -0,0 +1,36 @@
++// Copyright 2026 The ReArc Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "components/tabs/public/browserless_tab_lookup.h"
++
++#include <utility>
++
++#include "components/tabs/public/tab_interface.h"
++#include "content/public/browser/web_contents.h"
++
++namespace tabs {
++
++BrowserlessTabLookup::BrowserlessTabLookup(content::WebContents* contents,
++                                           base::WeakPtr<TabInterface> tab)
++    : content::WebContentsUserData<BrowserlessTabLookup>(*contents),
++      tab_(std::move(tab)) {}
++
++BrowserlessTabLookup::~BrowserlessTabLookup() = default;
++
++// static
++TabInterface* BrowserlessTabLookup::MaybeGetTab(
++    content::WebContents* web_contents) {
++  if (!web_contents) {
++    return nullptr;
++  }
++  if (TabInterface* tab = TabInterface::MaybeGetFromContents(web_contents)) {
++    return tab;
++  }
++  BrowserlessTabLookup* lookup = FromWebContents(web_contents);
++  return lookup ? lookup->tab() : nullptr;
++}
++
++WEB_CONTENTS_USER_DATA_KEY_IMPL(BrowserlessTabLookup);
++
++}  // namespace tabs
+diff --git a/components/tabs/public/browserless_tab_lookup.h b/components/tabs/public/browserless_tab_lookup.h
+new file mode 100644
+index 0000000000..a1d955b184
+--- /dev/null
++++ b/components/tabs/public/browserless_tab_lookup.h
+@@ -0,0 +1,54 @@
++// Copyright 2026 The ReArc Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef COMPONENTS_TABS_PUBLIC_BROWSERLESS_TAB_LOOKUP_H_
++#define COMPONENTS_TABS_PUBLIC_BROWSERLESS_TAB_LOOKUP_H_
++
++#include "base/memory/weak_ptr.h"
++#include "content/public/browser/web_contents_user_data.h"
++
++namespace content {
++class WebContents;
++}  // namespace content
++
++namespace tabs {
++
++class TabInterface;
++
++// ReArc tab/079. A tab the embedder hosts without a browser window has no
++// TabModel, and TabInterface::MaybeGetFromContents() must keep returning null
++// for it: the callers of that function expect a tab with a browser window, a
++// tab strip and TabFeatures. A feature that keeps its per-tab object on the
++// TabInterface's UnownedUserDataHost and must find it for such contents too
++// (Safe Browsing's tab observer and its suspicious site trigger) asks
++// MaybeGetTab() instead.
++//
++// The embedder's TabInterface serves GetContents(), GetProfile() and
++// GetUnownedUserDataHost(). It has no window, no TabFeatures and no
++// collection, so it is handed only to code read for that.
++class BrowserlessTabLookup
++    : public content::WebContentsUserData<BrowserlessTabLookup> {
++ public:
++  ~BrowserlessTabLookup() override;
++
++  // The tab of `web_contents`: Chromium's own when it has one, else the one
++  // the embedder registered for it, else null.
++  static TabInterface* MaybeGetTab(content::WebContents* web_contents);
++
++  // The embedder's tab; null once the embedder has destroyed it.
++  TabInterface* tab() { return tab_.get(); }
++
++ private:
++  friend WebContentsUserData;
++  BrowserlessTabLookup(content::WebContents* contents,
++                       base::WeakPtr<TabInterface> tab);
++
++  base::WeakPtr<TabInterface> tab_;
++
++  WEB_CONTENTS_USER_DATA_KEY_DECL();
++};
++
++}  // namespace tabs
++
++#endif  // COMPONENTS_TABS_PUBLIC_BROWSERLESS_TAB_LOOKUP_H_

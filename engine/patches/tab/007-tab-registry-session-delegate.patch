@@ -80,14 +80,17 @@
 #   needs the P-APP-001 embedded-startup profile seam (a loaded
 #   Profile*/BrowserContext to pass in) — per slice-plan §5, no live-tab
 #   validation this wave.
-# Last rebased: Chromium 156.0.8078.74 (d331de35ca8a) + overlay 001-006.
+# Chromium 159 (2026-11-29): WindowOpenDisposition's values are named
+# kCamelCase (upstream 8604729).
+#
+# Last rebased: 2026-11-29 onto Chromium 159.0.8154.34 (4deb883708).
 # Gate evidence: engine/build-p7.log exit 0 (attempt 2; attempt 1 added the
 #   base::NoDestructor friend declaration).
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index a86aa5a53c..a6dde903cd 100644
+index 0a08148953..b0db29a7b5 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1521,6 +1521,17 @@ source_set("core") {
+@@ -1801,6 +1801,17 @@ source_set("core") {
      sources += [
        "app_controller_mac.mm",
        "browser_process_platform_part_mac.mm",
@@ -107,7 +110,7 @@ index a86aa5a53c..a6dde903cd 100644
        "file_select_helper_mac.mm",
 diff --git a/chrome/browser/rearc_bridge/tab_delegate.cc b/chrome/browser/rearc_bridge/tab_delegate.cc
 new file mode 100644
-index 0000000000..2df7c424f6
+index 0000000000..ceac780102
 --- /dev/null
 +++ b/chrome/browser/rearc_bridge/tab_delegate.cc
 @@ -0,0 +1,160 @@
@@ -139,7 +142,7 @@ index 0000000000..2df7c424f6
 +    base::OnceCallback<void(content::NavigationHandle&)>
 +        navigation_handle_callback) {
 +  switch (params.disposition) {
-+    case WindowOpenDisposition::CURRENT_TAB: {
++    case WindowOpenDisposition::kCurrentTab: {
 +      // Real same-tab routing from day one, following the minimal-embedder
 +      // pattern (content/shell/browser/shell.cc:473-478): navigate through
 +      // the controller — never OpenURL(), which would re-enter this
@@ -152,11 +155,11 @@ index 0000000000..2df7c424f6
 +      }
 +      return source;
 +    }
-+    case WindowOpenDisposition::NEW_POPUP:
-+    case WindowOpenDisposition::NEW_WINDOW:
-+    case WindowOpenDisposition::NEW_BACKGROUND_TAB:
-+    case WindowOpenDisposition::NEW_FOREGROUND_TAB:
-+    case WindowOpenDisposition::SINGLETON_TAB:
++    case WindowOpenDisposition::kNewPopup:
++    case WindowOpenDisposition::kNewWindow:
++    case WindowOpenDisposition::kNewBackgroundTab:
++    case WindowOpenDisposition::kNewForegroundTab:
++    case WindowOpenDisposition::kSingletonTab:
 +      // Predictable rejection day-one: adoption of page-created contents
 +      // (preserving opener, BrowserContext and disposition, with a valid
 +      // native parent or deliberate hidden staging established before

@@ -13,6 +13,15 @@
 #   behavior to reproduce the blocked-backend watchdog. smoke-tab023 G1-G5;
 #   five native hosts; 30 shutdown processes/120 attached tabs; forced-blocked
 #   normal and force shutdowns complete in 363/297 ms; nm-tab023, C/Swift import.
+#
+# Chromium 159 (2026-11-29): KeychainKeyProvider's GetKeyTask takes the
+# provider's PBKDF2 salt (upstream 8603400). The posted task keeps that
+# argument and this patch's shutdown behaviour. The same upstream change
+# keeps the "v10" key only for the default user data folder: the shell makes
+# Darni's folder that default (CrProductDirName,
+# docs/engine/BUMP-159-R1-AUDIT.md). No engine change for it.
+#
+# Last rebased: 2026-11-29 onto Chromium 159.0.8154.34 (4deb883708).
 
 diff --git a/chrome/browser/rearc_bridge/rearc_engine_abi.h b/chrome/browser/rearc_bridge/rearc_engine_abi.h
 index b42772b9d2..de143489ca 100644
@@ -41,10 +50,10 @@ index 9efebda600..109130e017 100644
  
  void ReArcEngineSetLifecycleCallbacks(
 diff --git a/components/os_crypt/async/browser/keychain_key_provider.mm b/components/os_crypt/async/browser/keychain_key_provider.mm
-index 959d6f3664..ef890eec03 100644
+index 54dca77bf7..294dfbb1ba 100644
 --- a/components/os_crypt/async/browser/keychain_key_provider.mm
 +++ b/components/os_crypt/async/browser/keychain_key_provider.mm
-@@ -79,8 +79,15 @@
+@@ -98,8 +98,15 @@
    // Apple's documentation [1] recommends accessing the keychain on a worker
    // thread. [1]
    // https://developer.apple.com/documentation/security/secitemcopymatching%28_%3A_%3A%29#Performance-considerations
@@ -58,6 +67,6 @@ index 959d6f3664..ef890eec03 100644
 -      FROM_HERE, {base::TaskPriority::USER_BLOCKING, base::MayBlock()},
 +      FROM_HERE,
 +      {base::TaskPriority::USER_BLOCKING, base::MayBlock(), shutdown_behavior},
-       base::BindOnce(&GetKeyTask, crypto::SubtlePassKey{},
+       base::BindOnce(&GetKeyTask, crypto::SubtlePassKey{}, pbkdf2_salt_,
                       keychain_for_testing_),
-       base::BindOnce(std::move(callback), kKeyTag));
+       base::BindOnce(std::move(callback), key_tag_));

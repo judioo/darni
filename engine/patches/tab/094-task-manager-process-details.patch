@@ -42,12 +42,12 @@ engine/tests/c_abi_perf_host.mm has the new step and has not run.
 
 Bridge 0.75.0, ABI 1.65, feature task_manager. No struct changes.
 
-Last rebased: 2026-11-17 onto Chromium 156.0.8078.100 (overlay 2f23d016ce).
+Last rebased: 2026-11-29 onto Chromium 159.0.8154.34 (4deb883708).
 
 Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
 
 diff --git a/chrome/app/framework.exports b/chrome/app/framework.exports
-index 58e682d..0ab68d4 100644
+index 58e682ddb2..0ab68d450a 100644
 --- a/chrome/app/framework.exports
 +++ b/chrome/app/framework.exports
 @@ -43,6 +43,7 @@ _ReArcEngineSetPageTimingCallback
@@ -59,7 +59,7 @@ index 58e682d..0ab68d4 100644
  _ReArcEngineSetMediaCaptureCallback
  _ReArcTabGetMediaCapture
 diff --git a/chrome/app/framework.order b/chrome/app/framework.order
-index 1899fd2..be0ed9c 100644
+index 1899fd2f92..be0ed9cd28 100644
 --- a/chrome/app/framework.order
 +++ b/chrome/app/framework.order
 @@ -50,6 +50,7 @@ _ReArcEngineSetPageTimingCallback
@@ -71,10 +71,10 @@ index 1899fd2..be0ed9c 100644
  _ReArcEngineSetMediaCaptureCallback
  _ReArcTabGetMediaCapture
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
-index 59d8883..65be0fd 100644
+index f6bcef532a..3dac0487f1 100644
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
-@@ -179,6 +179,7 @@
+@@ -188,6 +188,7 @@
  // like the rearc_bridge sources it references; guarded so the file keeps
  // compiling on other platforms.
  #include "chrome/browser/rearc_bridge/engine_mode.h"
@@ -82,7 +82,7 @@ index 59d8883..65be0fd 100644
  #include "chrome/browser/rearc_bridge/rearc_video_overlay.h"
  #include "chrome/browser/rearc_bridge/web_contents_view_delegate_mac.h"
  #endif
-@@ -7833,6 +7834,13 @@ void ChromeContentBrowserClient::OnNetworkServiceDataUseUpdate(
+@@ -8075,6 +8076,13 @@ void ChromeContentBrowserClient::OnNetworkServiceDataUseUpdate(
      base::ByteSize sent_bytes) {
    task_manager::TaskManagerInterface::UpdateAccumulatedStatsNetworkForRoute(
        render_frame_host_id, recv_bytes, sent_bytes);
@@ -97,7 +97,7 @@ index 59d8883..65be0fd 100644
  
  base::FilePath
 diff --git a/chrome/browser/rearc_bridge/rearc_engine_abi.h b/chrome/browser/rearc_bridge/rearc_engine_abi.h
-index 9e3f242..9fb894d 100644
+index 486c5ffeee..115d20ba67 100644
 --- a/chrome/browser/rearc_bridge/rearc_engine_abi.h
 +++ b/chrome/browser/rearc_bridge/rearc_engine_abi.h
 @@ -42,7 +42,7 @@ enum {
@@ -109,7 +109,7 @@ index 9e3f242..9fb894d 100644
  
  // kind: 0 created, 1 updated, 2 closed, 3 navigation committed, 4 failed.
  // ABI 1.25 adds kind 5 discarded, 6 discard cleared (also on state refresh).
-@@ -1654,6 +1654,36 @@ typedef void (*ReArcProcessListCallback)(void* context, ReArcStatus status,
+@@ -1656,6 +1656,36 @@ typedef void (*ReArcProcessListCallback)(void* context, ReArcStatus status,
  REARC_ENGINE_EXPORT ReArcStatus ReArcEngineGetProcesses(
      ReArcProcessListCallback completion, void* context);
  
@@ -147,10 +147,10 @@ index 9e3f242..9fb894d 100644
  }  // extern "C"
  #endif
 diff --git a/chrome/browser/rearc_bridge/rearc_engine_abi.mm b/chrome/browser/rearc_bridge/rearc_engine_abi.mm
-index 391a1d1..1b5c48d 100644
+index ba1cccb931..d5ed65e900 100644
 --- a/chrome/browser/rearc_bridge/rearc_engine_abi.mm
 +++ b/chrome/browser/rearc_bridge/rearc_engine_abi.mm
-@@ -989,6 +989,7 @@ bool ReArcEngineHasFeature(const char* feature) {
+@@ -993,6 +993,7 @@ bool ReArcEngineHasFeature(const char* feature) {
           std::string(feature) == "client_certificates" ||
           std::string(feature) == "key_equivalent_events" ||
           std::string(feature) == "perf_metrics" ||
@@ -159,7 +159,7 @@ index 391a1d1..1b5c48d 100644
           std::string(feature) == "media_capture" ||
           std::string(feature) == "search_engines" ||
 diff --git a/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm b/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm
-index d9cdf52..e6629d3 100644
+index d9cdf523d4..e6629d372c 100644
 --- a/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm
 +++ b/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm
 @@ -45,7 +45,7 @@ bool HandleTerminateCancel() override {
@@ -172,7 +172,7 @@ index d9cdf52..e6629d3 100644
  
  void ReArcEngineSetLifecycleCallbacks(
 diff --git a/chrome/browser/rearc_bridge/rearc_perf.h b/chrome/browser/rearc_bridge/rearc_perf.h
-index d34ffc5..e2831ed 100644
+index d34ffc5e86..e2831ededd 100644
 --- a/chrome/browser/rearc_bridge/rearc_perf.h
 +++ b/chrome/browser/rearc_bridge/rearc_perf.h
 @@ -75,6 +75,13 @@ void AttachPageTiming(uint64_t tab_id, content::WebContents* contents);
@@ -190,7 +190,7 @@ index d34ffc5..e2831ed 100644
  
  // os_signpost stays out of this header: <os/signpost.h> brings mach-o macros
 diff --git a/chrome/browser/rearc_bridge/rearc_perf_metrics.cc b/chrome/browser/rearc_bridge/rearc_perf_metrics.cc
-index eabf2fd..23df30b 100644
+index f0ba993200..91a6821195 100644
 --- a/chrome/browser/rearc_bridge/rearc_perf_metrics.cc
 +++ b/chrome/browser/rearc_bridge/rearc_perf_metrics.cc
 @@ -5,6 +5,8 @@
@@ -328,7 +328,7 @@ index eabf2fd..23df30b 100644
 +    content::BrowserContext* context = host->GetBrowserContext();
 +    row.profile_id = BridgeProfileId(Profile::FromBrowserContext(context));
 +    if (auto* map = extensions::ProcessMap::Get(context)) {
-+      row.is_extension = map->Contains(host->GetDeprecatedID());
++      row.is_extension = map->Contains(host->GetID());
 +      if (const extensions::Extension* extension =
 +              map->GetEnabledExtensionByProcessID(host->GetID())) {
 +        row.extension_id = extension->id();
@@ -493,7 +493,7 @@ index eabf2fd..23df30b 100644
 -          row.profile_id =
 -              rearc::BridgeProfileId(Profile::FromBrowserContext(context));
 -          if (auto* map = extensions::ProcessMap::Get(context)) {
--            row.is_extension = map->Contains(host->GetDeprecatedID());
+-            row.is_extension = map->Contains(host->GetID());
 -          }
 -          renderers[host->GetDeprecatedID()] = rows.size();
 -          rows.push_back(std::move(row));

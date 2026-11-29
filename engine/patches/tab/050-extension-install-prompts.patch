@@ -6,33 +6,37 @@ Subject: [PATCH] P-TAB-001 wave 18f: route extension install and uninstall
 
 In embedded mode Chromium's extension install, re-enable and permission confirmations (ShowExtensionInstallDialogImpl: Web Store, CRX, chrome://extensions) and its uninstall confirmation (ExtensionUninstallDialog::Create) become host requests answered with accept or cancel; no Views dialog is created. ExtensionInstallUIDesktop reports install success and failure to the host instead of opening a Browser window, installed bubble or infobar. Extension tabs.create and runtime.openOptionsPage no longer create a Browser window (they fail as with no window). Requests cancel on tab close, profile release and callback replacement; without a callback install prompts abort and uninstall confirmations cancel. ABI 1.32 / bridge 0.34.0 (extension_install_prompts); builds p79-p80, native webstorePrivate cancel/replace/accept through a loopback gallery override, a locally signed CRX dropped on chrome://extensions installing with notification, confirmed uninstall cancel/accept and no Chromium window pass.
 
-Last rebased: 2026-11-10 onto Chromium 156.0.8078.96 (2ad9b7f5a8).
+Chromium 159 (2026-11-29): Upstream's thread check in
+ShowExtensionInstallDialogImpl is CHECK_CURRENTLY_ON(...,
+NotFatalUntil::M162) (upstream 8588935); the host branch follows it.
+
+Last rebased: 2026-11-29 onto Chromium 159.0.8154.34 (4deb883708).
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- chrome/browser/BUILD.gn                       |   2 +
- .../runtime/chrome_runtime_api_delegate.cc    |  10 +
- chrome/browser/extensions/open_tab_helper.cc  |  10 +
- .../browser/rearc_bridge/rearc_abi_internal.h |   2 +
- .../browser/rearc_bridge/rearc_engine_abi.h   |  40 +-
- .../browser/rearc_bridge/rearc_engine_abi.mm  |   1 +
- .../rearc_bridge/rearc_engine_entry_mac.mm    |   2 +-
- .../rearc_bridge/rearc_extension_prompts.cc   | 394 ++++++++++++++++++
- .../rearc_bridge/rearc_extension_prompts.h    |  49 +++
- .../rearc_bridge/rearc_profile_registry.cc    |   1 +
- .../rearc_bridge/rearc_services_abi.cc        |   1 +
- .../extension_install_ui_desktop.cc           |  19 +
- .../extension_uninstall_dialog_impl.cc        |  12 +
- .../extension_install_dialog_view.cc          |  12 +
+ chrome/browser/BUILD.gn                            |   2 +
+ .../api/runtime/chrome_runtime_api_delegate.cc     |  10 +
+ chrome/browser/extensions/open_tab_helper.cc       |  10 +
+ chrome/browser/rearc_bridge/rearc_abi_internal.h   |   2 +
+ chrome/browser/rearc_bridge/rearc_engine_abi.h     |  40 +-
+ chrome/browser/rearc_bridge/rearc_engine_abi.mm    |   1 +
+ .../browser/rearc_bridge/rearc_engine_entry_mac.mm |   2 +-
+ .../rearc_bridge/rearc_extension_prompts.cc        | 394 ++++++++++++++++++++
+ .../browser/rearc_bridge/rearc_extension_prompts.h |  49 +++
+ .../browser/rearc_bridge/rearc_profile_registry.cc |   1 +
+ chrome/browser/rearc_bridge/rearc_services_abi.cc  |   1 +
+ .../ui/extensions/extension_install_ui_desktop.cc  |  19 +
+ .../extensions/extension_uninstall_dialog_impl.cc  |  12 +
+ .../extensions/extension_install_dialog_view.cc    |  12 +
  14 files changed, 553 insertions(+), 2 deletions(-)
  create mode 100644 chrome/browser/rearc_bridge/rearc_extension_prompts.cc
  create mode 100644 chrome/browser/rearc_bridge/rearc_extension_prompts.h
 
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index 67699a148e..ea737787af 100644
+index 7384f76be2..6aacab1e6e 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1497,6 +1497,8 @@ source_set("core") {
+@@ -1772,6 +1772,8 @@ source_set("core") {
        "rearc_bridge/rearc_drop_policy.mm",
        "rearc_bridge/rearc_pip.cc",
        "rearc_bridge/rearc_pip.h",
@@ -42,7 +46,7 @@ index 67699a148e..ea737787af 100644
        "rearc_bridge/rearc_find_abi.cc",
        "rearc_bridge/rearc_file_chooser.cc",
 diff --git a/chrome/browser/extensions/api/runtime/chrome_runtime_api_delegate.cc b/chrome/browser/extensions/api/runtime/chrome_runtime_api_delegate.cc
-index fb00714a3e..56661c0f0b 100644
+index 1512120664..b8252f2854 100644
 --- a/chrome/browser/extensions/api/runtime/chrome_runtime_api_delegate.cc
 +++ b/chrome/browser/extensions/api/runtime/chrome_runtime_api_delegate.cc
 @@ -3,6 +3,9 @@
@@ -55,7 +59,7 @@ index fb00714a3e..56661c0f0b 100644
  
  #include <memory>
  #include <string>
-@@ -415,6 +418,13 @@ void ChromeRuntimeAPIDelegate::OpenOptionsPage(
+@@ -419,6 +422,13 @@ void ChromeRuntimeAPIDelegate::OpenOptionsPage(
    const bool create_new_browser = !browser;
  
    if (create_new_browser) {
@@ -70,10 +74,10 @@ index fb00714a3e..56661c0f0b 100644
          BrowserWindowInterface::CreationStatus::kOk) {
        // No active browser and can't create a new one. Bail.
 diff --git a/chrome/browser/extensions/open_tab_helper.cc b/chrome/browser/extensions/open_tab_helper.cc
-index 9ee4de85f5..4ab26ba08d 100644
+index e2732c3ad2..ee74919d83 100644
 --- a/chrome/browser/extensions/open_tab_helper.cc
 +++ b/chrome/browser/extensions/open_tab_helper.cc
-@@ -3,7 +3,10 @@
+@@ -3,6 +3,9 @@
  // found in the LICENSE file.
  
  #include "chrome/browser/extensions/open_tab_helper.h"
@@ -83,7 +87,6 @@ index 9ee4de85f5..4ab26ba08d 100644
  
  #include "base/memory/weak_ptr.h"
  #include "base/strings/string_number_conversions.h"
- #include "base/types/expected_macros.h"
 @@ -48,6 +51,13 @@ namespace {
  // creation / initialization is an async process.
  BrowserWindowInterface* CreateAndShowBrowser(Profile* profile,
@@ -674,7 +677,7 @@ index 962860f24d..0914501936 100644
    ABICancelPermissions(id);
    ABICancelFileChooser(id);
 diff --git a/chrome/browser/ui/extensions/extension_install_ui_desktop.cc b/chrome/browser/ui/extensions/extension_install_ui_desktop.cc
-index c9e2a59c3e..1b8e60ba87 100644
+index 8214047a40..a41075ccc5 100644
 --- a/chrome/browser/ui/extensions/extension_install_ui_desktop.cc
 +++ b/chrome/browser/ui/extensions/extension_install_ui_desktop.cc
 @@ -3,6 +3,10 @@
@@ -688,7 +691,7 @@ index c9e2a59c3e..1b8e60ba87 100644
  
  #include <string>
  #include <utility>
-@@ -129,6 +133,14 @@ void ExtensionInstallUIDesktop::OnInstallSuccess(
+@@ -127,6 +131,14 @@ void ExtensionInstallUIDesktop::OnInstallSuccess(
      DUMP_WILL_BE_NOTREACHED();
      return;
    }
@@ -703,7 +706,7 @@ index c9e2a59c3e..1b8e60ba87 100644
  
    // Extensions aren't enabled by default in incognito so we confirm
    // the install in a normal window.
-@@ -185,6 +197,13 @@ void ExtensionInstallUIDesktop::OnInstallFailure(
+@@ -183,6 +195,13 @@ void ExtensionInstallUIDesktop::OnInstallFailure(
    if (IsUiDisabled() || skip_post_install_ui()) {
      return;
    }
@@ -718,7 +721,7 @@ index c9e2a59c3e..1b8e60ba87 100644
    BrowserWindowInterface* const browser =
        ProfileBrowserCollection::GetForProfile(profile())
 diff --git a/chrome/browser/ui/extensions/extension_uninstall_dialog_impl.cc b/chrome/browser/ui/extensions/extension_uninstall_dialog_impl.cc
-index 9bc1098150..cda2d8cadf 100644
+index a31c6083e8..9d79abf5a8 100644
 --- a/chrome/browser/ui/extensions/extension_uninstall_dialog_impl.cc
 +++ b/chrome/browser/ui/extensions/extension_uninstall_dialog_impl.cc
 @@ -7,6 +7,11 @@
@@ -748,7 +751,7 @@ index 9bc1098150..cda2d8cadf 100644
                                                          delegate);
  }
 diff --git a/chrome/browser/ui/views/extensions/extension_install_dialog_view.cc b/chrome/browser/ui/views/extensions/extension_install_dialog_view.cc
-index 83ce5b59c1..16be49084f 100644
+index 0bb3d4505a..96cb607ae9 100644
 --- a/chrome/browser/ui/views/extensions/extension_install_dialog_view.cc
 +++ b/chrome/browser/ui/views/extensions/extension_install_dialog_view.cc
 @@ -3,6 +3,10 @@
@@ -765,7 +768,7 @@ index 83ce5b59c1..16be49084f 100644
 @@ -87,6 +91,14 @@ void ShowExtensionInstallDialogImpl(
      ExtensionInstallPrompt::DoneCallback done_callback,
      std::unique_ptr<InstallPromptData> prompt) {
-   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+   CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
 +#if BUILDFLAG(IS_MAC)
 +  // ReArc wave 18f: the embedded host presents install confirmations.
 +  if (rearc::IsEngineEmbeddedMode()) {
@@ -777,6 +780,3 @@ index 83ce5b59c1..16be49084f 100644
  
    // If the dialog has to be parented to WebContents, force activate the
    // contents. See crbug.com/40059470.
--- 
-2.54.0 (Apple Git-157)
-

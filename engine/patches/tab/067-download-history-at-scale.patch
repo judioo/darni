@@ -27,20 +27,34 @@ ReArcDownloadGetTimes (restored items keep their own dates; the download
 event carries none). framework.exports and framework.order list the seven
 functions. Existing ABI layouts remain unchanged.
 
-Last rebased: 2026-11-07 onto Chromium 156.0.8078.74 (d331de35ca).
+Chromium 159 (2026-11-29): Reworked on upstream's changes to the history
+load (8587443 heavy-profile histograms, 8606826 uniquifier, 8647112 path
+counts keyed by string views, 8521778 post-removal counts, 8670798
+kRemoveOldDownloadsFromHistory). The path counts are views into the rows:
+every skip is decided before a row is moved. Upstream's
+Download.History.DownloadCount.PostRemoval* and HeavyProfile.* histograms
+are recorded for the rows that became items, on the worker that frees the
+rows (RecordLoadMetrics), not on the UI thread. The sliced load does NOT act
+on download::features::kRemoveOldDownloadsFromHistory: Chromium's testing
+configuration turns it on at 159, and it would delete every finished row
+older than 90 days, the archived rows among them (the shell also turns the
+feature off; engine/tests/c_abi_old_downloads_host.mm checks the rows stay).
+The Android-only LoadHistoryDownloads keeps upstream's handling.
+
+Last rebased: 2026-11-29 onto Chromium 159.0.8154.34 (4deb883708).
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- chrome/app/framework.exports                  |   7 +
- chrome/app/framework.order                    |   7 +
- .../chrome_browsing_data_remover_delegate.cc  |   6 +
- chrome/browser/download/download_history.cc   | 404 ++++++++++++++----
- chrome/browser/download/download_history.h    |  78 +++-
- .../rearc_bridge/rearc_downloads_abi.cc       | 272 ++++++++++++
- .../browser/rearc_bridge/rearc_engine_abi.h   |  74 +++-
- .../browser/rearc_bridge/rearc_engine_abi.mm  |   1 +
- .../rearc_bridge/rearc_engine_entry_mac.mm    |   2 +-
- 9 files changed, 764 insertions(+), 87 deletions(-)
+ chrome/app/framework.exports                       |   7 +
+ chrome/app/framework.order                         |   7 +
+ .../chrome_browsing_data_remover_delegate.cc       |   6 +
+ chrome/browser/download/download_history.cc        | 502 +++++++++++++++-----
+ chrome/browser/download/download_history.h         |  78 ++-
+ chrome/browser/rearc_bridge/rearc_downloads_abi.cc | 272 +++++++++++
+ chrome/browser/rearc_bridge/rearc_engine_abi.h     |  74 ++-
+ chrome/browser/rearc_bridge/rearc_engine_abi.mm    |   1 +
+ .../browser/rearc_bridge/rearc_engine_entry_mac.mm |   2 +-
+ 9 files changed, 817 insertions(+), 132 deletions(-)
 
 diff --git a/chrome/app/framework.exports b/chrome/app/framework.exports
 index b618dd5433..d93fe77168 100644
@@ -79,18 +93,18 @@ index 83f8c8174e..4485e611a0 100644
  _ReArcEngineRun
  _ReArcEngineShutdown
 diff --git a/chrome/browser/browsing_data/chrome_browsing_data_remover_delegate.cc b/chrome/browser/browsing_data/chrome_browsing_data_remover_delegate.cc
-index f9cf732b90..9690ee8a36 100644
+index 103ec3f0aa..7b232b0233 100644
 --- a/chrome/browser/browsing_data/chrome_browsing_data_remover_delegate.cc
 +++ b/chrome/browser/browsing_data/chrome_browsing_data_remover_delegate.cc
-@@ -46,6 +46,7 @@
+@@ -47,6 +47,7 @@
  #include "chrome/browser/downgrade/user_data_downgrade.h"  // nogncheck
  #include "chrome/browser/download/download_core_service.h"
  #include "chrome/browser/download/download_core_service_factory.h"
 +#include "chrome/browser/download/download_history.h"
  #include "chrome/browser/download/download_prefs.h"
  #include "chrome/browser/external_protocol/external_protocol_handler.h"
- #include "chrome/browser/file_system_access/chrome_file_system_access_permission_context.h"
-@@ -611,6 +612,11 @@ void ChromeBrowsingDataRemoverDelegate::RemoveEmbedderData(
+ #include "chrome/browser/favicon/favicon_service_factory.h"
+@@ -617,6 +618,11 @@ void ChromeBrowsingDataRemoverDelegate::RemoveEmbedderData(
        service->InitializeHistory(
            DownloadCoreService::DownloadHistoryLoadTrigger::
                kBrowsingDataRemover);
@@ -103,51 +117,85 @@ index f9cf732b90..9690ee8a36 100644
      DownloadPrefs* download_prefs =
          DownloadPrefs::FromDownloadManager(profile_->GetDownloadManager());
 diff --git a/chrome/browser/download/download_history.cc b/chrome/browser/download/download_history.cc
-index b538f53be5..b283283c81 100644
+index 35b2148d9e..7c4577be83 100644
 --- a/chrome/browser/download/download_history.cc
 +++ b/chrome/browser/download/download_history.cc
-@@ -29,15 +29,19 @@
- 
- #include "chrome/browser/download/download_history.h"
- 
-+#include <algorithm>
- #include <memory>
- #include <optional>
- #include <utility>
- 
+@@ -39,12 +39,15 @@
+ #include "base/check_op.h"
+ #include "base/containers/span.h"
  #include "base/functional/bind.h"
 +#include "base/functional/callback_helpers.h"
  #include "base/memory/ptr_util.h"
  #include "base/metrics/histogram_functions.h"
+ #include "base/no_destructor.h"
  #include "base/numerics/safe_conversions.h"
  #include "base/observer_list.h"
+ #include "base/strings/strcat.h"
 +#include "base/supports_user_data.h"
 +#include "base/task/thread_pool.h"
  #include "build/build_config.h"
  #include "chrome/browser/download/download_crx_util.h"
  #include "chrome/browser/profiles/profile.h"
-@@ -232,8 +236,6 @@ ShouldUpdateHistoryResult ShouldUpdateHistory(
- // the result into |file_path_count|.
- void CountFilePathOccurences(const std::vector<history::DownloadRow>& rows,
-                              std::map<std::string, int>* file_path_count) {
--  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+@@ -246,8 +249,6 @@ ShouldUpdateHistoryResult ShouldUpdateHistory(
+ void CountFilePathOccurences(
+     const std::vector<history::DownloadRow>& rows,
+     absl::flat_hash_map<base::FilePath::StringViewType, int>* file_path_count) {
+-  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
 -
    if (!base::FeatureList::IsEnabled(
            download::features::kDeleteOverwrittenDownloads)) {
      return;
-@@ -253,8 +255,6 @@ void CountFilePathOccurences(const std::vector<history::DownloadRow>& rows,
- // the number of times the same target file path appears in |file_path_count|.
- bool ShouldSkipLoadingDownload(const history::DownloadRow& row,
-                                std::map<std::string, int>* file_path_count) {
--  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+@@ -266,8 +267,6 @@ void CountFilePathOccurences(
+ bool ShouldSkipLoadingDownload(
+     const history::DownloadRow& row,
+     absl::flat_hash_map<base::FilePath::StringViewType, int>* file_path_count) {
+-  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
 -
    if (!base::FeatureList::IsEnabled(
            download::features::kDeleteOverwrittenDownloads)) {
      return false;
-@@ -274,8 +274,44 @@ bool ShouldSkipLoadingDownload(const history::DownloadRow& row,
-          download::GetOverwrittenDownloadDeleteTime();
+@@ -384,8 +383,84 @@ void RecordHeavyProfileMetrics(
+       base::saturated_cast<int>(max_downloads_in_a_day));
  }
  
++// Upstream's counts and Download.History.HeavyProfile.* histograms for the
++// rows that became items. ReArc: off the UI thread (a long history's rows
++// take a regular expression and an origin each).
++void RecordLoadedRowMetrics(
++    base::span<const history::DownloadRow* const> loaded_rows) {
++  // Number of downloads loaded, in total and started in the last 30/90 days.
++  const base::Time now = base::Time::Now();
++  std::vector<const history::DownloadRow*> loaded_rows_last_30_days;
++  std::vector<const history::DownloadRow*> loaded_rows_last_90_days;
++  for (const history::DownloadRow* row : loaded_rows) {
++    if (now - row->start_time <= base::Days(30)) {
++      loaded_rows_last_30_days.push_back(row);
++    }
++    if (now - row->start_time <= base::Days(90)) {
++      loaded_rows_last_90_days.push_back(row);
++    }
++  }
++  base::UmaHistogramCounts100000("Download.History.DownloadCount.PostRemoval",
++                                 base::saturated_cast<int>(loaded_rows.size()));
++  base::UmaHistogramCounts100000(
++      "Download.History.DownloadCount.PostRemoval.Last30Days",
++      base::saturated_cast<int>(loaded_rows_last_30_days.size()));
++  base::UmaHistogramCounts100000(
++      "Download.History.DownloadCount.PostRemoval.Last90Days",
++      base::saturated_cast<int>(loaded_rows_last_90_days.size()));
++  if (loaded_rows.size() >= g_heavy_profile_download_count_threshold) {
++    RecordHeavyProfileMetrics(loaded_rows, "");
++  }
++  if (loaded_rows_last_30_days.size() >=
++      g_heavy_profile_download_count_threshold) {
++    RecordHeavyProfileMetrics(loaded_rows_last_30_days, ".Last30Days");
++  }
++  if (loaded_rows_last_90_days.size() >=
++      g_heavy_profile_download_count_threshold) {
++    RecordHeavyProfileMetrics(loaded_rows_last_90_days, ".Last90Days");
++  }
++}
++
 +// ReArc: UI-thread work per slice of the initial load.
 +constexpr base::TimeDelta kHistoryLoadSliceBudget = base::Milliseconds(8);
 +
@@ -171,6 +219,8 @@ index b538f53be5..b283283c81 100644
 +  std::vector<history::DownloadRow> live;  // newest first
 +  std::vector<ArchivedRow> archived;       // newest first
 +  std::vector<uint32_t> skipped;           // rows the database forgets
++  // The rows of |live| that became items, for upstream's histograms.
++  std::vector<const history::DownloadRow*> loaded;
 +  size_t total = 0;
 +  size_t next = 0;
 +  size_t created = 0;
@@ -189,7 +239,7 @@ index b538f53be5..b283283c81 100644
  DownloadHistory::HistoryAdapter::HistoryAdapter(
      history::HistoryService* history)
      : history_(history) {
-@@ -366,7 +402,7 @@ void DownloadHistory::QueryCallback(std::vector<history::DownloadRow> rows) {
+@@ -496,7 +571,7 @@ void DownloadHistory::QueryCallback(std::vector<history::DownloadRow> rows) {
                             nullptr);
  #else
    base::OnceClosure callback =
@@ -198,7 +248,7 @@ index b538f53be5..b283283c81 100644
                       weak_ptr_factory_.GetWeakPtr(), std::move(rows));
  #endif
    notifier_.GetManager()->OnHistoryQueryComplete(std::move(callback));
-@@ -394,10 +430,6 @@ void DownloadHistory::RetrieveDisplayNamesAndLoadHistoryDownloads(
+@@ -524,10 +599,6 @@ void DownloadHistory::RetrieveDisplayNamesAndLoadHistoryDownloads(
  void DownloadHistory::LoadHistoryDownloads(
      const std::vector<history::DownloadRow>& rows,
      download::DisplayNames display_names) {
@@ -206,10 +256,40 @@ index b538f53be5..b283283c81 100644
 -void DownloadHistory::LoadHistoryDownloads(
 -    const std::vector<history::DownloadRow>& rows) {
 -#endif
-   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+   CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
    if (!notifier_.GetManager()) {
      return;
-@@ -413,7 +445,6 @@ void DownloadHistory::LoadHistoryDownloads(
+@@ -536,19 +607,7 @@ void DownloadHistory::LoadHistoryDownloads(
+   absl::flat_hash_map<base::FilePath::StringViewType, int> file_name_count;
+   CountFilePathOccurences(rows, &file_name_count);
+ 
+-  // Number of downloads loaded, in total and started in the last 30/90 days.
+-  const base::Time now = base::Time::Now();
+-  int num_loaded = 0;
+-  int num_loaded_last_30_days = 0;
+-  int num_loaded_last_90_days = 0;
+-  const bool may_be_heavy_profile =
+-      rows.size() >= g_heavy_profile_download_count_threshold;
+   std::vector<const history::DownloadRow*> loaded_rows;
+-  std::vector<const history::DownloadRow*> loaded_rows_last_30_days;
+-  std::vector<const history::DownloadRow*> loaded_rows_last_90_days;
+-  if (may_be_heavy_profile) {
+-    loaded_rows.reserve(rows.size());
+-  }
+ 
+   // Completed downloads started before this time are removed from history
+   // instead of being loaded.
+@@ -556,7 +615,8 @@ void DownloadHistory::LoadHistoryDownloads(
+   if (base::FeatureList::IsEnabled(
+           download::features::kRemoveOldDownloadsFromHistory)) {
+     remove_completed_downloads_started_before =
+-        now - download::features::kRemoveOldDownloadsFromHistoryMinAge.Get();
++        base::Time::Now() -
++        download::features::kRemoveOldDownloadsFromHistoryMinAge.Get();
+   }
+ 
+   for (const history::DownloadRow& row : rows) {
+@@ -577,7 +637,6 @@ void DownloadHistory::LoadHistoryDownloads(
      }
  
      base::FilePath display_name;
@@ -217,7 +297,7 @@ index b538f53be5..b283283c81 100644
      if (base::FeatureList::IsEnabled(
              download::features::kRetrieveDisplayNamesForHistoryDownloads) &&
          row.target_path.IsContentUri() && display_names) {
-@@ -422,89 +453,232 @@ void DownloadHistory::LoadHistoryDownloads(
+@@ -586,108 +645,250 @@ void DownloadHistory::LoadHistoryDownloads(
          display_name = iter->second;
        }
      }
@@ -242,9 +322,11 @@ index b538f53be5..b283283c81 100644
 -              row.site_url);
 +    if (LoadHistoryRow(row, display_name)) {
 +      ++live_row_count_;
++      loaded_rows.push_back(&row);
 +    }
 +  }
 +  history_row_count_ = rows.size();
++  RecordLoadedRowMetrics(loaded_rows);
 +  FinishHistoryLoad();
 +}
 +#else
@@ -255,9 +337,14 @@ index b538f53be5..b283283c81 100644
 +                                    std::set<std::string> in_progress_guids) {
 +  auto load = std::make_unique<PreparedLoad>();
 +  load->total = rows.size();
-+  std::map<std::string, int> file_name_count;
++  // The count's keys are views of the rows' paths: every skip is decided
++  // before a row is moved from.
++  absl::flat_hash_map<base::FilePath::StringViewType, int> file_name_count;
 +  CountFilePathOccurences(rows, &file_name_count);
 +  // Skips are decided in database order, so the newest copy of a file stays.
++  // ReArc does not act on download::features::kRemoveOldDownloadsFromHistory
++  // here: Chromium's testing configuration turns it on, and it would delete
++  // every completed row older than 90 days, the archived rows among them.
 +  std::vector<size_t> order;
 +  order.reserve(rows.size());
 +  for (size_t i = 0; i < rows.size(); ++i) {
@@ -308,15 +395,8 @@ index b538f53be5..b283283c81 100644
 +      load->live.push_back(std::move(row));
        continue;
      }
--    DCHECK_EQ(download::DownloadItem::kInvalidId, loading_id_);
--
--    // The download might have been in the terminal state without informing
--    // history DB. If this is the case, populate the new state back to history
--    // DB.
--    if (item->IsDone() &&
--        !download::IsDownloadDone(item->GetURL(), history_download_state,
--                                  history_reason)) {
--      OnDownloadUpdated(notifier_.GetManager(), item);
+-    CHECK_EQ(download::DownloadItem::kInvalidId, loading_id_,
+-             base::NotFatalUntil::M161);
 +    download::TruncateDataUrlAtTheEndIfNeeded(&row.url_chain);
 +    ArchivedRow archived;
 +    archived.id = row.id;
@@ -334,7 +414,10 @@ index b538f53be5..b283283c81 100644
 +  }
 +  return load;
 +}
-+
+ 
+-    ++num_loaded;
+-    if (may_be_heavy_profile) {
+-      loaded_rows.push_back(&row);
 +void DownloadHistory::PrepareHistoryLoad(
 +    std::vector<history::DownloadRow> rows) {
 +  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
@@ -388,28 +471,61 @@ index b538f53be5..b283283c81 100644
 +      base::TimeTicks::Now() + kHistoryLoadSliceBudget;
 +  PreparedLoad& load = *pending_load_;
 +  while (load.next < load.live.size()) {
-+    if (LoadHistoryRow(load.live[load.next++], base::FilePath())) {
++    const history::DownloadRow& row = load.live[load.next++];
++    if (LoadHistoryRow(row, base::FilePath())) {
 +      ++load.created;
++      load.loaded.push_back(&row);
      }
+-    if (now - row.start_time <= base::Days(30)) {
+-      ++num_loaded_last_30_days;
+-      if (may_be_heavy_profile) {
+-        loaded_rows_last_30_days.push_back(&row);
+-      }
 +    if (!notifier_.GetManager()) {
 +      return;
-+    }
+     }
+-    if (now - row.start_time <= base::Days(90)) {
+-      ++num_loaded_last_90_days;
+-      if (may_be_heavy_profile) {
+-        loaded_rows_last_90_days.push_back(&row);
+-      }
 +    if (load.next < load.live.size() && base::TimeTicks::Now() >= deadline) {
 +      content::GetUIThreadTaskRunner({})->PostTask(
 +          FROM_HERE, base::BindOnce(&DownloadHistory::LoadHistorySlice,
 +                                    weak_ptr_factory_.GetWeakPtr()));
 +      return;
-+    }
+     }
 +  }
 +  live_row_count_ = load.created;
-+  // A long history's rows take tens of milliseconds to free.
++  // A long history's rows take tens of milliseconds to free: the worker that
++  // frees them records upstream's histograms of the loaded rows first.
 +  base::ThreadPool::PostTask(
 +      FROM_HERE, {base::TaskPriority::BEST_EFFORT},
-+      base::DoNothingWithBoundArgs(std::move(pending_load_)));
++      base::BindOnce(&DownloadHistory::RecordLoadMetrics,
++                     std::move(pending_load_)));
 +  FinishHistoryLoad();
 +}
+ 
+-    // The download might have been in the terminal state without informing
+-    // history DB. If this is the case, populate the new state back to history
+-    // DB.
+-    if (item->IsDone() &&
+-        !download::IsDownloadDone(item->GetURL(), history_download_state,
+-                                  history_reason)) {
+-      OnDownloadUpdated(notifier_.GetManager(), item);
+-    }
++// static
++void DownloadHistory::RecordLoadMetrics(std::unique_ptr<PreparedLoad> load) {
++  RecordLoadedRowMetrics(load->loaded);
++}
 +#endif
-+
+ 
+-    // The item was created already and observers were notified of its creation
+-    // via OnDownloadCreated(). Since we are about to possibly add extra info to
+-    // it (for extensions and web apps), we must notify observers again, after
+-    // modification, so that observers who care about the extra info may have an
+-    // updated view of the item.
+-    bool should_update_observers = false;
 +bool DownloadHistory::LoadHistoryRow(const history::DownloadRow& row,
 +                                     const base::FilePath& display_name) {
 +  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
@@ -457,7 +573,8 @@ index b538f53be5..b283283c81 100644
 +    ScheduleRemoveDownload(row.id);
 +    return false;
 +  }
-+  DCHECK_EQ(download::DownloadItem::kInvalidId, loading_id_);
++  CHECK_EQ(download::DownloadItem::kInvalidId, loading_id_,
++           base::NotFatalUntil::M161);
 +
 +  // The download might have been in the terminal state without informing
 +  // history DB. If this is the case, populate the new state back to history
@@ -467,13 +584,7 @@ index b538f53be5..b283283c81 100644
 +                                history_reason)) {
 +    OnDownloadUpdated(notifier_.GetManager(), item);
 +  }
- 
--    // The item was created already and observers were notified of its creation
--    // via OnDownloadCreated(). Since we are about to possibly add extra info to
--    // it (for extensions and web apps), we must notify observers again, after
--    // modification, so that observers who care about the extra info may have an
--    // updated view of the item.
--    bool should_update_observers = false;
++
 +  // The item was created already and observers were notified of its creation
 +  // via OnDownloadCreated(). Since we are about to possibly add extra info to
 +  // it (for extensions and web apps), we must notify observers again, after
@@ -506,14 +617,16 @@ index b538f53be5..b283283c81 100644
 -      item->UpdateObservers();
 -    }
 -
--    DCHECK_EQ(DownloadHistoryData::PERSISTED,
--              DownloadHistoryData::Get(item)->state());
+-    CHECK_EQ(DownloadHistoryData::PERSISTED,
+-             DownloadHistoryData::Get(item)->state(),
+-             base::NotFatalUntil::M161);
 +  if (should_update_observers) {
 +    item->UpdateObservers();
    }
  
-+  DCHECK_EQ(DownloadHistoryData::PERSISTED,
-+            DownloadHistoryData::Get(item)->state());
++  CHECK_EQ(DownloadHistoryData::PERSISTED,
++           DownloadHistoryData::Get(item)->state(),
++           base::NotFatalUntil::M161);
 +  return true;
 +}
 +
@@ -521,30 +634,46 @@ index b538f53be5..b283283c81 100644
    // Indicate that the history db is initialized.
    notifier_.GetManager()->PostInitialization(
        content::DownloadManager::DOWNLOAD_INITIALIZATION_DEPENDENCY_HISTORY_DB);
-@@ -512,13 +686,77 @@ void DownloadHistory::LoadHistoryDownloads(
+@@ -695,32 +896,77 @@ void DownloadHistory::LoadHistoryDownloads(
    base::UmaHistogramCustomTimes("Download.History.LoadLatency",
                                  base::TimeTicks::Now() - load_start_time_,
                                  base::Milliseconds(1), base::Minutes(1), 50);
 -  base::UmaHistogramCounts100000("Download.History.DownloadCount",
 -                                 base::saturated_cast<int>(rows.size()));
-+  base::UmaHistogramCounts100000(
+-  base::UmaHistogramCounts100000("Download.History.DownloadCount.PostRemoval",
+-                                 num_loaded);
+-  base::UmaHistogramCounts100000(
+-      "Download.History.DownloadCount.PostRemoval.Last30Days",
+-      num_loaded_last_30_days);
+   base::UmaHistogramCounts100000(
+-      "Download.History.DownloadCount.PostRemoval.Last90Days",
+-      num_loaded_last_90_days);
+-  if (loaded_rows.size() >= g_heavy_profile_download_count_threshold) {
+-    RecordHeavyProfileMetrics(loaded_rows, "");
 +      "Download.History.DownloadCount",
 +      base::saturated_cast<int>(history_row_count_));
- 
-   initial_history_query_complete_ = true;
++
++  initial_history_query_complete_ = true;
 +  for (base::OnceClosure& closure : std::exchange(after_load_, {})) {
 +    std::move(closure).Run();
-+  }
-   for (Observer& observer : observers_) {
-     observer.OnHistoryQueryComplete();
    }
+-  if (loaded_rows_last_30_days.size() >=
+-      g_heavy_profile_download_count_threshold) {
+-    RecordHeavyProfileMetrics(loaded_rows_last_30_days, ".Last30Days");
++  for (Observer& observer : observers_) {
++    observer.OnHistoryQueryComplete();
+   }
+-  if (loaded_rows_last_90_days.size() >=
+-      g_heavy_profile_download_count_threshold) {
+-    RecordHeavyProfileMetrics(loaded_rows_last_90_days, ".Last90Days");
 +  const LoadPolicyData* policy =
 +      GetLoadPolicy(notifier_.GetManager()->GetBrowserContext());
 +  if (policy && policy->on_loaded) {
 +    policy->on_loaded.Run();
-+  }
+   }
 +}
-+
+ 
+-  initial_history_query_complete_ = true;
 +size_t DownloadHistory::RemoveArchivedRows(
 +    const std::set<std::string>& guids) {
 +  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
@@ -568,7 +697,8 @@ index b538f53be5..b283283c81 100644
 +                       ? nullptr
 +                       : base::MakeRefCounted<ArchivedRows>(std::move(kept));
 +  history_->RemoveDownloads(removed);
-+  for (Observer& observer : observers_) {
+   for (Observer& observer : observers_) {
+-    observer.OnHistoryQueryComplete();
 +    observer.OnDownloadsRemoved(removed);
 +  }
 +  return removed.size();
@@ -596,32 +726,32 @@ index b538f53be5..b283283c81 100644
 +        (!url_filter || url_filter.Run(GURL(row.url)))) {
 +      guids.insert(row.guid);
 +    }
-+  }
+   }
 +  RemoveArchivedRows(guids);
  }
  
  void DownloadHistory::MaybeAddToHistory(download::DownloadItem* item) {
 diff --git a/chrome/browser/download/download_history.h b/chrome/browser/download/download_history.h
-index aec0b9bfee..4d66154ee2 100644
+index 9e5b6a064d..cf6e5159cf 100644
 --- a/chrome/browser/download/download_history.h
 +++ b/chrome/browser/download/download_history.h
-@@ -7,11 +7,15 @@
- 
+@@ -8,6 +8,7 @@
+ #include <stddef.h>
  #include <stdint.h>
  
 +#include <memory>
  #include <set>
-+#include <string>
+ #include <string>
  #include <vector>
- 
-+#include "base/files/file_path.h"
+@@ -16,6 +17,7 @@
+ #include "base/files/file_path.h"
  #include "base/functional/callback.h"
  #include "base/memory/raw_ptr.h"
 +#include "base/memory/ref_counted.h"
  #include "base/memory/weak_ptr.h"
  #include "base/observer_list.h"
  #include "base/time/time.h"
-@@ -22,6 +26,10 @@
+@@ -26,6 +28,10 @@
  #include "components/history/core/browser/history_service.h"
  #include "content/public/browser/download_manager.h"
  
@@ -632,7 +762,7 @@ index aec0b9bfee..4d66154ee2 100644
  namespace history {
  struct DownloadRow;
  }  // namespace history
-@@ -102,7 +110,54 @@ class DownloadHistory : public download::AllDownloadItemNotifier::Observer {
+@@ -116,7 +122,54 @@ class DownloadHistory : public download::AllDownloadItemNotifier::Observer {
    void AddObserver(Observer* observer);
    void RemoveObserver(Observer* observer);
  
@@ -687,7 +817,7 @@ index aec0b9bfee..4d66154ee2 100644
    // Callback from |history_| containing all entries in the downloads database
    // table.
    void QueryCallback(std::vector<history::DownloadRow> rows);
-@@ -113,9 +168,21 @@ class DownloadHistory : public download::AllDownloadItemNotifier::Observer {
+@@ -127,9 +180,23 @@ class DownloadHistory : public download::AllDownloadItemNotifier::Observer {
    void LoadHistoryDownloads(const std::vector<history::DownloadRow>& rows,
                              download::DisplayNames display_names);
  #else
@@ -703,6 +833,8 @@ index aec0b9bfee..4d66154ee2 100644
 +  void LoadPreparedHistory(std::unique_ptr<PreparedLoad> load);
 +  // Creates items for the prepared rows until the slice's budget is spent.
 +  void LoadHistorySlice();
++  // Upstream's histograms of the loaded rows, then frees the rows (worker).
++  static void RecordLoadMetrics(std::unique_ptr<PreparedLoad> load);
  #endif
 +  // Creates the item for one row; false when the row was dropped instead.
 +  bool LoadHistoryRow(const history::DownloadRow& row,
@@ -711,7 +843,7 @@ index aec0b9bfee..4d66154ee2 100644
  
    // May add |item| to |history_|.
    void MaybeAddToHistory(download::DownloadItem* item);
-@@ -169,6 +236,13 @@ class DownloadHistory : public download::AllDownloadItemNotifier::Observer {
+@@ -183,6 +250,13 @@ class DownloadHistory : public download::AllDownloadItemNotifier::Observer {
  
    bool initial_history_query_complete_;
  
@@ -1158,6 +1290,3 @@ index 96c7ffb150..131cbaeb42 100644
  }
  
  void ReArcEngineSetLifecycleCallbacks(
--- 
-2.54.0 (Apple Git-157)
-

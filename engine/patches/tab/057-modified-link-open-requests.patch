@@ -6,16 +6,19 @@ Subject: [PATCH] P-TAB-001 wave 18g: route modified link opens to host tab
 
 Route gestured HTTP(S) OpenURLFromTab foreground/background/window/split dispositions through a separate host callback over the existing bounded creation queue. Preserve original Chromium navigation parameters, initiator, referrer policy and navigation callback. Host supplies a distinct blank tab in the source profile and reports selection; source/profile close, replacement and timeout withdraw. Retire queued initial blank navigation before loading retained params, including extension creation. ABI 1.39 / bridge 0.41.0 (link_open_requests); p96 and synthesized native Command, Command-Shift, middle, Shift and Option-Command click cases pass, including HTTP Referer/noreferrer verification, profile/target rejection and lifecycle cancellation, with no outside connection. Existing ABI layouts remain unchanged; explicit rel=opener/non-HTTP URL-only opens remain unsupported.
 
-Last rebased: 2026-11-04 onto Chromium 156.0.8078.74 (d331de35ca).
+Chromium 159 (2026-11-29): WindowOpenDisposition's values are named
+kCamelCase (upstream 8604729).
+
+Last rebased: 2026-11-29 onto Chromium 159.0.8154.34 (4deb883708).
 
 Co-Authored-By: Codex <noreply@openai.com>
 ---
- .../browser/rearc_bridge/rearc_engine_abi.h   |  26 ++++-
- .../browser/rearc_bridge/rearc_engine_abi.mm  |   1 +
- .../rearc_bridge/rearc_engine_entry_mac.mm    |   2 +-
- .../rearc_bridge/rearc_extension_windows.cc   | 105 ++++++++++++++++--
- .../rearc_bridge/rearc_extension_windows.h    |   3 +-
- chrome/browser/rearc_bridge/tab_delegate.cc   |   6 +-
+ chrome/browser/rearc_bridge/rearc_engine_abi.h     |  26 ++++-
+ chrome/browser/rearc_bridge/rearc_engine_abi.mm    |   1 +
+ .../browser/rearc_bridge/rearc_engine_entry_mac.mm |   2 +-
+ .../rearc_bridge/rearc_extension_windows.cc        | 105 ++++++++++++++++++--
+ .../browser/rearc_bridge/rearc_extension_windows.h |   3 +-
+ chrome/browser/rearc_bridge/tab_delegate.cc        |   6 +-
  6 files changed, 130 insertions(+), 13 deletions(-)
 
 diff --git a/chrome/browser/rearc_bridge/rearc_engine_abi.h b/chrome/browser/rearc_bridge/rearc_engine_abi.h
@@ -88,7 +91,7 @@ index 3961af44aa..f82189264a 100644
  
  void ReArcEngineSetLifecycleCallbacks(
 diff --git a/chrome/browser/rearc_bridge/rearc_extension_windows.cc b/chrome/browser/rearc_bridge/rearc_extension_windows.cc
-index f888201128..c1f89966a8 100644
+index f888201128..ef8119c071 100644
 --- a/chrome/browser/rearc_bridge/rearc_extension_windows.cc
 +++ b/chrome/browser/rearc_bridge/rearc_extension_windows.cc
 @@ -4,6 +4,7 @@
@@ -138,9 +141,9 @@ index f888201128..c1f89966a8 100644
 +void Publish(uint64_t id, const Request& r) {
 +  if (r.link) {
 +    const auto referrer = content::Referrer::SanitizeForRequest(r.link->params.url, r.link->params.referrer);
-+    uint32_t disposition = r.link->params.disposition == WindowOpenDisposition::NEW_BACKGROUND_TAB ? 2 :
-+        r.link->params.disposition == WindowOpenDisposition::NEW_WINDOW ? 4 :
-+        r.link->params.disposition == WindowOpenDisposition::NEW_SPLIT_VIEW ? 5 : 1;
++    uint32_t disposition = r.link->params.disposition == WindowOpenDisposition::kNewBackgroundTab ? 2 :
++        r.link->params.disposition == WindowOpenDisposition::kNewWindow ? 4 :
++        r.link->params.disposition == WindowOpenDisposition::kNewSplitView ? 5 : 1;
 +    ReArcLinkOpenEvent event{r.event.profile_id,r.event.opener_tab_id,r.link->generation,id,
 +        r.event.phase,disposition,static_cast<uint32_t>(referrer.policy),r.link->params.user_gesture,nullptr,nullptr};
 +    ABIPost(base::BindOnce([](uint64_t expected,ReArcLinkOpenEvent e,std::string url,std::string referrer) {
@@ -185,7 +188,7 @@ index f888201128..c1f89966a8 100644
 +  uint64_t id = next_id++;
 +  Request r;
 +  r.event = {id,s->profile_id(),0,source_id,0,4,0,
-+      params.disposition != WindowOpenDisposition::NEW_BACKGROUND_TAB,nullptr,nullptr};
++      params.disposition != WindowOpenDisposition::kNewBackgroundTab,nullptr,nullptr};
 +  r.url = params.url.spec();
 +  r.link = std::make_unique<LinkNavigation>(params);
 +  r.link->generation = s->content_generation();
@@ -286,7 +289,7 @@ index b4dddabacc..e74441625e 100644
  }
  #endif
 diff --git a/chrome/browser/rearc_bridge/tab_delegate.cc b/chrome/browser/rearc_bridge/tab_delegate.cc
-index 8dfa38726f..fa1c9dac07 100644
+index fe4e5125d6..f26664a33f 100644
 --- a/chrome/browser/rearc_bridge/tab_delegate.cc
 +++ b/chrome/browser/rearc_bridge/tab_delegate.cc
 @@ -8,6 +8,7 @@
@@ -301,17 +304,14 @@ index 8dfa38726f..fa1c9dac07 100644
        }
        return source;
      }
--    case WindowOpenDisposition::NEW_POPUP:
-     case WindowOpenDisposition::NEW_WINDOW:
-+    case WindowOpenDisposition::NEW_SPLIT_VIEW:
-     case WindowOpenDisposition::NEW_BACKGROUND_TAB:
-     case WindowOpenDisposition::NEW_FOREGROUND_TAB:
+-    case WindowOpenDisposition::kNewPopup:
+     case WindowOpenDisposition::kNewWindow:
++    case WindowOpenDisposition::kNewSplitView:
+     case WindowOpenDisposition::kNewBackgroundTab:
+     case WindowOpenDisposition::kNewForegroundTab:
 +      RequestLinkOpen(tab_id_,source,params,std::move(navigation_handle_callback));
 +      return nullptr;  // Host creation/navigation is asynchronous.
-+    case WindowOpenDisposition::NEW_POPUP:
-     case WindowOpenDisposition::SINGLETON_TAB:
++    case WindowOpenDisposition::kNewPopup:
+     case WindowOpenDisposition::kSingletonTab:
        // This path supplies no Chromium-created contents. Reject instead of
        // fabricating a URL-only replacement with different opener semantics.
--- 
-2.54.0 (Apple Git-157)
-

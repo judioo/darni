@@ -6,16 +6,16 @@ Subject: [PATCH] P-TAB-001 wave 14: expose Chromium page zoom and change
 
 Use the upstream ZoomController in default HostZoomMap mode, suppress the Chrome bubble, and add factor get/set plus typed zoom callbacks. Preserve per-host sharing, profile isolation and ZoomLevelPrefs persistence. Add page_zoom in ABI 1.8 without changing old callback layouts.
 
-Last rebased: 2026-11-02 onto Chromium 156.0.8078.74 (d331de35ca).
+Last rebased: 2026-11-29 onto Chromium 159.0.8154.34 (4deb883708).
 
 Co-Authored-By: Codex <noreply@openai.com>
 ---
- chrome/app/framework.exports                  |  3 +
- chrome/app/framework.order                    |  3 +
- chrome/browser/BUILD.gn                       |  1 +
- .../browser/rearc_bridge/rearc_engine_abi.h   | 17 +++++-
- .../rearc_bridge/rearc_engine_entry_mac.mm    |  2 +-
- .../rearc_bridge/rearc_services_abi.cc        | 58 ++++++++++++++++++-
+ chrome/app/framework.exports                       |  3 ++
+ chrome/app/framework.order                         |  3 ++
+ chrome/browser/BUILD.gn                            |  1 +
+ chrome/browser/rearc_bridge/rearc_engine_abi.h     | 17 +++++-
+ .../browser/rearc_bridge/rearc_engine_entry_mac.mm |  2 +-
+ chrome/browser/rearc_bridge/rearc_services_abi.cc  | 58 ++++++++++++++++++++-
  6 files changed, 80 insertions(+), 4 deletions(-)
 
 diff --git a/chrome/app/framework.exports b/chrome/app/framework.exports
@@ -47,17 +47,17 @@ index bace7b453c..d46f09acf6 100644
  _ReArcTabEvaluateScript2
  _ReArcTabEvaluateScript
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index bd19bd9b4f..5b1312adfa 100644
+index 9990eb96ce..77ceb1ed99 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1216,6 +1216,7 @@ source_set("core") {
+@@ -1398,6 +1398,7 @@ source_set("core") {
      "//components/search",
      "//components/search_engines/search_engine_choice:switches",
      "//components/security_state/content",
 +    "//components/zoom",
      "//components/segmentation_platform/embedder/home_modules:constants",
      "//components/send_tab_to_self:features",
-     "//components/sessions",
+     "//components/services/storage:storage_features",
 diff --git a/chrome/browser/rearc_bridge/rearc_engine_abi.h b/chrome/browser/rearc_bridge/rearc_engine_abi.h
 index 73990db521..e0eac5f0f7 100644
 --- a/chrome/browser/rearc_bridge/rearc_engine_abi.h
@@ -223,6 +223,3 @@ index 3504b78dab..29196308a0 100644
 +  if (auto status = rearc::FindPage(id, &page)) return status;
 +  return page->SetZoom(factor) ? REARC_OK : REARC_INVALID_STATE;
 +}
--- 
-2.54.0 (Apple Git-157)
-

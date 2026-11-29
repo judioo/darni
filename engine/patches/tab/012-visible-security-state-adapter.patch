@@ -19,11 +19,14 @@
 #   source registration. No frozen earlier-slice file changes.
 # Gate: build-p13 green attempt 1. G1-G5 PASS (G3: grep -qa).
 # nm AttachSecurityAdapter/DetachSecurityAdapter symbols verified.
+#
+# Last rebased: 2026-11-29 onto Chromium 159.0.8154.34 (4deb883708).
+
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index 64b865e64d..a35021ee3f 100644
+index 3ce681c6f5..9b6e5db001 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1417,6 +1417,14 @@ source_set("core") {
+@@ -1694,6 +1694,14 @@ source_set("core") {
      deps += [ "//chrome/browser/ui/webui/compose" ]
    }
  
@@ -36,8 +39,8 @@ index 64b865e64d..a35021ee3f 100644
 +  }
 +
    if (chrome_root_store_cert_management_ui) {
-     deps += [ "//chrome/browser/ui/webui/certificate_manager" ]
-   }
+     deps += [
+       "//chrome/browser/resources/certificate_manager:mojom",
 diff --git a/chrome/browser/rearc_bridge/security_adapter.cc b/chrome/browser/rearc_bridge/security_adapter.cc
 new file mode 100644
 index 0000000000..11c1d686b7

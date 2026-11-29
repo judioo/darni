@@ -113,6 +113,8 @@ tab/103-tab-freeze.patch                        # P-TAB-001 ABI 1.71, bridge 0.8
 tab/105-website-dark-mode.patch                # P-TAB-001 ABI 1.73, bridge 0.85.0, feature website_dark_mode: dark mode for websites. The host says per profile whether pages are dark and which hosts differ (ReArcProfileSetWebsiteDarkMode); a dark page of a bridge tab on http or https prefers the dark scheme and is darkened by Blink's Auto Dark Mode where it has no dark scheme of its own, read at every navigation, open tabs follow without a reload; nothing persisted. Applies after tab/103 (ABI 1.71) and before tab/104, as the overlay has them: when the three branches meet, this line goes between theirs. Built 2026-11-25 in out/ReArc-codecs-arm64 (overlay 30c30a1c8d on a3b96b217d); run with run_c_abi.py dark_mode on the release engine
 tab/104-local-passkeys.patch                   # P-TAB-001 ABI 1.72, bridge 0.86.0, feature local_passkeys: "this Mac" passkeys for the host's settings (ReArcProfileGetLocalPasskeys lists a profile's with site and account, ReArcProfileDeleteLocalPasskey deletes one of that list for good; without the keychain access group in the signature: available false and no keychain query), and a release bundle in verification mode never has the profile authenticator (a group name no build is signed with); numbered 104 and applied AFTER tab/105, which was on the overlay first, so the header's minor stays 73 and a host asks for the feature by name; needs tab/103 before it on the overlay as built (577e70cef2); built 2026-11-25 in out/ReArc-codecs-arm64 (overlay faf0faf7a4), c_abi_local_passkeys_host run on it
 tab/106-tab-freeze-now.patch                   # P-TAB-001 ABI 1.74, bridge 0.87.0, feature tab_freeze_now: the person's Sleep freezes a hidden tab at once (ReArcTabFreezeNow: a FreezingVote of kind kPersonInitiated, and FreezingPolicy's type kPersonInitiatedVoting, which drops only CannotFreezeReason::kRecentlyVisible, as kInfiniteTabs does; every other reason and every refusal of tab/103 stays; showing the tab ends it, and the automatic Freeze keeps the five minutes); upstream files: components/performance_manager freezing.h, freezing.cc, freezing_policy.{h,cc}; applies after tab/104; nothing persisted
+tab/107-native-messaging-own-directory.patch # P-TAB-001 ABI 1.75, bridge 0.88.0, feature native_messaging_own_directory (security NM-01): a native messaging host is found only in <user data>/NativeMessagingHosts, the folder the host application fills; Chromium's system-wide folder (/Library/Application Support/Chromium/NativeMessagingHosts, real Chromium's) is not read, because the bridge points that lookup at the user folder when it takes over the application, before any profile or extension loads; ReArcEngineCopyNativeMessagingState reports the two folders and the manifest a host name resolves to; nothing persisted; applies after tab/106; first engine: Chromium 159.0.8154.34
+tab/108-safe-browsing-tab-state.patch          # P-TAB-001 ABI 1.76, bridge 0.89.0, feature safe_browsing_tab_state: what of Safe Browsing a bridge tab holds (navigation observer, async checks, password reuse client, the tab observer and its client-side phishing detection host, triggers), read through the lookups Chromium's own code uses, and that the tab is still no Chromium tab (ReArcTabCopySafeBrowsingState); the check of tab/079's adapter to TabInterface at Chromium 159; nothing persisted; applies after tab/107
 # Held back: chrome/008-darni-visible-names.patch (the names people read say Darni: chrome://version and the blocker
 # extension's name). Not in the engine of the bridge release, by security's condition 1 (security/PRE-darni-bridge.md):
 # that engine stays as built, overlay 9f2767b4c1. Add its line here, after tab/099, for the first engine build after
@@ -121,23 +123,12 @@ tab/106-tab-freeze-now.patch                   # P-TAB-001 ABI 1.74, bridge 0.87
 # Security backports: upstream fixes the pinned Chromium line does not have.
 # Drop each one when the pin moves to a build that contains the fix.
 # They stay the last applied block, after ReArc's own patches: a new ReArc patch
-# goes above this comment, a new backport at the end of this block. As of 014 no
-# backport touches a file a ReArc patch touches, so the order between the two
-# blocks is free; say so here when one does.
-security/001-cve-2026-121203-resize-observer.patch # upstream 70bfe6689 (Chrome 157.0.8103.38): ResizeObserver gathers by pointer
-security/002-cve-2026-121083-animation-id-overflow.patch # upstream 109fd0a12 (Chrome 157.0.8103.38): Compositing
-security/003-cve-2026-121100-attribute-across-will-modify.patch # upstream 82a730ca3 (Chrome 157.0.8103.38): DOM
-security/004-cve-2026-121117-backdrop-filter-reference.patch # upstream 28a31c03a (Chrome 157.0.8103.38): Paint
-security/005-cve-2026-121140-passthrough-context-restore.patch # upstream 776099dc8 (Chrome 157.0.8103.38): Internals (GPU)
-security/006-cve-2026-121181-range-expand-shadow.patch # upstream ae56f8394 (Chrome 157.0.8103.38): Editing
-security/007-cve-2026-121185-pip-document-child.patch # upstream 726155039 (Chrome 157.0.8103.38): PictureInPicture
-security/008-cve-2026-126845-graphite-snap-failure.patch # upstream 55d51d9ae (Chrome 157.0.8103.78): GPU
-security/009-cve-2026-131031-transfer-cache-context.patch # upstream 0960c42b6 (Chrome 158.0.8127.36): GPU, Critical
-security/010-cve-2026-131002-graphite-insert-context-loss.patch # upstream e655a1ae8 (Chrome 158.0.8127.36): GPU (five CVEs)
-security/011-cve-2026-131068-attribute-value-copy.patch # upstream 7076eb7bd (Chrome 158.0.8127.36): DOM
-security/012-cve-2026-130940-gen-textures-check.patch # upstream f182e1b65 (Chrome 158.0.8127.36): GPU
-security/013-cve-2026-130980-display-locked-parent-frame.patch # upstream 2fc814f07 (Chrome 158.0.8127.36): Layout
-security/014-cve-2026-130909-extension-bindings-no-accessor.patch # upstream 033982527 (Chrome 158.0.8127.36): Extensions
+# goes above this comment, a new backport at the end of this block. Say here
+# when a backport touches a file a ReArc patch touches.
+# None at 159.0.8154.34: backports 001 to 014 (CVEs fixed in Chrome 157.0.8103.38
+# to 158.0.8127.36) are in the pin and were dropped on 2026-11-29, each after a
+# reverse-apply check against the tag (docs/engine/BUMP-159.md). The next
+# backport is security/015.
 #
 # Planned inventory (see README.md and engine/docs/ENGINE.md §4);
 # uncomment as patches land:

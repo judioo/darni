@@ -29,21 +29,26 @@ in tabs.create and windows.create is the host's blank tab.
 
 ABI 1.50 extension_tab_groups, no new functions or structs. Bridge 0.53.0.
 
-Last rebased: 2026-11-08 onto Chromium 156.0.8078.74 (d331de35ca).
+Chromium 159 (2026-11-29): Its two windows.* hunks (windows.create accepting
+the popup type, windows.update through the host) are in windows_api.cc with
+tab/054's; the tabs.group and tabs.ungroup hunks stay in tabs_api.cc.
+
+Last rebased: 2026-11-29 onto Chromium 159.0.8154.34 (4deb883708).
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- .../api/tab_groups/tab_groups_api.cc          |  38 +++
- .../browser/extensions/api/tabs/tabs_api.cc   |  46 +++-
- .../browser/rearc_bridge/rearc_engine_abi.h   |   7 +-
- .../browser/rearc_bridge/rearc_engine_abi.mm  |   1 +
- .../rearc_bridge/rearc_engine_entry_mac.mm    |   2 +-
- .../rearc_bridge/rearc_extension_windows.cc   | 240 +++++++++++++++++-
- .../rearc_bridge/rearc_extension_windows.h    |  15 ++
- 7 files changed, 335 insertions(+), 14 deletions(-)
+ .../extensions/api/tab_groups/tab_groups_api.cc    |  38 ++++
+ chrome/browser/extensions/api/tabs/tabs_api.cc     |  25 ++
+ chrome/browser/extensions/api/tabs/windows_api.cc  |  21 +-
+ chrome/browser/rearc_bridge/rearc_engine_abi.h     |   7 +-
+ chrome/browser/rearc_bridge/rearc_engine_abi.mm    |   1 +
+ .../browser/rearc_bridge/rearc_engine_entry_mac.mm |   2 +-
+ .../rearc_bridge/rearc_extension_windows.cc        | 240 +++++++++++++++++++-
+ .../browser/rearc_bridge/rearc_extension_windows.h |  15 ++
+ 8 files changed, 335 insertions(+), 14 deletions(-)
 
 diff --git a/chrome/browser/extensions/api/tab_groups/tab_groups_api.cc b/chrome/browser/extensions/api/tab_groups/tab_groups_api.cc
-index 36cb957c10..f0c51aff65 100644
+index fb4007c635..755def2e1a 100644
 --- a/chrome/browser/extensions/api/tab_groups/tab_groups_api.cc
 +++ b/chrome/browser/extensions/api/tab_groups/tab_groups_api.cc
 @@ -3,6 +3,10 @@
@@ -120,48 +125,10 @@ index 36cb957c10..f0c51aff65 100644
    tab_groups::TabGroupId group = tab_groups::TabGroupId::CreateEmpty();
    bool cross_window = false;
 diff --git a/chrome/browser/extensions/api/tabs/tabs_api.cc b/chrome/browser/extensions/api/tabs/tabs_api.cc
-index 4721918e09..09daf7bf5d 100644
+index 95175e9ad1..0e81f566ff 100644
 --- a/chrome/browser/extensions/api/tabs/tabs_api.cc
 +++ b/chrome/browser/extensions/api/tabs/tabs_api.cc
-@@ -1049,9 +1049,12 @@ ExtensionFunction::ResponseAction WindowsCreateFunction::Run() {
- #if BUILDFLAG(IS_MAC)
-   if (rearc::IsEngineEmbeddedMode()) {
-     auto* profile = Profile::FromBrowserContext(browser_context());
--    if (create_data_ && (create_data_->tab_id || create_data_->left || create_data_->top ||
--        create_data_->width || create_data_->height || create_data_->state != windows::WindowState::kNone ||
--        (create_data_->type != windows::CreateType::kNone && create_data_->type != windows::CreateType::kNormal) ||
-+    // A popup's type and geometry are ignored: the host opens every extension
-+    // window as a Little Arc (ABI 1.50, for Claude's sign-in and prompt popups).
-+    if (create_data_ && (create_data_->tab_id ||
-+        (create_data_->state != windows::WindowState::kNone && create_data_->state != windows::WindowState::kNormal) ||
-+        (create_data_->type != windows::CreateType::kNone && create_data_->type != windows::CreateType::kNormal &&
-+         create_data_->type != windows::CreateType::kPopup) ||
-         (create_data_->incognito && *create_data_->incognito != profile->IsOffTheRecord())))
-       return RespondNow(Error("Unsupported shell window creation properties."));
-     std::string url_string = "about:blank";
-@@ -1628,12 +1631,18 @@ void WindowsCreateFunction::OnBocaWindowCreatedAsynchronously(
- #endif  // BUILDFLAG(IS_CHROMEOS)
- 
- ExtensionFunction::ResponseAction WindowsUpdateFunction::Run() {
--#if BUILDFLAG(IS_MAC)
--  if (rearc::IsEngineEmbeddedMode()) return RespondNow(Error("Shell window mutation is unsupported."));
--#endif
-   std::optional<windows::Update::Params> params =
-       windows::Update::Params::Create(args());
-   EXTENSION_FUNCTION_VALIDATE(params);
-+#if BUILDFLAG(IS_MAC)
-+  if (rearc::IsEngineEmbeddedMode()) {
-+    rearc::UpdateExtensionWindow(this, params->window_id, params->update_info,
-+      base::BindOnce([](scoped_refptr<WindowsUpdateFunction> self, std::optional<base::DictValue> window, std::string error) {
-+        self->Respond(window ? self->WithArguments(std::move(*window)) : self->Error(std::move(error)));
-+      }, base::WrapRefCounted(this)));
-+    return did_respond() ? AlreadyResponded() : RespondLater();
-+  }
-+#endif
- 
-   WindowController* window_controller = nullptr;
-   std::string error;
-@@ -3509,6 +3518,21 @@ ExtensionFunction::ResponseAction TabsGroupFunction::Run() {
+@@ -2236,6 +2236,21 @@ ExtensionFunction::ResponseAction TabsGroupFunction::Run() {
    std::optional<tabs::Group::Params> params =
        tabs::Group::Params::Create(args());
    EXTENSION_FUNCTION_VALIDATE(params);
@@ -183,7 +150,7 @@ index 4721918e09..09daf7bf5d 100644
  
    std::string error;
  
-@@ -3656,6 +3680,16 @@ ExtensionFunction::ResponseAction TabsUngroupFunction::Run() {
+@@ -2388,6 +2403,16 @@ ExtensionFunction::ResponseAction TabsUngroupFunction::Run() {
    std::optional<tabs::Ungroup::Params> params =
        tabs::Ungroup::Params::Create(args());
    EXTENSION_FUNCTION_VALIDATE(params);
@@ -200,6 +167,48 @@ index 4721918e09..09daf7bf5d 100644
  
    std::vector<int> tab_ids;
    if (params->tab_ids.as_integers) {
+diff --git a/chrome/browser/extensions/api/tabs/windows_api.cc b/chrome/browser/extensions/api/tabs/windows_api.cc
+index 624bb707f1..d3fd13a4bd 100644
+--- a/chrome/browser/extensions/api/tabs/windows_api.cc
++++ b/chrome/browser/extensions/api/tabs/windows_api.cc
+@@ -569,9 +569,12 @@ ExtensionFunction::ResponseAction WindowsCreateFunction::Run() {
+ #if BUILDFLAG(IS_MAC)
+   if (rearc::IsEngineEmbeddedMode()) {
+     auto* profile = Profile::FromBrowserContext(browser_context());
+-    if (create_data_ && (create_data_->tab_id || create_data_->left || create_data_->top ||
+-        create_data_->width || create_data_->height || create_data_->state != windows::WindowState::kNone ||
+-        (create_data_->type != windows::CreateType::kNone && create_data_->type != windows::CreateType::kNormal) ||
++    // A popup's type and geometry are ignored: the host opens every extension
++    // window as a Little Arc (ABI 1.50, for Claude's sign-in and prompt popups).
++    if (create_data_ && (create_data_->tab_id ||
++        (create_data_->state != windows::WindowState::kNone && create_data_->state != windows::WindowState::kNormal) ||
++        (create_data_->type != windows::CreateType::kNone && create_data_->type != windows::CreateType::kNormal &&
++         create_data_->type != windows::CreateType::kPopup) ||
+         (create_data_->incognito && *create_data_->incognito != profile->IsOffTheRecord())))
+       return RespondNow(Error("Unsupported shell window creation properties."));
+     std::string url_string = "about:blank";
+@@ -1125,12 +1128,18 @@ void WindowsCreateFunction::OnBocaWindowCreatedAsynchronously(
+ #endif  // BUILDFLAG(IS_CHROMEOS)
+ 
+ ExtensionFunction::ResponseAction WindowsUpdateFunction::Run() {
+-#if BUILDFLAG(IS_MAC)
+-  if (rearc::IsEngineEmbeddedMode()) return RespondNow(Error("Shell window mutation is unsupported."));
+-#endif
+   std::optional<windows::Update::Params> params =
+       windows::Update::Params::Create(args());
+   EXTENSION_FUNCTION_VALIDATE(params);
++#if BUILDFLAG(IS_MAC)
++  if (rearc::IsEngineEmbeddedMode()) {
++    rearc::UpdateExtensionWindow(this, params->window_id, params->update_info,
++      base::BindOnce([](scoped_refptr<WindowsUpdateFunction> self, std::optional<base::DictValue> window, std::string error) {
++        self->Respond(window ? self->WithArguments(std::move(*window)) : self->Error(std::move(error)));
++      }, base::WrapRefCounted(this)));
++    return did_respond() ? AlreadyResponded() : RespondLater();
++  }
++#endif
+ 
+   WindowController* window_controller = nullptr;
+   std::string error;
 diff --git a/chrome/browser/rearc_bridge/rearc_engine_abi.h b/chrome/browser/rearc_bridge/rearc_engine_abi.h
 index 2d438106a8..4501b02807 100644
 --- a/chrome/browser/rearc_bridge/rearc_engine_abi.h
@@ -251,7 +260,7 @@ index 0dcef70e62..dfd479c9f4 100644
  
  void ReArcEngineSetLifecycleCallbacks(
 diff --git a/chrome/browser/rearc_bridge/rearc_extension_windows.cc b/chrome/browser/rearc_bridge/rearc_extension_windows.cc
-index c1f89966a8..81fbc263fb 100644
+index ef8119c071..99fad0b2a9 100644
 --- a/chrome/browser/rearc_bridge/rearc_extension_windows.cc
 +++ b/chrome/browser/rearc_bridge/rearc_extension_windows.cc
 @@ -10,6 +10,7 @@
@@ -602,6 +611,3 @@ index e74441625e..dad1cf3cdb 100644
 +void UpdateExtensionWindow(ExtensionFunction*, int window_id, const extensions::api::windows::Update::Params::UpdateInfo&, base::OnceCallback<void(std::optional<base::DictValue>, std::string)> done);
  }
  #endif
--- 
-2.54.0 (Apple Git-157)
-

@@ -18,6 +18,12 @@
 #   REARC_RELEASE_OUT  output dir relative to engine/chromium/src (default out/ReArc-release-<cpu>)
 #   REARC_TEAM_ID      your ten-character Apple Team ID (or set it in shell/signing.local.env)
 #   REARC_ENGINE_CODECS  0: without H.264/AAC (default 1, see GN_ARGS)
+#   REARC_RELEASE_BRANDING_FILE  the generated BRANDING of another checkout to name in args.gn
+#                      (branding_file_path), instead of writing this checkout's .build-release/
+#                      BRANDING. args.gn holds that path, and a changed path rebuilds much of the
+#                      engine, so a worktree that builds the engine the main checkout will go on
+#                      building names the main checkout's file: <main>/shell/.build-release/BRANDING.
+#                      The file must be exactly what this script would write; it is only read.
 set -euo pipefail
 
 SHELL_DIR="$(cd "$(dirname "$0")/.." && pwd)"
@@ -39,7 +45,7 @@ while [[ $# -gt 0 ]]; do
     --target-cpu=arm64|--target-cpu=x64) TARGET_CPU="${1#*=}" ;;
     --jobs=*) jobs="${1#*=}"; [[ "$jobs" =~ ^[1-9][0-9]*$ ]] || die 'invalid jobs'; BUILD_COMMAND+=("-j" "$jobs") ;;
     --gen-only) GEN_ONLY=1 ;;
-    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,26p' "$0"; exit 0 ;;
     *) die "unknown argument: $1" ;;
   esac
   shift
@@ -56,9 +62,17 @@ if [[ -z "$team" && -f "$SHELL_DIR/signing.local.env" ]]; then
 fi
 [[ "$team" =~ ^[A-Z0-9]{10}$ ]] || die "set REARC_TEAM_ID (environment or shell/signing.local.env) to your ten-character Team ID"
 ! grep -q '^MAC_TEAM_ID=' "$BRANDING" || die "$BRANDING must not carry a MAC_TEAM_ID; set REARC_TEAM_ID instead"
-GENERATED_BRANDING="$SHELL_DIR/.build-release/BRANDING"
-mkdir -p "$(dirname "$GENERATED_BRANDING")"
-{ cat "$BRANDING"; printf 'MAC_TEAM_ID=%s\n' "$team"; } > "$GENERATED_BRANDING"
+if [[ -n "${REARC_RELEASE_BRANDING_FILE:-}" ]]; then
+  # Another checkout's generated file, named in args.gn as it is: nothing is written there.
+  GENERATED_BRANDING="$REARC_RELEASE_BRANDING_FILE"
+  [[ "$GENERATED_BRANDING" == /* && -f "$GENERATED_BRANDING" ]] || die "REARC_RELEASE_BRANDING_FILE must be an existing file, by its absolute path"
+  cmp -s <({ cat "$BRANDING"; printf 'MAC_TEAM_ID=%s\n' "$team"; }) "$GENERATED_BRANDING" \
+    || die "$GENERATED_BRANDING is not what this script would write (scripts/release/BRANDING plus the Team ID)"
+else
+  GENERATED_BRANDING="$SHELL_DIR/.build-release/BRANDING"
+  mkdir -p "$(dirname "$GENERATED_BRANDING")"
+  { cat "$BRANDING"; printf 'MAC_TEAM_ID=%s\n' "$team"; } > "$GENERATED_BRANDING"
+fi
 bundle_id="$(sed -n 's/^MAC_BUNDLE_ID=//p' "$BRANDING")"
 dev_bundle_id="$(sed -n 's/^MAC_BUNDLE_ID=//p' "$CHROMIUM_SRC/chrome/app/theme/chromium/BRANDING")"
 [[ "$bundle_id" == "$dev_bundle_id" ]] || die "release MAC_BUNDLE_ID $bundle_id differs from the overlay's $dev_bundle_id"
@@ -83,8 +97,8 @@ SUBPROJECT_EXCLUDES=()
 while IFS= read -r spec; do [[ -n "$spec" ]] && SUBPROJECT_EXCLUDES+=("$spec"); done < <(subproject_excludes "$SUBPROJECTS")
 # --ignore-submodules=none: src sets diff.ignoreSubmodules=dirty, which hides an edit left
 # in an unlisted checkout (Skia, Dawn, PDFium, ...).
-git diff --quiet --ignore-submodules=none -- . "${SUBPROJECT_EXCLUDES[@]}" \
-  && git diff --cached --quiet --ignore-submodules=none -- . "${SUBPROJECT_EXCLUDES[@]}" \
+git diff --quiet --ignore-submodules=none -- . ${SUBPROJECT_EXCLUDES[@]+"${SUBPROJECT_EXCLUDES[@]}"} \
+  && git diff --cached --quiet --ignore-submodules=none -- . ${SUBPROJECT_EXCLUDES[@]+"${SUBPROJECT_EXCLUDES[@]}"} \
   || die 'chromium/src has uncommitted changes; the release engine is built from commits only'
 SUBPROJECT_HEADS=''
 while IFS= read -r checkout; do

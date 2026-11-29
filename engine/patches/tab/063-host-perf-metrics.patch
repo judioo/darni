@@ -27,22 +27,25 @@ TabSwitchPresentation, ResizeToPresentation; tab: page milestones).
 framework.exports and framework.order list the four new functions.
 Existing ABI layouts remain unchanged.
 
-Last rebased: 2026-11-05 onto Chromium 156.0.8078.74 (d331de35ca).
+Chromium 159 (2026-11-29): extensions::ProcessMap::Contains takes a
+content::ChildProcessId (RenderProcessHost::GetID()).
+
+Last rebased: 2026-11-29 onto Chromium 159.0.8154.34 (4deb883708).
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- chrome/app/framework.exports                  |   4 +
- chrome/app/framework.order                    |   4 +
- chrome/browser/BUILD.gn                       |   3 +
- .../browser/rearc_bridge/attachment_lease.cc  |   5 +
- .../browser/rearc_bridge/rearc_engine_abi.h   |  90 ++-
- .../browser/rearc_bridge/rearc_engine_abi.mm  |  17 +
- .../rearc_bridge/rearc_engine_entry_mac.mm    |   2 +-
- .../browser/rearc_bridge/rearc_history_abi.cc |   2 +
- chrome/browser/rearc_bridge/rearc_perf.cc     | 199 +++++
- chrome/browser/rearc_bridge/rearc_perf.h      |  81 +++
- .../rearc_bridge/rearc_perf_metrics.cc        | 680 ++++++++++++++++++
- .../browser/rearc_bridge/rearc_search_abi.cc  |   2 +
+ chrome/app/framework.exports                       |   4 +
+ chrome/app/framework.order                         |   4 +
+ chrome/browser/BUILD.gn                            |   3 +
+ chrome/browser/rearc_bridge/attachment_lease.cc    |   5 +
+ chrome/browser/rearc_bridge/rearc_engine_abi.h     |  90 ++-
+ chrome/browser/rearc_bridge/rearc_engine_abi.mm    |  17 +
+ .../browser/rearc_bridge/rearc_engine_entry_mac.mm |   2 +-
+ chrome/browser/rearc_bridge/rearc_history_abi.cc   |   2 +
+ chrome/browser/rearc_bridge/rearc_perf.cc          | 199 ++++++
+ chrome/browser/rearc_bridge/rearc_perf.h           |  81 +++
+ chrome/browser/rearc_bridge/rearc_perf_metrics.cc  | 680 ++++++++++++++++++++
+ chrome/browser/rearc_bridge/rearc_search_abi.cc    |   2 +
  12 files changed, 1087 insertions(+), 2 deletions(-)
  create mode 100644 chrome/browser/rearc_bridge/rearc_perf.cc
  create mode 100644 chrome/browser/rearc_bridge/rearc_perf.h
@@ -79,10 +82,10 @@ index 7d6bec39bf..1b0191ee41 100644
  _ReArcEngineRun
  _ReArcEngineShutdown
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index 04e690932c..6beb031e43 100644
+index 2985ab5921..9671bc4d89 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1493,6 +1493,9 @@ source_set("core") {
+@@ -1768,6 +1768,9 @@ source_set("core") {
        "rearc_bridge/rearc_fullscreen.h",
        "rearc_bridge/rearc_key_equivalents.cc",
        "rearc_bridge/rearc_key_equivalents.h",
@@ -676,7 +679,7 @@ index 0000000000..146bc5b9d3
 +#endif  // CHROME_BROWSER_REARC_BRIDGE_REARC_PERF_H_
 diff --git a/chrome/browser/rearc_bridge/rearc_perf_metrics.cc b/chrome/browser/rearc_bridge/rearc_perf_metrics.cc
 new file mode 100644
-index 0000000000..8ef7c7cc25
+index 0000000000..70d3b60b69
 --- /dev/null
 +++ b/chrome/browser/rearc_bridge/rearc_perf_metrics.cc
 @@ -0,0 +1,680 @@
@@ -1309,7 +1312,7 @@ index 0000000000..8ef7c7cc25
 +          row.profile_id =
 +              rearc::BridgeProfileId(Profile::FromBrowserContext(context));
 +          if (auto* map = extensions::ProcessMap::Get(context)) {
-+            row.is_extension = map->Contains(host->GetDeprecatedID());
++            row.is_extension = map->Contains(host->GetID());
 +          }
 +          renderers[host->GetDeprecatedID()] = rows.size();
 +          rows.push_back(std::move(row));
@@ -1380,6 +1383,3 @@ index 16f908bef1..5291cce1fd 100644
    if (query_id) *query_id = 0;
    rearc::State* state;
    if (auto status = rearc::Lookup(profile_id, &state)) return status;
--- 
-2.54.0 (Apple Git-157)
-

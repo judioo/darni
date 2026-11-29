@@ -2,6 +2,7 @@
 """Native ABI integration tests; run after build.sh, without an active build."""
 import os
 import hashlib
+import re
 import json
 import sys
 from pathlib import Path
@@ -602,6 +603,33 @@ def quiet_local_state(user_data_dir):
         state.write_text(json.dumps({"dns_over_https": {"mode": "off"}}))
 
 
+# c_abi_old_downloads_host.mm: when each seeded download started, in days before now, oldest first.
+OLD_DOWNLOAD_DAYS = (200, 150, 100, 2, 1)
+
+
+def seed_old_downloads(history, folder):
+    """Five finished downloads in a History DB the engine made: three that started more than 90
+    days ago. Columns are read from the table, so a column Chromium adds gets its type's zero."""
+    folder.mkdir(exist_ok=True)
+    windows_epoch_us = 11644473600 * 1000000
+    with sqlite3.connect(history) as db:
+        assert db.execute("SELECT count(*) FROM downloads").fetchone()[0] == 0
+        columns = [(row[1], (row[2] or "").upper()) for row in db.execute("PRAGMA table_info(downloads)")]
+        for index, days in enumerate(OLD_DOWNLOAD_DAYS):
+            start = int((time.time() - days * 86400) * 1000000) + windows_epoch_us
+            path = str(folder / f"old-download-{days}.txt")
+            values = {"id": index + 1, "guid": f"old-downloads-{days}", "current_path": path, "target_path": path,
+                      "start_time": start, "end_time": start + 1000000, "received_bytes": 10, "total_bytes": 10,
+                      "state": 1,  # history::DownloadState::COMPLETE
+                      "danger_type": 0, "interrupt_reason": 0, "opened": 0, "last_access_time": 0, "transient": 0,
+                      "mime_type": "text/plain", "original_mime_type": "text/plain", "hash": b""}
+            row = [values.get(name, b"" if kind == "BLOB" else 0 if "INT" in kind else "") for name, kind in columns]
+            db.execute(f"INSERT INTO downloads ({','.join(name for name, _ in columns)}) VALUES ({','.join('?' * len(columns))})", row)
+            db.execute("INSERT INTO downloads_url_chains (id, chain_index, url) VALUES (?, 0, ?)",
+                       (index + 1, f"http://127.0.0.1:1/old-download-{days}.txt"))
+        db.commit()
+
+
 def merge_disabled_features(args):
     """Chromium reads only the last --disable-features; join them."""
     features = [a.split("=", 1)[1] for a in args if a.startswith("--disable-features=")]
@@ -783,7 +811,7 @@ def main():
     worker = threading.Thread(target=server.serve_forever, daemon=True)
     worker.start()
     try:
-        for kind in (sys.argv[1:] or ("launch", "devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "history", "danger", "discard", "passwords", "context", "permissions", "files", "dialogs", "helpers", "find", "downloads", "webui", "migration", "shutdown", "shutdown_veto", "fast_quit", "core", "services", "urls", "eval", "scheme_return", "profiles", "containers", "identity", "zoom", "messages", "branding", "theme", "display_capture", "dark_mode", "freeze", "freeze_now", "local_passkeys")):
+        for kind in (sys.argv[1:] or ("launch", "devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "history", "danger", "discard", "passwords", "context", "permissions", "files", "dialogs", "helpers", "find", "downloads", "webui", "migration", "shutdown", "shutdown_veto", "fast_quit", "core", "services", "urls", "eval", "scheme_return", "profiles", "containers", "identity", "zoom", "messages", "branding", "theme", "display_capture", "dark_mode", "freeze", "freeze_now", "local_passkeys", "native_messaging", "safe_browsing_state", "old_downloads")):
             source = ENGINE / f"tests/c_abi_{kind}_host.mm"
             refuse_offline_unsafe_host(kind, source.read_text(errors="replace"), OUT)
             subprocess.run([
@@ -821,7 +849,19 @@ def main():
                 downloads = (workspace / f"downloads-{kind}").resolve()
                 downloads.mkdir(exist_ok=True)
                 env["REARC_DOWNLOAD_DIR"] = str(downloads)
-            phases = range(4) if kind == "devtools" else range(3) if kind == "shutdown" else range(2) if kind in ("fast_quit", "discard", "profiles", "containers", "zoom", "migration", "leak") else range(1)
+            if kind == "native_messaging":
+                # Security NM-01 (tab/107): a manifest only in the stand-in for the system folder
+                # and one only in the user folder. Nothing is written under /Library.
+                fake_system = (workspace / "native-messaging-system").resolve()
+                fake_system.mkdir(exist_ok=True)
+                (profile / "NativeMessagingHosts").mkdir(parents=True, exist_ok=True)
+                env["REARC_NM_FAKE_SYSTEM_DIR"] = str(fake_system)
+                env["REARC_NM_SYSTEM_HOST"], env["REARC_NM_USER_HOST"] = "com.darni.test.system_only", "com.darni.test.user_host"
+                for folder, name in ((fake_system, env["REARC_NM_SYSTEM_HOST"]), (profile / "NativeMessagingHosts", env["REARC_NM_USER_HOST"])):
+                    (folder / f"{name}.json").write_text(json.dumps({
+                        "name": name, "description": "Darni engine test, never launched", "path": "/usr/bin/false",
+                        "type": "stdio", "allowed_origins": ["chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/"]}))
+            phases = range(4) if kind == "devtools" else range(3) if kind == "shutdown" else range(2) if kind in ("fast_quit", "discard", "profiles", "containers", "zoom", "migration", "leak", "old_downloads") else range(1)
             for phase in phases:
                 if kind == "devtools":
                     env["REARC_DEVTOOLS_MODE"] = str(phase)
@@ -833,7 +873,9 @@ def main():
                 elif kind == "fast_quit":
                     env["REARC_FAST_QUIT_MODE"] = str(phase)
                 elif phase and kind != "discard":
-                    env["REARC_CONTAINER_SECOND" if kind == "containers" else "REARC_MIGRATION_SECOND" if kind == "migration" else "REARC_PROFILE_SECOND" if kind == "profiles" else "REARC_LEAK_SECOND" if kind == "leak" else "REARC_ZOOM_SECOND"] = "1"
+                    env["REARC_CONTAINER_SECOND" if kind == "containers" else "REARC_MIGRATION_SECOND" if kind == "migration" else "REARC_PROFILE_SECOND" if kind == "profiles" else "REARC_LEAK_SECOND" if kind == "leak" else "REARC_OLD_DOWNLOADS_SECOND" if kind == "old_downloads" else "REARC_ZOOM_SECOND"] = "1"
+                if kind == "old_downloads" and phase:
+                    seed_old_downloads(profile / "Default/History", workspace / "old-downloads")
                 if kind == "migration" and phase:
                     (profile / "alias").symlink_to("Default", target_is_directory=True)
                 suffix = "-disabled" if kind == "discard" and phase else f"-mode{phase}" if kind in ("shutdown", "devtools") else '-reopen' if phase else ''
@@ -864,6 +906,13 @@ def main():
                         # page would never be audible (or recently audible) to its freezing policy.
                         *(["--disable-audio-output", "--autoplay-policy=no-user-gesture-required"] if kind == "freeze_now" else []),
                         *(["--autoplay-policy=no-user-gesture-required"] if kind in ("pip", "pip_embedded") else []),
+                        # Chromium's testing configuration turns this on; named here so the run does
+                        # not depend on that (c_abi_old_downloads_host.mm).
+                        *(["--enable-features=RemoveOldDownloadsFromHistory"] if kind == "old_downloads" and phase else []),
+                        # The stand-in for Chromium's system-wide native messaging folder, and two
+                        # switches of Chromium 159 a release engine must drop (tab/078).
+                        *([f"--rearc-test-system-native-messaging-dir={env['REARC_NM_FAKE_SYSTEM_DIR']}",
+                           "--use-fake-native-screen-capture-picker", "--use-fake-dmserver"] if kind == "native_messaging" else []),
                         *([f"--mark_as_phishing=http://127.0.0.1:{server.server_port}/phishing-a,http://localhost:{server.server_port}/phishing-b"] if kind == "interstitials" else []),
                         # The locked test session never makes the window key; Chromium
                         # shows suggestions only for a focused view (test switch only).
@@ -891,6 +940,15 @@ def main():
                     if phase:
                         assert not leak, "leak check attempted with password_leak_detection off"
                         print("No leak-check request with leak detection off PASS", flush=True)
+            if kind == "old_downloads":
+                with sqlite3.connect(f"file:{profile / 'Default/History'}?mode=ro", uri=True) as db:
+                    kept = [row[0] for row in db.execute("SELECT guid FROM downloads ORDER BY start_time")]
+                assert kept == [f"old-downloads-{days}" for days in OLD_DOWNLOAD_DAYS], kept
+                print(f"History DB still holds all {len(kept)} downloads, the three older than 90 days among them PASS", flush=True)
+            if kind == "native_messaging" and drops_test_switches(OUT):
+                dropped = set(re.findall(r"ReArc engine: ignoring launch switch (\S+)", log.read_text(errors="replace")))
+                assert {"--use-fake-native-screen-capture-picker", "--use-fake-dmserver"} <= dropped, dropped
+                print("A release engine drops --use-fake-native-screen-capture-picker and --use-fake-dmserver PASS", flush=True)
             if kind == "links":
                 print("Link HTTP Referer headers", Fixture.link_referrers, flush=True)
                 assert len(Fixture.link_referrers) == 6, Fixture.link_referrers

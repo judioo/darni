@@ -12,12 +12,15 @@ open link_url and 17-20 src_url in a new background tab, foreground tab,
 window or split view through the tab/057 link-open requests, which keep those
 parameters. They need a link-open callback.
 
-Last rebased: 2026-11-10 onto Chromium 156.0.8078.96 (2ad9b7f5a8).
+Chromium 159 (2026-11-29): WindowOpenDisposition's values are named
+kCamelCase (upstream 8604729).
+
+Last rebased: 2026-11-29 onto Chromium 159.0.8154.34 (4deb883708).
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
 diff --git a/chrome/browser/rearc_bridge/rearc_context_menu.cc b/chrome/browser/rearc_bridge/rearc_context_menu.cc
-index 44eeda32c0..699f09ce67 100644
+index 44eeda32c0..eea3a225da 100644
 --- a/chrome/browser/rearc_bridge/rearc_context_menu.cc
 +++ b/chrome/browser/rearc_bridge/rearc_context_menu.cc
 @@ -15,11 +15,14 @@
@@ -87,13 +90,13 @@ index 44eeda32c0..699f09ce67 100644
 +        return REARC_UNSUPPORTED;
 +      }
 +      static constexpr WindowOpenDisposition kNew[] = {
-+          WindowOpenDisposition::NEW_BACKGROUND_TAB,
-+          WindowOpenDisposition::NEW_FOREGROUND_TAB,
-+          WindowOpenDisposition::NEW_WINDOW,
-+          WindowOpenDisposition::NEW_SPLIT_VIEW};
++          WindowOpenDisposition::kNewBackgroundTab,
++          WindowOpenDisposition::kNewForegroundTab,
++          WindowOpenDisposition::kNewWindow,
++          WindowOpenDisposition::kNewSplitView};
 +      content::OpenURLParams open = content::OpenURLParams::CreateBrowserInitiated(
 +          url,
-+          action == 0 ? WindowOpenDisposition::CURRENT_TAB
++          action == 0 ? WindowOpenDisposition::kCurrentTab
 +                      : kNew[(action - 13) % 4],
 +          ui::PAGE_TRANSITION_LINK,
 +          content::Referrer::SanitizeForRequest(
@@ -113,7 +116,7 @@ index 44eeda32c0..699f09ce67 100644
      if (action == 9 && !c->GetController().CanGoBack()) {
        return REARC_INVALID_STATE;
 diff --git a/chrome/browser/rearc_bridge/rearc_engine_abi.h b/chrome/browser/rearc_bridge/rearc_engine_abi.h
-index b4019757d5..7309f8d47d 100644
+index 25918e4014..2be6224c44 100644
 --- a/chrome/browser/rearc_bridge/rearc_engine_abi.h
 +++ b/chrome/browser/rearc_bridge/rearc_engine_abi.h
 @@ -42,7 +42,7 @@ enum {
@@ -125,7 +128,7 @@ index b4019757d5..7309f8d47d 100644
  
  // kind: 0 created, 1 updated, 2 closed, 3 navigation committed, 4 failed.
  // ABI 1.25 adds kind 5 discarded, 6 discard cleared (also on state refresh).
-@@ -999,8 +999,17 @@ REARC_ENGINE_EXPORT void ReArcEngineSetContextMenuCallback(
+@@ -1001,8 +1001,17 @@ REARC_ENGINE_EXPORT void ReArcEngineSetContextMenuCallback(
  // 5 select all, 6 save image (Chromium download), 7 copy image,
  // 8 inspect (unsupported: browser-less DevTools frontend not wired),
  // 9 back, 10 forward, 11 reload, 12 dismiss. Success consumes the ID.
@@ -146,10 +149,10 @@ index b4019757d5..7309f8d47d 100644
      uint64_t request_id, uint32_t action);
  
 diff --git a/chrome/browser/rearc_bridge/rearc_engine_abi.mm b/chrome/browser/rearc_bridge/rearc_engine_abi.mm
-index 03005c5ffe..15314a97fb 100644
+index dbcc3e04f1..2f26ad23f9 100644
 --- a/chrome/browser/rearc_bridge/rearc_engine_abi.mm
 +++ b/chrome/browser/rearc_bridge/rearc_engine_abi.mm
-@@ -752,6 +752,7 @@ bool ReArcEngineHasFeature(const char* feature) {
+@@ -756,6 +756,7 @@ bool ReArcEngineHasFeature(const char* feature) {
           std::string(feature) == "extension_background_tabs" ||
           std::string(feature) == "launch_switch_filter" ||
           std::string(feature) == "safe_browsing_tab_helpers" ||
@@ -171,7 +174,7 @@ index 83c696c252..052d12195e 100644
  
  void ReArcEngineSetLifecycleCallbacks(
 diff --git a/chrome/browser/rearc_bridge/rearc_extension_windows.cc b/chrome/browser/rearc_bridge/rearc_extension_windows.cc
-index cd9f68663e..28313cf156 100644
+index 9efbba4722..52161d598d 100644
 --- a/chrome/browser/rearc_bridge/rearc_extension_windows.cc
 +++ b/chrome/browser/rearc_bridge/rearc_extension_windows.cc
 @@ -257,6 +257,7 @@ void RequestExtensionTab(Profile* p, const std::string& extension, const GURL& r

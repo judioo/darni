@@ -34,21 +34,21 @@ Google Chrome brand chrome/003 adds: a full Google Chrome version names a
 Google build, which Google's servers check against their releases. The
 major-version brands are unchanged.
 
-Last rebased: 2026-11-07 onto Chromium 156.0.8078.74 (d331de35ca).
+Last rebased: 2026-11-29 onto Chromium 159.0.8154.34 (4deb883708).
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- .../embedder_support/user_agent_utils.cc      | 18 ++++++++---
- .../variations/net/variations_http_headers.cc | 32 +++++++++++++++++++
- .../variations/net/variations_http_headers.h  | 11 +++++++
- .../net/variations_url_loader_throttle.cc     |  3 ++
+ components/embedder_support/user_agent_utils.cc    | 18 +++++++++---
+ .../variations/net/variations_http_headers.cc      | 32 +++++++++++++++++++++
+ .../variations/net/variations_http_headers.h       | 11 +++++++
+ .../net/variations_url_loader_throttle.cc          |  3 ++
  4 files changed, 60 insertions(+), 4 deletions(-)
 
 diff --git a/components/embedder_support/user_agent_utils.cc b/components/embedder_support/user_agent_utils.cc
-index 1c48329ebf..ed84d573be 100644
+index d2fc9d13fe..5e0ffcb1d6 100644
 --- a/components/embedder_support/user_agent_utils.cc
 +++ b/components/embedder_support/user_agent_utils.cc
-@@ -209,10 +209,20 @@ bool ShouldSendUserAgentUnifiedPlatform() {
+@@ -205,10 +205,20 @@ bool ShouldSendUserAgentUnifiedPlatform() {
  // GetVersionNumber()
  const blink::UserAgentBrandList GetUserAgentBrandFullVersionListInternal(
      std::optional<blink::UserAgentBrandVersion> additional_brand_version) {
@@ -72,7 +72,7 @@ index 1c48329ebf..ed84d573be 100644
 +  return list;
  }
  
- // Internal function to handle return the full or "reduced" user agent string,
+ // Generate random order list based on the input size and seed.
 diff --git a/components/variations/net/variations_http_headers.cc b/components/variations/net/variations_http_headers.cc
 index 5d35d51f56..7fdc2ebdbd 100644
 --- a/components/variations/net/variations_http_headers.cc
@@ -177,6 +177,3 @@ index da904891a1..5888220e31 100644
    if (variations_headers_.is_null()) {
      return;
    }
--- 
-2.54.0 (Apple Git-157)
-

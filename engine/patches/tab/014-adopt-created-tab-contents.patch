@@ -28,11 +28,17 @@
 # Gate: build-p17 green attempt 2 (p16: incomplete-type default unique_ptr argument
 #   corrected by moving it out of the header). G1-G5 PASS smoke-tab014.log;
 #   G3 LC_ALL=C grep -qa PNG; nm adoption/session/registry symbols verified.
+#
+# Chromium 159 (2026-11-29): WindowOpenDisposition's values are named
+# kCamelCase (upstream 8604729).
+#
+# Last rebased: 2026-11-29 onto Chromium 159.0.8154.34 (4deb883708).
+
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index e1fd991a93..e9b1f41561 100644
+index 52e65ae24f..f87f1ba6b3 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1446,6 +1446,14 @@ source_set("core") {
+@@ -1721,6 +1721,14 @@ source_set("core") {
      deps += [ "//chrome/browser/background/extensions" ]
    }
  
@@ -72,7 +78,7 @@ index fe5acf6f5d..95912fee6e 100644
    std::string url;
 diff --git a/chrome/browser/rearc_bridge/tab_adoption.cc b/chrome/browser/rearc_bridge/tab_adoption.cc
 new file mode 100644
-index 0000000000..8173cd2fff
+index 0000000000..1765d40598
 --- /dev/null
 +++ b/chrome/browser/rearc_bridge/tab_adoption.cc
 @@ -0,0 +1,89 @@
@@ -118,13 +124,13 @@ index 0000000000..8173cd2fff
 +
 +  TabDisposition placement;
 +  switch (disposition) {
-+    case WindowOpenDisposition::NEW_FOREGROUND_TAB:
++    case WindowOpenDisposition::kNewForegroundTab:
 +      placement = TabDisposition::kForegroundTab;
 +      break;
-+    case WindowOpenDisposition::NEW_BACKGROUND_TAB:
++    case WindowOpenDisposition::kNewBackgroundTab:
 +      placement = TabDisposition::kBackgroundTab;
 +      break;
-+    case WindowOpenDisposition::NEW_POPUP:
++    case WindowOpenDisposition::kNewPopup:
 +      placement = TabDisposition::kPopup;
 +      break;
 +    default:
@@ -205,7 +211,7 @@ index 0000000000..56c1fd1f50
 +
 +#endif  // CHROME_BROWSER_REARC_BRIDGE_TAB_ADOPTION_H_
 diff --git a/chrome/browser/rearc_bridge/tab_delegate.cc b/chrome/browser/rearc_bridge/tab_delegate.cc
-index 00e364c48e..dacd791212 100644
+index 126523c6e6..314cd2f78b 100644
 --- a/chrome/browser/rearc_bridge/tab_delegate.cc
 +++ b/chrome/browser/rearc_bridge/tab_delegate.cc
 @@ -9,6 +9,7 @@
@@ -217,9 +223,9 @@ index 00e364c48e..dacd791212 100644
  #include "content/public/browser/navigation_handle.h"
  #include "content/public/browser/web_contents.h"
 @@ -45,15 +46,12 @@ content::WebContents* ReArcTabDelegate::OpenURLFromTab(
-     case WindowOpenDisposition::NEW_BACKGROUND_TAB:
-     case WindowOpenDisposition::NEW_FOREGROUND_TAB:
-     case WindowOpenDisposition::SINGLETON_TAB:
+     case WindowOpenDisposition::kNewBackgroundTab:
+     case WindowOpenDisposition::kNewForegroundTab:
+     case WindowOpenDisposition::kSingletonTab:
 -      // Predictable rejection day-one: adoption of page-created contents
 -      // (preserving opener, BrowserContext and disposition, with a valid
 -      // native parent or deliberate hidden staging established before

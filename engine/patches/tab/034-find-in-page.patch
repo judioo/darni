@@ -7,27 +7,31 @@ Route WebContentsDelegate::FindReply to Chromium's FindTabHelper, as Browser doe
 
 Advertise find_in_page in ABI 1.16 / bridge 0.18.0 with additive symbols only and unchanged ABI 1.13/1.14 layouts. Build p52; the new native find host checks counts, ordinals, case, direction, invalid arguments and each terminal reason. All native hosts, G1-G5 and four stress processes / sixteen shutdown tabs pass in gates-tab034.log (a first run hit a load-induced evaluation timeout in the profiles host, kept as gates-tab034-fail1.log; the host passed on isolated reruns and the full rerun).
 
-Last rebased: 2026-11-03 onto Chromium 156.0.8078.74 (d331de35ca).
+Chromium 159 (2026-11-29): WebContentsDelegate::FindReply is gone:
+FindTabHelper gets find replies as a WebContentsObserver
+(DidReceiveFindReply). ReArcTabDelegate's forwarding override is removed;
+the find session is unchanged.
+
+Last rebased: 2026-11-29 onto Chromium 159.0.8154.34 (4deb883708).
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- chrome/browser/BUILD.gn                       |   1 +
- .../browser/rearc_bridge/rearc_abi_internal.h |   3 +
- .../browser/rearc_bridge/rearc_engine_abi.h   |  32 ++-
- .../browser/rearc_bridge/rearc_engine_abi.mm  |   1 +
- .../rearc_bridge/rearc_engine_entry_mac.mm    |   2 +-
- chrome/browser/rearc_bridge/rearc_find_abi.cc | 253 ++++++++++++++++++
- .../rearc_bridge/rearc_services_abi.cc        |   2 +
- chrome/browser/rearc_bridge/tab_delegate.cc   |  14 +
- chrome/browser/rearc_bridge/tab_delegate.h    |   7 +
- 9 files changed, 313 insertions(+), 2 deletions(-)
+ chrome/browser/BUILD.gn                            |   1 +
+ chrome/browser/rearc_bridge/rearc_abi_internal.h   |   3 +
+ chrome/browser/rearc_bridge/rearc_engine_abi.h     |  32 ++-
+ chrome/browser/rearc_bridge/rearc_engine_abi.mm    |   1 +
+ .../browser/rearc_bridge/rearc_engine_entry_mac.mm |   2 +-
+ chrome/browser/rearc_bridge/rearc_find_abi.cc      | 253 ++++++++++++++++++++
+ chrome/browser/rearc_bridge/rearc_services_abi.cc  |   2 +
+ chrome/browser/rearc_bridge/tab_delegate.cc        |   1 +
+ 8 files changed, 293 insertions(+), 2 deletions(-)
  create mode 100644 chrome/browser/rearc_bridge/rearc_find_abi.cc
 
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index a7725fecbe..bf3536042d 100644
+index acf25d5dca..31f7871ab7 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1486,6 +1486,7 @@ source_set("core") {
+@@ -1761,6 +1761,7 @@ source_set("core") {
      sources += [
        "rearc_bridge/browserless_tab_helpers.cc",
        "rearc_bridge/browserless_tab_helpers.h",
@@ -399,7 +403,7 @@ index bccd791f4c..fea308205d 100644
  }
  bool ABIHasServiceFeature(const char* feature) {
 diff --git a/chrome/browser/rearc_bridge/tab_delegate.cc b/chrome/browser/rearc_bridge/tab_delegate.cc
-index 13179e5afa..28fbd555b6 100644
+index e7ab176ee8..328b7ec5e5 100644
 --- a/chrome/browser/rearc_bridge/tab_delegate.cc
 +++ b/chrome/browser/rearc_bridge/tab_delegate.cc
 @@ -12,6 +12,7 @@
@@ -410,41 +414,3 @@ index 13179e5afa..28fbd555b6 100644
  #include "content/public/browser/navigation_controller.h"
  #include "content/public/browser/navigation_handle.h"
  #include "content/public/browser/web_contents.h"
-@@ -130,6 +131,19 @@ ReArcTabDelegate::GetJavaScriptDialogManager(content::WebContents* source) {
-   return GetReArcJavaScriptDialogManager(source);
- }
- 
-+void ReArcTabDelegate::FindReply(content::WebContents* web_contents,
-+                                 int request_id,
-+                                 int number_of_matches,
-+                                 const gfx::Rect& selection_rect,
-+                                 int active_match_ordinal,
-+                                 bool final_update) {
-+  if (auto* helper =
-+          find_in_page::FindTabHelper::FromWebContents(web_contents)) {
-+    helper->HandleFindReply(request_id, number_of_matches, selection_rect,
-+                            active_match_ordinal, final_update);
-+  }
-+}
-+
- void ReArcTabDelegate::WebContentsCreated(
-     content::WebContents* source_contents,
-     const content::GlobalRenderFrameHostId& opener_id,
-diff --git a/chrome/browser/rearc_bridge/tab_delegate.h b/chrome/browser/rearc_bridge/tab_delegate.h
-index c43aa4a8b0..7e96abe959 100644
---- a/chrome/browser/rearc_bridge/tab_delegate.h
-+++ b/chrome/browser/rearc_bridge/tab_delegate.h
-@@ -64,6 +64,13 @@ class ReArcTabDelegate : public content::WebContentsDelegate {
-   bool TakeFocus(content::WebContents* source, bool reverse) override;
-   content::JavaScriptDialogManager* GetJavaScriptDialogManager(
-       content::WebContents* source) override;
-+  // Wave 18b: Browser::FindReply's routing to Chromium's FindTabHelper.
-+  void FindReply(content::WebContents* web_contents,
-+                 int request_id,
-+                 int number_of_matches,
-+                 const gfx::Rect& selection_rect,
-+                 int active_match_ordinal,
-+                 bool final_update) override;
-   // Wave 18b: attach browser-less helpers before the new contents navigates.
-   void WebContentsCreated(content::WebContents* source_contents,
-                           const content::GlobalRenderFrameHostId& opener_id,

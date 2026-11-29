@@ -30,18 +30,21 @@ event. No earlier struct changed.
 
 Bridge 0.52.0, ABI 1.49.
 
-Last rebased: 2026-11-07 onto Chromium 156.0.8078.74 (d331de35ca).
+Chromium 159 (2026-11-29): Context only: the slice budget constants follow
+upstream's new histogram helpers in download_history.cc.
+
+Last rebased: 2026-11-29 onto Chromium 159.0.8154.34 (4deb883708).
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- chrome/app/framework.exports                  |   1 +
- chrome/app/framework.order                    |   1 +
- chrome/browser/download/download_history.cc   |  27 +++-
- .../browser/rearc_bridge/rearc_abi_internal.h |   3 +
- .../rearc_bridge/rearc_downloads_abi.cc       | 153 ++++++++++++++----
- .../browser/rearc_bridge/rearc_engine_abi.h   |  20 ++-
- .../browser/rearc_bridge/rearc_engine_abi.mm  |  19 ++-
- .../rearc_bridge/rearc_engine_entry_mac.mm    |   2 +-
+ chrome/app/framework.exports                       |   1 +
+ chrome/app/framework.order                         |   1 +
+ chrome/browser/download/download_history.cc        |  27 +++-
+ chrome/browser/rearc_bridge/rearc_abi_internal.h   |   3 +
+ chrome/browser/rearc_bridge/rearc_downloads_abi.cc | 153 ++++++++++++++++----
+ chrome/browser/rearc_bridge/rearc_engine_abi.h     |  20 ++-
+ chrome/browser/rearc_bridge/rearc_engine_abi.mm    |  19 ++-
+ .../browser/rearc_bridge/rearc_engine_entry_mac.mm |   2 +-
  8 files changed, 181 insertions(+), 45 deletions(-)
 
 diff --git a/chrome/app/framework.exports b/chrome/app/framework.exports
@@ -69,11 +72,11 @@ index 4485e611a0..e6904a7bf6 100644
  _ReArcDownloadAction
  _ReArcEngineSetJavaScriptDialogCallback
 diff --git a/chrome/browser/download/download_history.cc b/chrome/browser/download/download_history.cc
-index 303392a286..b05e580ad6 100644
+index 9697c0ead4..7f910184a7 100644
 --- a/chrome/browser/download/download_history.cc
 +++ b/chrome/browser/download/download_history.cc
-@@ -276,8 +276,15 @@ bool ShouldSkipLoadingDownload(const history::DownloadRow& row,
-          download::GetOverwrittenDownloadDeleteTime();
+@@ -423,8 +423,15 @@ void RecordLoadedRowMetrics(
+   }
  }
  
 -// ReArc: UI-thread work per slice of the initial load.
@@ -90,7 +93,7 @@ index 303392a286..b05e580ad6 100644
  
  // ReArc: DownloadHistory::SetLoadPolicy, kept on the BrowserContext.
  class LoadPolicyData : public base::SupportsUserData::Data {
-@@ -584,9 +591,11 @@ void DownloadHistory::LoadHistorySlice() {
+@@ -785,9 +792,11 @@ void DownloadHistory::LoadHistorySlice() {
        return;
      }
      if (load.next < load.live.size() && base::TimeTicks::Now() >= deadline) {
@@ -105,7 +108,7 @@ index 303392a286..b05e580ad6 100644
        return;
      }
    }
-@@ -892,9 +901,11 @@ void DownloadHistory::RestoreSlice() {
+@@ -1102,9 +1111,11 @@ void DownloadHistory::RestoreSlice() {
        return;
      }
      if (load.next < load.rows.size() && base::TimeTicks::Now() >= deadline) {
@@ -474,6 +477,3 @@ index a7f4283323..0dcef70e62 100644
  }
  
  void ReArcEngineSetLifecycleCallbacks(
--- 
-2.54.0 (Apple Git-157)
-

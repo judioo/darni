@@ -12,6 +12,8 @@
 # Validation: build-p29, build-p30 (attempt 2); smoke-tab019 G1-G5; native
 #   core/services and URLs; nm-tab019 (38 exports). Tests use disposable profiles
 #   and mock Keychain to avoid temporary executable identity authorization.
+#
+# Last rebased: 2026-11-29 onto Chromium 159.0.8154.34 (4deb883708).
 
 diff --git a/chrome/app/framework.exports b/chrome/app/framework.exports
 index 6511140218..e34d4feba7 100644
@@ -140,10 +142,10 @@ index e12d8a6bfa..d2f9d3e10b 100644
  
  void ReArcEngineSetLifecycleCallbacks(
 diff --git a/chrome/browser/ui/webui/settings/settings_ui.cc b/chrome/browser/ui/webui/settings/settings_ui.cc
-index c1bb5d445e..c1c1f67ecc 100644
+index 8b71e2d226..9edb6d4fd8 100644
 --- a/chrome/browser/ui/webui/settings/settings_ui.cc
 +++ b/chrome/browser/ui/webui/settings/settings_ui.cc
-@@ -420,12 +420,13 @@ SettingsUI::SettingsUI(content::WebUI* web_ui)
+@@ -458,12 +458,13 @@ SettingsUI::SettingsUI(content::WebUI* web_ui)
    html_source->AddBoolean("downloadBubblePartialViewControlledByPref",
                            download_bubble_controlled_by_pref);
  
@@ -161,9 +163,9 @@ index c1bb5d445e..c1c1f67ecc 100644
  
    html_source->AddBoolean(
        "shoppingIntegrationEnabled",
-@@ -589,14 +590,12 @@ SettingsUI::SettingsUI(content::WebUI* web_ui)
-   html_source->AddBoolean("showGeicSettings", show_geic_section);
-   html_source->AddBoolean("glicDisallowedByAdmin", glic_disallowed_by_admin);
+@@ -620,14 +621,12 @@ SettingsUI::SettingsUI(content::WebUI* web_ui)
+       "showGeicDevicePolicyToggle",
+       glic::GetGlicProviderSpec(profile).CanSwitchBetweenGeminiProviders());
  
 -  const auto& autofill_client =
 -      *autofill::ContentAutofillClient::FromWebContents(
@@ -180,7 +182,7 @@ index c1bb5d445e..c1c1f67ecc 100644
    auto* dictation_keyed_service =
        dictation::DictationKeyedService::Get(profile);
    bool show_dictation_control =
-@@ -682,19 +681,23 @@ SettingsUI::SettingsUI(content::WebUI* web_ui)
+@@ -718,19 +717,23 @@ SettingsUI::SettingsUI(content::WebUI* web_ui)
  
    personal_context::PersonalContextEligibilityService* eligibility_service =
        PersonalContextEligibilityServiceFactory::GetForProfile(profile);

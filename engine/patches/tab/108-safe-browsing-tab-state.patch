@@ -1,0 +1,279 @@
+From: ReArc Authors
+Subject: [PATCH] P-TAB-001 what of Safe Browsing a bridge tab holds (ABI 1.76, bridge 0.89.0)
+
+At Chromium 159 Safe Browsing's tab observer, which owns the client-side
+phishing detection host, and its triggers are no longer WebContentsUserData:
+TabFeatures owns them, and they register on a tabs::TabInterface. tab/079
+gives a bridge tab such an interface and keeps every helper (see its header).
+Until now nothing could tell, from outside the engine, whether a tab really
+has them: ReArcEngineSafeBrowsingAvailable only says the engine can protect
+at all.
+
+What this patch does.
+
+- ReArcTabCopySafeBrowsingState(tab, &json): for the tab's contents, whether
+  each helper is there, read through the lookup Chromium's own code uses for
+  it: the navigation observer, the async check tracker, the password reuse
+  client, the tab observer (SafeBrowsingTabObserver::FromWebContents, the
+  lookup the password protection service makes before a phishing scan), its
+  client-side detection host, the trigger creator and the suspicious site
+  trigger (SuspiciousSiteTrigger::FromWebContents). And "chromium_tab":
+  whether TabInterface::MaybeGetFromContents finds a tab, which must stay
+  false for a bridge tab.
+- Feature "safe_browsing_tab_state", ABI 1.76, bridge 0.89.0. One function,
+  no struct, no callback, no event. It changes nothing in the tab.
+
+State. Nothing is persisted.
+
+Tests: engine/tests/c_abi_safe_browsing_state_host.mm (run_c_abi.py
+safe_browsing_state): a tab of the default profile and a tab of a private
+profile hold the helpers, the first has its client-side detection host, and
+neither is a Chromium tab. engine/tests/check_abi176_imports.py: the struct
+layouts of 1.75 are unchanged, one function is added. The shell's self-test
+step "Safe Browsing on a tab" (ChromiumSelfTest.safeBrowsingTabChecks) asserts
+the same on a tab of the running app.
+
+Touches (bridge only): browserless_tab_helpers.{h,cc}, rearc_engine_abi.{h,mm},
+rearc_engine_entry_mac.mm; chrome/app/framework.exports and framework.order.
+
+First applied: 2026-11-29 onto Chromium 159.0.8154.34 (4deb883708), after
+tab/107.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+
+diff --git a/chrome/app/framework.exports b/chrome/app/framework.exports
+index fbbe466eba..d9bd46b767 100644
+--- a/chrome/app/framework.exports
++++ b/chrome/app/framework.exports
+@@ -84,6 +84,7 @@ _ReArcEngineConfigure
+ _ReArcEngineAllowTestSwitches
+ _ReArcEngineSafeBrowsingAvailable
+ _ReArcEngineCopyNativeMessagingState
++_ReArcTabCopySafeBrowsingState
+ _ReArcEngineRun
+ _ReArcEngineShutdown
+ _ReArcEngineDefaultProfile
+diff --git a/chrome/app/framework.order b/chrome/app/framework.order
+index b5e2be9aec..153d723446 100644
+--- a/chrome/app/framework.order
++++ b/chrome/app/framework.order
+@@ -93,6 +93,7 @@ _ReArcEngineConfigure
+ _ReArcEngineAllowTestSwitches
+ _ReArcEngineSafeBrowsingAvailable
+ _ReArcEngineCopyNativeMessagingState
++_ReArcTabCopySafeBrowsingState
+ _ReArcEngineRun
+ _ReArcEngineShutdown
+ _ReArcEngineDefaultProfile
+diff --git a/chrome/browser/rearc_bridge/browserless_tab_helpers.cc b/chrome/browser/rearc_bridge/browserless_tab_helpers.cc
+index a4db836bba..807e28a8de 100644
+--- a/chrome/browser/rearc_bridge/browserless_tab_helpers.cc
++++ b/chrome/browser/rearc_bridge/browserless_tab_helpers.cc
+@@ -6,9 +6,15 @@
+ 
+ #include <pthread.h>
+ 
++#include <cstdlib>
++#include <cstring>
+ #include <memory>
++#include <optional>
++#include <string>
+ 
+ #include "base/check.h"
++#include "base/json/json_writer.h"
++#include "base/values.h"
+ #include "build/build_config.h"
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
+@@ -21,6 +27,9 @@
+ #include "chrome/browser/printing/printing_init.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/profiles/profile_key.h"
++#include "chrome/browser/rearc_bridge/rearc_abi_internal.h"
++#include "chrome/browser/rearc_bridge/rearc_engine_abi.h"
++#include "chrome/browser/rearc_bridge/tab_session.h"
+ #include "chrome/browser/rearc_bridge/tab_registry.h"
+ #include "chrome/browser/ui/autofill/autofill_client_provider.h"
+ #include "chrome/browser/ui/autofill/autofill_client_provider_factory.h"
+@@ -49,7 +58,9 @@
+ #include "components/safe_browsing/content/browser/navigation_observer/safe_browsing_navigation_observer.h"
+ #include "components/safe_browsing/content/browser/safe_browsing_tab_observer.h"
+ #include "components/safe_browsing/content/browser/url_checker/async_check_tracker.h"
++#include "components/safe_browsing/content/browser/triggers/suspicious_site_trigger.h"
+ #include "components/tabs/public/browserless_tab_lookup.h"
++#include "components/tabs/public/tab_interface.h"
+ #endif
+ 
+ namespace rearc {
+@@ -99,6 +110,33 @@ class BrowserlessTabHelpers
+     trigger_creator_ = std::make_unique<safe_browsing::TriggerCreator>(
+         *tab_, profile, contents);
+   }
++
++  // tab/108: each helper as Chromium's own code finds it.
++  base::DictValue SafeBrowsingState() {
++    content::WebContents* contents = &GetWebContents();
++    safe_browsing::SafeBrowsingTabObserver* observer =
++        safe_browsing::SafeBrowsingTabObserver::FromWebContents(contents);
++    base::DictValue state;
++    state.Set("compiled", true);
++    state.Set("navigation_observer",
++              !!safe_browsing::SafeBrowsingNavigationObserver::FromWebContents(
++                  contents));
++    state.Set("async_check_tracker",
++              !!safe_browsing::AsyncCheckTracker::FromWebContents(contents));
++    state.Set("password_reuse_client",
++              !!ChromePasswordReuseDetectionManagerClient::FromWebContents(
++                  contents));
++    state.Set("tab_observer", !!observer);
++    state.Set("client_side_detection_host",
++              observer && observer->client_side_detection_host());
++    state.Set("trigger_creator", !!trigger_creator_);
++    state.Set("suspicious_site_trigger",
++              !!safe_browsing::SuspiciousSiteTrigger::FromWebContents(
++                  contents));
++    state.Set("chromium_tab",
++              !!tabs::TabInterface::MaybeGetFromContents(contents));
++    return state;
++  }
+ #endif
+ 
+  private:
+@@ -253,4 +291,47 @@ bool IsBrowserlessTabContents(const content::WebContents* contents) {
+   return false;
+ }
+ 
++base::DictValue BrowserlessSafeBrowsingState(content::WebContents* contents) {
++  CHECK(pthread_main_np());
++#if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
++  if (auto* helpers = BrowserlessTabHelpers::FromWebContents(contents)) {
++    return helpers->SafeBrowsingState();
++  }
++#endif
++  base::DictValue state;
++  state.Set("compiled", !!BUILDFLAG(SAFE_BROWSING_AVAILABLE));
++  for (const char* key :
++       {"navigation_observer", "async_check_tracker", "password_reuse_client",
++        "tab_observer", "client_side_detection_host", "trigger_creator",
++        "suspicious_site_trigger", "chromium_tab"}) {
++    state.Set(key, false);
++  }
++  return state;
++}
++
+ }  // namespace rearc
++
++ReArcStatus ReArcTabCopySafeBrowsingState(uint64_t tab_id, char** json) {
++  CHECK(pthread_main_np());
++  if (!json) {
++    return REARC_INVALID_ARGUMENT;
++  }
++  *json = nullptr;
++  rearc::TabSession* session = nullptr;
++  if (auto status = rearc::ABICheckTab(tab_id, &session)) {
++    return status;
++  }
++  std::optional<std::string> text = base::WriteJson(
++      rearc::BrowserlessSafeBrowsingState(session->web_contents()));
++  if (!text) {
++    return REARC_INTERNAL;
++  }
++  // A reply for the host to free with ReArcBufferFree.
++  char* copy = static_cast<char*>(malloc(text->size() + 1));
++  if (!copy) {
++    return REARC_INTERNAL;
++  }
++  std::memcpy(copy, text->c_str(), text->size() + 1);
++  *json = copy;
++  return REARC_OK;
++}
+diff --git a/chrome/browser/rearc_bridge/browserless_tab_helpers.h b/chrome/browser/rearc_bridge/browserless_tab_helpers.h
+index 4dd2f99543..a2feffb8be 100644
+--- a/chrome/browser/rearc_bridge/browserless_tab_helpers.h
++++ b/chrome/browser/rearc_bridge/browserless_tab_helpers.h
+@@ -5,6 +5,8 @@
+ #ifndef CHROME_BROWSER_REARC_BRIDGE_BROWSERLESS_TAB_HELPERS_H_
+ #define CHROME_BROWSER_REARC_BRIDGE_BROWSERLESS_TAB_HELPERS_H_
+ 
++#include "base/values.h"
++
+ class Profile;
+ 
+ namespace content {
+@@ -42,6 +44,11 @@ content::WebContents* FindBrowserlessExtensionTab(int extension_tab_id,
+                                                   Profile* profile,
+                                                   bool include_incognito);
+ 
++// tab/108 (safe_browsing_tab_state): what of Safe Browsing `contents` holds,
++// each helper found the way Chromium's own code finds it; the keys are those
++// of ReArcTabCopySafeBrowsingState. Main thread only.
++base::DictValue BrowserlessSafeBrowsingState(content::WebContents* contents);
++
+ }  // namespace rearc
+ 
+ #endif  // CHROME_BROWSER_REARC_BRIDGE_BROWSERLESS_TAB_HELPERS_H_
+diff --git a/chrome/browser/rearc_bridge/rearc_engine_abi.h b/chrome/browser/rearc_bridge/rearc_engine_abi.h
+index f3f5765ce4..59b426e824 100644
+--- a/chrome/browser/rearc_bridge/rearc_engine_abi.h
++++ b/chrome/browser/rearc_bridge/rearc_engine_abi.h
+@@ -42,7 +42,7 @@ enum {
+   REARC_SCRIPT_ERROR = 17,
+   REARC_TIMEOUT = 18
+ };
+-enum { REARC_ABI_VERSION = 1, REARC_ABI_MINOR_VERSION = 75, REARC_MAX_BLOB_BYTES = 16777216 };
++enum { REARC_ABI_VERSION = 1, REARC_ABI_MINOR_VERSION = 76, REARC_MAX_BLOB_BYTES = 16777216 };
+ 
+ // kind: 0 created, 1 updated, 2 closed, 3 navigation committed, 4 failed.
+ // ABI 1.25 adds kind 5 discarded, 6 discard cleared (also on state refresh).
+@@ -149,6 +149,26 @@ REARC_ENGINE_EXPORT bool ReArcEngineSafeBrowsingAvailable(void);
+ REARC_ENGINE_EXPORT ReArcStatus ReArcEngineCopyNativeMessagingState(
+     const char* utf8_host_name,
+     char** json);
++// safe_browsing_tab_state (ABI 1.76, tab/108): what of Safe Browsing this
++// tab holds, for tests and the host's self-test. Since Chromium 159 the tab
++// observer (the owner of client-side phishing detection) and the triggers
++// hang on a tabs::TabInterface, which a bridge tab gets from the bridge
++// (tab/079); this reads each helper through the lookup Chromium's own code
++// uses for it, so it is true only when that code would find the helper.
++// *json, to free with ReArcBufferFree, all booleans:
++// {"compiled": Safe Browsing is in this engine; "navigation_observer": the
++// observer that builds referrer chains; "async_check_tracker": checks that
++// finish after the page commits; "password_reuse_client"; "tab_observer";
++// "client_side_detection_host": the tab observer has made its phishing
++// detection host (the profile has Safe Browsing on and a detection service);
++// "trigger_creator": the owner of the ad sampler and suspicious site
++// triggers; "suspicious_site_trigger": that trigger runs (Chromium starts it
++// only for a profile that may send reports); "chromium_tab": Chromium's own
++// tab lookup finds a tab for the contents: false for every bridge tab, which
++// has no browser window}. ReArcEngineSafeBrowsingAvailable still says
++// whether the engine can protect at all (the API key). Nothing is persisted.
++REARC_ENGINE_EXPORT ReArcStatus ReArcTabCopySafeBrowsingState(uint64_t tab_id,
++                                                              char** json);
+ REARC_ENGINE_EXPORT int ReArcEngineRun(int argc, const char* const* argv);
+ REARC_ENGINE_EXPORT ReArcStatus ReArcEngineShutdown(bool force,
+                                                     ReArcCompletion completion,
+diff --git a/chrome/browser/rearc_bridge/rearc_engine_abi.mm b/chrome/browser/rearc_bridge/rearc_engine_abi.mm
+index 933d8e1908..b3178c52bf 100644
+--- a/chrome/browser/rearc_bridge/rearc_engine_abi.mm
++++ b/chrome/browser/rearc_bridge/rearc_engine_abi.mm
+@@ -955,6 +955,7 @@ bool ReArcEngineHasFeature(const char* feature) {
+          std::string(feature) == "launch_switch_filter" ||
+          std::string(feature) == "safe_browsing_tab_helpers" ||
+          std::string(feature) == "native_messaging_own_directory" ||
++         std::string(feature) == "safe_browsing_tab_state" ||
+          std::string(feature) == "context_menu_link_open" ||
+          std::string(feature) == "context_menu_save_link" ||
+          std::string(feature) == "fullscreen_origin" ||
+diff --git a/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm b/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm
+index 7059a6af31..55f49790de 100644
+--- a/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm
++++ b/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm
+@@ -45,7 +45,7 @@ bool HandleTerminateCancel() override {
+ 
+ const char* ReArcEngineBridgeVersion(void) {
+   CHECK([NSThread isMainThread]);
+-  return "0.88.0";
++  return "0.89.0";
+ }
+ 
+ void ReArcEngineSetLifecycleCallbacks(

@@ -6,31 +6,31 @@ Subject: [PATCH] P-TAB-001 wave 18c: route file choosers and download save
 
 Expose open, multiple, upload folder, open directory and save modes with accept types. Complete Chromium FileSelectListener with host paths or cancellation. Enumerate folders off-thread without symlink traversal; bound paths and file counts. Route download confirmations through the same save panel when registered. ABI 1.19 / bridge 0.21.0. Build p56 and native files host pass.
 
-Last rebased: 2026-11-04 onto Chromium 156.0.8078.74 (d331de35ca).
+Last rebased: 2026-11-29 onto Chromium 159.0.8154.34 (4deb883708).
 
 Co-Authored-By: Codex <noreply@openai.com>
 ---
- chrome/browser/BUILD.gn                       |   2 +
- .../chrome_download_manager_delegate.cc       |  17 +-
- .../browser/rearc_bridge/rearc_abi_internal.h |   1 +
- .../rearc_bridge/rearc_downloads_abi.cc       |   6 +-
- .../browser/rearc_bridge/rearc_engine_abi.h   |  32 ++-
- .../browser/rearc_bridge/rearc_engine_abi.mm  |   1 +
- .../rearc_bridge/rearc_engine_entry_mac.mm    |   2 +-
- .../rearc_bridge/rearc_file_chooser.cc        | 196 ++++++++++++++++++
- .../browser/rearc_bridge/rearc_file_chooser.h |  18 ++
- .../rearc_bridge/rearc_services_abi.cc        |   1 +
- chrome/browser/rearc_bridge/tab_delegate.cc   |   7 +
- chrome/browser/rearc_bridge/tab_delegate.h    |   3 +
+ chrome/browser/BUILD.gn                            |   2 +
+ .../download/chrome_download_manager_delegate.cc   |  17 +-
+ chrome/browser/rearc_bridge/rearc_abi_internal.h   |   1 +
+ chrome/browser/rearc_bridge/rearc_downloads_abi.cc |   6 +-
+ chrome/browser/rearc_bridge/rearc_engine_abi.h     |  32 +++-
+ chrome/browser/rearc_bridge/rearc_engine_abi.mm    |   1 +
+ .../browser/rearc_bridge/rearc_engine_entry_mac.mm |   2 +-
+ chrome/browser/rearc_bridge/rearc_file_chooser.cc  | 196 ++++++++++++++++++++
+ chrome/browser/rearc_bridge/rearc_file_chooser.h   |  18 ++
+ chrome/browser/rearc_bridge/rearc_services_abi.cc  |   1 +
+ chrome/browser/rearc_bridge/tab_delegate.cc        |   7 +
+ chrome/browser/rearc_bridge/tab_delegate.h         |   3 +
  12 files changed, 275 insertions(+), 11 deletions(-)
  create mode 100644 chrome/browser/rearc_bridge/rearc_file_chooser.cc
  create mode 100644 chrome/browser/rearc_bridge/rearc_file_chooser.h
 
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index 5d7b2273d8..22f47995a2 100644
+index 50eea5ad4d..bcd28bb385 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1488,6 +1488,8 @@ source_set("core") {
+@@ -1763,6 +1763,8 @@ source_set("core") {
        "rearc_bridge/browserless_tab_helpers.h",
        "rearc_bridge/rearc_downloads_abi.cc",
        "rearc_bridge/rearc_find_abi.cc",
@@ -40,7 +40,7 @@ index 5d7b2273d8..22f47995a2 100644
    }
  
 diff --git a/chrome/browser/download/chrome_download_manager_delegate.cc b/chrome/browser/download/chrome_download_manager_delegate.cc
-index d1c4f87792..e02fd70ae8 100644
+index 60dac170a2..d6e47b381b 100644
 --- a/chrome/browser/download/chrome_download_manager_delegate.cc
 +++ b/chrome/browser/download/chrome_download_manager_delegate.cc
 @@ -54,6 +54,7 @@
@@ -51,7 +51,7 @@ index d1c4f87792..e02fd70ae8 100644
  #endif
  #include "chrome/browser/tab_group_sync/tab_group_sync_tab_state.h"
  #include "chrome/browser/ui/chrome_pages.h"
-@@ -1722,9 +1723,21 @@ void ChromeDownloadManagerDelegate::RequestConfirmation(
+@@ -1798,9 +1799,21 @@ void ChromeDownloadManagerDelegate::RequestConfirmation(
  
  #else   // BUILDFLAG(IS_ANDROID)
  #if BUILDFLAG(IS_MAC)
@@ -439,7 +439,7 @@ index f806a6a341..809c440587 100644
    ABIDetachFind(id);
    Pages().erase(id);
 diff --git a/chrome/browser/rearc_bridge/tab_delegate.cc b/chrome/browser/rearc_bridge/tab_delegate.cc
-index 28fbd555b6..4d41bca27a 100644
+index 328b7ec5e5..e9594cda95 100644
 --- a/chrome/browser/rearc_bridge/tab_delegate.cc
 +++ b/chrome/browser/rearc_bridge/tab_delegate.cc
 @@ -3,6 +3,7 @@
@@ -467,11 +467,11 @@ index 28fbd555b6..4d41bca27a 100644
 +    const blink::mojom::FileChooserParams& params) {
 +  RunHostFileChooser(frame, std::move(listener), params);
 +}
- void ReArcTabDelegate::FindReply(content::WebContents* web_contents,
-                                  int request_id,
-                                  int number_of_matches,
+ void ReArcTabDelegate::WebContentsCreated(
+     content::WebContents* source_contents,
+     const content::GlobalRenderFrameHostId& opener_id,
 diff --git a/chrome/browser/rearc_bridge/tab_delegate.h b/chrome/browser/rearc_bridge/tab_delegate.h
-index 7e96abe959..5df0be2a5e 100644
+index c43aa4a8b0..4db3eb4938 100644
 --- a/chrome/browser/rearc_bridge/tab_delegate.h
 +++ b/chrome/browser/rearc_bridge/tab_delegate.h
 @@ -64,6 +64,9 @@ class ReArcTabDelegate : public content::WebContentsDelegate {
@@ -481,9 +481,6 @@ index 7e96abe959..5df0be2a5e 100644
 +  void RunFileChooser(content::RenderFrameHost* frame,
 +      scoped_refptr<content::FileSelectListener> listener,
 +      const blink::mojom::FileChooserParams& params) override;
-   // Wave 18b: Browser::FindReply's routing to Chromium's FindTabHelper.
-   void FindReply(content::WebContents* web_contents,
-                  int request_id,
--- 
-2.54.0 (Apple Git-157)
-
+   // Wave 18b: attach browser-less helpers before the new contents navigates.
+   void WebContentsCreated(content::WebContents* source_contents,
+                           const content::GlobalRenderFrameHostId& opener_id,

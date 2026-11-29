@@ -171,12 +171,12 @@ ABI header).
 
 Bridge 0.78.0, ABI 1.68, feature webauthn_prompts. No struct changes.
 
-Last rebased: 2026-11-18 onto Chromium 156.0.8078.109 (overlay 67d25d5cf4).
+Last rebased: 2026-11-29 onto Chromium 159.0.8154.34 (4deb883708).
 
 Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
 
 diff --git a/chrome/app/framework.exports b/chrome/app/framework.exports
-index 614ec7b..01496dd 100644
+index 614ec7b8f1..01496dd4e2 100644
 --- a/chrome/app/framework.exports
 +++ b/chrome/app/framework.exports
 @@ -54,6 +54,8 @@ _ReArcTabGetSitePermissions
@@ -189,7 +189,7 @@ index 614ec7b..01496dd 100644
  _ReArcEngineSetMediaCaptureCallback
  _ReArcTabGetMediaCapture
 diff --git a/chrome/app/framework.order b/chrome/app/framework.order
-index 0bac800..b2276ef 100644
+index 0bac800000..b2276ef030 100644
 --- a/chrome/app/framework.order
 +++ b/chrome/app/framework.order
 @@ -61,6 +61,8 @@ _ReArcTabGetSitePermissions
@@ -202,10 +202,10 @@ index 0bac800..b2276ef 100644
  _ReArcEngineSetMediaCaptureCallback
  _ReArcTabGetMediaCapture
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index e599356..397eba3 100644
+index 067071fe8a..3c286fd694 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1492,6 +1492,8 @@ source_set("core") {
+@@ -1769,6 +1769,8 @@ source_set("core") {
        "rearc_bridge/rearc_history_abi.cc",
        "rearc_bridge/rearc_search_abi.cc",
        "rearc_bridge/rearc_site_permissions.cc",
@@ -215,7 +215,7 @@ index e599356..397eba3 100644
        "rearc_bridge/rearc_fullscreen.h",
        "rearc_bridge/rearc_key_equivalents.cc",
 diff --git a/chrome/browser/rearc_bridge/rearc_abi_internal.h b/chrome/browser/rearc_bridge/rearc_abi_internal.h
-index 503b6c5..8b2aa0b 100644
+index 503b6c51fe..8b2aa0bf0b 100644
 --- a/chrome/browser/rearc_bridge/rearc_abi_internal.h
 +++ b/chrome/browser/rearc_bridge/rearc_abi_internal.h
 @@ -52,5 +52,8 @@ void ABIDetachContentBlocker(uint64_t profile_id);
@@ -228,7 +228,7 @@ index 503b6c5..8b2aa0b 100644
  }  // namespace rearc
  #endif
 diff --git a/chrome/browser/rearc_bridge/rearc_engine_abi.h b/chrome/browser/rearc_bridge/rearc_engine_abi.h
-index f638567..39fd014 100644
+index 1db9aa1df7..7c2c5e280a 100644
 --- a/chrome/browser/rearc_bridge/rearc_engine_abi.h
 +++ b/chrome/browser/rearc_bridge/rearc_engine_abi.h
 @@ -42,7 +42,7 @@ enum {
@@ -240,7 +240,7 @@ index f638567..39fd014 100644
  
  // kind: 0 created, 1 updated, 2 closed, 3 navigation committed, 4 failed.
  // ABI 1.25 adds kind 5 discarded, 6 discard cleared (also on state refresh).
-@@ -1813,6 +1813,116 @@ typedef void (*ReArcSitePermissionsChangedCallback)(void* context,
+@@ -1815,6 +1815,116 @@ typedef void (*ReArcSitePermissionsChangedCallback)(void* context,
  REARC_ENGINE_EXPORT void ReArcEngineSetSitePermissionsChangedCallback(
      ReArcSitePermissionsChangedCallback callback, void* context);
  
@@ -358,10 +358,10 @@ index f638567..39fd014 100644
  }  // extern "C"
  #endif
 diff --git a/chrome/browser/rearc_bridge/rearc_engine_abi.mm b/chrome/browser/rearc_bridge/rearc_engine_abi.mm
-index 5d68e4f..a064af8 100644
+index 69db10b08b..868e7e563a 100644
 --- a/chrome/browser/rearc_bridge/rearc_engine_abi.mm
 +++ b/chrome/browser/rearc_bridge/rearc_engine_abi.mm
-@@ -992,6 +992,7 @@ bool ReArcEngineHasFeature(const char* feature) {
+@@ -996,6 +996,7 @@ bool ReArcEngineHasFeature(const char* feature) {
           std::string(feature) == "task_manager" ||
           std::string(feature) == "content_blocking" ||
           std::string(feature) == "site_permissions" ||
@@ -370,7 +370,7 @@ index 5d68e4f..a064af8 100644
           std::string(feature) == "media_capture" ||
           std::string(feature) == "search_engines" ||
 diff --git a/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm b/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm
-index 4521ae0..d2c9cac 100644
+index 4521ae0bea..d2c9cac9b8 100644
 --- a/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm
 +++ b/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm
 @@ -45,7 +45,7 @@ bool HandleTerminateCancel() override {
@@ -383,7 +383,7 @@ index 4521ae0..d2c9cac 100644
  
  void ReArcEngineSetLifecycleCallbacks(
 diff --git a/chrome/browser/rearc_bridge/rearc_services_abi.cc b/chrome/browser/rearc_bridge/rearc_services_abi.cc
-index f8c5938..24a7044 100644
+index f8c59381f9..24a7044082 100644
 --- a/chrome/browser/rearc_bridge/rearc_services_abi.cc
 +++ b/chrome/browser/rearc_bridge/rearc_services_abi.cc
 @@ -1247,6 +1247,7 @@ void ABIDetachServices(uint64_t id) {
@@ -396,7 +396,7 @@ index f8c5938..24a7044 100644
    ABIDetachFind(id);
 diff --git a/chrome/browser/rearc_bridge/rearc_webauthn.cc b/chrome/browser/rearc_bridge/rearc_webauthn.cc
 new file mode 100644
-index 0000000..13fb400
+index 0000000000..13fb400020
 --- /dev/null
 +++ b/chrome/browser/rearc_bridge/rearc_webauthn.cc
 @@ -0,0 +1,867 @@
@@ -1269,7 +1269,7 @@ index 0000000..13fb400
 +}
 diff --git a/chrome/browser/rearc_bridge/rearc_webauthn.h b/chrome/browser/rearc_bridge/rearc_webauthn.h
 new file mode 100644
-index 0000000..1a4e2ee
+index 0000000000..1a4e2ee54c
 --- /dev/null
 +++ b/chrome/browser/rearc_bridge/rearc_webauthn.h
 @@ -0,0 +1,52 @@
@@ -1326,18 +1326,18 @@ index 0000000..1a4e2ee
 +
 +#endif  // CHROME_BROWSER_REARC_BRIDGE_REARC_WEBAUTHN_H_
 diff --git a/chrome/browser/webauthn/chrome_authenticator_request_delegate.cc b/chrome/browser/webauthn/chrome_authenticator_request_delegate.cc
-index 64cc583..d26f642 100644
+index 0c2fe5124a..9e1a9c33c1 100644
 --- a/chrome/browser/webauthn/chrome_authenticator_request_delegate.cc
 +++ b/chrome/browser/webauthn/chrome_authenticator_request_delegate.cc
-@@ -105,6 +105,7 @@
- #include "ui/gfx/native_ui_types.h"
+@@ -106,6 +106,7 @@
+ #endif
  
  #if BUILDFLAG(IS_MAC)
 +#include "chrome/browser/rearc_bridge/rearc_webauthn.h"  // nogncheck
  #include "chrome/browser/webauthn/chrome_authenticator_request_delegate_mac.h"
  #include "device/fido/mac/credential_metadata.h"
  #include "ui/views/widget/widget.h"
-@@ -283,6 +284,11 @@ ChromeAuthenticatorRequestDelegate::ChromeAuthenticatorRequestDelegate(
+@@ -433,6 +434,11 @@ ChromeAuthenticatorRequestDelegate::ChromeAuthenticatorRequestDelegate(
        barrier_(
            std::make_unique<UiReadinessBarrier>(this, dialog_model_.get())) {
    dialog_model_->observers.AddObserver(this);
@@ -1349,7 +1349,7 @@ index 64cc583..d26f642 100644
    if (g_observer) {
      g_observer->Created(this);
    }
-@@ -1256,6 +1262,12 @@ void ChromeAuthenticatorRequestDelegate::ConfigureNSWindow(
+@@ -1408,6 +1414,12 @@ void ChromeAuthenticatorRequestDelegate::ConfigureNSWindow(
      if (window) {
        discovery_factory->set_nswindow(window);
      }
@@ -1363,7 +1363,7 @@ index 64cc583..d26f642 100644
  }
  void ChromeAuthenticatorRequestDelegate::ConfigureICloudKeychain(
 diff --git a/chrome/browser/webauthn/chrome_web_authentication_delegate.cc b/chrome/browser/webauthn/chrome_web_authentication_delegate.cc
-index 6fc50b6..f77e679 100644
+index 5a6c4b8d03..33a65cac7e 100644
 --- a/chrome/browser/webauthn/chrome_web_authentication_delegate.cc
 +++ b/chrome/browser/webauthn/chrome_web_authentication_delegate.cc
 @@ -81,6 +81,7 @@
@@ -1415,10 +1415,10 @@ index 6fc50b6..f77e679 100644
  }
  
 diff --git a/content/browser/webauth/authenticator_common_impl.cc b/content/browser/webauth/authenticator_common_impl.cc
-index 2a61a29..0fd7259 100644
+index 0e7f6d38d8..dca9084790 100644
 --- a/content/browser/webauth/authenticator_common_impl.cc
 +++ b/content/browser/webauth/authenticator_common_impl.cc
-@@ -1700,6 +1700,24 @@ void AuthenticatorCommonImpl::GetCredential(
+@@ -1758,6 +1758,24 @@ void AuthenticatorCommonImpl::GetCredential(
      return;
    }
  
