@@ -9,6 +9,7 @@ import ReArcEngine
 enum ChromiumEngineDiagnostics {
     private typealias CopyByName = @convention(c) (UnsafePointer<CChar>?, UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?) -> ReArcStatus
     private typealias CopyByTab = @convention(c) (UInt64, UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?) -> ReArcStatus
+    private typealias Copy = @convention(c) (UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?) -> ReArcStatus
 
     private static func take(_ json: UnsafeMutablePointer<CChar>?) -> Data? {
         guard let json else { return nil }
@@ -25,6 +26,15 @@ enum ChromiumEngineDiagnostics {
         let status = hostName.map { name in name.withCString { call($0, &json) } } ?? call(nil, &json)
         guard status == .rearcOK, let data = take(json) else { return nil }
         return EngineDiagnostics.nativeMessagingState(json: data)
+    }
+
+    /// `ReArcEngineCopyExternalExtensionsState` (ABI 1.77).
+    static func externalExtensionsState() -> EngineDiagnostics.ExternalExtensionsState? {
+        guard ReArcEngineHasFeature(EngineDiagnostics.externalExtensionsFeature),
+              let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "ReArcEngineCopyExternalExtensionsState") else { return nil }
+        var json: UnsafeMutablePointer<CChar>?
+        guard unsafeBitCast(symbol, to: Copy.self)(&json) == .rearcOK, let data = take(json) else { return nil }
+        return EngineDiagnostics.externalExtensionsState(json: data)
     }
 
     /// `ReArcTabCopySafeBrowsingState` (ABI 1.76) for an engine tab ID.

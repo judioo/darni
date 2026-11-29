@@ -1502,6 +1502,7 @@ final class ChromiumSelfTest {
         try await websiteDarkModeChecks(model: model, store: store, base: base)
         try await localPasskeyChecks(model: model)
         try nativeMessagingFolderChecks()
+        try externalExtensionsFolderChecks()
         try await safeBrowsingTabChecks(model: model, store: store)
         if runtime.capabilities.htmlFullscreen {
             try await fullscreenChecks(model: model, shell: shell, window: first, tab: tabA, engine: engineA, base: base)
@@ -2274,6 +2275,27 @@ final class ChromiumSelfTest {
                   "native messaging folder: a host nobody installed resolved to \(nobody?.manifest ?? "no reply")")
         log("PASS native messaging folder (security NM-01, ABI 1.75): hosts are found only in \(state.userDirectory); Chromium's "
             + "system-wide folder is not read; the engine runs on the data folder the shell named")
+    }
+
+    /// External extensions (engine patch tab/109, ABI 1.77, security EX-01). For every profile
+    /// Chromium reads files that name an extension to install from a system-wide folder, which
+    /// on the Mac is Google Chrome's: /Library/Application Support/Google/Chrome/External
+    /// Extensions. The engine points that provider at a folder inside its own data folder that
+    /// nothing creates. The step asks the engine which folder the provider reads now and which
+    /// files it would take.
+    @MainActor
+    private func externalExtensionsFolderChecks() throws {
+        guard let state = ChromiumEngineDiagnostics.externalExtensionsState() else {
+            return log("ABI-GAP \(EngineDiagnostics.externalExtensionsFeature) not advertised: the engine also reads Google Chrome's "
+                       + "system-wide folder for external extensions")
+        }
+        guard let userDataDir = runtime.userDataDir else { throw Failure(description: "external extensions folder: the runtime has no engine data folder") }
+        if let problem = state.problem(userDataDir: userDataDir) { throw Failure(description: "external extensions folder: \(problem)") }
+        try check(!state.systemDirectory.hasPrefix("/Library/"), "external extensions folder: the engine reads \(state.systemDirectory)")
+        try check(!FileManager.default.fileExists(atPath: state.systemDirectory),
+                  "external extensions folder: \(state.systemDirectory) exists; nothing of Darni's makes it")
+        log("PASS external extensions folder (security EX-01, ABI 1.77): Google Chrome's system-wide folder is not read; the engine's "
+            + "system-wide provider reads \(state.systemDirectory), which does not exist, and would take no file")
     }
 
     /// Safe Browsing on a tab (engine patches tab/079 and tab/108, ABI 1.76). Since Chromium 159

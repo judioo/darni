@@ -1,7 +1,7 @@
 import XCTest
 @testable import ReArc
 
-/// The engine's diagnostic replies (ABI 1.75 and 1.76, the Chromium 159 move): parsed and judged
+/// The engine's diagnostic replies (ABI 1.75 to 1.77, the Chromium 159 move): parsed and judged
 /// without an engine. The self-test steps "native messaging folder" and "Safe Browsing on a tab"
 /// ask a running engine and judge its replies with the same functions.
 final class EngineDiagnosticsTests: XCTestCase {
@@ -61,6 +61,69 @@ final class EngineDiagnosticsTests: XCTestCase {
         for text in ["", "[]", "{}", #"{"user_directory":"/d","own":true}"#, #"{"user_directory":"","system_directory":"/d","own":true}"#,
                      #"{"user_directory":"/d","system_directory":"/d","own":"yes"}"#, #"{"user_directory":1,"system_directory":"/d","own":true}"#] {
             XCTAssertNil(EngineDiagnostics.nativeMessagingState(json: json(text)), text)
+        }
+    }
+
+    // MARK: External extensions folder (security EX-01)
+
+    private let dataFolder = URL(fileURLWithPath: "/data/Chromium", isDirectory: true)
+
+    func testASystemProviderInsideTheDataFolderWithNoFileIsAccepted() throws {
+        let state = try XCTUnwrap(EngineDiagnostics.externalExtensionsState(json: json("""
+            {"user_data_directory":"/data/Chromium","user_directory":"/data/Chromium/External Extensions",
+             "system_directory":"/data/Chromium/NoSystemExternalExtensions","own":true,"system_files":[]}
+            """)))
+        XCTAssertEqual(state, .init(userDataDirectory: "/data/Chromium", userDirectory: "/data/Chromium/External Extensions",
+                                    systemDirectory: "/data/Chromium/NoSystemExternalExtensions", own: true, systemFiles: []))
+        XCTAssertNil(state.problem(userDataDir: dataFolder))
+        XCTAssertNil(state.problem(userDataDir: URL(fileURLWithPath: "/data/Chromium/")))
+    }
+
+    /// An engine that still reads Google Chrome's folder (no fix, or the fix undone).
+    func testGoogleChromesSystemFolderIsAProblem() throws {
+        let state = try XCTUnwrap(EngineDiagnostics.externalExtensionsState(json: json("""
+            {"user_data_directory":"/data/Chromium","user_directory":"/data/Chromium/External Extensions",
+             "system_directory":"/Library/Application Support/Google/Chrome/External Extensions","own":false,"system_files":[]}
+            """)))
+        let problem = try XCTUnwrap(state.problem(userDataDir: dataFolder))
+        XCTAssertTrue(problem.contains("/Library/Application Support/Google/Chrome/External Extensions"), problem)
+        // The engine's word alone is not taken: the folder must be inside the data folder too.
+        var claimed = state
+        claimed.own = true
+        XCTAssertNotNil(claimed.problem(userDataDir: dataFolder))
+        // A folder beside the data folder whose name starts the same is not inside it.
+        var beside = state
+        beside.own = true
+        beside.systemDirectory = "/data/Chromium2/NoSystemExternalExtensions"
+        XCTAssertNotNil(beside.problem(userDataDir: dataFolder))
+    }
+
+    /// The provider's folder exists after all and holds files it would take.
+    func testFilesTheSystemProviderWouldTakeAreAProblem() throws {
+        let state = try XCTUnwrap(EngineDiagnostics.externalExtensionsState(json: json("""
+            {"user_data_directory":"/data/Chromium","user_directory":"/data/Chromium/External Extensions",
+             "system_directory":"/data/Chromium/NoSystemExternalExtensions","own":true,
+             "system_files":["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.json","external_extensions.json"]}
+            """)))
+        let problem = try XCTUnwrap(state.problem(userDataDir: dataFolder))
+        XCTAssertTrue(problem.contains("external_extensions.json"), problem)
+    }
+
+    func testAnEngineOnAnotherDataFolderIsAProblemForExternalExtensionsToo() throws {
+        let state = try XCTUnwrap(EngineDiagnostics.externalExtensionsState(json: json("""
+            {"user_data_directory":"/Users/x/Library/Application Support/Chromium",
+             "user_directory":"/Users/x/Library/Application Support/Chromium/External Extensions",
+             "system_directory":"/Users/x/Library/Application Support/Chromium/NoSystemExternalExtensions","own":true,"system_files":[]}
+            """)))
+        XCTAssertNotNil(state.problem(userDataDir: URL(fileURLWithPath: "/Users/x/Library/Application Support/ReArc/Chromium")))
+    }
+
+    func testAnExternalExtensionsReplyThatIsNotTheStateIsRefused() {
+        for text in ["", "[]", "{}", #"{"user_data_directory":"/d","user_directory":"/d/External Extensions","system_directory":"/d/x","own":true}"#,
+                     #"{"user_data_directory":"/d","user_directory":"/d/External Extensions","system_directory":"/d/x","own":"yes","system_files":[]}"#,
+                     #"{"user_data_directory":"/d","user_directory":"/d/External Extensions","system_directory":"","own":true,"system_files":[]}"#,
+                     #"{"user_data_directory":"/d","user_directory":"/d/External Extensions","system_directory":"/d/x","own":true,"system_files":[1]}"#] {
+            XCTAssertNil(EngineDiagnostics.externalExtensionsState(json: json(text)), text)
         }
     }
 

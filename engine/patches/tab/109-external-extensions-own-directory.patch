@@ -1,0 +1,371 @@
+From: ReArc Authors
+Subject: [PATCH] P-TAB-001 external extensions are not read from Google Chrome's system folder (security EX-01; ABI 1.77, bridge 0.90.0)
+
+For every profile Chromium makes two providers of "external extensions" on
+the Mac (chrome/browser/extensions/external_provider_impl.cc). Each reads a
+folder of <extension id>.json files, or one external_extensions.json; a file
+names a Web Store update URL or a .crx file, and Chromium installs the
+extension it names (disabled until the person agrees).
+
+- The user folder, chrome::DIR_USER_EXTERNAL_EXTENSIONS:
+  <user data>/External Extensions. For Darni that is inside its own data
+  folder.
+- The system folder, chrome::DIR_EXTERNAL_EXTENSIONS. On the Mac it is a
+  literal path, /Library/Application Support/Google/Chrome/External
+  Extensions (chrome/common/chrome_paths.cc): Google Chrome's folder, in an
+  unbranded build too. Installers of other software write it for Chrome.
+
+So an extension an installer registered for Google Chrome was offered in
+Darni as well (security EX-01, low: writing that folder needs an
+administrator, and the provider takes only files root owns along their whole
+path). It is the same class as NM-01 (tab/107): a system-wide folder of
+another browser that Darni never meant to read.
+
+What this patch does.
+
+- rearc::UseOwnExternalExtensionsDirectory() overrides
+  chrome::DIR_EXTERNAL_EXTENSIONS with <user data>/NoSystemExternalExtensions.
+  Nothing creates that folder, so the system provider finds no file. Were it
+  made, the provider would still take nothing from it: no path inside a
+  person's data folder is owned by root all the way. It runs once, when the
+  bridge takes over the application (InstallReArcAppDelegateAndMenu, from
+  ChromeBrowserMainPartsMac::PreCreateThreads), right after tab/107's
+  override: the user data folder is final and no profile or extension is
+  loaded. It fails closed (CHECK). Stock Chromium, with no engine host, never
+  calls it. The user folder and its provider are not changed.
+- Why a folder of its own and not the user folder, as tab/107 does: the two
+  providers differ (the system one checks ownership), so one folder for both
+  would log an error for every file the user provider reads.
+- ReArcEngineCopyExternalExtensionsState(&json): the user data folder, the
+  two folders as Chromium resolves them, whether the system one is inside
+  the user data folder, and the names of the files the system provider would
+  take from its folder now. For tests and the host's self-test.
+- For tests only, --rearc-test-system-external-extensions-dir=<absolute
+  folder> stands for the system folder before the override runs, so a test
+  can put files "in the system folder" without writing under /Library. It
+  cannot widen anything: the override replaces it like the literal, in every
+  build.
+- Feature "external_extensions_own_directory", ABI 1.77, bridge 0.90.0. One
+  function, no struct, no callback, no event.
+
+State. Nothing is persisted and no folder is created. An extension that an
+earlier build installed from the system folder (none is known: the folder
+does not exist on a Mac without such an installer) is handled by Chromium as
+for any external extension whose file is gone: it is uninstalled.
+
+Tests: engine/tests/c_abi_external_extensions_host.mm (run_c_abi.py
+external_extensions): two files in a stand-in system folder are not listed,
+the system folder is the one inside the user data folder and does not exist,
+the user folder is unchanged, and the profile holds nothing of the planted
+extension. engine/tests/check_abi177_imports.py: the struct layouts of 1.76
+are unchanged, one function is added. The shell's self-test step "external
+extensions folder" (ChromiumSelfTest.externalExtensionsFolderChecks) asserts
+the same on the running app.
+
+Touches (bridge only): rearc_external_extensions.{h,cc} (new),
+rearc_app_delegate_mac.mm, rearc_engine_abi.{h,mm}, rearc_engine_entry_mac.mm;
+chrome/browser/BUILD.gn; chrome/app/framework.exports and framework.order.
+
+First applied: 2026-11-29 onto Chromium 159.0.8154.34 (4deb883708), after
+tab/108.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+
+diff --git a/chrome/app/framework.exports b/chrome/app/framework.exports
+index d9bd46b767..c550f1e92a 100644
+--- a/chrome/app/framework.exports
++++ b/chrome/app/framework.exports
+@@ -85,6 +85,7 @@ _ReArcEngineAllowTestSwitches
+ _ReArcEngineSafeBrowsingAvailable
+ _ReArcEngineCopyNativeMessagingState
+ _ReArcTabCopySafeBrowsingState
++_ReArcEngineCopyExternalExtensionsState
+ _ReArcEngineRun
+ _ReArcEngineShutdown
+ _ReArcEngineDefaultProfile
+diff --git a/chrome/app/framework.order b/chrome/app/framework.order
+index 153d723446..a199aae8e0 100644
+--- a/chrome/app/framework.order
++++ b/chrome/app/framework.order
+@@ -94,6 +94,7 @@ _ReArcEngineAllowTestSwitches
+ _ReArcEngineSafeBrowsingAvailable
+ _ReArcEngineCopyNativeMessagingState
+ _ReArcTabCopySafeBrowsingState
++_ReArcEngineCopyExternalExtensionsState
+ _ReArcEngineRun
+ _ReArcEngineShutdown
+ _ReArcEngineDefaultProfile
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+index d9d3e3f229..74c1bb7a6d 100644
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1776,6 +1776,8 @@ source_set("core") {
+       "rearc_bridge/rearc_webauthn.h",
+       "rearc_bridge/rearc_native_messaging.cc",
+       "rearc_bridge/rearc_native_messaging.h",
++      "rearc_bridge/rearc_external_extensions.cc",
++      "rearc_bridge/rearc_external_extensions.h",
+       "rearc_bridge/rearc_display_capture.cc",
+       "rearc_bridge/rearc_display_capture.h",
+       "rearc_bridge/rearc_fullscreen.cc",
+diff --git a/chrome/browser/rearc_bridge/rearc_app_delegate_mac.mm b/chrome/browser/rearc_bridge/rearc_app_delegate_mac.mm
+index b644ce123d..344d31a84b 100644
+--- a/chrome/browser/rearc_bridge/rearc_app_delegate_mac.mm
++++ b/chrome/browser/rearc_bridge/rearc_app_delegate_mac.mm
+@@ -9,6 +9,7 @@
+ #include "base/check_op.h"
+ #include "base/logging.h"
+ #include "chrome/browser/rearc_bridge/rearc_engine_lifecycle.h"
++#include "chrome/browser/rearc_bridge/rearc_external_extensions.h"
+ #include "chrome/browser/rearc_bridge/rearc_native_messaging.h"
+ 
+ @implementation ReArcAppDelegate
+@@ -50,6 +51,9 @@ void InstallReArcAppDelegateAndMenu() {
+   // Security NM-01 (tab/107): before any profile or extension loads, native
+   // messaging hosts are found in the user data folder only.
+   UseOwnNativeMessagingDirectory();
++  // Security EX-01 (tab/109): nor are external extensions read from Google
++  // Chrome's system folder.
++  UseOwnExternalExtensionsDirectory();
+   // Retained for the life of the process; the host outlives registration.
+   static ReArcAppDelegate* delegate = [[ReArcAppDelegate alloc] init];
+   NSApp.delegate = delegate;
+diff --git a/chrome/browser/rearc_bridge/rearc_engine_abi.h b/chrome/browser/rearc_bridge/rearc_engine_abi.h
+index 86601b5cf2..75ca2bf609 100644
+--- a/chrome/browser/rearc_bridge/rearc_engine_abi.h
++++ b/chrome/browser/rearc_bridge/rearc_engine_abi.h
+@@ -42,7 +42,7 @@ enum {
+   REARC_SCRIPT_ERROR = 17,
+   REARC_TIMEOUT = 18
+ };
+-enum { REARC_ABI_VERSION = 1, REARC_ABI_MINOR_VERSION = 76, REARC_MAX_BLOB_BYTES = 16777216 };
++enum { REARC_ABI_VERSION = 1, REARC_ABI_MINOR_VERSION = 77, REARC_MAX_BLOB_BYTES = 16777216 };
+ 
+ // kind: 0 created, 1 updated, 2 closed, 3 navigation committed, 4 failed.
+ // ABI 1.25 adds kind 5 discarded, 6 discard cleared (also on state refresh).
+@@ -171,6 +171,21 @@ REARC_ENGINE_EXPORT ReArcStatus ReArcEngineCopyNativeMessagingState(
+ // whether the engine can protect at all (the API key). Nothing is persisted.
+ REARC_ENGINE_EXPORT ReArcStatus ReArcTabCopySafeBrowsingState(uint64_t tab_id,
+                                                               char** json);
++// external_extensions_own_directory (ABI 1.77, tab/109, security EX-01):
++// Chromium's system-wide folder of external extensions, which on the Mac is
++// Google Chrome's (/Library/Application Support/Google/Chrome/External
++// Extensions), is not read: when the engine starts it points that provider
++// at <user data>/NoSystemExternalExtensions, which nothing creates. The user
++// folder, <user data>/External Extensions, is unchanged. This reports it,
++// for tests and the host's self-test. *json, to free with ReArcBufferFree:
++// {"user_data_directory"; "user_directory", "system_directory": the two
++// folders as Chromium resolves them now; "own": the system folder is inside
++// the user data folder; "system_files": the names of the files the system
++// provider would take from its folder now (external_extensions.json and
++// every other *.json in it), sorted: empty unless someone made that folder}.
++// Main thread; it lists one folder and nothing else. Nothing is persisted.
++REARC_ENGINE_EXPORT ReArcStatus ReArcEngineCopyExternalExtensionsState(
++    char** json);
+ REARC_ENGINE_EXPORT int ReArcEngineRun(int argc, const char* const* argv);
+ REARC_ENGINE_EXPORT ReArcStatus ReArcEngineShutdown(bool force,
+                                                     ReArcCompletion completion,
+diff --git a/chrome/browser/rearc_bridge/rearc_engine_abi.mm b/chrome/browser/rearc_bridge/rearc_engine_abi.mm
+index 6d45993b46..c1248f8cf8 100644
+--- a/chrome/browser/rearc_bridge/rearc_engine_abi.mm
++++ b/chrome/browser/rearc_bridge/rearc_engine_abi.mm
+@@ -962,6 +962,7 @@ bool ReArcEngineHasFeature(const char* feature) {
+          std::string(feature) == "safe_browsing_tab_helpers" ||
+          std::string(feature) == "native_messaging_own_directory" ||
+          std::string(feature) == "safe_browsing_tab_state" ||
++         std::string(feature) == "external_extensions_own_directory" ||
+          std::string(feature) == "context_menu_link_open" ||
+          std::string(feature) == "context_menu_save_link" ||
+          std::string(feature) == "fullscreen_origin" ||
+diff --git a/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm b/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm
+index 55f49790de..63459d9d23 100644
+--- a/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm
++++ b/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm
+@@ -45,7 +45,7 @@ bool HandleTerminateCancel() override {
+ 
+ const char* ReArcEngineBridgeVersion(void) {
+   CHECK([NSThread isMainThread]);
+-  return "0.89.0";
++  return "0.90.0";
+ }
+ 
+ void ReArcEngineSetLifecycleCallbacks(
+diff --git a/chrome/browser/rearc_bridge/rearc_external_extensions.cc b/chrome/browser/rearc_bridge/rearc_external_extensions.cc
+new file mode 100644
+index 0000000000..77a7b28bbb
+--- /dev/null
++++ b/chrome/browser/rearc_bridge/rearc_external_extensions.cc
+@@ -0,0 +1,128 @@
++// Copyright 2026 The ReArc Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/rearc_bridge/rearc_external_extensions.h"
++
++#include <pthread.h>
++
++#include <algorithm>
++#include <cstdlib>
++#include <cstring>
++#include <optional>
++#include <string>
++#include <utility>
++#include <vector>
++
++#include "base/check.h"
++#include "base/command_line.h"
++#include "base/files/file_enumerator.h"
++#include "base/files/file_path.h"
++#include "base/files/file_util.h"
++#include "base/json/json_writer.h"
++#include "base/path_service.h"
++#include "base/threading/thread_restrictions.h"
++#include "base/values.h"
++#include "chrome/browser/rearc_bridge/rearc_engine_abi.h"
++#include "chrome/common/chrome_paths.h"
++
++namespace rearc {
++namespace {
++
++constexpr char kTestSystemDirectorySwitch[] =
++    "rearc-test-system-external-extensions-dir";
++
++// Inside the user data folder; never created.
++constexpr base::FilePath::CharType kOwnDirectoryName[] =
++    FILE_PATH_LITERAL("NoSystemExternalExtensions");
++
++// The files extensions::ExternalPrefLoader would take from a folder
++// (external_pref_loader.cc): external_extensions.json, and every other
++// *.json directly in it. Names only, sorted.
++std::vector<std::string> ExternalExtensionFiles(const base::FilePath& folder) {
++  std::vector<std::string> names;
++  if (!base::PathExists(folder)) {
++    return names;
++  }
++  base::FileEnumerator files(folder, /*recursive=*/false,
++                             base::FileEnumerator::FILES);
++  for (base::FilePath file = files.Next(); !file.empty();
++       file = files.Next()) {
++    if (file.MatchesExtension(FILE_PATH_LITERAL(".json"))) {
++      names.push_back(file.BaseName().AsUTF8Unsafe());
++    }
++  }
++  std::ranges::sort(names);
++  return names;
++}
++
++// A reply for the host to free with ReArcBufferFree.
++ReArcStatus CopyReply(const std::string& text, char** out) {
++  char* copy = static_cast<char*>(malloc(text.size() + 1));
++  if (!copy) {
++    return REARC_INTERNAL;
++  }
++  std::memcpy(copy, text.c_str(), text.size() + 1);
++  *out = copy;
++  return REARC_OK;
++}
++
++}  // namespace
++
++void UseOwnExternalExtensionsDirectory() {
++  CHECK(pthread_main_np());
++  const base::CommandLine& command_line =
++      *base::CommandLine::ForCurrentProcess();
++  if (command_line.HasSwitch(kTestSystemDirectorySwitch)) {
++    base::FilePath fake =
++        command_line.GetSwitchValuePath(kTestSystemDirectorySwitch);
++    if (fake.IsAbsolute()) {
++      base::PathService::OverrideAndCreateIfNeeded(
++          chrome::DIR_EXTERNAL_EXTENSIONS, fake, /*is_absolute=*/true,
++          /*create=*/false);
++    }
++  }
++  // Fails closed: without the override the system folder would be read.
++  base::FilePath user_data;
++  CHECK(base::PathService::Get(chrome::DIR_USER_DATA, &user_data));
++  CHECK(user_data.IsAbsolute());
++  CHECK(base::PathService::OverrideAndCreateIfNeeded(
++      chrome::DIR_EXTERNAL_EXTENSIONS, user_data.Append(kOwnDirectoryName),
++      /*is_absolute=*/true, /*create=*/false));
++}
++
++}  // namespace rearc
++
++ReArcStatus ReArcEngineCopyExternalExtensionsState(char** json) {
++  CHECK(pthread_main_np());
++  if (!json) {
++    return REARC_INVALID_ARGUMENT;
++  }
++  *json = nullptr;
++  base::FilePath user_data;
++  base::FilePath user_directory;
++  base::FilePath system_directory;
++  if (!base::PathService::Get(chrome::DIR_USER_DATA, &user_data) ||
++      !base::PathService::Get(chrome::DIR_USER_EXTERNAL_EXTENSIONS,
++                              &user_directory) ||
++      !base::PathService::Get(chrome::DIR_EXTERNAL_EXTENSIONS,
++                              &system_directory)) {
++    return REARC_INVALID_STATE;
++  }
++  base::DictValue reply;
++  reply.Set("user_data_directory", user_data.AsUTF8Unsafe());
++  reply.Set("user_directory", user_directory.AsUTF8Unsafe());
++  reply.Set("system_directory", system_directory.AsUTF8Unsafe());
++  reply.Set("own", user_data.IsParent(system_directory));
++  base::ListValue files;
++  {
++    // One folder listing, for tests and the host's self-test.
++    base::ScopedAllowBlockingForTesting allow_blocking;
++    for (std::string& name : rearc::ExternalExtensionFiles(system_directory)) {
++      files.Append(std::move(name));
++    }
++  }
++  reply.Set("system_files", std::move(files));
++  std::optional<std::string> text = base::WriteJson(reply);
++  return text ? rearc::CopyReply(*text, json) : REARC_INTERNAL;
++}
+diff --git a/chrome/browser/rearc_bridge/rearc_external_extensions.h b/chrome/browser/rearc_bridge/rearc_external_extensions.h
+new file mode 100644
+index 0000000000..528dc3f213
+--- /dev/null
++++ b/chrome/browser/rearc_bridge/rearc_external_extensions.h
+@@ -0,0 +1,39 @@
++// Copyright 2026 The ReArc Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_REARC_BRIDGE_REARC_EXTERNAL_EXTENSIONS_H_
++#define CHROME_BROWSER_REARC_BRIDGE_REARC_EXTERNAL_EXTENSIONS_H_
++
++namespace rearc {
++
++// Security EX-01 (tab/109). For every profile Chromium reads "external
++// extensions" (an <extension id>.json per extension, or one
++// external_extensions.json, each naming a Web Store update URL or a .crx
++// file to install) from two folders: the user folder
++// (chrome::DIR_USER_EXTERNAL_EXTENSIONS: <user data>/External Extensions) and
++// the system folder (chrome::DIR_EXTERNAL_EXTENSIONS), which on the Mac is
++// the literal /Library/Application Support/Google/Chrome/External Extensions:
++// Google Chrome's folder, in an unbranded build too. An extension an
++// installer put there for Google Chrome would be offered in the host
++// application as well.
++//
++// This points the system folder at <user data>/NoSystemExternalExtensions, a
++// folder nothing creates, so that provider finds no file. (Were the folder
++// made, the provider would still read nothing from it: on the Mac it takes
++// only files that root owns along their whole path.) The user folder, which
++// is the host application's own, is not changed. Called once, on the main
++// thread, when the bridge takes over the application (Chromium's
++// PreCreateThreads: the user data folder is final and no profile or
++// extension is loaded yet). Stock Chromium, with no engine host, never calls
++// it. Nothing is persisted and no folder is created.
++//
++// For tests only, --rearc-test-system-external-extensions-dir=<absolute
++// folder> stands for the system folder before this runs (files in a scratch
++// folder instead of under /Library). It cannot widen anything: this function
++// replaces it like the literal.
++void UseOwnExternalExtensionsDirectory();
++
++}  // namespace rearc
++
++#endif  // CHROME_BROWSER_REARC_BRIDGE_REARC_EXTERNAL_EXTENSIONS_H_

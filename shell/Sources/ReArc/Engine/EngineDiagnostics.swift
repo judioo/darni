@@ -8,6 +8,8 @@ enum EngineDiagnostics {
     static let nativeMessagingFeature = "native_messaging_own_directory"
     /// Feature `safe_browsing_tab_state` (ABI 1.76, engine patch tab/108).
     static let safeBrowsingTabStateFeature = "safe_browsing_tab_state"
+    /// Feature `external_extensions_own_directory` (ABI 1.77, engine patch tab/109, security EX-01).
+    static let externalExtensionsFeature = "external_extensions_own_directory"
 
     /// Where the engine looks for native messaging hosts.
     struct NativeMessagingState: Equatable {
@@ -42,6 +44,49 @@ enum EngineDiagnostics {
               let system = object["system_directory"] as? String, !system.isEmpty,
               let own = object["own"] as? Bool else { return nil }
         return NativeMessagingState(userDirectory: user, systemDirectory: system, own: own, manifest: object["manifest"] as? String)
+    }
+
+    /// Where the engine reads "external extensions" from: files that name an extension to install.
+    struct ExternalExtensionsState: Equatable {
+        /// The engine's data folder.
+        var userDataDirectory: String
+        /// `<user data>/External Extensions`: the per-user folder, inside Darni's own data.
+        var userDirectory: String
+        /// What the engine's system-wide provider reads. With the engine's fix, a folder inside
+        /// the data folder that nothing creates (not Google Chrome's folder under /Library).
+        var systemDirectory: String
+        /// The engine's own word that the system folder is inside the data folder.
+        var own: Bool
+        /// The files that provider would take from its folder now.
+        var systemFiles: [String]
+
+        /// Nil when the system-wide provider reads nothing and from inside `userDataDir`; else
+        /// what is wrong.
+        func problem(userDataDir: URL) -> String? {
+            func path(_ url: URL) -> String { url.resolvingSymlinksInPath().standardizedFileURL.path }
+            let root = path(userDataDir)
+            if path(URL(fileURLWithPath: userDataDirectory, isDirectory: true)) != root {
+                return "the engine's data folder is \(userDataDirectory), not \(userDataDir.path)"
+            }
+            let system = path(URL(fileURLWithPath: systemDirectory, isDirectory: true))
+            if !own || !system.hasPrefix(root + "/") {
+                return "the engine still reads a system-wide folder for external extensions: \(systemDirectory)"
+            }
+            if !systemFiles.isEmpty {
+                return "the engine's system-wide provider of external extensions would take \(systemFiles.joined(separator: ", ")) from \(systemDirectory)"
+            }
+            return nil
+        }
+    }
+
+    static func externalExtensionsState(json: Data) -> ExternalExtensionsState? {
+        guard let object = try? JSONSerialization.jsonObject(with: json) as? [String: Any],
+              let root = object["user_data_directory"] as? String, !root.isEmpty,
+              let user = object["user_directory"] as? String, !user.isEmpty,
+              let system = object["system_directory"] as? String, !system.isEmpty,
+              let own = object["own"] as? Bool,
+              let files = object["system_files"] as? [String] else { return nil }
+        return ExternalExtensionsState(userDataDirectory: root, userDirectory: user, systemDirectory: system, own: own, systemFiles: files)
     }
 
     /// The helpers of Safe Browsing a tab must hold, by their names in the engine's reply.

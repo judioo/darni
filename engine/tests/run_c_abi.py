@@ -604,6 +604,8 @@ def quiet_local_state(user_data_dir):
         state.write_text(json.dumps({"dns_over_https": {"mode": "off"}}))
 
 
+# c_abi_external_extensions_host.mm: the extension the planted files name (never installed).
+EX01_EXTENSION_ID = "b" * 32
 # c_abi_initial_preferences_host.mm: the home page the planted file names.
 IP01_MARKER = "http://127.0.0.1:9/planted-by-initial-preferences"
 
@@ -818,7 +820,7 @@ def main():
     worker = threading.Thread(target=server.serve_forever, daemon=True)
     worker.start()
     try:
-        for kind in (sys.argv[1:] or ("launch", "devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "history", "danger", "discard", "passwords", "context", "permissions", "files", "dialogs", "helpers", "find", "downloads", "webui", "migration", "shutdown", "shutdown_veto", "fast_quit", "core", "services", "urls", "eval", "scheme_return", "profiles", "containers", "identity", "zoom", "messages", "branding", "theme", "display_capture", "dark_mode", "freeze", "freeze_now", "local_passkeys", "native_messaging", "safe_browsing_state", "old_downloads", "initial_preferences")):
+        for kind in (sys.argv[1:] or ("launch", "devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "history", "danger", "discard", "passwords", "context", "permissions", "files", "dialogs", "helpers", "find", "downloads", "webui", "migration", "shutdown", "shutdown_veto", "fast_quit", "core", "services", "urls", "eval", "scheme_return", "profiles", "containers", "identity", "zoom", "messages", "branding", "theme", "display_capture", "dark_mode", "freeze", "freeze_now", "local_passkeys", "native_messaging", "safe_browsing_state", "old_downloads", "initial_preferences", "external_extensions")):
             source = ENGINE / f"tests/c_abi_{kind}_host.mm"
             refuse_offline_unsafe_host(kind, source.read_text(errors="replace"), OUT)
             subprocess.run([
@@ -869,6 +871,16 @@ def main():
                     "distribution": {"skip_first_run_ui": True}}))
                 env["CFFIXED_USER_HOME"] = str(fake_home)
                 env["REARC_IP_PLANTED_FILE"] = str(planted)
+            if kind == "external_extensions":
+                # Security EX-01 (tab/109): what an installer would put into Google Chrome's
+                # system folder, in a stand-in for it. Nothing is written under /Library.
+                fake_system = (workspace / "external-extensions-system").resolve()
+                fake_system.mkdir(exist_ok=True)
+                entry = {"external_update_url": "http://127.0.0.1:9/planted-external-extension"}
+                (fake_system / f"{EX01_EXTENSION_ID}.json").write_text(json.dumps(entry))
+                (fake_system / "external_extensions.json").write_text(json.dumps({EX01_EXTENSION_ID: entry}))
+                env["REARC_EX_FAKE_SYSTEM_DIR"] = str(fake_system)
+                env["REARC_EX_USER_DATA_DIR"] = str(profile)
             if kind == "native_messaging":
                 # Security NM-01 (tab/107): a manifest only in the stand-in for the system folder
                 # and one only in the user folder. Nothing is written under /Library.
@@ -938,6 +950,7 @@ def main():
                         # Dropped by a release engine (tab/078). A debug engine passes every switch
                         # through and would read the planted file, so it is not given the switch.
                         *(["--force-first-run"] if kind == "initial_preferences" and drops_test_switches(OUT) else []),
+                        *([f"--rearc-test-system-external-extensions-dir={env['REARC_EX_FAKE_SYSTEM_DIR']}"] if kind == "external_extensions" else []),
                         *([f"--rearc-test-system-native-messaging-dir={env['REARC_NM_FAKE_SYSTEM_DIR']}",
                            "--use-fake-native-screen-capture-picker", "--use-fake-dmserver"] if kind == "native_messaging" else []),
                         *([f"--mark_as_phishing=http://127.0.0.1:{server.server_port}/phishing-a,http://localhost:{server.server_port}/phishing-b"] if kind == "interstitials" else []),
@@ -981,6 +994,12 @@ def main():
                     assert "ReArc engine: ignoring launch switch --force-first-run" in log.read_text(errors="replace")
                 print("A planted initial preferences file reached nothing in the new profile"
                       + (", and --force-first-run was dropped" if drops_test_switches(OUT) else "") + " PASS", flush=True)
+            if kind == "external_extensions":
+                assert not (profile / "NoSystemExternalExtensions").exists(), "the engine made the folder it points the system provider at"
+                for name in ("Preferences", "Secure Preferences"):
+                    stored = profile / "Default" / name
+                    assert EX01_EXTENSION_ID not in (stored.read_text(errors="replace") if stored.exists() else ""), f"{name} names the planted extension"
+                print("The profile holds nothing of the extension planted in the stand-in system folder PASS", flush=True)
             if kind == "native_messaging" and drops_test_switches(OUT):
                 dropped = set(re.findall(r"ReArc engine: ignoring launch switch (\S+)", log.read_text(errors="replace")))
                 assert {"--use-fake-native-screen-capture-picker", "--use-fake-dmserver"} <= dropped, dropped
