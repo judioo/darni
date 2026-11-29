@@ -20,6 +20,7 @@
 #include "rearc_engine_abi.h"
 #include <assert.h>
 #include <stdio.h>
+#include <limits.h>
 #include <stdlib.h>
 
 static bool stopped;
@@ -35,8 +36,11 @@ static void ready(void*, uint64_t profile) {
   // The scratch home is in effect: the planted file is where this process would look.
   const char* planted = getenv("REARC_IP_PLANTED_FILE");
   assert(planted);
-  NSString* home = NSHomeDirectory();
-  assert([@(planted) hasPrefix:[home stringByAppendingString:@"/Library/Application Support/"]]);
+  // Real paths on both sides: NSHomeDirectory() gives /var/folders/... for a home the runner
+  // names as /private/var/folders/....
+  char home[PATH_MAX], file[PATH_MAX];
+  assert(realpath(NSHomeDirectory().fileSystemRepresentation, home) && realpath(planted, file));
+  assert([@(file) hasPrefix:[@(home) stringByAppendingString:@"/Library/Application Support/"]]);
   assert([NSFileManager.defaultManager fileExistsAtPath:@(planted)]);
   assert(ReArcEngineShutdown(true, shutdown_done, nullptr) == REARC_OK);
 }

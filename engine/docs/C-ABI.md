@@ -3596,6 +3596,8 @@ folders are one, under the user data folder; bad names are refused. The same run
 `--use-fake-native-screen-capture-picker` and `--use-fake-dmserver` and requires a release engine
 to drop both (tab/078). `engine/tests/check_abi175_imports.py`: layouts kept, one function added.
 Shell: `EngineDiagnosticsTests`, and the self-test step "native messaging folder".
+Built on 2026-11-29 in `out/ReArc-codecs-arm64` (overlay 21a56e06d5 within 310f9514c3); the host
+and the import check pass on that release engine. The self-test step has not run yet (screen).
 
 ## Safe Browsing on a tab (ABI 1.76, bridge 0.89.0)
 
@@ -3624,3 +3626,5 @@ not find a bridge tab.
 **Tests.** `engine/tests/c_abi_safe_browsing_state_host.mm` (`run_c_abi.py safe_browsing_state`):
 a tab of the default profile and a tab of a private profile. `engine/tests/check_abi176_imports.py`.
 Shell: `EngineDiagnosticsTests`, and the self-test step "Safe Browsing on a tab".
+Built on 2026-11-29 in `out/ReArc-codecs-arm64` (overlay 310f9514c3); the host and the import
+check pass on that release engine. The self-test step has not run yet (screen).

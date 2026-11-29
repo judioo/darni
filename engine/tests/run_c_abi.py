@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Native ABI integration tests; run after build.sh, without an active build."""
 import os
+import contextlib
 import hashlib
 import re
 import json
@@ -615,7 +616,10 @@ def seed_old_downloads(history, folder):
     days ago. Columns are read from the table, so a column Chromium adds gets its type's zero."""
     folder.mkdir(exist_ok=True)
     windows_epoch_us = 11644473600 * 1000000
-    with sqlite3.connect(history) as db:
+    # closing(): a connection left open keeps its lock on the History DB (write-ahead log,
+    # shared), and the engine, which opens it with an exclusive lock, then cannot open it: no
+    # history at all, and Chromium's profile error. `with connection` only commits.
+    with contextlib.closing(sqlite3.connect(history)) as db:
         assert db.execute("SELECT count(*) FROM downloads").fetchone()[0] == 0
         columns = [(row[1], (row[2] or "").upper()) for row in db.execute("PRAGMA table_info(downloads)")]
         for index, days in enumerate(OLD_DOWNLOAD_DAYS):
@@ -903,6 +907,10 @@ def main():
                         "timeout", "-k", "5", "300" if kind in ("freeze", "freeze_now") else "120" if kind in ("devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "helpers", "webui", "urls", "profiles", "migration", "dialogs", "files", "permissions", "context", "passwords", "display_capture", "dark_mode") else "45", str(executable),
                         f"--user-data-dir={profile}", "--use-mock-keychain", f"--log-net-log={netlog}",
                         "--enable-logging=stderr",  # so an ignored test switch shows in the log (below)
+                        # Chromium's "Your profile could not be opened correctly" is a modal alert on
+                        # the screen that stops the host until its timeout. Without it the host's own
+                        # assertions report what the profile lost.
+                        "--noerrdialogs",
                         *NO_OUTSIDE_NETWORK,
                         *(["--process-per-site", *(["--disable-features=WebContentsDiscard"] if phase else [])] if kind == "discard" else []),
                         *(["--safebrowsing-manual-download-blacklist=" + hashlib.sha256(b"a" * 65536).hexdigest()] if kind == "danger" else []),
@@ -960,7 +968,7 @@ def main():
                         assert not leak, "leak check attempted with password_leak_detection off"
                         print("No leak-check request with leak detection off PASS", flush=True)
             if kind == "old_downloads":
-                with sqlite3.connect(f"file:{profile / 'Default/History'}?mode=ro", uri=True) as db:
+                with contextlib.closing(sqlite3.connect(f"file:{profile / 'Default/History'}?mode=ro", uri=True)) as db:
                     kept = [row[0] for row in db.execute("SELECT guid FROM downloads ORDER BY start_time")]
                 assert kept == [f"old-downloads-{days}" for days in OLD_DOWNLOAD_DAYS], kept
                 print(f"History DB still holds all {len(kept)} downloads, the three older than 90 days among them PASS", flush=True)
