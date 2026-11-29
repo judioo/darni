@@ -188,10 +188,10 @@ index 8efc074cbc..7059a6af31 100644
  void ReArcEngineSetLifecycleCallbacks(
 diff --git a/chrome/browser/rearc_bridge/rearc_native_messaging.cc b/chrome/browser/rearc_bridge/rearc_native_messaging.cc
 new file mode 100644
-index 0000000000..d7a37f9098
+index 0000000000..6c083325a3
 --- /dev/null
 +++ b/chrome/browser/rearc_bridge/rearc_native_messaging.cc
-@@ -0,0 +1,111 @@
+@@ -0,0 +1,126 @@
 +// Copyright 2026 The ReArc Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -208,11 +208,11 @@ index 0000000000..d7a37f9098
 +#include "base/check.h"
 +#include "base/command_line.h"
 +#include "base/files/file_path.h"
++#include "base/files/file_util.h"
 +#include "base/json/json_writer.h"
 +#include "base/path_service.h"
 +#include "base/threading/thread_restrictions.h"
 +#include "base/values.h"
-+#include "chrome/browser/extensions/api/messaging/launch_context.h"  // nogncheck
 +#include "chrome/browser/extensions/api/messaging/native_messaging_host_manifest.h"  // nogncheck
 +#include "chrome/browser/rearc_bridge/rearc_engine_abi.h"
 +#include "chrome/common/chrome_paths.h"
@@ -222,6 +222,23 @@ index 0000000000..d7a37f9098
 +
 +constexpr char kTestSystemDirectorySwitch[] =
 +    "rearc-test-system-native-messaging-dir";
++
++// What extensions::LaunchContext::FindManifest does on POSIX
++// (launch_context_posix.cc; it is private): <name>.json in the user folder,
++// then in the system folder, each as PathService resolves it now.
++base::FilePath FindManifestAsChromiumDoes(const std::string& host_name) {
++  for (int key :
++       {chrome::DIR_USER_NATIVE_MESSAGING, chrome::DIR_NATIVE_MESSAGING}) {
++    base::FilePath folder;
++    if (base::PathService::Get(key, &folder)) {
++      base::FilePath path = folder.Append(host_name + ".json");
++      if (base::PathExists(path)) {
++        return path;
++      }
++    }
++  }
++  return base::FilePath();
++}
 +
 +// A reply for the host to free with ReArcBufferFree.
 +ReArcStatus CopyReply(const std::string& text, char** out) {
@@ -291,9 +308,7 @@ index 0000000000..d7a37f9098
 +    // may reach at user level: the user folder, then the system folder. Two
 +    // file checks, for tests and the host's self-test.
 +    base::ScopedAllowBlockingForTesting allow_blocking;
-+    std::string error;
-+    base::FilePath manifest = extensions::LaunchContext::FindManifest(
-+        host_name, /*allow_user_level_hosts=*/true, error);
++    base::FilePath manifest = rearc::FindManifestAsChromiumDoes(host_name);
 +    if (manifest.empty()) {
 +      reply.Set("manifest", base::Value());
 +    } else {
