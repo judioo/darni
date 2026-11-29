@@ -613,6 +613,11 @@ IP01_MARKER = "http://127.0.0.1:9/planted-by-initial-preferences"
 OLD_DOWNLOAD_DAYS = (200, 150, 100, 2, 1)
 
 
+def old_download_guid(days):
+    """A GUID of the form Chromium requires of a download (a debug engine stops on any other)."""
+    return f"00000000-0000-4000-8000-{days:012d}"
+
+
 def seed_old_downloads(history, folder):
     """Five finished downloads in a History DB the engine made: three that started more than 90
     days ago. Columns are read from the table, so a column Chromium adds gets its type's zero."""
@@ -627,7 +632,7 @@ def seed_old_downloads(history, folder):
         for index, days in enumerate(OLD_DOWNLOAD_DAYS):
             start = int((time.time() - days * 86400) * 1000000) + windows_epoch_us
             path = str(folder / f"old-download-{days}.txt")
-            values = {"id": index + 1, "guid": f"old-downloads-{days}", "current_path": path, "target_path": path,
+            values = {"id": index + 1, "guid": old_download_guid(days), "current_path": path, "target_path": path,
                       "start_time": start, "end_time": start + 1000000, "received_bytes": 10, "total_bytes": 10,
                       "state": 1,  # history::DownloadState::COMPLETE
                       "danger_type": 0, "interrupt_reason": 0, "opened": 0, "last_access_time": 0, "transient": 0,
@@ -983,7 +988,7 @@ def main():
             if kind == "old_downloads":
                 with contextlib.closing(sqlite3.connect(f"file:{profile / 'Default/History'}?mode=ro", uri=True)) as db:
                     kept = [row[0] for row in db.execute("SELECT guid FROM downloads ORDER BY start_time")]
-                assert kept == [f"old-downloads-{days}" for days in OLD_DOWNLOAD_DAYS], kept
+                assert kept == [old_download_guid(days) for days in OLD_DOWNLOAD_DAYS], kept
                 print(f"History DB still holds all {len(kept)} downloads, the three older than 90 days among them PASS", flush=True)
             if kind == "initial_preferences":
                 preferences = (profile / "Default/Preferences").read_text(errors="replace")

@@ -10,7 +10,8 @@ static std::string http;
 static void done(void*,ReArcStatus s,bool c){assert(s==0&&!c);stopped=true;puts("SCHEME return + script registration PASS");}
 static void closed(void*,ReArcStatus s,bool c){assert(s==0&&!c);assert(ReArcEngineShutdown(true,done,nullptr)==0);}
 static void result(void*,ReArcStatus s,uint64_t id,uint64_t gen,const char* json,const char* error){
- evaluating=false;assert(s==0&&id==tab&&gen&&json&&!error&&std::string(json)=="42");
+ evaluating=false;fprintf(stderr,"SCHEME_RETURN stage=%d status=%d json=%s error=%s\n",stage,s,json?json:"(null)",error?error:"(null)");
+ assert(s==0&&id==tab&&gen&&json&&!error&&std::string(json)=="42");
  if(stage==0){stage=1;assert(ReArcTabNavigate(tab,"chrome://version/",0)==0);}
  else if(stage==2){stage=3;assert(ReArcTabNavigate(tab,"file:///tmp/rearc-abi-return.html",0)==0);}
  else{assert(stage==4);stage=5;assert(ReArcTabClose(tab,true,closed,nullptr)==0);}
@@ -38,5 +39,8 @@ static void ready(void*,uint64_t p){
  assert(ReArcTabSetScripts(tab,&script,1,installed,nullptr)==0);
 }
 int main(int argc,const char** argv){@autoreleasepool{
- ReArcCallbacks c{ready,event,nullptr,nullptr};assert(ReArcEngineConfigure(1,&c,nullptr)==0);int r=ReArcEngineRun(argc,argv);assert(r==0&&stopped);return r;
+ ReArcCallbacks c{ready,event,nullptr,nullptr};assert(ReArcEngineConfigure(1,&c,nullptr)==0);
+ // A release engine keeps --host-resolver-rules only for a host that asks (launch_switch_filter).
+ assert(ReArcEngineAllowTestSwitches()==REARC_OK);
+ int r=ReArcEngineRun(argc,argv);assert(r==0&&stopped);return r;
 }}
