@@ -15,7 +15,7 @@
 #
 # Usage:
 #   check-rename-update.sh prepare --from APP --to APP [--next APP] [--installed-as NAME.app]
-#                                  [--port N] --work DIR
+#                                  [--port N] [--as-shipped] --work DIR
 #       No launch. Makes test copies of the bundles in DIR, signed again with the release
 #       identity (sign-release.sh, or REARC_UPGRADE_SIGN), a DMG of --to and of --next, and a
 #       signed feed. --next defaults to a copy of --to with its build number raised by 10.
@@ -48,6 +48,21 @@
 #   place for the first run; it is also the fresh-install check.
 # - A copy already running, and the person's own ReArc or Arc, are left alone.
 #
+# --as-shipped (since the Chromium 159 engine): the test copies are stamped with the test feed
+# and key only. They keep the shipped configuration: no ReArcReleaseVerification, no
+# REARC_DATA_DIR, signed as a release is (the passkey group included). Such a copy runs on the
+# account's own data folder, ~/Library/Application Support/ReArc, reads the account's real
+# Keychain and can reach its "this Mac" passkeys. It is the only way to test what a shipped
+# bundle does on its default folder: since Chromium 158 the engine keeps the Safe Storage key
+# ("v10": cookies, saved passwords) only there, and a copy on a throwaway REARC_DATA_DIR turns
+# that rule off (docs/engine/BUMP-159-R1-AUDIT.md). So:
+# - `prepare --as-shipped` may run anywhere (no launch).
+# - `launch` REFUSES unless the account is a fresh one: no ~/Library/Application Support/ReArc
+#   that this work folder did not make, and no person's Darni to mix with. Use a separate
+#   macOS user account, with the work folder where both accounts can read it (/Users/Shared).
+#   The first launch records the account's home in DIR/as-shipped-home.
+# - `verify` checks the data in that home instead of DIR/data.
+#
 # Also reads: REARC_OPENSSL (an OpenSSL 3 for the throwaway Ed25519 key, default: Homebrew's
 # or the one on PATH) and REARC_SPARKLE_TOOLS (Sparkle's command line tools, default: the
 # ones under shell/.build-chromium, as generate-appcast.sh).
@@ -74,9 +89,15 @@ stamp() {
   plutil -replace SUFeedURL -string "http://127.0.0.1:$PORT/appcast.xml" "$plist"
   plutil -replace SUPublicEDKey -string "$PUBLIC_KEY" "$plist"
   plutil -remove ReArcReleaseVerification "$plist" 2>/dev/null || true
-  plutil -insert ReArcReleaseVerification -bool true "$plist"
-  plutil -extract LSEnvironment raw -expect dictionary "$plist" >/dev/null 2>&1 || plutil -insert LSEnvironment -dictionary "$plist"
-  plutil -replace LSEnvironment.REARC_DATA_DIR -string "$WORK/data" "$plist"
+  if [[ ${AS_SHIPPED:-0} == 1 ]]; then
+    # The shipped configuration: the account's own data folder and Keychain (see the header).
+    [[ "$(key "$app" ReArcRelease)" == true ]] || die "$app is not a release bundle: --as-shipped needs the bundles as they ship"
+    plutil -remove LSEnvironment.REARC_DATA_DIR "$plist" 2>/dev/null || true
+  else
+    plutil -insert ReArcReleaseVerification -bool true "$plist"
+    plutil -extract LSEnvironment raw -expect dictionary "$plist" >/dev/null 2>&1 || plutil -insert LSEnvironment -dictionary "$plist"
+    plutil -replace LSEnvironment.REARC_DATA_DIR -string "$WORK/data" "$plist"
+  fi
   "$SIGN" "$app" >"$WORK/logs/sign-$(key "$app" CFBundleVersion)-$(basename "$app" .app).log" 2>&1 \
     || die "signing $app failed (log in $WORK/logs)"
 }
@@ -111,7 +132,7 @@ COMMAND="${1:-}"
 [[ $# -gt 0 ]] && shift
 case "$COMMAND" in
   prepare)
-    FROM="" TO="" NEXT="" INSTALLED_AS="" PORT=8123 WORK=""
+    FROM="" TO="" NEXT="" INSTALLED_AS="" PORT=8123 WORK="" AS_SHIPPED=0
     while [[ $# -gt 0 ]]; do
       case "$1" in
         --from) FROM="$(cd "$2" && pwd)"; shift ;;
@@ -119,6 +140,7 @@ case "$COMMAND" in
         --next) NEXT="$(cd "$2" && pwd)"; shift ;;
         --installed-as) INSTALLED_AS="$2"; shift ;;
         --port) PORT="$2"; shift ;;
+        --as-shipped) AS_SHIPPED=1 ;;
         --work) mkdir -p "$2"; WORK="$(cd "$2" && pwd)"; shift ;;
         *) die "unknown option: $1" ;;
       esac
@@ -175,9 +197,9 @@ case "$COMMAND" in
     "$SHELL_DIR/scripts/make-dmg.sh" "$next_copy" --out "$WORK/next/$(archive_name "$next_copy")" >"$WORK/logs/make-dmg-next.log" 2>&1 \
       || die "the DMG of --next failed (log $WORK/logs/make-dmg-next.log)"
     {
-      printf 'PORT=%q\nINSTALLED_AS=%q\nFROM_BUILD=%q\nTO_BUILD=%q\nNEXT_BUILD=%q\nEXPECT_BUILD=%q\n' \
+      printf 'PORT=%q\nINSTALLED_AS=%q\nFROM_BUILD=%q\nTO_BUILD=%q\nNEXT_BUILD=%q\nEXPECT_BUILD=%q\nAS_SHIPPED=%q\n' \
         "$PORT" "$INSTALLED_AS" "$(key "$from_copy" CFBundleVersion)" "$(key "$to_copy" CFBundleVersion)" \
-        "$(key "$next_copy" CFBundleVersion)" "$(key "$to_copy" CFBundleVersion)"
+        "$(key "$next_copy" CFBundleVersion)" "$(key "$to_copy" CFBundleVersion)" "$AS_SHIPPED"
     } >"$WORK/settings"
     generate
     cat <<EOF
@@ -212,11 +234,25 @@ PY
     load "${1:-}"
     app="$WORK/Applications/$INSTALLED_AS"
     [[ -d $app ]] || die "no installed copy at $app"
-    [[ "$(key "$app" LSEnvironment.REARC_DATA_DIR)" == "$WORK/data" ]] || die "$app has no throwaway data directory in LSEnvironment; it would open the person's own data"
-    curl -fsS -m 5 -o /dev/null "http://127.0.0.1:$PORT/appcast.xml" || die "the feed is not being served: run \`$0 serve $WORK\` first"
-    mkdir -p "$WORK/data"
-    # A data directory with a sidebar is an existing install: no first-run onboarding.
-    [[ -f "$WORK/data/sidebar.json" ]] || echo '{"version":1,"spaces":[],"profiles":[]}' >"$WORK/data/sidebar.json"
+    if [[ ${AS_SHIPPED:-0} == 1 ]]; then
+      # A shipped copy opens this account's own data and Keychain: a fresh account only.
+      [[ -z "$(key "$app" ReArcReleaseVerification)" && -z "$(key "$app" LSEnvironment.REARC_DATA_DIR)" ]] \
+        || die "$app is not stamped as shipped; prepare it again with --as-shipped"
+      own="$HOME/Library/Application Support/ReArc"
+      if [[ -f "$WORK/as-shipped-home" ]]; then
+        [[ "$(cat "$WORK/as-shipped-home")" == "$HOME" ]] || die "this work folder's shipped copy belongs to the account at $(cat "$WORK/as-shipped-home"), not $HOME"
+      else
+        [[ ! -e $own ]] || die "$own exists: this account has Darni data. A shipped copy would open it, and its Keychain and passkeys. Use a fresh macOS user account"
+        printf '%s' "$HOME" >"$WORK/as-shipped-home"
+      fi
+      curl -fsS -m 5 -o /dev/null "http://127.0.0.1:$PORT/appcast.xml" || die "the feed is not being served: run \`$0 serve $WORK\` first"
+    else
+      [[ "$(key "$app" LSEnvironment.REARC_DATA_DIR)" == "$WORK/data" ]] || die "$app has no throwaway data directory in LSEnvironment; it would open the person's own data"
+      curl -fsS -m 5 -o /dev/null "http://127.0.0.1:$PORT/appcast.xml" || die "the feed is not being served: run \`$0 serve $WORK\` first"
+      mkdir -p "$WORK/data"
+      # A data directory with a sidebar is an existing install: no first-run onboarding.
+      [[ -f "$WORK/data/sidebar.json" ]] || echo '{"version":1,"spaces":[],"profiles":[]}' >"$WORK/data/sidebar.json"
+    fi
     note "opening build $(key "$app" CFBundleVersion) at $app in the background; it expects build $EXPECT_BUILD from the feed"
     open -n -g "$app"
     ;;
@@ -238,9 +274,19 @@ PY
     shown="$(plutil -extract CFBundleDisplayName raw "$app/Contents/Resources/en.lproj/InfoPlist.strings" 2>/dev/null || true)"
     [[ "$(key "$app" CFBundleName)" == Darni && "$(key "$app" SUBundleName)" == Darni && $shown == Darni ]] \
       || fail "the installed copy is named '$(key "$app" CFBundleName)' / '$(key "$app" SUBundleName)' / '$shown', expected Darni"
-    [[ "$(key "$app" LSEnvironment.REARC_DATA_DIR)" == "$WORK/data" ]] || fail "the installed copy lost its throwaway data directory"
+    if [[ ${AS_SHIPPED:-0} == 1 ]]; then
+      [[ -f "$WORK/as-shipped-home" && "$(cat "$WORK/as-shipped-home")" == "$HOME" ]] || die "run verify in the account that launched the shipped copy"
+      [[ -z "$(key "$app" ReArcReleaseVerification)" && -z "$(key "$app" LSEnvironment.REARC_DATA_DIR)" ]] \
+        || fail "the installed copy is not in the shipped configuration"
+      data="$HOME/Library/Application Support/ReArc"
+    else
+      [[ "$(key "$app" LSEnvironment.REARC_DATA_DIR)" == "$WORK/data" ]] || fail "the installed copy lost its throwaway data directory"
+      data="$WORK/data"
+    fi
     codesign --verify --deep --strict "$app" 2>/dev/null || fail "the installed copy's signature does not verify"
-    [[ -d "$WORK/data/Chromium" ]] || fail "no Chromium profile in $WORK/data: the copy did not run on the throwaway data"
+    [[ -d "$data/Chromium" ]] || fail "no Chromium profile in $data: the copy did not run on that data"
+    [[ ! -e "$HOME/Library/Application Support/Chromium/Default" || ${AS_SHIPPED:-0} != 1 ]] \
+      || fail "$HOME/Library/Application Support/Chromium has a profile: the engine opened Chromium's own default folder, not Darni's"
     # The feed was asked by the old build under its own name, and after the update by Darni.
     agents="$(cut -f2 "$WORK/http.log" 2>/dev/null | grep -E ' Sparkle/' | sort -u || true)"
     echo "$agents" | sed 's/^/check-rename-update: User-Agent: /'
