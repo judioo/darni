@@ -819,9 +819,7 @@ final class ChromiumRuntime {
         // The engine's own default folder is not named to it (the Safe Storage key, Chromium 158+).
         let engineArguments = ChromiumLaunchArguments.argumentsForEngine(
             arguments, engineDefaultUserDataDir: ChromiumLaunchArguments.engineDefaultUserDataDir(infoDictionary: Bundle.main.infoDictionary))
-        if engineArguments.count != arguments.count {
-            ChromiumLog.info("engine data folder: Chromium's default for this bundle (\(ChromiumLaunchArguments.productDirNameInfoKey))")
-        }
+        ChromiumLog.info(ChromiumLaunchArguments.launchLogLine(engineArguments: engineArguments))
         let owned = engineArguments.map { strdup($0) }
         defer { owned.forEach { free($0) } }
         var argv: [UnsafePointer<CChar>?] = owned.map { UnsafePointer($0) }
@@ -854,6 +852,12 @@ final class ChromiumRuntime {
                 + "Chromium \(String(cString: ReArcEngineVersion())), default profile \(profile)"
         )
         ChromiumLog.info("capabilities: \(capabilities.summary)")
+        // Since Chromium 159 the shell does not name its own default folder to the engine
+        // (`ChromiumLaunchArguments.argumentsForEngine`). The engine says which folder it took.
+        if let userDataDir, let state = ChromiumEngineDiagnostics.nativeMessagingState() {
+            ChromiumLog.info(state.problem(userDataDir: userDataDir).map { "ENGINE DATA FOLDER PROBLEM: \($0)" }
+                                 ?? "engine data folder: the one the shell named; native messaging hosts from it only")
+        }
         // Both callbacks must be registered before any tab exists or editor code runs.
         if capabilities.pageZoom {
             ReArcEngineSetZoomCallback(zoomCallback, context)

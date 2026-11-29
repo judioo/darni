@@ -24,13 +24,20 @@ enum ChromiumLaunchArguments {
     /// engine without it cannot repeat 602. Never remove a feature from this list.
     static let persistedProfileFeatureNames = ["PrepopulatedEnginesMigration", "ApplySearchEngineTypeMigration"]
     /// Engine features ReArc turns on besides those. Nothing here writes anything an older build reads.
-    /// - `GetDisplayMediaRequiresUserActivation` (off by default in Chromium 156): a page may ask
+    /// - `GetDisplayMediaRequiresUserActivation` (off by default in Chromium): a page may ask
     ///   to share the screen (`getDisplayMedia`) only right after the person clicked or typed on
     ///   it, as in Safari and Firefox. Without it a page could put Darni's sharing sheet up at any
     ///   moment, unasked (found by the release self-test of 1317, the first run of its
     ///   screen-sharing step). It is the base feature that decides: Chrome's web preferences
     ///   follow it, and Blink's runtime feature of the same name alone changes nothing.
-    static let enabledEngineFeatureNames = ["GetDisplayMediaRequiresUserActivation"]
+    /// - `DisallowLegacyPrefMacFallback` (off by default in Chromium): Chromium keeps a keyed
+    ///   hash of each tracked preference (the home page, the default search engine, extension
+    ///   settings and more) and resets one whose hash does not fit. With this feature a
+    ///   preference whose encrypted hash is missing is not "healed" through the older, weaker
+    ///   hash: its own comment calls that protection against downgrade attacks. Chromium 156's
+    ///   testing config had it on, so every Darni up to 1517 ran with it; Chromium 159's config
+    ///   no longer sets it, so Darni names it (security, 2026-11-29). No format change either way.
+    static let enabledEngineFeatureNames = ["GetDisplayMediaRequiresUserActivation", "DisallowLegacyPrefMacFallback"]
     /// The one `--enable-features` every launch passes (Chromium keeps the last).
     static let enabledEngineFeatures = "--enable-features=" + (persistedProfileFeatureNames + enabledEngineFeatureNames).joined(separator: ",")
     /// The engine features ReArc turns off. Neither writes anything an older build reads.
@@ -186,6 +193,21 @@ enum ChromiumLaunchArguments {
         else { return arguments }
         // Every occurrence: Chromium takes the last, and an earlier one must not become it.
         return arguments.filter { !$0.hasPrefix(userDataDirFlag) }
+    }
+
+    /// One line for the launch log about the argv `ReArcEngineRun` gets: the two feature
+    /// switches in full, every other switch by name only (a value can be a folder or an
+    /// address), and whether a data folder is named. It is how a log shows that a shipped
+    /// bundle does not turn `KeychainKeyProviderUserDataDirProtection` off and runs on the
+    /// engine's default folder.
+    static func launchLogLine(engineArguments: [String]) -> String {
+        let switches = engineArguments.dropFirst().filter { $0.hasPrefix("--") }
+        func full(_ prefix: String) -> String { switches.last { $0.hasPrefix(prefix) } ?? prefix + "(none)" }
+        let names = switches.filter { !$0.hasPrefix("--enable-features=") && !$0.hasPrefix("--disable-features=") }
+            .map { String($0.prefix { $0 != "=" }) }
+        let folder = switches.contains { $0.hasPrefix(userDataDirFlag) } ? "named by --user-data-dir" : "the engine's default (not named)"
+        return "engine launch: data folder \(folder); \(full("--enable-features=")); \(full("--disable-features=")); "
+            + "other switches: \(names.isEmpty ? "none" : names.joined(separator: " "))"
     }
 
     /// LaunchServices arguments are untrusted in shipping bundles. Only profile

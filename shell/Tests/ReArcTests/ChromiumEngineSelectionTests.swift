@@ -268,6 +268,30 @@ final class ReleaseLaunchSecurityTests: XCTestCase {
                        [feature, ChromiumLaunchArguments.disabledEngineFeatures(isShipped: false)])
     }
 
+    /// Chromium 156's testing config kept tracked preferences from being healed through the old,
+    /// weaker hash (`DisallowLegacyPrefMacFallback`); Chromium 159's no longer sets it and its
+    /// default is off. Every launch names it, the self-test's own `--enable-features` included, so
+    /// Darni keeps the protection every release up to 1517 had.
+    func testEveryLaunchKeepsTrackedPreferencesFromTheLegacyHash() throws {
+        let name = "DisallowLegacyPrefMacFallback"
+        XCTAssertTrue(ChromiumLaunchArguments.enabledEngineFeatureNames.contains(name))
+        for (isRelease, isShipped) in [(false, false), (true, false), (true, true)] {
+            let launch = ChromiumLaunchArguments.engineArguments(["ReArc", "--enable-features=Other"], defaultUserDataDir: { "/data" },
+                                                                 keychain: .system, isRelease: isRelease, isShipped: isShipped)
+            for arguments in [launch, ChromiumLaunchArguments.benchArguments(launch), ChromiumLaunchArguments.selfTestArguments(launch)] {
+                let last = try XCTUnwrap(arguments.last { $0.hasPrefix("--enable-features=") })
+                let features = last.dropFirst("--enable-features=".count).split(separator: ",").map { $0.split(separator: ":")[0] }
+                XCTAssertTrue(features.contains(Substring(name)), "release \(isRelease), shipped \(isShipped): \(last)")
+                XCTAssertFalse(arguments.contains { $0.hasPrefix("--disable-features=") && $0.contains(name) })
+            }
+        }
+        // Not turned on: Chromium 159 no longer has the code behind these two (security, 2026-11-29).
+        for gone in ["ReduceAcceptLanguage", "ReduceAcceptLanguageHTTP"] {
+            XCTAssertFalse(ChromiumLaunchArguments.enabledEngineFeatures.contains(gone))
+            XCTAssertFalse(ChromiumLaunchArguments.selfTestFreezeSwitch.contains(gone))
+        }
+    }
+
     /// Chromium 159's testing config turns on `RemoveOldDownloadsFromHistory`, which deletes every
     /// finished download older than 90 days from the history. Darni keeps the whole download
     /// history, so every launch turns it off, in the one `--disable-features` Chromium keeps.
@@ -318,6 +342,51 @@ final class ReleaseLaunchSecurityTests: XCTestCase {
         }
         // The self-test's own --disable-features replaces the launch's and is never shipped.
         XCTAssertTrue(ChromiumLaunchArguments.selfTestAutofillFocusSwitch.contains(name))
+    }
+
+    /// "Shipped" is read from the bundle's signed Info.plist and nothing else: `ReArcRelease`
+    /// without `ReArcReleaseVerification`. No argument or environment variable makes a shipped
+    /// bundle turn the protection off, and the launch log line shows what the engine got.
+    func testShippedIsTheSignedInfoPlistAloneAndTheLogShowsTheArgv() throws {
+        let name = "KeychainKeyProviderUserDataDirProtection"
+        XCTAssertTrue(ShippedBuild.isShipped(infoDictionary: [ShippedBuild.releaseKey: true]))
+        XCTAssertFalse(ShippedBuild.isShipped(infoDictionary: [ShippedBuild.releaseKey: true, ShippedBuild.verificationKey: true]))
+        XCTAssertFalse(ShippedBuild.isShipped(infoDictionary: [ShippedBuild.verificationKey: true]))
+        XCTAssertFalse(ShippedBuild.isShipped(infoDictionary: [:]))
+        XCTAssertFalse(ShippedBuild.isShipped(infoDictionary: nil))
+        // Not truthy strings or numbers: the key as release.sh writes it, a boolean.
+        XCTAssertFalse(ShippedBuild.isShipped(infoDictionary: [ShippedBuild.releaseKey: "YES"]))
+        XCTAssertTrue(ShippedBuild.isShipped(infoDictionary: [ShippedBuild.releaseKey: true, ShippedBuild.verificationKey: "true"]))
+
+        // A shipped bundle: whatever its own argv says, the engine's argv has no such disable.
+        let hostile = ["ReArc", "--disable-features=" + name, "--rearc-selftest", "--rearc-release-verification",
+                       "--enable-features=Other", "--user-data-dir=/tmp/elsewhere"]
+        let support = URL(fileURLWithPath: "/Users/someone/Library/Application Support", isDirectory: true)
+        let info: [String: Any] = [ChromiumLaunchArguments.productDirNameInfoKey: ChromiumLaunchArguments.productDirName]
+        let engineDefault = try XCTUnwrap(ChromiumLaunchArguments.engineDefaultUserDataDir(infoDictionary: info, applicationSupport: support))
+        let shipped = ChromiumLaunchArguments.argumentsForEngine(
+            ChromiumLaunchArguments.engineArguments(hostile, defaultUserDataDir: { engineDefault.path }, keychain: .system,
+                                                    isRelease: true, isShipped: true),
+            engineDefaultUserDataDir: engineDefault)
+        XCTAssertFalse(shipped.contains { $0.contains(name) }, "\(shipped)")
+        XCTAssertFalse(shipped.contains { $0.hasPrefix("--user-data-dir") }, "\(shipped)")
+        let shippedLine = ChromiumLaunchArguments.launchLogLine(engineArguments: shipped)
+        XCTAssertEqual(shippedLine, "engine launch: data folder the engine's default (not named); "
+            + ChromiumLaunchArguments.enabledEngineFeatures + "; " + ChromiumLaunchArguments.disabledEngineFeatures(isShipped: true)
+            + "; other switches: none")
+        XCTAssertFalse(shippedLine.contains(name))
+
+        // The bundle release.sh is verifying, on a throwaway folder: the disable is there and the log says so.
+        let verifying = ChromiumLaunchArguments.argumentsForEngine(
+            ChromiumLaunchArguments.engineArguments(["ReArc", "--user-data-dir=/tmp/rearc-upgrade.1/Chromium"], defaultUserDataDir: { "/unused" },
+                                                    keychain: .system, isRelease: true, isShipped: false),
+            engineDefaultUserDataDir: engineDefault)
+        let verifyingLine = ChromiumLaunchArguments.launchLogLine(engineArguments: verifying)
+        XCTAssertTrue(verifyingLine.hasPrefix("engine launch: data folder named by --user-data-dir; "), verifyingLine)
+        XCTAssertTrue(verifyingLine.contains(name), verifyingLine)
+        // A value never reaches the line: only the switch's name.
+        XCTAssertFalse(verifyingLine.contains("/tmp/rearc-upgrade.1"), verifyingLine)
+        XCTAssertTrue(verifyingLine.hasSuffix("other switches: --user-data-dir"), verifyingLine)
     }
 
     /// The engine's default data folder is Darni's own (the bundle's CrProductDirName), and the
@@ -375,7 +444,8 @@ final class ReleaseLaunchSecurityTests: XCTestCase {
     /// profile features that must stay on.
     func testAPageCanAskToShareTheScreenOnlyAfterAClick() throws {
         XCTAssertEqual(ChromiumLaunchArguments.enabledEngineFeatures,
-                       "--enable-features=PrepopulatedEnginesMigration,ApplySearchEngineTypeMigration,GetDisplayMediaRequiresUserActivation")
+                       "--enable-features=PrepopulatedEnginesMigration,ApplySearchEngineTypeMigration,GetDisplayMediaRequiresUserActivation,"
+                           + "DisallowLegacyPrefMacFallback")
         for (isRelease, isShipped) in [(false, false), (true, false), (true, true)] {
             let launch = ChromiumLaunchArguments.engineArguments(["ReArc", "--enable-features=Other"], defaultUserDataDir: { "/data" },
                                                                  keychain: .system, isRelease: isRelease, isShipped: isShipped)

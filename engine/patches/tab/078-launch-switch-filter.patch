@@ -17,12 +17,18 @@ errors-spki-list pass only after ReArcEngineAllowTestSwitches, which the shell
 calls for its own self-test. Debug engines pass everything through for
 engine/tests.
 
-Chromium 159 (2026-11-29): Two switches of Chromium 159 join the never-
-allowed set: --use-fake-native-screen-capture-picker (a stand-in for the
-system's screen sharing picker that picks a browser window itself) and
---use-fake-dmserver (a local server as the source of management policy).
+Chromium 159 (2026-11-29): Three switches join the never-allowed set. Two
+are new in Chromium 159: --use-fake-native-screen-capture-picker (a stand-in
+for the system's screen sharing picker that picks a browser window itself)
+and --use-fake-dmserver (a local server as the source of management policy);
 engine/tests/run_c_abi.py native_messaging checks a release engine drops
-both.
+both. The third is --force-first-run (security IP-01): Chromium reads its
+initial preferences files, the per-user one and /Library/Application
+Support/Chromium/Chromium Initial Preferences, only on a first run, and
+ReArcEngineRun always passes --no-first-run, so they are never read;
+--force-first-run would undo that. engine/tests/run_c_abi.py
+initial_preferences plants a file and checks nothing of it reaches the
+profile.
 
 Last rebased: 2026-11-29 onto Chromium 159.0.8154.34 (4deb883708).
 
@@ -53,7 +59,7 @@ index 70e9680179..bde9c7ce56 100644
  _ReArcEngineShutdown
  _ReArcEngineDefaultProfile
 diff --git a/chrome/browser/rearc_bridge/rearc_engine_abi.h b/chrome/browser/rearc_bridge/rearc_engine_abi.h
-index 6eb349dfdf..565f647faf 100644
+index 6eb349dfdf..85880cf72a 100644
 --- a/chrome/browser/rearc_bridge/rearc_engine_abi.h
 +++ b/chrome/browser/rearc_bridge/rearc_engine_abi.h
 @@ -42,7 +42,7 @@ enum {
@@ -65,7 +71,7 @@ index 6eb349dfdf..565f647faf 100644
  
  // kind: 0 created, 1 updated, 2 closed, 3 navigation committed, 4 failed.
  // ABI 1.25 adds kind 5 discarded, 6 discard cleared (also on state refresh).
-@@ -109,6 +109,20 @@ ReArcEngineConfigure(uint32_t abi_version,
+@@ -109,6 +109,22 @@ ReArcEngineConfigure(uint32_t abi_version,
  // For browser invocation only; helpers call upstream ChromeMain directly.
  // Adds --no-startup-window, --no-first-run, --no-default-browser-check and
  // --profile-directory=Default unless a profile directory was supplied.
@@ -76,8 +82,10 @@ index 6eb349dfdf..565f647faf 100644
 +// subprocess-path switches, --ignore-certificate-errors, --proxy-server,
 +// --proxy-pac-url, --unsafely-treat-insecure-origin-as-secure,
 +// --allow-running-insecure-content, --enable-automation and, from Chromium
-+// 159, --use-fake-native-screen-capture-picker and --use-fake-dmserver from
-+// argv. It also
++// 159, --use-fake-native-screen-capture-picker, --use-fake-dmserver and
++// --force-first-run (with the --no-first-run this function adds, Chromium's
++// initial preferences files are never read: security IP-01) from argv. It
++// also
 +// drops --load-extension, --disable-extensions-except, --host-resolver-rules
 +// and --ignore-certificate-errors-spki-list unless the host called
 +// ReArcEngineAllowTestSwitches (after Configure, before Run) for its own
@@ -87,7 +95,7 @@ index 6eb349dfdf..565f647faf 100644
  REARC_ENGINE_EXPORT ReArcStatus ReArcEngineShutdown(bool force,
                                                      ReArcCompletion completion,
 diff --git a/chrome/browser/rearc_bridge/rearc_engine_abi.mm b/chrome/browser/rearc_bridge/rearc_engine_abi.mm
-index 3316529c5f..7a42d10144 100644
+index 3316529c5f..3d401a04d8 100644
 --- a/chrome/browser/rearc_bridge/rearc_engine_abi.mm
 +++ b/chrome/browser/rearc_bridge/rearc_engine_abi.mm
 @@ -7,6 +7,7 @@
@@ -114,7 +122,7 @@ index 3316529c5f..7a42d10144 100644
    bool draining = false, scheduled = false;
    std::deque<base::OnceClosure> deliveries;
    uint64_t posted = 0;
-@@ -362,6 +365,44 @@ void FinishShutdown() {
+@@ -362,6 +365,50 @@ void FinishShutdown() {
    }
  };
  
@@ -144,7 +152,13 @@ index 3316529c5f..7a42d10144 100644
 +      // Chromium 159: a stand-in for the system's screen sharing picker that
 +      // picks a browser window itself, and a local server as the source of
 +      // management policy.
-+      "use-fake-native-screen-capture-picker", "use-fake-dmserver"};
++      "use-fake-native-screen-capture-picker", "use-fake-dmserver",
++      // Security IP-01: Chromium reads initial preferences (a per-user file
++      // and /Library/Application Support/Chromium/Chromium Initial
++      // Preferences, which seed a new profile's preferences and can name
++      // extensions) only on a first run. ReArcEngineRun always passes
++      // --no-first-run, so they are never read; this switch would undo that.
++      "force-first-run"};
 +  static constexpr std::string_view kTest[] = {
 +      "load-extension", "disable-extensions-except", "host-resolver-rules",
 +      "ignore-certificate-errors-spki-list"};
@@ -159,7 +173,7 @@ index 3316529c5f..7a42d10144 100644
  bool Terminate(void*) {
    ABIPost(base::BindOnce([] {
      auto& a = ABI::Get();
-@@ -708,6 +749,7 @@ bool ReArcEngineHasFeature(const char* feature) {
+@@ -708,6 +755,7 @@ bool ReArcEngineHasFeature(const char* feature) {
           std::string(feature) == "devtools_docking" ||
           std::string(feature) == "extension_bulk_install" ||
           std::string(feature) == "extension_background_tabs" ||
@@ -167,7 +181,7 @@ index 3316529c5f..7a42d10144 100644
           std::string(feature) == "history_recording" ||
           std::string(feature) == "history_query" ||
           std::string(feature) == "search_autocomplete" ||
-@@ -809,6 +851,15 @@ ReArcStatus ReArcEngineSetEarlyWindowCallback(ReArcEarlyWindowCallback callback,
+@@ -809,6 +857,15 @@ ReArcStatus ReArcEngineSetEarlyWindowCallback(ReArcEarlyWindowCallback callback,
    a.early_window_context = callback ? context : nullptr;
    return REARC_OK;
  }
@@ -183,7 +197,7 @@ index 3316529c5f..7a42d10144 100644
  int ReArcEngineRun(int argc, const char* const* argv) {
    auto& a = ABI::Get();
    if (!a.configured || a.ran || argc < 1 || !argv) {
-@@ -826,6 +877,14 @@ int ReArcEngineRun(int argc, const char* const* argv) {
+@@ -826,6 +883,14 @@ int ReArcEngineRun(int argc, const char* const* argv) {
          arg == "--incognito" || arg == "--guest") {
        return -REARC_UNSUPPORTED;
      }

@@ -603,6 +603,9 @@ def quiet_local_state(user_data_dir):
         state.write_text(json.dumps({"dns_over_https": {"mode": "off"}}))
 
 
+# c_abi_initial_preferences_host.mm: the home page the planted file names.
+IP01_MARKER = "http://127.0.0.1:9/planted-by-initial-preferences"
+
 # c_abi_old_downloads_host.mm: when each seeded download started, in days before now, oldest first.
 OLD_DOWNLOAD_DAYS = (200, 150, 100, 2, 1)
 
@@ -811,7 +814,7 @@ def main():
     worker = threading.Thread(target=server.serve_forever, daemon=True)
     worker.start()
     try:
-        for kind in (sys.argv[1:] or ("launch", "devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "history", "danger", "discard", "passwords", "context", "permissions", "files", "dialogs", "helpers", "find", "downloads", "webui", "migration", "shutdown", "shutdown_veto", "fast_quit", "core", "services", "urls", "eval", "scheme_return", "profiles", "containers", "identity", "zoom", "messages", "branding", "theme", "display_capture", "dark_mode", "freeze", "freeze_now", "local_passkeys", "native_messaging", "safe_browsing_state", "old_downloads")):
+        for kind in (sys.argv[1:] or ("launch", "devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "history", "danger", "discard", "passwords", "context", "permissions", "files", "dialogs", "helpers", "find", "downloads", "webui", "migration", "shutdown", "shutdown_veto", "fast_quit", "core", "services", "urls", "eval", "scheme_return", "profiles", "containers", "identity", "zoom", "messages", "branding", "theme", "display_capture", "dark_mode", "freeze", "freeze_now", "local_passkeys", "native_messaging", "safe_browsing_state", "old_downloads", "initial_preferences")):
             source = ENGINE / f"tests/c_abi_{kind}_host.mm"
             refuse_offline_unsafe_host(kind, source.read_text(errors="replace"), OUT)
             subprocess.run([
@@ -849,6 +852,19 @@ def main():
                 downloads = (workspace / f"downloads-{kind}").resolve()
                 downloads.mkdir(exist_ok=True)
                 env["REARC_DOWNLOAD_DIR"] = str(downloads)
+            if kind == "initial_preferences":
+                # Security IP-01: a scratch home with the per-user initial preferences file an
+                # unbundled host would look for (product folder "Chromium"). Never the real home.
+                fake_home = (workspace / "initial-preferences-home").resolve()
+                planted = fake_home / "Library/Application Support/Chromium/Chromium Initial Preferences"
+                planted.parent.mkdir(parents=True, exist_ok=True)
+                planted.write_text(json.dumps({
+                    "homepage": IP01_MARKER, "homepage_is_newtabpage": False,
+                    "safebrowsing": {"enabled": False},
+                    "session": {"restore_on_startup": 4, "startup_urls": [IP01_MARKER]},
+                    "distribution": {"skip_first_run_ui": True}}))
+                env["CFFIXED_USER_HOME"] = str(fake_home)
+                env["REARC_IP_PLANTED_FILE"] = str(planted)
             if kind == "native_messaging":
                 # Security NM-01 (tab/107): a manifest only in the stand-in for the system folder
                 # and one only in the user folder. Nothing is written under /Library.
@@ -911,6 +927,9 @@ def main():
                         *(["--enable-features=RemoveOldDownloadsFromHistory"] if kind == "old_downloads" and phase else []),
                         # The stand-in for Chromium's system-wide native messaging folder, and two
                         # switches of Chromium 159 a release engine must drop (tab/078).
+                        # Dropped by a release engine (tab/078). A debug engine passes every switch
+                        # through and would read the planted file, so it is not given the switch.
+                        *(["--force-first-run"] if kind == "initial_preferences" and drops_test_switches(OUT) else []),
                         *([f"--rearc-test-system-native-messaging-dir={env['REARC_NM_FAKE_SYSTEM_DIR']}",
                            "--use-fake-native-screen-capture-picker", "--use-fake-dmserver"] if kind == "native_messaging" else []),
                         *([f"--mark_as_phishing=http://127.0.0.1:{server.server_port}/phishing-a,http://localhost:{server.server_port}/phishing-b"] if kind == "interstitials" else []),
@@ -945,6 +964,15 @@ def main():
                     kept = [row[0] for row in db.execute("SELECT guid FROM downloads ORDER BY start_time")]
                 assert kept == [f"old-downloads-{days}" for days in OLD_DOWNLOAD_DAYS], kept
                 print(f"History DB still holds all {len(kept)} downloads, the three older than 90 days among them PASS", flush=True)
+            if kind == "initial_preferences":
+                preferences = (profile / "Default/Preferences").read_text(errors="replace")
+                assert IP01_MARKER not in preferences, "the planted initial preferences reached the profile"
+                assert json.loads(preferences).get("safebrowsing", {}).get("enabled") is not False, "Safe Browsing was turned off by the planted file"
+                assert not (profile / "First Run").exists(), "a first run was recorded"
+                if drops_test_switches(OUT):
+                    assert "ReArc engine: ignoring launch switch --force-first-run" in log.read_text(errors="replace")
+                print("A planted initial preferences file reached nothing in the new profile"
+                      + (", and --force-first-run was dropped" if drops_test_switches(OUT) else "") + " PASS", flush=True)
             if kind == "native_messaging" and drops_test_switches(OUT):
                 dropped = set(re.findall(r"ReArc engine: ignoring launch switch (\S+)", log.read_text(errors="replace")))
                 assert {"--use-fake-native-screen-capture-picker", "--use-fake-dmserver"} <= dropped, dropped
