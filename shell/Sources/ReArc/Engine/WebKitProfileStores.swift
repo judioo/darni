@@ -26,8 +26,14 @@ import WebKit
 ///
 /// Main thread only, as WebKit's stores are.
 enum WebKitProfileStores {
-    /// A profile's store is on disk. False in a test process.
-    static var keepsProfilesOnDisk = !ShellFileLog.isTestProcess
+    /// A profile's store is on disk. False in a test process, but never in a
+    /// shipped build: that is decided from the signed Info.plist as well.
+    static var keepsProfilesOnDisk = keepsProfilesOnDisk(shipped: ShippedBuild.current,
+                                                         testProcess: ShellFileLog.isTestProcess)
+
+    static func keepsProfilesOnDisk(shipped: Bool, testProcess: Bool) -> Bool {
+        shipped || !testProcess
+    }
 
     /// The in-memory stores in use, by profile. A store lives as long as a
     /// page of its profile does.

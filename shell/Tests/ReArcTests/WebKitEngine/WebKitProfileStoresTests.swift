@@ -24,6 +24,13 @@ final class WebKitProfileStoresTests: XCTestCase {
         XCTAssertFalse(store.isPersistent, "nothing is written under the person's ~/Library/WebKit")
     }
 
+    func testAShippedBuildKeepsProfilesOnDiskEvenIfItLooksLikeATestProcess() {
+        XCTAssertTrue(WebKitProfileStores.keepsProfilesOnDisk(shipped: true, testProcess: true))
+        XCTAssertTrue(WebKitProfileStores.keepsProfilesOnDisk(shipped: true, testProcess: false))
+        XCTAssertTrue(WebKitProfileStores.keepsProfilesOnDisk(shipped: false, testProcess: false))
+        XCTAssertFalse(WebKitProfileStores.keepsProfilesOnDisk(shipped: false, testProcess: true))
+    }
+
     func testAProfilesPagesShareOneStoreAndAnotherProfilesHaveTheirOwn() {
         let work = EngineProfileContext(profileID: UUID()), personal = EngineProfileContext(profileID: UUID())
         let first = WebKitProfileStores.store(for: work)
