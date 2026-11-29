@@ -13,6 +13,9 @@ struct ReaderAddressButton: View {
     var ink: Color = .secondary
     var size: CGFloat = 13
 
+    /// The button while its reader is being made: dimmed, and pulsing.
+    static let openingOpacity = 0.6
+
     private struct PageKey: Equatable {
         var pageID: UUID?
         var url: URL?
@@ -27,7 +30,10 @@ struct ReaderAddressButton: View {
                     Image(systemName: state == .showing ? "doc.plaintext.fill" : "doc.plaintext")
                         .font(.system(size: size, weight: .medium))
                         .foregroundStyle(state == .showing ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(ink))
-                        .opacity(state == .opening ? 0.45 : 1)
+                        // The article is being read out of the page, which may be loading its
+                        // pictures for up to three seconds: the button breathes, so it is seen to work.
+                        .symbolEffect(.pulse, options: .repeating, isActive: state == .opening)
+                        .opacity(state == .opening ? ReaderAddressButton.openingOpacity : 1)
                         .frame(width: 22, height: 22)
                         .contentShape(Rectangle())
                 }

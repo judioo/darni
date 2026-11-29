@@ -12,7 +12,8 @@ final class ReaderShellTests: XCTestCase {
 
     override func setUp() async throws {
         server = try WebKitFixtureServer()
-        for path in [SelfTestReaderFixture.articlePath, SelfTestReaderFixture.plainPath, SelfTestReaderFixture.picturePath] {
+        for path in [SelfTestReaderFixture.articlePath, SelfTestReaderFixture.plainPath, SelfTestReaderFixture.picturePath,
+                     SelfTestReaderFixture.lazyArticlePath] + SelfTestReaderFixture.lazyAskedPaths + SelfTestReaderFixture.lazyNeverPaths {
             server.route(path) { request in
                 let found = SelfTestReaderFixture.response(forPathAndQuery: request.path)!
                 return .init(type: found.type, body: found.body)
@@ -219,6 +220,84 @@ final class ReaderShellTests: XCTestCase {
         XCTAssertFalse(ReaderHTML.fragment(for: article.body).contains("<img"))
         try await Task.sleep(nanoseconds: 1_200_000_000)
         XCTAssertEqual(server.contentRequests.count, requests, "a container's reader asked the network for \(server.contentRequests.dropFirst(requests))")
+    }
+
+    // MARK: The page's own lazy pictures (security/MERGE-7e6ad206..4283bc78.md, "Pre-read")
+
+    private func lazyRequests() -> [String] {
+        server.requests.map(\.path).filter { $0.hasPrefix(SelfTestReaderFixture.lazyPrefix) }.sorted()
+    }
+
+    /// The button, the menu item and ⌥⌘R all open through `toggleReader`: in an ordinary tab
+    /// that asks the page for the article's lazy pictures, and the reader shows them.
+    func testThePersonsOpeningAsksAnOrdinaryTabsPageForItsLazyPictures() async throws {
+        let (model, _) = makeModel()
+        let (tab, engine) = try await tab(in: model, showing: SelfTestReaderFixture.lazyArticlePath)
+        try await wait("the page's first picture") { !self.server.requests(for: SelfTestReaderFixture.picturePath).isEmpty }
+        XCTAssertTrue(model.readerAsksForLazyPictures(forPage: tab.id, engine: engine))
+        model.detectReaderArticle(for: tab, engine: engine)
+        try await wait("the button") { model.readerButtonState(for: tab, engine: engine) == .available }
+        try await Task.sleep(nanoseconds: 800_000_000)
+        XCTAssertEqual(lazyRequests(), [], "the page, or asking whether it is an article, loaded a lazy picture")
+
+        let item = try XCTUnwrap(ShellMenus.reader(model).flatMap { $0 }.first)
+        item.action()
+        // Pressed again while the page loads its pictures: nothing more happens, and nothing is said.
+        item.action()
+        model.toggleReader(tabID: tab.id)
+        try await wait("the reader") { model.reader.isShowing(tab.id) }
+        XCTAssertNil(model.toast, "a second press while the reader opened showed \(model.toast?.message ?? "")")
+        XCTAssertEqual(model.reader.lastLazyPictureLoad.asked, 3)
+        XCTAssertEqual(model.reader.lastLazyPictureLoad.leftWaiting, 0)
+        let article = try XCTUnwrap(model.reader.session(for: tab.id)?.article)
+        XCTAssertEqual(article.imagesShown, 4)
+        XCTAssertEqual(article.imagesWithheld, 2)
+        try await wait("the reader's pictures") { self.lazyRequests().count == 6 }
+        try await Task.sleep(nanoseconds: 800_000_000)
+        XCTAssertEqual(lazyRequests(), SelfTestReaderFixture.lazyAskedPaths.flatMap { [$0, $0] }.sorted(), "each once by the tab and once by the reader")
+        XCTAssertEqual(model.readerButtonState(for: tab, engine: engine), .showing)
+    }
+
+    /// A private window's reader shows no pictures, so its page is not asked for any.
+    func testAPrivateWindowsPageIsNotAskedForItsLazyPictures() async throws {
+        let (model, _) = makeModel()
+        let url = server.url(SelfTestReaderFixture.lazyArticlePath)
+        let window = model.openPrivateWindow(url: url)
+        let engine = window.engine
+        try await wait("the lazy article in the private window") { !engine.isLoading && engine.currentURL == url && engine.pageTitle?.isEmpty == false }
+        try await wait("its first picture") { !self.server.requests(for: SelfTestReaderFixture.picturePath).isEmpty }
+        XCTAssertFalse(model.readerAsksForLazyPictures(forPage: window.id, engine: engine))
+        model.detectReaderArticle(forPage: window.id, engine: engine)
+        try await wait("the button") { model.readerButtonState(forPage: window.id, engine: engine) == .available }
+        let requests = server.contentRequests.count
+        model.toggleReader(pageID: window.id)
+        try await wait("the reader") { model.reader.isShowing(window.id) }
+        XCTAssertEqual(model.reader.lastLazyPictureLoad, .init())
+        XCTAssertEqual(model.reader.session(for: window.id)?.article.imagesOff, true)
+        try await Task.sleep(nanoseconds: 1_500_000_000)
+        XCTAssertEqual(lazyRequests(), [], "a private window's page was asked for a lazy picture")
+        XCTAssertEqual(server.contentRequests.count, requests, "a private window's reader asked the network for \(server.contentRequests.dropFirst(requests))")
+        let seen = try await (engine as? WKEngine)?.webView.evaluateJavaScript("window.lazySeen.join(' ')") as? String
+        XCTAssertEqual(seen, "", "the private page saw a change")
+    }
+
+    /// Nor is a container's page: its reader shows no pictures either.
+    func testAContainersPageIsNotAskedForItsLazyPictures() async throws {
+        let (model, space) = makeModel()
+        let (ordinary, _) = try await tab(in: model, showing: SelfTestReaderFixture.plainPath)
+        model.createContainerForSpace(space.id)
+        let tab = try XCTUnwrap(model.store.tab(withID: ordinary.id))
+        let engine = model.engineHost.engine(for: tab, profileID: model.profileID(for: tab))
+        let url = server.url(SelfTestReaderFixture.lazyArticlePath)
+        engine.load(url)
+        try await wait("the lazy article in the container") { !engine.isLoading && engine.currentURL == url && engine.pageTitle?.isEmpty == false }
+        try await wait("its first picture") { !self.server.requests(for: SelfTestReaderFixture.picturePath).isEmpty }
+        XCTAssertFalse(model.readerAsksForLazyPictures(forPage: tab.id, engine: engine))
+        model.toggleReader(tabID: tab.id)
+        try await wait("the reader") { model.reader.isShowing(tab.id) }
+        XCTAssertEqual(model.reader.lastLazyPictureLoad, .init())
+        try await Task.sleep(nanoseconds: 1_200_000_000)
+        XCTAssertEqual(lazyRequests(), [], "a container's page was asked for a lazy picture")
     }
 
     /// Security note R-2: WebKit's own Copy Link would copy a link with its trackers, past
