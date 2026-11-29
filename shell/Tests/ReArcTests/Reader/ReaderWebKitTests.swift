@@ -228,6 +228,155 @@ final class ReaderWebKitTests: XCTestCase {
         XCTAssertEqual(server.requests(for: SelfTestReaderFixture.pictureFallbackPath).count, 0)
     }
 
+    // MARK: Photos the page had loaded, however it loaded them
+
+    private static let photoText = [
+        "The mill at Carrow stands where the river meets the tide, and for two hundred years it ground corn twice a day, when the falling water turned the wheel. The miller kept no clock. He kept a tide table, pinned by the door, and he slept when the sea told him to.",
+        "A tide mill is a patient machine. The pond fills on the flood through a gate that the water itself pushes open, and the same water holds the gate shut when the tide turns. Nothing is pumped and nothing is burned. The work is done by waiting for the right hour.",
+        "The last miller left in the winter of 1934. His daughter remembered the sound more than the sight: the slow knock of the wheel, the stones running, and under it all the pond draining through the race like a long breath let out.",
+        "The wheel was mended in the 1990s by people who had never seen it turn. They worked from a drawing, three photographs and the memory of one old man. On the first day it ran, he stood on the bank and said only that it was a little fast.",
+    ]
+
+    /// An article at `path` around `figure`, and the pictures it may ask for. `open` and
+    /// `close` wrap the article; `script` runs once the page is parsed, as a site's lazy loader does.
+    private func routePhotoArticle(_ path: String, open: String = "<article>", close: String = "</article>", pictures: [String],
+                                   figure: String, script: String = "") {
+        let text = Self.photoText
+        server.route(path, .html("""
+        <!doctype html><html lang="en"><head><meta charset="utf-8"><title>The Tide Mill</title></head>
+        <body><nav><a href="/a">Home</a> <a href="/search">Search</a></nav>
+        \(open)<h1>The Tide Mill</h1><p>\(text[0])</p>
+        <figure>\(figure)<figcaption>The mill at low water.</figcaption></figure>
+        <p>\(text[1])</p><p>\(text[2])</p><p>\(text[3])</p>\(close)
+        <footer><p>Copyright The Coastal Review.</p></footer>\(script.isEmpty ? "" : "<script>\(script)</script>")</body></html>
+        """))
+        for picture in pictures { server.route(picture, .init(type: "image/png", body: SelfTestReaderFixture.picturePNG)) }
+    }
+
+    /// Opens the reader on `path` once the page shows its picture (`expectsPicture`), and gives the
+    /// URL the page showed, the reader and the article's HTML.
+    private func openPhotoReader(_ path: String, expectsPicture: Bool = true) async throws
+        -> (shown: String, session: ReaderCenter.Session, body: String) {
+        let center = ReaderCenter(defaults: defaults)
+        let engine = try await engine(showing: path)
+        var shown = ""
+        if expectsPicture {
+            for _ in 0..<500 where shown.isEmpty {
+                shown = try await engine.webView.evaluateJavaScript(
+                    "(function () { var i = document.querySelector('figure img'); return i && i.complete && i.naturalWidth > 1 ? i.currentSrc : ''; })()") as? String ?? ""
+                if shown.isEmpty { try await Task.sleep(nanoseconds: 20_000_000) }
+            }
+            XCTAssertFalse(shown.isEmpty, "the page never showed its picture (asked for: \(server.contentRequests))")
+        }
+        let session = try await center.open(tabID: tabID, url: server.url(path), engine: engine, images: .loadedByPage) { _, _ in }
+        return (shown, session, ReaderHTML.fragment(for: session.article.body))
+    }
+
+    /// A <picture> whose <img> has no src of its own: the photo is its <source>'s.
+    func testAPictureWhoseImageHasNoSrcShowsTheSourceThePageShowed() async throws {
+        routePhotoArticle("/photos/source-only", pictures: ["/photos/source-only.png"],
+                          figure: "<picture><source srcset=\"/photos/source-only.png\"><img alt=\"The mill\"></picture>")
+        let reader = try await openPhotoReader("/photos/source-only")
+        XCTAssertEqual(reader.shown, server.url("/photos/source-only.png").absoluteString)
+        XCTAssertEqual(reader.session.article.imagesShown, 1, reader.body)
+        XCTAssertEqual(reader.session.article.imagesWithheld, 0)
+        XCTAssertTrue(reader.body.contains("<img src=\"\(reader.shown)\" alt=\"The mill\""), reader.body)
+        XCTAssertNil(ReaderHTML.imageNote(for: reader.session.article))
+        try await wait("the reader's picture") { self.server.requests(for: "/photos/source-only.png").count == 2 }
+    }
+
+    /// An <img> with a srcset and no src: the reader shows the one candidate the page showed.
+    func testASrcsetOnlyImageShowsTheCandidateThePageShowed() async throws {
+        routePhotoArticle("/photos/srcset-only", pictures: ["/photos/one.png", "/photos/two.png"],
+                          figure: "<img srcset=\"/photos/one.png 1x, /photos/two.png 2x\" alt=\"The mill\">")
+        let reader = try await openPhotoReader("/photos/srcset-only")
+        let shownPath = try XCTUnwrap(URL(string: reader.shown)).path
+        let otherPath = shownPath == "/photos/one.png" ? "/photos/two.png" : "/photos/one.png"
+        XCTAssertEqual(reader.session.article.imagesShown, 1, reader.body)
+        XCTAssertEqual(reader.session.article.imagesWithheld, 0)
+        XCTAssertTrue(reader.body.contains("<img src=\"\(reader.shown)\" alt=\"The mill\""), reader.body)
+        XCTAssertFalse(reader.body.contains(otherPath), reader.body)
+        XCTAssertFalse(reader.body.contains("srcset"), reader.body)
+        try await wait("the reader's picture") { self.server.requests(for: shownPath).count == 2 }
+        try await settle()
+        XCTAssertEqual(server.requests(for: otherPath).count, 0, "the reader asked for a candidate the page never loaded")
+    }
+
+    /// A lazy loader's image (a placeholder src, the photo in data-src) that the page's script had loaded.
+    func testALazyImageThePageLoadedIsShown() async throws {
+        let placeholder = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
+        routePhotoArticle("/photos/lazy-loaded", pictures: ["/photos/lazy-loaded.png"],
+                          figure: "<img class=\"lazyload\" src=\"\(placeholder)\" data-src=\"/photos/lazy-loaded.png\" alt=\"The mill\">",
+                          script: "var i = document.querySelector('img.lazyload'); i.src = i.getAttribute('data-src'); i.className = 'lazyloaded';")
+        let reader = try await openPhotoReader("/photos/lazy-loaded")
+        XCTAssertEqual(reader.shown, server.url("/photos/lazy-loaded.png").absoluteString)
+        XCTAssertEqual(reader.session.article.imagesShown, 1, reader.body)
+        XCTAssertEqual(reader.session.article.imagesWithheld, 0)
+        XCTAssertTrue(reader.body.contains("<img src=\"\(reader.shown)\" alt=\"The mill\""), reader.body)
+        XCTAssertFalse(reader.body.contains("data:"), reader.body)
+        try await wait("the reader's picture") { self.server.requests(for: "/photos/lazy-loaded.png").count == 2 }
+    }
+
+    /// The same lazy image on a page whose loader never ran: the page had not loaded the photo, so
+    /// the reader does not show it and asks nobody for it. Its caption stays, and the note says why.
+    func testALazyImageThePageNeverLoadedStaysNotShown() async throws {
+        let placeholder = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
+        routePhotoArticle("/photos/lazy-never", pictures: ["/photos/lazy-never.png"],
+                          figure: "<img class=\"lazyload\" src=\"\(placeholder)\" data-src=\"/photos/lazy-never.png\" alt=\"The mill\">")
+        let reader = try await openPhotoReader("/photos/lazy-never", expectsPicture: false)
+        XCTAssertEqual(reader.session.article.imagesShown, 0, reader.body)
+        XCTAssertEqual(reader.session.article.imagesWithheld, 1)
+        XCTAssertFalse(reader.body.contains("<img"), reader.body)
+        XCTAssertTrue(reader.body.contains("The mill at low water."), reader.body)
+        let shown = try await contents(of: reader.session.page)
+        XCTAssertFalse(shown.elements.contains { $0.name == "img" })
+        XCTAssertTrue(shown.text.contains("1 picture is not shown: the page had not loaded it."), shown.text)
+        try await settle()
+        XCTAssertEqual(server.requests(for: "/photos/lazy-never.png").count, 0, "a picture the page had not loaded was asked for")
+    }
+
+    /// Readability reads a page a second time, from its own HTML, when the first reading finds too
+    /// little: here the article sits in a block whose class looks like a share widget's. The second
+    /// reading makes new elements, and the photo the page showed must come through it.
+    func testAPhotoThePageShowedSurvivesReadabilitysSecondReading() async throws {
+        routePhotoArticle("/photos/second-reading", open: "<div class=\"social-post\">", close: "</div>",
+                          pictures: ["/photos/second-shown.png", "/photos/second-fallback.png"],
+                          figure: "<picture><source srcset=\"/photos/second-shown.png\"><img src=\"/photos/second-fallback.png\" alt=\"The mill\"></picture>")
+        let reader = try await openPhotoReader("/photos/second-reading")
+        XCTAssertEqual(reader.shown, server.url("/photos/second-shown.png").absoluteString)
+        XCTAssertTrue(reader.body.contains("The work is done by waiting for the right hour."), reader.body)
+        XCTAssertEqual(reader.session.article.imagesShown, 1, reader.body)
+        XCTAssertEqual(reader.session.article.imagesWithheld, 0)
+        XCTAssertTrue(reader.body.contains("<img src=\"\(reader.shown)\" alt=\"The mill\""), reader.body)
+        // The mark that carries the shown URL through Readability is never written out.
+        XCTAssertFalse(reader.body.contains("data-darni"), reader.body)
+        let shown = try await contents(of: reader.session.page)
+        assertOnlyAllowedContent(shown.elements)
+        try await wait("the reader's picture") { self.server.requests(for: "/photos/second-shown.png").count == 2 }
+        try await settle()
+        XCTAssertEqual(server.requests(for: "/photos/second-fallback.png").count, 0, "the reader asked for a picture the page never loaded")
+    }
+
+    /// The mark that ties a copy's <img> to the URL the page showed has a name made for one run.
+    /// An attribute a page writes to look like it is only an attribute: it brings no picture.
+    func testAMarkThePageWroteItselfBringsNoPicture() async throws {
+        let placeholder = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
+        let forged = "data-darni-shown=\"0\" data-darni-shown-0=\"0\" data-darni-shown-00000000000000000000000000000000=\"0\""
+        routePhotoArticle("/photos/forged", pictures: ["/photos/real.png", "/photos/forged-never.png"],
+                          figure: "<img src=\"/photos/real.png\" alt=\"The mill\"></figure><figure>"
+                              + "<img class=\"lazyload\" src=\"\(placeholder)\" data-src=\"/photos/forged-never.png\" \(forged) alt=\"The race\">")
+        let reader = try await openPhotoReader("/photos/forged")
+        XCTAssertEqual(reader.session.article.imagesShown, 1, reader.body)
+        XCTAssertEqual(reader.session.article.imagesWithheld, 1)
+        XCTAssertTrue(reader.body.contains("<img src=\"\(server.url("/photos/real.png").absoluteString)\" alt=\"The mill\""), reader.body)
+        XCTAssertFalse(reader.body.contains("The race"), reader.body)
+        XCTAssertFalse(reader.body.contains("data-darni"), reader.body)
+        try await wait("the reader's picture") { self.server.requests(for: "/photos/real.png").count == 2 }
+        try await settle()
+        XCTAssertEqual(server.requests(for: "/photos/real.png").count, 2, "the picture the page showed was asked for once more, for the forged mark")
+        XCTAssertEqual(server.requests(for: "/photos/forged-never.png").count, 0)
+    }
+
     func testWithImagesOffTheReaderAsksTheNetworkForNothing() async throws {
         let center = ReaderCenter(defaults: defaults)
         let engine = try await engine(showing: SelfTestReaderFixture.articlePath)
