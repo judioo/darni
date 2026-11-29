@@ -79,6 +79,14 @@ enum AX {
         return !WindowList.normal(pid: pid).contains { $0.id == focused && WindowList.isBrowserSized($0) }
     }
 
+    /// Frontmost app is `pid` and focus is on a small window of its own over
+    /// `windowID`: a command bar (ilo's 765×64 panel, Compass's 760×556 bar,
+    /// shown at start), not `windowID` and not another browser window.
+    static func ownBarHasFocus(_ pid: pid_t, windowID: CGWindowID) -> Bool {
+        guard frontmostPID == pid, let focused = focusedWindowID(pid), focused != windowID else { return false }
+        return !WindowList.onScreen(pid: pid).contains { $0.id == focused && WindowList.isBrowserSized($0) }
+    }
+
     /// What has focus instead of `windowID`, for a "not key" failure: the
     /// frontmost app's bundle id, and the app's focused and main windows by
     /// id, size, layer and subrole (never a title).

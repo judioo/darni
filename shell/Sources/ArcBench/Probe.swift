@@ -139,6 +139,14 @@ enum Probe {
         func ensureKey() throws {
             guard InputGuard.gateOpen else { throw GateClosed() }
             if AX.isKey(probe.pid, windowID: probe.window) { return }
+            // The app's own command bar holds focus (ilo, Compass open one at start). An
+            // Esc being measured is meant for it; any other key first closes it with Esc.
+            if AX.ownBarHasFocus(probe.pid, windowID: probe.window) {
+                if probe.chord.keyCode == KeyChord.escape.keyCode && probe.chord.modifiers.isEmpty { return }
+                _ = Keyboard.press(.escape)
+                Thread.sleep(forTimeInterval: 0.5)
+                if AX.isKey(probe.pid, windowID: probe.window) { return }
+            }
             guard AX.activate(probe.pid, windowID: probe.window) || AX.activate(probe.pid, windowID: probe.window) else {
                 throw Failure("the window is not key: \(AX.describeFocus(probe.pid, expected: probe.window))")
             }
