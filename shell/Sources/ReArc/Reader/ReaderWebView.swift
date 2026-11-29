@@ -71,9 +71,9 @@ final class ReaderPage: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     /// A changed setting: the root element's attributes change in place, with
     /// no reload. The stylesheet already has a rule for every value; no style
-    /// text is written. A new font or size reflows the text, so the place in
-    /// the article is kept by hand: the element at the top of the view, and how
-    /// far into it the view starts, are the same after the change.
+    /// text is written. A new font, size or width reflows the text, so the place
+    /// in the article is kept by hand: the first line of text in the view starts
+    /// with the same words, at the same height, after the change (`keepingPlace`).
     func applyAppearance(_ appearance: ReaderAppearance) {
         guard appearance != self.appearance else { return }
         self.appearance = appearance
@@ -84,29 +84,90 @@ final class ReaderPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         webView.evaluateJavaScript(Self.keepingPlace(assignments), in: nil, in: Self.appearanceWorld) { _ in }
     }
 
-    /// Runs `change` with the reading place held: the first block under the
-    /// top of the view (searched down the text column's middle) is the anchor.
-    /// At the very top nothing is held, so the title stays in view.
+    /// Runs `change` with the reading place held.
+    ///
+    /// The place is a line, not a paragraph: the character that starts the
+    /// first line of text in the view, and how far below the view's top that
+    /// line is. After the change the line that character is on is put back at
+    /// that height. The text reflowed, so the line may now start a few words
+    /// earlier; it never starts later, so nothing unread goes above the view.
+    /// (Held by paragraph, as it was, the top line moved by about a line with
+    /// each new size: the same share of a paragraph's height is not the same text.)
+    ///
+    /// The place is remembered (`darniReaderPlace`, in the app's own world) and
+    /// held again by the next change while it is still where it was put: the
+    /// view has not moved since. Without that each change would hold the line
+    /// the last one left on top, which starts a little earlier every time, and
+    /// the place would creep upwards.
+    ///
+    /// With no line of text in the view (a tall picture fills it) the first
+    /// block under the view's top is held instead, by the share of its height
+    /// above the view. At the very top nothing is held, so the title stays in view.
     static func keepingPlace(_ change: String) -> String {
         """
         (function () {
-          var anchor = null, y = 0, into = 0;
-          if (window.scrollY > 0) {
-            var column = document.querySelector("main") || document.body, box = column.getBoundingClientRect();
-            var x = box.left + box.width / 2, skip = ["HTML", "BODY", "MAIN", "ARTICLE", "HEADER"];
-            for (var probe = 1; probe < window.innerHeight / 2 && !anchor; probe += 12) {
+          var column = document.querySelector("main") || document.body;
+          function characterBox(node, offset) {
+            if (offset < 0 || offset >= node.nodeValue.length) return null;
+            var range = document.createRange();
+            range.setStart(node, offset);
+            range.setEnd(node, offset + 1);
+            var boxes = range.getClientRects();
+            for (var i = 0; i < boxes.length; i++) { if (boxes[i].height > 0) return boxes[i]; }
+            return null;
+          }
+          function firstLine() {
+            if (!document.caretRangeFromPoint) return null;
+            var box = column.getBoundingClientRect();
+            var x = document.documentElement.getAttribute("dir") === "rtl" ? box.right - 1 : box.left + 1;
+            for (var y = 1; y < window.innerHeight; y += 3) {
+              var caret = document.caretRangeFromPoint(x, y), node = caret && caret.startContainer;
+              if (!node || node.nodeType !== 3) continue;
+              // The character there; one to either side when the caret sits at a line's end.
+              var offsets = [caret.startOffset, caret.startOffset + 1, caret.startOffset - 1];
+              for (var i = 0; i < offsets.length; i++) {
+                var found = characterBox(node, offsets[i]);
+                if (found && found.top <= y && y <= found.bottom) return {node: node, offset: offsets[i], y: found.top};
+              }
+            }
+            return null;
+          }
+          function firstBlock() {
+            var box = column.getBoundingClientRect(), x = box.left + box.width / 2, skip = ["HTML", "BODY", "MAIN", "ARTICLE", "HEADER"];
+            for (var probe = 1; probe < window.innerHeight / 2; probe += 12) {
               var e = document.elementFromPoint(x, probe);
               while (e && e.parentElement && getComputedStyle(e).display.indexOf("inline") === 0) { e = e.parentElement; }
               if (e && skip.indexOf(e.tagName) < 0) {
                 var r = e.getBoundingClientRect();
-                if (r.height > 0) { anchor = e; y = probe; into = (probe - r.top) / r.height; }
+                if (r.height > 0) return {block: e, into: (probe - r.top) / r.height, y: probe};
               }
             }
+            return null;
+          }
+          // Where the held place is now, down from the view's top; null when it is gone.
+          function where(place) {
+            if (place.node) {
+              var found = place.node.isConnected ? characterBox(place.node, place.offset) : null;
+              return found ? found.top : null;
+            }
+            if (!place.block.isConnected) return null;
+            var r = place.block.getBoundingClientRect();
+            return r.top + place.into * r.height;
+          }
+          var place = null, last = window.darniReaderPlace;
+          if (window.scrollY > 0) {
+            // Still where the last change put it (to a scroll offset's rounding): the view has not moved.
+            var now = last ? where(last) : null;
+            place = now !== null && Math.abs(now - last.y) < 2.5 ? last : firstLine() || firstBlock();
           }
           \(change)
-          if (anchor && anchor.isConnected) {
-            var n = anchor.getBoundingClientRect();
-            window.scrollBy(0, n.top + into * n.height - y);
+          window.darniReaderPlace = null;
+          if (place) {
+            var after = where(place);
+            if (after !== null) {
+              window.scrollBy(0, after - place.y);
+              window.darniReaderPlace = place;
+            }
           }
           return true;
         })()

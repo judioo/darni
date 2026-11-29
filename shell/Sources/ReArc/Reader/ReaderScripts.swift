@@ -102,12 +102,32 @@ enum ReaderScripts {
     var firstChild = getter(Node.prototype, "firstChild"), nextSibling = getter(Node.prototype, "nextSibling");
     var localName = getter(Element.prototype, "localName"), namespaceURI = getter(Element.prototype, "namespaceURI");
     var attributeNames = Element.prototype.getAttributeNames, attribute = Element.prototype.getAttribute;
+    var setAttribute = Element.prototype.setAttribute, hasAttribute = Element.prototype.hasAttribute;
     var budget = 60000;
-    // The copy's <img> elements the page had already shown, each with the URL
-    // the page itself showed (its `currentSrc`, chosen from a <picture>'s
-    // <source> or a srcset). Kept apart from the attributes ("cs", not "a"),
-    // so no attribute a page writes can stand in for it.
-    var currentSources = new Map();
+    // The URLs the page itself showed for the copy's <img> elements (each one's
+    // `currentSrc`, chosen from a <picture>'s <source> or a srcset). A copy's
+    // <img> is tied to its URL by a mark: an attribute named with a number only
+    // this run knows, whose value is the URL's place in `shownSources`. An
+    // attribute, not the element itself, because Readability reads the copy a
+    // second time from its own HTML when a first reading finds too little, and
+    // that makes new elements: an attribute comes through, an element does not.
+    // The mark is never written out, and the URL is given apart from the
+    // attributes ("cs", not "a"), so no attribute a page writes can stand in
+    // for it: a page cannot know the mark's name, and the copy it is set on is
+    // made before the name is.
+    var shownSources = [], shownMark = null;
+    if (typeof crypto === "object" && crypto && typeof crypto.getRandomValues === "function") {
+      shownMark = "data-darni-shown-" + Array.prototype.map.call(crypto.getRandomValues(new Uint8Array(16)), function (byte) {
+        return (byte < 16 ? "0" : "") + byte.toString(16);
+      }).join("");
+    }
+    function markShown(image, url) {
+      if (!shownMark) return;
+      setAttribute.call(image, shownMark, String(shownSources.push(url) - 1));
+      // An <img> with no src of its own (a <picture>'s, fed by its <source>) is
+      // one Readability removes as an empty placeholder: it gets the URL the page showed.
+      if (!hasAttribute.call(image, "src")) setAttribute.call(image, "src", url);
+    }
     function walk(node, depth) {
       if (budget-- <= 0 || depth > 250) return null;
       var type = nodeType.call(node);
@@ -118,11 +138,13 @@ enum ReaderScripts {
       if (ns !== HTML) out.ns = String(ns);
       var names = attributeNames.call(node), a = {}, count = 0;
       for (var i = 0; i < names.length && count < 40; i++) {
+        if (names[i] === shownMark) continue;
         var value = attribute.call(node, names[i]);
         if (typeof value === "string" && value.length <= 8192) { a[String(names[i])] = value; count++; }
       }
       if (count) out.a = a;
-      var shown = currentSources.get(node);
+      var mark = shownMark && out.t === "img" ? attribute.call(node, shownMark) : null;
+      var shown = typeof mark === "string" && /^[0-9]{1,5}$/.test(mark) ? shownSources[Number(mark)] : null;
       if (typeof shown === "string" && shown.length <= 8192) out.cs = shown;
       var c = [];
       for (var child = firstChild.call(node); child; child = nextSibling.call(child)) {
@@ -147,7 +169,7 @@ enum ReaderScripts {
           if (location.protocol !== "http:" && location.protocol !== "https:") return JSON.stringify({ok: false, reason: "scheme"});
           // The images the page itself has loaded: the only ones the reader may show.
           // A copy keeps the document's tree order, so the copy's n-th <img> is the
-          // page's n-th: it is given the URL the page showed (`currentSources`).
+          // page's n-th: it is marked with the URL the page showed (`markShown`).
           var byTag = Document.prototype.getElementsByTagName;
           var copy = document.cloneNode(true);
           var loaded = [], images = byTag.call(document, "img"), copies = byTag.call(copy, "img");
@@ -156,7 +178,7 @@ enum ReaderScripts {
             var image = images[i];
             if (image.complete && image.naturalWidth > 1 && image.naturalHeight > 1 && typeof image.currentSrc === "string" && image.currentSrc) {
               loaded.push(image.currentSrc);
-              if (paired) currentSources.set(copies[i], image.currentSrc);
+              if (paired) markShown(copies[i], image.currentSrc);
             }
           }
           var article = new Readability(copy, {
