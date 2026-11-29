@@ -57,7 +57,7 @@ private let snapshotCallback: ReArcSnapshotCallback = { context, status, _, gene
 /// engine profile is open (named profiles open asynchronously); commands
 /// issued earlier wait for it.
 @Observable
-final class ChromiumEngine: WebEngine, NavigationCommitReporting, TabDiscarding, TabFreezing, PageFullscreenControlling, LiveVideoProviding, MediaCaptureProviding, ScreenShareProviding, SiteAccessProviding {
+final class ChromiumEngine: WebEngine, NavigationCommitReporting, FirstPaintReporting, TabDiscarding, TabFreezing, PageFullscreenControlling, LiveVideoProviding, MediaCaptureProviding, ScreenShareProviding, SiteAccessProviding {
     let profileContext: EngineProfileContext
     /// Only a Peek's changes, to `.tab`, when it is expanded (`retag(as:)`).
     @ObservationIgnored private(set) var role: EngineRole
@@ -123,6 +123,14 @@ final class ChromiumEngine: WebEngine, NavigationCommitReporting, TabDiscarding,
     private(set) var boostInstallCount = 0
     private(set) var navigationsDeferredForBoosts = 0
     @ObservationIgnored var onNavigationCommit: ((URL?, String?) -> Void)?
+    /// A Peek's cover waits for it (`FirstPaintReporting`); while it is set,
+    /// each committed document is asked for its first paint (`PagePaintProbe`).
+    @ObservationIgnored var onFirstPaint: (() -> Void)? {
+        didSet { startPaintProbe() }
+    }
+    @ObservationIgnored private var paintProbe: Task<Void, Never>?
+    /// Times a document answered that it had painted, for the self-test.
+    @ObservationIgnored private(set) var firstPaintsReported = 0
     @ObservationIgnored var automaticPeekSourceURL: URL? {
         didSet {
             guard oldValue != automaticPeekSourceURL else { return }
@@ -347,6 +355,7 @@ final class ChromiumEngine: WebEngine, NavigationCommitReporting, TabDiscarding,
                 pagePrompts.documentChanged()
                 siteAccess.documentChanged()
                 onNavigationCommit?(currentURL, pageTitle)
+                startPaintProbe()
                 if runtime.capabilities.pageThemeColor {
                     documentCount += 1
                     colorTracker.documentChanged(to: documentCount, isWebPage: ToolbarPageColorPreference.pageHasColor(currentURL))
@@ -372,6 +381,8 @@ final class ChromiumEngine: WebEngine, NavigationCommitReporting, TabDiscarding,
             tabID = 0
             engineProfileID = 0
             resumeCommitWaiters(throwing: ChromiumScriptError.noTab)
+            paintProbe?.cancel()
+            paintProbe = nil
             isLoading = false
             installInFlight = false
             installRetryPending = false
@@ -1136,6 +1147,35 @@ final class ChromiumEngine: WebEngine, NavigationCommitReporting, TabDiscarding,
     @MainActor
     private func captureTopEdge() async -> Data? {
         try? await takeSnapshot(scope: 2)
+    }
+
+    // MARK: First paint (`FirstPaintReporting`)
+
+    func reportsFirstPaint(of url: URL?) -> Bool {
+        supportsScriptEvaluation && PagePaintProbe.canAsk(url)
+    }
+
+    /// Asks the committed document for its first paint until it has one, the
+    /// next document commits, or nobody waits any more. Asking again restarts.
+    private func startPaintProbe() {
+        paintProbe?.cancel()
+        paintProbe = nil
+        guard onFirstPaint != nil, tabID != 0, reportsFirstPaint(of: committedURL) else { return }
+        paintProbe = Task { @MainActor [weak self] in
+            for _ in 0..<PagePaintProbe.maximumAsks {
+                guard let self, !Task.isCancelled, self.onFirstPaint != nil else { return }
+                // A result from a document that has gone is thrown away by `evaluate`.
+                let answer = try? await self.evaluate(PagePaintProbe.source, in: .editor,
+                                                      timeoutMS: PagePaintProbe.evaluationTimeoutMS)
+                guard !Task.isCancelled else { return }
+                if let answer, PagePaintProbe.hasPainted(answer) {
+                    self.firstPaintsReported += 1
+                    self.onFirstPaint?()
+                    return
+                }
+                try? await Task.sleep(for: PagePaintProbe.interval)
+            }
+        }
     }
 
     // MARK: Script evaluation (ABI 1.5, identity 1.7)

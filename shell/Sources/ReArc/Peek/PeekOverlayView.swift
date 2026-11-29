@@ -6,8 +6,9 @@ import SidebarModel
 /// slim address line and the page, three round buttons floating at its
 /// top-right, and any click outside it closing it. The card grows out of the
 /// click and its page appears once it is full size, as in Arc; Reduce Motion
-/// fades it in instead. The window's page card is washed out behind it
-/// (`PeekBackdropWash`).
+/// fades it in instead. Until the page has drawn something the card keeps
+/// its own surface over it (`PeekPageCoverLayer`). The window's page card is
+/// washed out behind it (`PeekBackdropWash`).
 struct PeekOverlayView: View {
     let model: BrowserViewModel
     let session: BrowserViewModel.PeekSession
@@ -98,6 +99,7 @@ struct PeekOverlayView: View {
             // it, which ends its fullscreen.
             if showsPage, let web = model.peekEngineView() {
                 web.frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .overlay { PeekPageCoverLayer(model: model, surface: surface) }
             } else {
                 Color.clear
             }
@@ -122,10 +124,47 @@ struct PeekOverlayView: View {
         }
         // Arc's card is blank while it grows; the page fills it once it is full size.
         if reduceMotion || layout.isFullscreen {
-            showsPage = true
+            showPage()
         } else {
-            DispatchQueue.main.asyncAfter(deadline: .now() + duration) { showsPage = true }
+            DispatchQueue.main.asyncAfter(deadline: .now() + duration) { showPage() }
         }
+    }
+
+    /// The page goes into the card, under the card's cover until it has drawn.
+    private func showPage() {
+        showsPage = true
+        model.peekPageShown(engineID: session.engineID)
+    }
+}
+
+/// The card's own surface over its page until the page has drawn something
+/// (`BrowserViewModel.peekCoverShown`): the engine's view is blank white
+/// until then, in dark mode too. After a moment the page's load bar runs
+/// along its top, as on a tab's page. It takes the clicks meant for a page
+/// nobody can see yet, and fades out over the page's first frame. A view of
+/// its own: the load progress it reads redraws this and not the card.
+private struct PeekPageCoverLayer: View {
+    let model: BrowserViewModel
+    let surface: PeekSurface
+
+    var body: some View {
+        let phase = model.peekCoverShown
+        ZStack(alignment: .top) {
+            if phase != .clear {
+                surface.fill
+                    .contentShape(Rectangle())
+                    .onTapGesture {}
+                    .accessibilityElement()
+                    .accessibilityLabel("Loading page")
+                    .transition(.opacity)
+                if phase == .loading {
+                    PageLoadBar(activity: model.peekEngine?.activity ?? .idle)
+                        .accessibilityHidden(true)
+                        .transition(.opacity)
+                }
+            }
+        }
+        .animation(.easeOut(duration: PeekMotion.coverFadeDuration), value: phase)
     }
 }
 

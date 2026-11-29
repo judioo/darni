@@ -507,6 +507,11 @@ final class LoopbackFixtureServer {
         "/slow": """
         <!doctype html><html><head><title>slow-loaded</title></head><body>slow</body></html>
         """,
+        // Draws at once and keeps loading: its picture is the held-back /slow (the Peek's cover).
+        "/peek-paint": """
+        <!doctype html><html><head><title>peek-paint</title></head>
+        <body><h1>painted</h1><img src="/slow" width="1" height="1" alt=""></body></html>
+        """,
         // Built-in blocking: asks a tracker's and an ad server's host for a script each.
         SelfTestBlockingFixture.pagePath: SelfTestBlockingFixture.pageHTML,
         // The blocked list: asks names that are not one site, or more sites than a list holds, for blocked paths.

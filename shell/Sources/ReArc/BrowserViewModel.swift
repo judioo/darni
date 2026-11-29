@@ -697,6 +697,14 @@ final class BrowserViewModel {
 
     var peekSession: PeekSession?
     var peekClosing: PeekClosing?
+    /// The open Peek's cover over its page until the page has drawn something (`PeekPageCover`).
+    @ObservationIgnored var peekCover = PeekPageCover()
+    /// What the Peek's card draws over its page now (`refreshPeekCover`).
+    var peekCoverPhase: PeekPageCover.Phase = .clear
+    /// Wakes the cover when it next changes by time alone.
+    @ObservationIgnored var peekCoverTimer: DispatchWorkItem?
+    /// The cover's clock, in seconds; tests replace it.
+    @ObservationIgnored var peekCoverClock: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     /// The NSWindow the Peek opened in: only its keys (Esc) reach it.
     @ObservationIgnored weak var peekHostWindow: NSWindow?
     /// The mouse-up of a click the Peek took (`handlePeekMouse`).
@@ -1738,13 +1746,18 @@ final class BrowserViewModel {
             windowID: store.keyWindowID,
             origin: origin
         )
+        beginPeekCover(engineID: engineID, engine: engine)
         if let wk = engine as? NavigationCommitReporting {
-            wk.onNavigationCommit = { [weak self] navURL, title in
+            wk.onNavigationCommit = { [weak self, weak engine] navURL, title in
                 guard let self, var session = self.peekSession, session.engineID == engineID else { return }
                 if let navURL { session.url = navURL }
                 if let title, !title.isEmpty { session.title = title }
                 else if let navURL { session.title = navURL.host() ?? session.title }
                 self.peekSession = session
+                // A new engine's first document can be an empty about:blank: not the Peek's page.
+                if navURL?.absoluteString != "about:blank" || url.absoluteString == "about:blank" {
+                    self.peekPageNavigated(engineID: engineID, url: navURL, isLoading: engine?.isLoading ?? false)
+                }
             }
         }
     }
@@ -1754,6 +1767,7 @@ final class BrowserViewModel {
     /// or moved into a tab just goes.
     func dismissPeek(animated: Bool = true) {
         guard let session = peekSession else { return }
+        endPeekCover()
         engineHost.removeEphemeral(id: session.engineID, profileID: session.profileID)
         peekSession = nil
         guard animated else { return }
@@ -1824,6 +1838,7 @@ final class BrowserViewModel {
         let engine = engineHost.ephemeralEngine(withID: session.engineID, profileID: session.profileID)
         let url = engine?.currentURL ?? session.url
         let title = engine?.pageTitle.flatMap { $0.isEmpty ? nil : $0 } ?? session.title
+        endPeekCover()
         peekSession = nil
         peekClosing = nil
         let tab = store.addTab(kind: .today, title: title, url: url, in: spaceID, tabID: session.engineID)
