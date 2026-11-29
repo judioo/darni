@@ -693,6 +693,210 @@ final class ReaderWebKitTests: XCTestCase {
         XCTAssertEqual(top.scrollY, 0)
     }
 
+    /// The line tests' article: 60 paragraphs of 120 words, every word its own, so any place in
+    /// the text has a name. Left to right "p30w41" is word 41 of paragraph 30; right to left the
+    /// same in Hebrew letters, so the text runs from the right.
+    private struct LineTestArticle {
+        let rightToLeft: Bool
+        private(set) var places: [String: (paragraph: Int, index: Int)] = [:]
+        private(set) var paragraphs: [String] = []
+
+        init(rightToLeft: Bool) {
+            self.rightToLeft = rightToLeft
+            for paragraph in 0..<60 {
+                let words = (0..<120).map { word(paragraph, $0) }
+                for (index, word) in words.enumerated() { places[word] = (paragraph, index) }
+                paragraphs.append(words.joined(separator: " "))
+            }
+        }
+
+        private func word(_ paragraph: Int, _ index: Int) -> String {
+            guard rightToLeft else { return "p\(paragraph)w\(index)" }
+            let digits = Array("אבגדהוזחטי")
+            func letters(_ number: Int) -> String { String(String(number).map { digits[Int(String($0))!] }) }
+            return "ק" + letters(paragraph) + "ר" + letters(index)
+        }
+
+        func article(at url: URL) -> ReaderArticle {
+            var article = ReaderArticle(sourceURL: url, title: "Lines", siteName: "example",
+                                        body: paragraphs.map { .element(ReaderElement(.p, children: [.text($0)])) })
+            article.isRightToLeft = rightToLeft
+            return article
+        }
+    }
+
+    /// Which word starts the first line of text in the view and how far below the view's top that
+    /// line is; and the same for `word` (of `paragraph`). Measured word by word, not with the reader's own code.
+    private func lineTestPlace(of page: ReaderPage, word: String? = nil, paragraph: Int = 0) async throws
+        -> (scrollY: Double, firstWord: String, firstTop: Double, wordTop: Double?) {
+        let json = try await ReaderWebKitEvaluation.evaluate("""
+            (function (wanted, its) {
+              var out = {y: window.scrollY, first: "", firstTop: 0, wordTop: null}, range = document.createRange();
+              var paragraphs = document.querySelectorAll("article p");
+              function box(text, index, length) { range.setStart(text, index); range.setEnd(text, index + length); return range.getClientRects()[0] || null; }
+              for (var p = 0; p < paragraphs.length && !out.first; p++) {
+                if (paragraphs[p].getBoundingClientRect().bottom <= 1) continue;
+                var text = paragraphs[p].firstChild, words = /\\S+/g, match;
+                while ((match = words.exec(text.nodeValue))) {
+                  var r = box(text, match.index, match[0].length);
+                  if (r && r.bottom > 1) { out.first = match[0]; out.firstTop = r.top; break; }
+                }
+              }
+              if (wanted) {
+                var node = paragraphs[its].firstChild;
+                var found = box(node, (" " + node.nodeValue + " ").indexOf(" " + wanted + " "), wanted.length);
+                out.wordTop = found ? found.top : null;
+              }
+              return JSON.stringify(out);
+            })(\(word.map { "\"\($0)\"" } ?? "null"), \(paragraph))
+            """, in: page.webView)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+        return ((object["y"] as? NSNumber)?.doubleValue ?? 0, object["first"] as? String ?? "",
+                (object["firstTop"] as? NSNumber)?.doubleValue ?? 0, (object["wordTop"] as? NSNumber)?.doubleValue)
+    }
+
+    /// Sets the reader's appearance and waits until its page has it.
+    private func apply(_ next: ReaderAppearance, to session: ReaderCenter.Session, of center: ReaderCenter) async throws {
+        func attributes() async -> [String: String] {
+            await withCheckedContinuation { continuation in session.page.readAppearanceAttributes { continuation.resume(returning: $0) } }
+        }
+        center.appearance = next
+        let wanted = Dictionary(uniqueKeysWithValues: next.rootAttributes.map { ($0.name, $0.value) })
+        var shown = await attributes()
+        for _ in 0..<300 where shown != wanted {
+            try await Task.sleep(nanoseconds: 10_000_000)
+            shown = await attributes()
+        }
+        XCTAssertEqual(shown, wanted)
+    }
+
+    /// Through every size, a font and each width: the word that started the first line in the view
+    /// stays on the first line, at the same height. Then back to the first setting: the same view.
+    /// Then a scroll: the next change holds the line the view starts on now.
+    private func assertTheFirstVisibleLineIsKept(rightToLeft: Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
+        let text = LineTestArticle(rightToLeft: rightToLeft)
+        let center = ReaderCenter(defaults: defaults)
+        let first = ReaderAppearance(font: .serif, size: 3, width: .medium, theme: .auto)
+        center.appearance = first
+        let session = center.show(text.article(at: server.url(SelfTestReaderFixture.articlePath)), tabID: tabID) { _, _ in }
+        session.page.webView.frame = NSRect(x: 0, y: 0, width: 900, height: 600)
+        _ = try await contents(of: session.page)
+        // The view starts on the fourth line of paragraph 30, three points below the view's top.
+        _ = try await ReaderWebKitEvaluation.evaluate("""
+            (function () {
+              var text = document.querySelectorAll("article p")[30].firstChild, range = document.createRange(), words = /\\S+/g, match, tops = [];
+              while ((match = words.exec(text.nodeValue))) {
+                range.setStart(text, match.index); range.setEnd(text, match.index + 1);
+                var top = range.getClientRects()[0].top;
+                if (!tops.length || top > tops[tops.length - 1] + 1) tops.push(top);
+                if (tops.length === 4) { window.scrollBy(0, top - 3); break; }
+              }
+              return "ok";
+            })()
+            """, in: session.page.webView)
+        let before = try await lineTestPlace(of: session.page)
+        let anchor = try XCTUnwrap(text.places[before.firstWord], "set up: \(before)", file: file, line: line)
+        XCTAssertEqual(anchor.paragraph, 30, "set up: \(before)", file: file, line: line)
+        XCTAssertGreaterThan(anchor.index, 10, "set up: the view starts inside the paragraph, not at its top: \(before)", file: file, line: line)
+        XCTAssertEqual(before.firstTop, 3, accuracy: 1.5, "set up: \(before)", file: file, line: line)
+
+        var steps = [4, 5, 6, 7, 6, 5, 4, 3, 2, 1, 2].map { ReaderAppearance(font: .serif, size: $0, width: .medium, theme: .auto) }
+        steps += [ReaderAppearance(font: .sans, size: 2, width: .medium, theme: .auto),
+                  ReaderAppearance(font: .sans, size: 5, width: .narrow, theme: .auto),
+                  ReaderAppearance(font: .serif, size: 4, width: .wide, theme: .sepia)]
+        for next in steps {
+            try await apply(next, to: session, of: center)
+            let place = try await lineTestPlace(of: session.page, word: before.firstWord, paragraph: anchor.paragraph)
+            let what = "font \(next.font.rawValue) size \(next.size) width \(next.width.rawValue): the view starts at \(place.firstWord) "
+                + "(\(place.firstTop)), \(before.firstWord) is at \(String(describing: place.wordTop)), it was at \(before.firstTop)"
+            // The word that started the top line is still on the top line, at the height it was.
+            XCTAssertEqual(try XCTUnwrap(place.wordTop, what, file: file, line: line), before.firstTop, accuracy: 2.5, what, file: file, line: line)
+            XCTAssertEqual(place.firstTop, before.firstTop, accuracy: 2.5, what, file: file, line: line)
+            // The line may start a few words earlier (it reflowed), never later and never a line away.
+            let top = try XCTUnwrap(text.places[place.firstWord], what, file: file, line: line)
+            XCTAssertEqual(top.paragraph, anchor.paragraph, what, file: file, line: line)
+            XCTAssertLessThanOrEqual(top.index, anchor.index, what, file: file, line: line)
+            XCTAssertLessThan(anchor.index - top.index, 30, what, file: file, line: line)
+        }
+
+        // Back at the first setting the view is the one it was: the place did not creep.
+        try await apply(first, to: session, of: center)
+        let after = try await lineTestPlace(of: session.page)
+        XCTAssertEqual(after.firstWord, before.firstWord, file: file, line: line)
+        XCTAssertEqual(after.scrollY, before.scrollY, accuracy: 2.5, file: file, line: line)
+
+        // The person scrolls: the next change holds the line the view starts on now, not the old one.
+        _ = try await ReaderWebKitEvaluation.evaluate("window.scrollBy(0, 1234); 'ok'", in: session.page.webView)
+        let moved = try await lineTestPlace(of: session.page)
+        let movedPlace = try XCTUnwrap(text.places[moved.firstWord], "\(moved)", file: file, line: line)
+        XCTAssertNotEqual(moved.firstWord, before.firstWord, file: file, line: line)
+        try await apply(ReaderAppearance(font: .serif, size: 6, width: .medium, theme: .auto), to: session, of: center)
+        let held = try await lineTestPlace(of: session.page, word: moved.firstWord, paragraph: movedPlace.paragraph)
+        XCTAssertEqual(try XCTUnwrap(held.wordTop, file: file, line: line), moved.firstTop, accuracy: 2.5, "after a scroll: \(held), was \(moved)", file: file, line: line)
+        XCTAssertEqual(held.firstTop, moved.firstTop, accuracy: 2.5, "after a scroll: \(held), was \(moved)", file: file, line: line)
+    }
+
+    /// The owner's report of 2026-11-29: the reader kept the place by paragraph, so each new text
+    /// size moved the top line by about a line. Now the first line of text in the view is held.
+    func testANewTextSizeKeepsTheFirstVisibleLine() async throws {
+        try await assertTheFirstVisibleLineIsKept(rightToLeft: false)
+    }
+
+    /// The same in an article that runs from the right: its lines start at the column's right edge.
+    func testANewTextSizeKeepsTheFirstVisibleLineInRightToLeftText() async throws {
+        try await assertTheFirstVisibleLineIsKept(rightToLeft: true)
+    }
+
+    /// With no line of text in the view (a picture fills it) the picture is held: the same share
+    /// of it is above the view after the column's width changed its size.
+    func testAPictureThatFillsTheViewKeepsItsPlace() async throws {
+        server.route("/photos/tall.png", .init(type: "image/png", body: SelfTestReaderFixture.picturePNG))
+        var picture = ReaderElement(.img)
+        picture.src = server.url("/photos/tall.png").absoluteString
+        // Drawn as wide as the column, and square as the file is: taller than the view.
+        picture.width = 1000
+        picture.height = 1000
+        let words = Array(repeating: "words that wrap across the column and reflow when the type changes", count: 8).joined(separator: " ")
+        let paragraphs: [ReaderNode] = (0..<12).map { .element(ReaderElement(.p, children: [.text("Paragraph \($0): \(words)")])) }
+        var article = ReaderArticle(sourceURL: server.url(SelfTestReaderFixture.articlePath), title: "Tall", siteName: "example",
+                                    body: Array(paragraphs[..<6]) + [.element(picture)] + Array(paragraphs[6...]))
+        article.imagesShown = 1
+        let center = ReaderCenter(defaults: defaults)
+        center.appearance = ReaderAppearance(font: .serif, size: 3, width: .medium, theme: .auto)
+        let session = center.show(article, tabID: tabID) { _, _ in }
+        session.page.webView.frame = NSRect(x: 0, y: 0, width: 900, height: 400)
+        _ = try await contents(of: session.page)
+        try await wait("the reader's picture") { self.server.requests(for: "/photos/tall.png").count == 1 }
+
+        /// The picture's height, and the share of it above the view's top.
+        func picturePlace() async throws -> (height: Double, above: Double) {
+            let json = try await ReaderWebKitEvaluation.evaluate(
+                "(function () { var r = document.querySelector('article img').getBoundingClientRect(); return JSON.stringify([r.height, -r.top / r.height, r.bottom]); })()",
+                in: session.page.webView)
+            let values = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [Double])
+            return (values[0], values[1])
+        }
+        var place = try await picturePlace()
+        for _ in 0..<200 where place.height < 600 {
+            try await Task.sleep(nanoseconds: 20_000_000)
+            place = try await picturePlace()
+        }
+        XCTAssertGreaterThan(place.height, 600, "set up: the picture is as wide as the column, and as tall")
+        _ = try await ReaderWebKitEvaluation.evaluate(
+            "(function () { var r = document.querySelector('article img').getBoundingClientRect(); window.scrollBy(0, r.top + r.height * 0.1); return 'ok'; })()",
+            in: session.page.webView)
+        let before = try await picturePlace()
+        XCTAssertEqual(before.above, 0.1, accuracy: 0.01, "set up")
+
+        for next in [ReaderAppearance(font: .serif, size: 3, width: .narrow, theme: .auto),
+                     ReaderAppearance(font: .sans, size: 7, width: .wide, theme: .auto)] {
+            try await apply(next, to: session, of: center)
+            let after = try await picturePlace()
+            XCTAssertNotEqual(after.height, before.height, accuracy: 20, "width \(next.width.rawValue): the picture's size changed with the column")
+            XCTAssertEqual(after.above, before.above, accuracy: 0.01, "width \(next.width.rawValue): the same share of the picture is above the view")
+        }
+    }
+
     /// NIGHT-1125 bug 6: with the reader open the toolbar keeps the reader theme's colour, not the page's.
     func testTheToolbarTakesTheReadersColourWhileItIsOpen() async throws {
         let center = ReaderCenter(defaults: defaults)
