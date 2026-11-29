@@ -816,12 +816,18 @@ final class ChromiumRuntime {
         if supportsEarlyWindow {
             ReArcEngineSetEarlyWindowCallback(earlyWindowCallback, context)
         }
-        let owned = arguments.map { strdup($0) }
+        // The engine's own default folder is not named to it (the Safe Storage key, Chromium 158+).
+        let engineArguments = ChromiumLaunchArguments.argumentsForEngine(
+            arguments, engineDefaultUserDataDir: ChromiumLaunchArguments.engineDefaultUserDataDir(infoDictionary: Bundle.main.infoDictionary))
+        if engineArguments.count != arguments.count {
+            ChromiumLog.info("engine data folder: Chromium's default for this bundle (\(ChromiumLaunchArguments.productDirNameInfoKey))")
+        }
+        let owned = engineArguments.map { strdup($0) }
         defer { owned.forEach { free($0) } }
         var argv: [UnsafePointer<CChar>?] = owned.map { UnsafePointer($0) }
         argv.append(nil)
         PerfSignposts.launchEvent("EngineRunCalled")
-        let code = argv.withUnsafeBufferPointer { ReArcEngineRun(Int32(arguments.count), $0.baseAddress) }
+        let code = argv.withUnsafeBufferPointer { ReArcEngineRun(Int32(engineArguments.count), $0.baseAddress) }
         isReady = false
         runEnded = true
         quitDeadline?.cancel()

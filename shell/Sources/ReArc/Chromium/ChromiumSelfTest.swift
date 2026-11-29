@@ -1501,6 +1501,8 @@ final class ChromiumSelfTest {
         try await tabFreezeNowChecks(model: model, store: store, base: base)
         try await websiteDarkModeChecks(model: model, store: store, base: base)
         try await localPasskeyChecks(model: model)
+        try nativeMessagingFolderChecks()
+        try await safeBrowsingTabChecks(model: model, store: store)
         if runtime.capabilities.htmlFullscreen {
             try await fullscreenChecks(model: model, shell: shell, window: first, tab: tabA, engine: engineA, base: base)
         } else {
@@ -2244,6 +2246,61 @@ final class ChromiumSelfTest {
         log(String(format: "PASS tab freezing now (ABI 1.74): the person's Sleep froze a tab left a moment ago in %.1f s (Chromium's time here: %.0f s); "
             + "shown -> awake, no longer slept by hand; hidden again, the rule's request waited (falling asleep) and froze after %.1f s",
             frozeAfter, protection, ruleFrozeAfter))
+    }
+
+    // MARK: Engine checks of the Chromium 159 move (ABI 1.75, 1.76)
+
+    /// Native messaging hosts (security NM-01, engine patch tab/107, ABI 1.75). Chromium looks a
+    /// host up in the user folder inside the engine's data folder and then in a system-wide
+    /// folder, /Library/Application Support/Chromium/NativeMessagingHosts, which is real
+    /// Chromium's: a host installed there would reach Darni's extensions past the list of
+    /// hosts Darni allows. The engine must read the user folder only.
+    ///
+    /// The same answer shows the engine runs on the data folder the shell named. Since
+    /// Chromium 159 the shell does not name its own default folder to the engine (the Safe
+    /// Storage key is kept only for the engine's default folder, `ChromiumLaunchArguments
+    /// .argumentsForEngine`), so this is where a wrong default would show.
+    @MainActor
+    private func nativeMessagingFolderChecks() throws {
+        guard let state = ChromiumEngineDiagnostics.nativeMessagingState() else {
+            return log("ABI-GAP \(EngineDiagnostics.nativeMessagingFeature) not advertised: the engine also reads Chromium's "
+                       + "system-wide folder for native messaging hosts")
+        }
+        guard let userDataDir = runtime.userDataDir else { throw Failure(description: "native messaging folder: the runtime has no engine data folder") }
+        if let problem = state.problem(userDataDir: userDataDir) { throw Failure(description: "native messaging folder: \(problem)") }
+        try check(!state.systemDirectory.hasPrefix("/Library/"), "native messaging folder: the engine reads \(state.systemDirectory)")
+        let nobody = ChromiumEngineDiagnostics.nativeMessagingState(hostName: "com.darni.selftest.nobody")
+        try check(nobody != nil && nobody?.manifest == nil,
+                  "native messaging folder: a host nobody installed resolved to \(nobody?.manifest ?? "no reply")")
+        log("PASS native messaging folder (security NM-01, ABI 1.75): hosts are found only in \(state.userDirectory); Chromium's "
+            + "system-wide folder is not read; the engine runs on the data folder the shell named")
+    }
+
+    /// Safe Browsing on a tab (engine patches tab/079 and tab/108, ABI 1.76). Since Chromium 159
+    /// the tab observer, which owns the phishing detection that runs on the page itself, and the
+    /// triggers hang on Chromium's tab interface; a tab of the shell's has no browser window and
+    /// gets that interface from the engine. The engine reads each helper the way Chromium's own
+    /// code finds it. A tab must hold all of them, and Chromium must not take it for a tab with a
+    /// browser window.
+    @MainActor
+    private func safeBrowsingTabChecks(model: BrowserViewModel, store: SidebarStore) async throws {
+        guard ReArcEngineHasFeature(EngineDiagnostics.safeBrowsingTabStateFeature) else {
+            return log("ABI-GAP \(EngineDiagnostics.safeBrowsingTabStateFeature) not advertised: the engine cannot say which Safe Browsing "
+                       + "helpers a tab holds")
+        }
+        try await withFixtureTab(model, store, title: "Safe Browsing", path: "/a") { _, engine in
+            try await self.wait("the Safe Browsing step's engine tab") { engine.tabID != 0 }
+            guard let state = ChromiumEngineDiagnostics.safeBrowsingTabState(tab: engine.tabID) else {
+                throw Failure(description: "Safe Browsing on a tab: no state for engine tab \(engine.tabID)")
+            }
+            if let problem = EngineDiagnostics.safeBrowsingProblem(state) {
+                throw Failure(description: "Safe Browsing on a tab: \(problem); \(state.sorted { $0.key < $1.key })")
+            }
+            self.log("PASS Safe Browsing on a tab (ABI 1.76): navigation observer, async checks, password reuse client, tab observer with "
+                     + "client-side phishing detection and trigger creator are on the tab; Chromium does not take it for a tab with a "
+                     + "browser window; suspicious site trigger "
+                     + (state["suspicious_site_trigger"] == true ? "running" : "not started (Chromium starts it for a profile that may send reports)"))
+        }
     }
 
     // MARK: "This Mac" passkeys in Settings (ABI 1.72)

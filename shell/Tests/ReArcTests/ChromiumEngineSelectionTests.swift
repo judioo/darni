@@ -244,11 +244,15 @@ final class ReleaseLaunchSecurityTests: XCTestCase {
     /// launch passes both, after whatever argv says.
     func testPersistedProfileFeaturesReachTheEngineInEveryLaunch() {
         let feature = ChromiumLaunchArguments.enabledEngineFeatures
-        let disabled = ChromiumLaunchArguments.disabledEngineFeatures
+        let shipped = "--disable-features=SafeBrowsingLocalListsUseSBv5,LazyBrowserInterfaceBroker,PreemptiveSodaDownload,"
+            + "RemoveOldDownloadsFromHistory,TriggerNetworkDataMigration"
         XCTAssertTrue(feature.contains("PrepopulatedEnginesMigration") && feature.contains("ApplySearchEngineTypeMigration"))
-        XCTAssertEqual(disabled, "--disable-features=SafeBrowsingLocalListsUseSBv5,LazyBrowserInterfaceBroker,PreemptiveSodaDownload")
+        XCTAssertEqual(ChromiumLaunchArguments.disabledEngineFeatures, shipped)
+        XCTAssertEqual(ChromiumLaunchArguments.disabledEngineFeatures(isShipped: true), shipped)
+        XCTAssertEqual(ChromiumLaunchArguments.disabledEngineFeatures(isShipped: false), shipped + ",KeychainKeyProviderUserDataDirProtection")
         // Development, the bundle release.sh is verifying, and the shipped bundle.
         for (isRelease, isShipped) in [(false, false), (true, false), (true, true)] {
+            let disabled = ChromiumLaunchArguments.disabledEngineFeatures(isShipped: isShipped)
             for argv in [["ReArc"], ["ReArc", "--enable-features=Other", "--disable-features=PrepopulatedEnginesMigration"]] {
                 let arguments = ChromiumLaunchArguments.engineArguments(argv, defaultUserDataDir: { "/data" }, keychain: .system,
                                                                        isRelease: isRelease, isShipped: isShipped)
@@ -260,7 +264,108 @@ final class ReleaseLaunchSecurityTests: XCTestCase {
             }
         }
         XCTAssertEqual(Array(ChromiumLaunchArguments.engineArguments(["ReArc"], defaultUserDataDir: { "/d" }, keychain: .devMock,
-                                                                     isRelease: false).suffix(2)), [feature, disabled])
+                                                                     isRelease: false, isShipped: false).suffix(2)),
+                       [feature, ChromiumLaunchArguments.disabledEngineFeatures(isShipped: false)])
+    }
+
+    /// Chromium 159's testing config turns on `RemoveOldDownloadsFromHistory`, which deletes every
+    /// finished download older than 90 days from the history. Darni keeps the whole download
+    /// history, so every launch turns it off, in the one `--disable-features` Chromium keeps.
+    func testNoLaunchDeletesOldDownloadsFromTheHistory() throws {
+        XCTAssertTrue(ChromiumLaunchArguments.disabledEngineFeatureNames.contains("RemoveOldDownloadsFromHistory"))
+        for (isRelease, isShipped) in [(false, false), (true, false), (true, true)] {
+            let launch = ChromiumLaunchArguments.engineArguments(["ReArc", "--disable-features=Other"], defaultUserDataDir: { "/data" },
+                                                                 keychain: .system, isRelease: isRelease, isShipped: isShipped)
+            for arguments in [launch, ChromiumLaunchArguments.benchArguments(launch), ChromiumLaunchArguments.selfTestArguments(launch)] {
+                let last = try XCTUnwrap(arguments.last { $0.hasPrefix("--disable-features=") })
+                let features = last.dropFirst("--disable-features=".count).split(separator: ",").map(String.init)
+                XCTAssertTrue(features.contains("RemoveOldDownloadsFromHistory"), "release \(isRelease), shipped \(isShipped): \(last)")
+                XCTAssertFalse(arguments.contains { $0.hasPrefix("--enable-features=") && $0.contains("RemoveOldDownloadsFromHistory") })
+            }
+        }
+    }
+
+    /// Chromium 159's testing config turns on `TriggerNetworkDataMigration` on the Mac: a one-way
+    /// move of each profile's cookies and other network files into a `Network` folder. Every
+    /// launch turns it off, so a profile keeps the layout every release so far uses.
+    func testNoLaunchMovesAProfilesNetworkFiles() throws {
+        XCTAssertTrue(ChromiumLaunchArguments.disabledEngineFeatureNames.contains("TriggerNetworkDataMigration"))
+        for (isRelease, isShipped) in [(false, false), (true, false), (true, true)] {
+            let launch = ChromiumLaunchArguments.engineArguments(["ReArc", "--disable-features=Other"], defaultUserDataDir: { "/data" },
+                                                                 keychain: .system, isRelease: isRelease, isShipped: isShipped)
+            for arguments in [launch, ChromiumLaunchArguments.benchArguments(launch), ChromiumLaunchArguments.selfTestArguments(launch)] {
+                let last = try XCTUnwrap(arguments.last { $0.hasPrefix("--disable-features=") })
+                let features = last.dropFirst("--disable-features=".count).split(separator: ",").map(String.init)
+                XCTAssertTrue(features.contains("TriggerNetworkDataMigration"), "release \(isRelease), shipped \(isShipped): \(last)")
+                XCTAssertFalse(arguments.contains { $0.hasPrefix("--enable-features=") && $0.contains("TriggerNetworkDataMigration") })
+            }
+        }
+    }
+
+    /// Chromium 158 and later keep the Safe Storage key ("v10") only on the engine's default data
+    /// folder. The shipped app runs there and leaves that protection on. A bundle that is not
+    /// shipped runs on throwaway folders, where the protection would make the previous release's
+    /// cookies unreadable and its own unreadable to the previous release, so it turns it off.
+    func testOnlyABundleThatIsNotShippedTurnsTheDataFolderKeyProtectionOff() throws {
+        let name = "KeychainKeyProviderUserDataDirProtection"
+        XCTAssertFalse(ChromiumLaunchArguments.disabledEngineFeatureNames(isShipped: true).contains(name))
+        XCTAssertTrue(ChromiumLaunchArguments.disabledEngineFeatureNames(isShipped: false).contains(name))
+        for (isRelease, isShipped) in [(false, false), (true, false), (true, true)] {
+            let launch = ChromiumLaunchArguments.engineArguments(["ReArc", "--disable-features=" + name], defaultUserDataDir: { "/data" },
+                                                                 keychain: .system, isRelease: isRelease, isShipped: isShipped)
+            let last = try XCTUnwrap(launch.last { $0.hasPrefix("--disable-features=") })
+            XCTAssertEqual(last.contains(name), !isShipped, "release \(isRelease), shipped \(isShipped): \(last)")
+        }
+        // The self-test's own --disable-features replaces the launch's and is never shipped.
+        XCTAssertTrue(ChromiumLaunchArguments.selfTestAutofillFocusSwitch.contains(name))
+    }
+
+    /// The engine's default data folder is Darni's own (the bundle's CrProductDirName), and the
+    /// engine is not told a folder when it is that one: it compares a named folder with its
+    /// default after resolving symbolic links in the first only.
+    func testTheEnginesOwnDefaultDataFolderIsNotNamedToIt() throws {
+        let support = URL(fileURLWithPath: "/Users/someone/Library/Application Support", isDirectory: true)
+        let info: [String: Any] = [ChromiumLaunchArguments.productDirNameInfoKey: ChromiumLaunchArguments.productDirName]
+        let engineDefault = try XCTUnwrap(ChromiumLaunchArguments.engineDefaultUserDataDir(infoDictionary: info, applicationSupport: support))
+        XCTAssertEqual(engineDefault.path, "/Users/someone/Library/Application Support/ReArc/Chromium")
+        // The shell's own engine folder is that folder: ShellDataLocation's root, then "Chromium".
+        XCTAssertEqual(ChromiumLaunchArguments.productDirName,
+                       ShellDataLocation.defaultRoot.lastPathComponent + "/Chromium")
+        XCTAssertNil(ChromiumLaunchArguments.engineDefaultUserDataDir(infoDictionary: [:], applicationSupport: support))
+        XCTAssertNil(ChromiumLaunchArguments.engineDefaultUserDataDir(infoDictionary: [ChromiumLaunchArguments.productDirNameInfoKey: ""],
+                                                                       applicationSupport: support))
+        XCTAssertNil(ChromiumLaunchArguments.engineDefaultUserDataDir(infoDictionary: nil, applicationSupport: support))
+
+        let features = [ChromiumLaunchArguments.enabledEngineFeatures, ChromiumLaunchArguments.disabledEngineFeatures]
+        let own = "--user-data-dir=/Users/someone/Library/Application Support/ReArc/Chromium"
+        XCTAssertEqual(ChromiumLaunchArguments.argumentsForEngine(["ReArc", own] + features, engineDefaultUserDataDir: engineDefault),
+                       ["ReArc"] + features)
+        // A trailing slash or a "." names the same folder.
+        XCTAssertEqual(ChromiumLaunchArguments.argumentsForEngine(["ReArc", own + "/"], engineDefaultUserDataDir: engineDefault), ["ReArc"])
+        XCTAssertEqual(ChromiumLaunchArguments.argumentsForEngine(["ReArc", own + "/./"], engineDefaultUserDataDir: engineDefault), ["ReArc"])
+        // Chromium takes the last: when that is the default, an earlier one must not become it.
+        XCTAssertEqual(ChromiumLaunchArguments.argumentsForEngine(["ReArc", "--user-data-dir=/tmp/x", own], engineDefaultUserDataDir: engineDefault),
+                       ["ReArc"])
+        // Any other folder is named as before: a throwaway profile, the self-test's, a folder inside or beside the default.
+        for other in ["/tmp/rearc-selftest-1", "/Users/someone/Library/Application Support/ReArc/Chromium/Default",
+                      "/Users/someone/Library/Application Support/ReArc", "/Users/someone/Library/Application Support/Chromium",
+                      "/Users/someone/Library/Application Support/rearc/chromium"] {
+            let arguments = ["ReArc", own, "--user-data-dir=" + other]
+            XCTAssertEqual(ChromiumLaunchArguments.argumentsForEngine(arguments, engineDefaultUserDataDir: engineDefault), arguments, other)
+        }
+        // A bundle without the key (an engine before Chromium 159's bundle script) names its folder as before.
+        XCTAssertEqual(ChromiumLaunchArguments.argumentsForEngine(["ReArc", own], engineDefaultUserDataDir: nil), ["ReArc", own])
+        XCTAssertEqual(ChromiumLaunchArguments.argumentsForEngine(["ReArc"], engineDefaultUserDataDir: engineDefault), ["ReArc"])
+        // The shell still knows the folder: it reads it from its own arguments, which keep the switch.
+        XCTAssertEqual(ChromiumLaunchArguments.userDataDir(in: ["ReArc", own]), "/Users/someone/Library/Application Support/ReArc/Chromium")
+    }
+
+    /// The bundle script writes the key the shell reads, with the value the shell expects.
+    func testTheBundleScriptNamesTheEnginesDataFolder() throws {
+        let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("scripts/bundle-chromium.sh")
+        let text = try String(contentsOf: script, encoding: .utf8)
+        XCTAssertTrue(text.contains("plutil -replace \(ChromiumLaunchArguments.productDirNameInfoKey) -string \"\(ChromiumLaunchArguments.productDirName)\" \"$PLIST\""))
     }
 
     /// Chromium 156 lets a page call `getDisplayMedia` with no click or key press, so a page could
@@ -314,11 +419,11 @@ final class ReleaseLaunchSecurityTests: XCTestCase {
             let selfTest = ChromiumLaunchArguments.selfTestArguments(launch, extensionDirs: ["/tmp/a"])
             let last = try XCTUnwrap(selfTest.last { $0.hasPrefix("--disable-features=") })
             let features = Set(last.dropFirst("--disable-features=".count).split(separator: ",").map(String.init))
-            XCTAssertTrue(features.isSuperset(of: ChromiumLaunchArguments.disabledEngineFeatureNames), last)
+            XCTAssertTrue(features.isSuperset(of: ChromiumLaunchArguments.disabledEngineFeatureNames(isShipped: false)), last)
             XCTAssertTrue(features.contains("RWHVMacHasFocusReturnsFalseForNonKeyWindow"), last)
             XCTAssertTrue(selfTest.contains(ChromiumLaunchArguments.enabledEngineFeatures))
             XCTAssertEqual(ChromiumLaunchArguments.benchArguments(launch).last { $0.hasPrefix("--disable-features=") },
-                           ChromiumLaunchArguments.disabledEngineFeatures, "the bench adds none")
+                           ChromiumLaunchArguments.disabledEngineFeatures(isShipped: isShipped), "the bench adds none")
         }
     }
 

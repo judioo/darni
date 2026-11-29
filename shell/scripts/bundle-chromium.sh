@@ -230,6 +230,13 @@ plutil -replace LSMinimumSystemVersion -string 14.0.0 "$PLIST"
 # Launches without an engine choice (Finder, the Dock, `open`, links from other apps)
 # read this key; LSEnvironment would cover LaunchServices launches only.
 plutil -replace ReArcDefaultEngine -string chromium "$PLIST"
+# The engine's default user data folder is Darni's own, ~/Library/Application Support/ReArc/Chromium
+# (Chromium reads this key from the outer app bundle; without it the default is real Chromium's
+# folder). Since Chromium 158 the engine keeps its Safe Storage key ("v10": cookies, saved
+# passwords) only on its default folder, so with any other value people are signed out everywhere.
+# The shell reads the same key (ChromiumLaunchArguments.productDirName) and then names no folder
+# to the engine. Never change the value: it is where every profile is.
+plutil -replace CrProductDirName -string "ReArc/Chromium" "$PLIST"
 # A browser: LaunchServices offers it as the default for web links, and other apps'
 # http/https links arrive as GetURL Apple Events (ExternalLinkRouter). Set explicitly so
 # the bundle never depends on what the engine's own plist declares.

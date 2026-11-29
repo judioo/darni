@@ -50,8 +50,42 @@ enum ChromiumLaunchArguments {
     ///   fetched when Live Caption is turned on, as in Chrome. A profile that already has it
     ///   keeps it until Chromium's own 30-day unused timer removes it; the feature's
     ///   preferences are read the same way with it off.
-    static let disabledEngineFeatureNames = ["SafeBrowsingLocalListsUseSBv5", "LazyBrowserInterfaceBroker", "PreemptiveSodaDownload"]
-    static let disabledEngineFeatures = "--disable-features=" + disabledEngineFeatureNames.joined(separator: ",")
+    /// - `RemoveOldDownloadsFromHistory`, from the testing config since Chromium 159 (off by
+    ///   default in Chromium): with it, Chromium deletes from the history every finished
+    ///   download that started more than 90 days ago, at the first download history load of a
+    ///   session. Darni keeps the whole download history (the older rows are its archived
+    ///   rows), so one launch with it on would lose it for good. The engine's own load ignores
+    ///   the feature too (overlay tab/067); this is the second lock. Never remove it without
+    ///   the owner's decision on how long download history is kept.
+    /// - `TriggerNetworkDataMigration`, from the testing config on the Mac since Chromium 159 (off
+    ///   by default in Chromium): with it, each profile's network files (Cookies, the HSTS and
+    ///   server property files, trust tokens, reporting) move into a `Network` folder inside the
+    ///   profile, once and one way: no build moves them back. Off, they stay where every Darni
+    ///   release so far reads and writes them. An engine before 159 would still find moved
+    ///   files (it looks for the move's marker), so turning this on later is possible; it is a
+    ///   change to every profile's layout and wants its own decision and upgrade check first.
+    static let disabledEngineFeatureNames = ["SafeBrowsingLocalListsUseSBv5", "LazyBrowserInterfaceBroker", "PreemptiveSodaDownload",
+                                             "RemoveOldDownloadsFromHistory", "TriggerNetworkDataMigration"]
+    /// What a shipped bundle passes: `disabledEngineFeatures(isShipped: true)`.
+    static let disabledEngineFeatures = disabledEngineFeatures(isShipped: true)
+    /// Engine features only a bundle that is not shipped turns off (development bundles, and the
+    /// bundle `scripts/release.sh` is verifying).
+    /// - `KeychainKeyProviderUserDataDirProtection` (Chromium 158 and later, on by default):
+    ///   on any data folder but the engine's own default, Chromium gives the Safe Storage key
+    ///   "v10" a blank stand-in and encrypts under a new key, "v11". The shipped app always
+    ///   runs on the default folder (`engineDefaultUserDataDir`), so it keeps the protection and
+    ///   the key it always had. A verification or development launch runs on a throwaway folder
+    ///   (`REARC_DATA_DIR`, the self-test's): with the protection on, it could not read what the
+    ///   previous release stored there, and the previous release could not read what it stores
+    ///   ("v11"), so the upgrade checks would fail on data the shipped app reads. Off, such a
+    ///   launch uses "v10" as every build before did. Nothing an older build reads changes.
+    static let unshippedDisabledEngineFeatureNames = ["KeychainKeyProviderUserDataDirProtection"]
+    static func disabledEngineFeatureNames(isShipped: Bool) -> [String] {
+        disabledEngineFeatureNames + (isShipped ? [] : unshippedDisabledEngineFeatureNames)
+    }
+    static func disabledEngineFeatures(isShipped: Bool) -> String {
+        "--disable-features=" + disabledEngineFeatureNames(isShipped: isShipped).joined(separator: ",")
+    }
 
     enum KeychainMode: Equatable {
         /// The macOS Keychain ("Chromium Safe Storage"); the only production mode.
@@ -104,7 +138,7 @@ enum ChromiumLaunchArguments {
 
     /// What every launch hands the engine: `browserArguments`, then the features ReArc turns on,
     /// those each profile needs among them (`enabledEngineFeatures`), and the ones ReArc turns off
-    /// (`disabledEngineFeatures`),
+    /// (`disabledEngineFeatures(isShipped:)`),
     /// in release and development builds alike. Chromium keeps only the last `--enable-features`
     /// and the last `--disable-features`, so these come after anything argv carried.
     static func engineArguments(
@@ -115,7 +149,43 @@ enum ChromiumLaunchArguments {
         isShipped: Bool = ShippedBuild.current
     ) -> [String] {
         browserArguments(arguments, defaultUserDataDir: defaultUserDataDir, keychain: keychain, isRelease: isRelease, isShipped: isShipped)
-            + [enabledEngineFeatures, disabledEngineFeatures]
+            + [enabledEngineFeatures, disabledEngineFeatures(isShipped: isShipped)]
+    }
+
+    /// The Info.plist key Chromium reads for the folder, inside Application Support, that is
+    /// its default user data folder (`chrome_paths_mac.mm`, read from the outer app bundle:
+    /// this app, for the browser process and for every helper). `scripts/bundle-chromium.sh`
+    /// writes `productDirName` there, which makes Darni's own engine folder,
+    /// `ShellDataLocation.defaultRoot`/Chromium, that default.
+    static let productDirNameInfoKey = "CrProductDirName"
+    static let productDirName = "ReArc/Chromium"
+
+    /// Chromium's default user data folder for this bundle, or nil when the bundle does not
+    /// name one (Chromium's would then be real Chromium's folder, which Darni never opens).
+    static func engineDefaultUserDataDir(
+        infoDictionary: [String: Any]?,
+        applicationSupport: URL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    ) -> URL? {
+        guard let name = infoDictionary?[productDirNameInfoKey] as? String, !name.isEmpty else { return nil }
+        return applicationSupport.appendingPathComponent(name, isDirectory: true)
+    }
+
+    /// The argv `ReArcEngineRun` gets: `arguments` without `--user-data-dir` when that folder is
+    /// the engine's own default.
+    ///
+    /// Since Chromium 158 the engine keeps its Safe Storage key ("v10": cookies, saved
+    /// passwords) only for its default data folder, and it decides "default" by comparing two
+    /// paths. One named by `--user-data-dir` is first resolved through symbolic links, the
+    /// default is not, so a home or data folder reached through a link would compare unequal and
+    /// the person would be signed out everywhere. With no switch the engine takes the default
+    /// itself, and the two are the same path by construction. The shell keeps `arguments`, with
+    /// the switch, for everything it derives from the folder.
+    static func argumentsForEngine(_ arguments: [String], engineDefaultUserDataDir: URL?) -> [String] {
+        guard let engineDefaultUserDataDir, let dir = userDataDir(in: arguments),
+              URL(fileURLWithPath: dir, isDirectory: true).standardizedFileURL.path == engineDefaultUserDataDir.standardizedFileURL.path
+        else { return arguments }
+        // Every occurrence: Chromium takes the last, and an earlier one must not become it.
+        return arguments.filter { !$0.hasPrefix(userDataDirFlag) }
     }
 
     /// LaunchServices arguments are untrusted in shipping bundles. Only profile
@@ -203,9 +273,10 @@ enum ChromiumLaunchArguments {
     /// Self-test only: Chromium shows autofill suggestions only while the
     /// tab's view has focus in a key window; a run from a terminal often
     /// cannot make its window key (as in engine/tests autofill). It replaces the launch's own
-    /// `--disable-features` (Chromium keeps the last), so it carries `disabledEngineFeatureNames` too.
+    /// `--disable-features` (Chromium keeps the last), so it carries every feature a launch that
+    /// is not shipped turns off too (a shipped bundle runs no self-test).
     static let selfTestAutofillFocusSwitch = "--disable-features="
-        + (["RWHVMacHasFocusReturnsFalseForNonKeyWindow"] + disabledEngineFeatureNames).joined(separator: ",")
+        + (["RWHVMacHasFocusReturnsFalseForNonKeyWindow"] + disabledEngineFeatureNames(isShipped: false)).joined(separator: ",")
 
     /// Self-test only: Chromium does not freeze a page for five minutes after it was on
     /// screen or heard (its own protection times, parameters of its freezing policy). A
