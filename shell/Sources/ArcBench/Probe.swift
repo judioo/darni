@@ -31,7 +31,11 @@ enum Probe {
             case let .launch(bundleID, arguments, timeoutMs):
                 return emit(try await launch(bundleID: bundleID, openArguments: arguments, timeout: Double(timeoutMs) / 1000))
             case let .window(pid):
-                return emit(["pid": Int(pid), "windows": WindowList.normal(pid: pid).filter(WindowList.isBrowserSized).map(describe)])
+                // `alerts`: what would stop a link reaching a page (Arx, 2026-11-29: a modal "could
+                // not open" alert, and the link went on to the default browser). The harness sends
+                // no URL while there is one.
+                return emit(["pid": Int(pid), "windows": WindowList.normal(pid: pid).filter(WindowList.isBrowserSized).map(describe),
+                             "alerts": WindowList.alerts(pid: pid).map(describe) + AX.sheets(pid).map { ["sheet": $0] }])
             case let .frame(pid, window, rect):
                 let frame = CGRect(x: rect[0], y: rect[1], width: rect[2], height: rect[3])
                 guard AX.setFrame(pid, windowID: window, frame) else { throw Failure("could not set window \(window)'s frame") }

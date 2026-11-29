@@ -79,6 +79,14 @@ enum AX {
         return !WindowList.normal(pid: pid).contains { $0.id == focused && WindowList.isBrowserSized($0) }
     }
 
+    /// Titles of the sheets attached to the app's windows ("" for an untitled one).
+    static func sheets(_ pid: pid_t) -> [String] {
+        windows(pid).flatMap { window in
+            children(window).filter { value($0, kAXRoleAttribute, as: String.self) == "AXSheet" }
+                .map { value($0, kAXTitleAttribute, as: String.self) ?? "" }
+        }
+    }
+
     /// Frontmost app is `pid` and focus is on a small window of its own over
     /// `windowID`: a command bar (ilo's 765×64 panel, Compass's 760×556 bar,
     /// shown at start), not `windowID` and not another browser window.
