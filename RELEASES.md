@@ -24,6 +24,23 @@ that adds the entry, so write it as the last commit before the release, with
 Merged since the last release and not yet in a build. The next release's entry takes these
 lines and this section starts empty again.
 
+## Darni 2026.1130.1544 — 2026-11-30
+
+**New**
+- The reader shows the pictures further down an article. Many sites load a picture only when
+  you scroll to it, so the reader used to say some were not shown. Now, when you open the
+  reader, Darni asks the page to load the article's remaining pictures and waits up to three
+  seconds for them. A site can tell from this that the reader was opened. Private windows and
+  containers are unchanged: their reader shows no pictures.
+
+**Fixed**
+- Peek no longer flashes a blank white page while it loads. The card keeps its own background,
+  with a loading bar if the page takes more than a moment, until the page appears.
+- Reader: changing the text size, font or width keeps the line you were reading at the top.
+  It used to move by about a line each time.
+- Reader: a photo the page had already shown is no longer left out of short or photo-led
+  articles.
+
 ## Darni 2026.1129.1517 — 2026-11-29
 
 **New**
