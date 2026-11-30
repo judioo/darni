@@ -9,7 +9,8 @@ private typealias Tab = SidebarModel.Tab
 
 /// A tab's engine as the sleep checks drive it: it records what the shell
 /// asks and answers as the test says. Its page is "loaded" at `currentURL`.
-private final class SleepEngine: WebEngine, TabDiscarding, TabFreezing {
+/// `UnloadToBlankTests` drives it too.
+final class SleepEngine: WebEngine, TabDiscarding, TabFreezing {
     var currentURL: URL?
     var pageTitle: String?
     var isLoading = false
@@ -88,7 +89,7 @@ private final class SleepEngine: WebEngine, TabDiscarding, TabFreezing {
 }
 
 /// An engine with no freeze and no discard, as WebKit's.
-private final class PlainEngine: WebEngine {
+final class PlainEngine: WebEngine {
     var currentURL: URL?
     var pageTitle: String?
     var isLoading = false

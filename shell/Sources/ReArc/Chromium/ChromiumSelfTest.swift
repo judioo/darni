@@ -1524,6 +1524,7 @@ final class ChromiumSelfTest {
         try await codecChecks(model: model, store: store)
         try await prerenderChecks(model: model, store: store)
         try await taskManagerChecks(model: model, store: store, window: first)
+        try await unloadShownTabChecks(model: model, store: store)
         try await contentBlockingChecks(model: model, store: store)
         try await readerViewChecks(model: model, store: store)
         try await readerLazyPicturesChecks(model: model, store: store)
@@ -6312,6 +6313,97 @@ extension ChromiumSelfTest {
         try check(manager.selection.isEmpty, "the ended process is still selected")
         log("PASS task manager: one window, Darni's stack first, GPU process, the page's row Active with memory and CPU, filter, search, "
             + "an unloaded tab's row, no reading while closed, End task left the tab crashed and took process \(pid) off the list")
+    }
+
+    /// Unloading the tab on screen from the Task Manager (owner's recording,
+    /// 2026-11-30: each unload selected the next tab, which loaded it, down
+    /// the list). The window that shows the tab goes blank: nothing is
+    /// selected, the page's view leaves the window and the page is discarded
+    /// in place. No other tab loads: the tab under it, never loaded, gets no
+    /// engine, and the loaded tab after that keeps its document and stays off
+    /// screen. The tab stays in the sidebar as unloaded, the Task Manager's
+    /// history files the unload under the Task Manager, and choosing the tab
+    /// shows and loads it again.
+    @MainActor
+    private func unloadShownTabChecks(model: BrowserViewModel, store: SidebarStore) async throws {
+        let previous = store.selectedTab?.id
+        let manager = model.taskManager
+        // From the top of Today: the shown tab, a tab never loaded, a loaded tab.
+        let (loaded, loadedEngine) = try openFixtureTab(model, store, title: "Unload blank: loaded", path: "/search")
+        let cold = store.addTab(kind: .today, title: "Unload blank: not loaded", url: URL(string: "\(serverBase)/a")!)
+        let (shown, shownEngine) = try openFixtureTab(model, store, title: "Unload blank: shown", path: "/boost")
+        defer {
+            model.taskManagerWindow?.close()
+            for tab in [shown, cold, loaded] { model.closeTab(tab.id) }
+            if let previous { model.selectTab(previous) }
+        }
+        func engine(of tab: Tab) -> (any WebEngine)? { model.engineHost.engine(forTabID: tab.id, profileID: model.profileID(for: tab)) }
+        try await wait("the shown tab on screen and the other page loaded", timeout: 20) {
+            shownEngine.attachmentID != nil && !shownEngine.isLoading && shownEngine.currentURL?.path == "/boost"
+                && !loadedEngine.isLoading && loadedEngine.currentURL?.path == "/search" && loadedEngine.attachmentID == nil
+        }
+        try check(store.displayTabs().prefix(3).map(\.id) == [shown.id, cold.id, loaded.id] && engine(of: cold) == nil,
+                  "the step's tabs are not shown, not loaded, loaded from the top")
+        let documentBefore = runtime.documentIdentity(tab: loadedEngine.tabID)
+        let generationBefore = loadedEngine.contentGeneration
+        let enginesBefore = Set(model.engineHost.allTabEngines().map(\.0))
+
+        model.showTaskManager()
+        let stackID = "tab/\(shownEngine.tabID)"
+        func stack() -> TaskManagerStack? { manager.allStacks.first { $0.id == stackID } }
+        try await wait("the Task Manager lists the shown tab", timeout: 10) { stack() != nil }
+        guard let shownStack = stack() else { throw Failure(description: "no stack for the shown tab") }
+        try check(manager.canUnload(shownStack), "the Task Manager's Unload is off for the tab on screen")
+        manager.unload(shownStack)
+
+        // Blank at once: nothing selected, and no tab of the three counts as on screen.
+        try check(store.selectedItemID == nil && model.selectedTab(in: nil) == nil,
+                  "after the unload the window shows \(store.selectedTab?.title ?? "a row that is not a tab")")
+        try check(model.visibleTabIDs.isDisjoint(with: [shown.id, cold.id, loaded.id]), "a tab of the step is still on screen")
+        if runtime.capabilities.tabDiscard {
+            try await wait("the shown tab's view left the window and its page was discarded", timeout: 10) {
+                shownEngine.attachmentID == nil && shownEngine.isDiscarded && shownEngine.queryDiscardState() == true
+                    && model.isTabUnloaded(shown.id)
+            }
+            try check(engine(of: shown) === shownEngine, "the discard dropped the engine")
+        } else {
+            try await wait("the shown tab's engine dropped", timeout: 10) { engine(of: shown) == nil && model.isTabUnloaded(shown.id) }
+        }
+        try check(store.tab(withID: shown.id) != nil && store.displayTabs().first?.id == shown.id && !model.canUnloadTab(shown.id),
+                  "the unloaded tab did not stay where it was")
+        let key = TaskManagerStack.historyKey(sidebarID: shown.id.uuidString)
+        try check(manager.history[key]?.events.last.map { $0.kind == .unloaded && $0.cause == .taskManager } == true,
+                  "the history has no unload from the Task Manager: \(String(describing: manager.history[key]?.events))")
+
+        // Longer than the discard's retries: a tab the old selection move loaded would be loading by now.
+        try await Task.sleep(nanoseconds: 1_500_000_000)
+        try check(store.selectedItemID == nil, "the window did not stay blank: \(store.selectedTab?.title ?? "?")")
+        try check(engine(of: cold) == nil, "an engine was made for the tab under the unloaded one")
+        try check(Set(model.engineHost.allTabEngines().map(\.0)) == enginesBefore, "the tabs with an engine changed")
+        let documentAfter = runtime.documentIdentity(tab: loadedEngine.tabID)
+        let sameDocument = documentBefore.flatMap { before in documentAfter.map { $0.isSameDocument(as: before) } } ?? true
+        try check(loadedEngine.attachmentID == nil && !loadedEngine.isLoading && !loadedEngine.isDiscarded
+                    && loadedEngine.contentGeneration == generationBefore && sameDocument,
+                  "the other loaded tab: attached \(loadedEngine.attachmentID != nil) loading \(loadedEngine.isLoading) "
+                    + "generation \(generationBefore) -> \(loadedEngine.contentGeneration) same document \(sameDocument)")
+
+        // Choosing the tab shows it and loads it again.
+        model.selectTab(shown.id)
+        if runtime.capabilities.tabDiscard {
+            try await wait("the unloaded tab restored when chosen", timeout: 20) {
+                !shownEngine.isDiscarded && shownEngine.attachmentID != nil && !shownEngine.isLoading && !model.isTabUnloaded(shown.id)
+            }
+        } else {
+            try await wait("the unloaded tab loaded again when chosen", timeout: 20) {
+                guard let again = engine(of: shown) as? ChromiumEngine else { return false }
+                return again.attachmentID != nil && !again.isLoading && !model.isTabUnloaded(shown.id)
+            }
+        }
+        try check(store.selectedItemID == shown.id, "choosing the unloaded tab did not select it")
+        log("PASS unload the shown tab from the Task Manager: the window went blank (nothing selected), the page's view left "
+            + "the window and the page was \(runtime.capabilities.tabDiscard ? "discarded in place" : "dropped"), the tab under it "
+            + "got no engine, the other loaded tab kept its document off screen, the history says Task Manager, and choosing "
+            + "the tab loaded it again")
     }
 
     /// H.264/AAC (media/001, security RC-811 AD-02): a clip the page records

@@ -16,23 +16,44 @@ import SidebarModel
 /// icon until the tab is shown again.
 extension BrowserViewModel {
     /// Retries for a discard the engine refused because the tab was still on
-    /// screen or loading (the view detaches after the selection moves).
+    /// screen or loading (the page's view leaves the window on the view
+    /// update after its window went blank, `unloadTab`).
     static let discardRetryDelays: [TimeInterval] = [0.25, 0.75, 2]
 
     /// How long after a freeze request the file log asks whether the page froze.
     static let freezeObservationDelay: TimeInterval = 2
 
-    /// The context-menu Unload Tab and the Unload command (and the Task
-    /// Manager's Unload, `cause`): the tab stays where it is.
+    /// The sidebar's Unload Tab and the Task Manager's Unload (`cause`): the
+    /// tab stays where it is in the sidebar, dimmed, and loads again when it
+    /// is chosen.
+    ///
+    /// A tab on screen leaves its window blank: every window that shows it
+    /// keeps its space with nothing selected (`SidebarStore.showBlank`). No
+    /// other tab takes its place. Until 2026-11-30 the selection moved to the
+    /// next tab, as Arc's does, and selecting a tab loads it: each unload in
+    /// the Task Manager loaded the tab below, so nothing was freed (owner's
+    /// recording). Darni never loads a tab by itself.
+    ///
+    /// A pane of a split on screen takes the whole split off screen, and the
+    /// window is blank: the other panes keep their pages, and choosing the
+    /// split shows them and loads the pane again. A split has no empty pane
+    /// to show: every pane of a selected split is loaded and counts as on
+    /// screen, which is what the engine refuses to discard.
+    ///
+    /// The page goes once it is hidden: the engine refuses to discard a page
+    /// whose view is in a window, and the blank window drops the view on its
+    /// next update, so the first try may be refused and a retry
+    /// (`discardRetryDelays`) discards it. The retry waits only for a window
+    /// (`isTabInAWindow`): a space off screen that would show the tab does
+    /// not hold the person's unload back.
     func unloadTab(_ id: Tab.ID, cause: TaskManagerTabEvent.Cause = .sidebar) {
         guard let tab = store.tab(withID: id) else { return }
         let profile = profileID(for: tab)
         guard let engine = engineHost.engine(forTabID: id, profileID: profile) else { return }
-        if isTabVisible(id) {
-            // Arc moves the selection away first; the page goes once it is hidden.
-            if store.selectedTabID == id || store.splitContaining(tabID: id) != nil {
-                selectNextTabAway(from: id)
-            }
+        if !store.showBlank(inWindowsShowing: id).isEmpty {
+            // What follows a change of selection (the Library's stale section, auto PiP, the
+            // tabs still on screen); with nothing selected it loads nothing.
+            loadSelectedIfNeeded()
         }
         unloadEngine(engine, tabID: id, dropIfRefused: true, cause: cause)
     }
@@ -57,6 +78,13 @@ extension BrowserViewModel {
     /// `cause` is what the Task Manager's history files the unload under.
     /// True when the page went now; false while a retry is pending or after
     /// the page was left loaded.
+    ///
+    /// A tab that is on screen again by the time of a retry keeps its page.
+    /// For the automatic unload that is any tab of `visibleTabIDs`. The
+    /// person's unload (`dropIfRefused`) gives way only to a window that
+    /// shows the tab: a space off screen that remembers it (a favorite shown
+    /// last in two spaces) kept the retry from ever running, so the page
+    /// stayed loaded with its window already blank.
     @discardableResult
     func unloadEngine(_ engine: any WebEngine, tabID: Tab.ID, attempt: Int = 0, dropIfRefused: Bool = false,
                       cause: TaskManagerTabEvent.Cause = .automatic) -> Bool {
@@ -76,7 +104,7 @@ extension BrowserViewModel {
             return unloaded()
         case .refusedForNow where attempt < discardRetryDelays.count:
             DispatchQueue.main.asyncAfter(deadline: .now() + discardRetryDelays[attempt]) { [weak self, weak engine] in
-                guard let self, let engine, !self.isTabVisible(tabID),
+                guard let self, let engine, !self.isOnScreenAgain(tabID, forThePersonsUnload: dropIfRefused),
                       let tab = self.store.tab(withID: tabID),
                       self.engineHost.engine(forTabID: tabID, profileID: self.profileID(for: tab)) === engine else { return }
                 self.unloadEngine(engine, tabID: tabID, attempt: attempt + 1, dropIfRefused: dropIfRefused, cause: cause)
@@ -86,7 +114,7 @@ extension BrowserViewModel {
             // The automatic unload stops here: the page stays loaded. A page
             // that asks "Leave site?" (unsaved input) is refused every time,
             // and is never dropped behind the person's back.
-            guard dropIfRefused, !isTabVisible(tabID) else { return false }
+            guard dropIfRefused, !isTabInAWindow(tabID) else { return false }
             releaseEngine(for: tabID)
             unloadedTabIDs.insert(tabID)
             return unloaded()
@@ -115,6 +143,19 @@ extension BrowserViewModel {
 
     func isTabVisible(_ id: Tab.ID) -> Bool {
         visibleTabIDs.contains(id)
+    }
+
+    /// Whether a window shows the tab now (`visibleTabIDs(in:)`: the key
+    /// window's selection or another window's own, a split's panes too).
+    /// Not what a space off screen would show when it comes back;
+    /// `visibleTabIDs` counts that too.
+    func isTabInAWindow(_ id: Tab.ID) -> Bool {
+        ([nil] + store.focusedSpaceByWindow.keys.map(Optional.some)).contains { visibleTabIDs(in: $0).contains(id) }
+    }
+
+    /// Whether a refused discard's retry finds the tab back on screen (`unloadEngine`).
+    private func isOnScreenAgain(_ id: Tab.ID, forThePersonsUnload: Bool) -> Bool {
+        forThePersonsUnload ? isTabInAWindow(id) : isTabVisible(id)
     }
 
     /// The tabs on screen were just shown: they are active now, no longer
@@ -289,19 +330,6 @@ extension BrowserViewModel {
         }
         return frozen
     }
-
-    private func selectNextTabAway(from id: Tab.ID) {
-        let order = store.displayTabs()
-        guard order.count > 1 else { return }
-        if store.splitContaining(tabID: id) != nil {
-            // A split pane is unloaded by leaving the split for the next item outside it.
-            if let next = order.first(where: { store.splitContaining(tabID: $0.id) == nil && $0.id != id }) {
-                selectTab(next.id)
-            }
-            return
-        }
-        selectNextTab()
-    }
 }
 
 /// The sidebar's Sleep Tab, beside Unload Tab: tab sleep's freeze now, as
@@ -354,8 +382,8 @@ extension BrowserViewModel {
 
     /// Unload N Tabs: Unload Tab's check (a live page, not unloaded yet),
     /// and, as the automatic unload, never a tab on screen, in use or still
-    /// loading. One tab's Unload Tab moves the selection off the tab it
-    /// unloads and drops a page that refuses; several at once do neither.
+    /// loading. One tab's Unload Tab leaves the window of a tab on screen
+    /// blank and drops a page that refuses; several at once do neither.
     func unloadPlan(for ids: [UUID]) -> TabBatchPlan {
         let candidates = tabSleepCandidatesByTab()
         return TabBatchPlan(action: .unload, verdicts: store.carriedTabIDs(ids).map {

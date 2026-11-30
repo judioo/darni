@@ -253,10 +253,12 @@ final class Wave23ShellTests: XCTestCase {
         XCTAssertFalse(model.isTabUnloaded(b.id), "showing the tab loads it again")
         XCTAssertEqual(model.engineHost.engine(forTabID: b.id, profileID: model.profileID(for: b))?.currentURL, URL(string: "https://b.test"))
 
-        // Unloading the tab on screen moves the selection first.
+        // Unloading the tab on screen leaves the window blank: tab A is not selected or loaded
+        // in its place (`UnloadToBlankTests`).
         model.unloadTab(b.id)
-        XCTAssertNotEqual(model.store.selectedTabID, b.id)
+        XCTAssertNil(model.store.selectedItemID)
         XCTAssertTrue(model.isTabUnloaded(b.id))
+        XCTAssertNotNil(model.store.tab(withID: b.id))
     }
 
     func testAutomaticUnloadSkipsTheVisibleTabAndHonoursTheThreshold() {
