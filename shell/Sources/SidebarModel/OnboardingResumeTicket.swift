@@ -50,8 +50,8 @@ public struct OnboardingResumeTicket: Codable, Equatable, Sendable {
     public static var logURL: URL { folder.appendingPathComponent("relaunch.log") }
 
     static let folder: URL = {
-        // XCTest is loaded in a test process (`swift test` sets no environment variable for it).
-        if NSClassFromString("XCTestCase") != nil || ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+        // A test process writes nothing to the person's real folders (`ShellFileLog.isTestProcess`).
+        if ShellFileLog.isTestProcess {
             return FileManager.default.temporaryDirectory.appendingPathComponent("ReArcResumeTests-\(ProcessInfo.processInfo.processIdentifier)")
         }
         return FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("com.rearc.browser")
