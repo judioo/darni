@@ -697,7 +697,18 @@ def write_agent_compat_openai_extension(root):
         "await step('cdpDOMSnapshot',async()=>(await cdp(t,'DOMSnapshot.captureSnapshot',{computedStyles:[]})).documents.length);"
         "await step('cdpAXTree',async()=>(await cdp(t,'Accessibility.getFullAXTree')).nodes.length);"
         "await step('cdpScreenshot',async()=>{const t0=Date.now();const n=(await cdp(t,'Page.captureScreenshot',{format:'png'},15000)).data.length;return {bytes:n,ms:Date.now()-t0};},20000);"
-        "await step('cdpMouseMove',async()=>{await cdp(t,'Input.dispatchMouseEvent',{type:'mouseMoved',x:10,y:10});return 'ok';});"
+        # How long each mouse event takes on the never-shown session tab, and whether the page got it.
+        # A hidden page draws no frames, so the renderer holds a mouse move (rAF-aligned) until its
+        # fallback timer, kMaxRafDelay, 5 s; a press or release goes at once. Chrome does the same
+        # for a background tab (main_thread_event_queue.cc).
+        "const mouseTiming=async(tt)=>{const out={};"
+        "out.size=(await cdp(tt,'Runtime.evaluate',{expression:'innerWidth+\\'x\\'+innerHeight',returnByValue:true})).result.value;"
+        "await cdp(tt,'Runtime.evaluate',{expression:'window.__m={move:0,down:0,up:0,click:0};for(const k of [\\'mousemove\\',\\'mousedown\\',\\'mouseup\\',\\'click\\'])addEventListener(k,()=>__m[k.replace(\\'mouse\\',\\'\\')]++,true);1'});"
+        "for(const [type,extra] of [['mouseMoved',{}],['mousePressed',{button:'left',clickCount:1}],['mouseReleased',{button:'left',clickCount:1}],['mouseMoved',{}]]){"
+        "const t0=Date.now();try{await cdp(tt,'Input.dispatchMouseEvent',Object.assign({type,x:20,y:20},extra),12000);out[type+(out[type]!==undefined?'2':'')]=Date.now()-t0;}"
+        "catch(e){out[type+(out[type]!==undefined?'2':'')]='timeout '+(Date.now()-t0);}}"
+        "out.page=(await cdp(tt,'Runtime.evaluate',{expression:'JSON.stringify(__m)',returnByValue:true})).result.value;return out;};"
+        "await step('cdpMouseTiming',()=>mouseTiming(t),60000);"
         "await step('cdpInsertText',async()=>{await cdp(t,'Input.insertText',{text:''});return 'ok';});"
         "await step('cdpAutoAttachFlat',async()=>{await cdp(t,'Target.setAutoAttach',{autoAttach:true,waitForDebuggerOnStart:false,flatten:true});return 'ok';});"
         "await step('cdpCookies',async()=>(await cdp(t,'Network.getCookies')).cookies.length);"

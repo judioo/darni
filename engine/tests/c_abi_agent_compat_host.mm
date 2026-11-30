@@ -209,6 +209,21 @@ static void openai_checks(NSDictionary* r) {
          [page[@"w"] intValue] == 400 && [page[@"h"] intValue] == 300);
   assert([value(r, @"cdpScreenshot")[@"bytes"] intValue] > 100);
   puts("AGENT tab/113: the unselected session tab has its window's size (400 x 300), stays hidden with no visibilitychange, and CDP screenshots it PASS");
+  // CDP mouse input on the hidden session tab reaches the page. A move waits for the renderer's
+  // fallback frame (kMaxRafDelay, 5 s: a hidden page draws none), as for a background tab in
+  // Chrome; a press and a release go at once.
+  NSDictionary* mouse = value(r, @"cdpMouseTiming");
+  assert(mouse && [mouse[@"size"] isEqualToString:@"400x300"]);
+  NSDictionary* got = [NSJSONSerialization JSONObjectWithData:[mouse[@"page"] dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+  assert([got[@"move"] intValue] == 2 && [got[@"down"] intValue] == 1 && [got[@"up"] intValue] == 1 && [got[@"click"] intValue] == 1);
+  for (NSString* key in @[ @"mouseMoved", @"mouseMoved2", @"mousePressed", @"mouseReleased" ]) {
+    assert([mouse[key] isKindOfClass:NSNumber.class]);
+  }
+  assert([mouse[@"mousePressed"] intValue] < 2000 && [mouse[@"mouseReleased"] intValue] < 2000);
+  assert([mouse[@"mouseMoved"] intValue] < 8000 && [mouse[@"mouseMoved2"] intValue] < 8000);
+  printf("AGENT openai: CDP mouse on the hidden session tab reaches the page (move %d ms, %d ms; press %d ms; release %d ms) PASS\n",
+         [mouse[@"mouseMoved"] intValue], [mouse[@"mouseMoved2"] intValue], [mouse[@"mousePressed"] intValue],
+         [mouse[@"mouseReleased"] intValue]);
   // The host's own never-shown tab: no extension asked for it, so this path leaves it unsized.
   evaluate(hidden_tab, "innerWidth + 'x' + innerHeight", [r](std::string json) {
     printf("AGENT the host's never-shown tab is %s\n", json.c_str());
