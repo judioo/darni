@@ -663,7 +663,8 @@ final class ChromiumRuntime {
     /// sidePanel.open / close requests and options changes (ABI 1.47).
     var onSidePanelEvent: ((ChromiumSidePanelEvent) -> Void)?
     /// Every tab.closed, after the engine saw it.
-    var onTabClosed: ((ChromiumTabEvent) -> Void)?
+    /// A tab closed, with the engine object that showed it (its tab ID is already 0).
+    var onTabClosed: ((ChromiumTabEvent, ChromiumEngine) -> Void)?
     /// A tab the engine closed while the shell still held its page, with the
     /// reason (C-ABI.md: 1 the page's own `window.close()`, 2 the engine).
     /// After the engine saw it: its tab is gone.
@@ -1490,7 +1491,7 @@ final class ChromiumRuntime {
         if event.kind == .closed {
             engines[event.tabID] = nil
             if engineTabIDs[engine.shellID] == event.tabID { engineTabIDs[engine.shellID] = nil }
-            onTabClosed?(event)
+            onTabClosed?(event, engine)
             if event.closedReason != 0 { onEngineClosedTab?(engine, event.closedReason) }
         }
     }

@@ -305,6 +305,13 @@ final class BrowserViewModel {
     @ObservationIgnored var heldExtensionToast: HeldExtensionToast?
     /// An import's extensions, whose own tabs open in the background.
     @ObservationIgnored var quietExtensionInstalls = QuietExtensionInstalls()
+    /// Other apps' AppleScript commands (Chromium only: Darni.sdef ships in that bundle).
+    @ObservationIgnored var scripting: ScriptingController?
+    /// The person's last key or button press in a Darni window (`noteUserInput`).
+    @ObservationIgnored var lastPersonInput: Date?
+    /// Windows extensions made as tabs of a space (Open New Windows as Tabs).
+    /// Observed: the extension host reports windows again when one changes.
+    var extensionSpaceWindows = ExtensionSpaceWindows()
     /// Whether an extension or a page may change the space on screen, and the
     /// loop breaker behind it (`BrowserViewModel+ExtensionFocus`).
     @ObservationIgnored var extensionFocusGate = ExtensionFocusGate()
@@ -1991,6 +1998,16 @@ final class BrowserViewModel {
         engineHost.removeLittleArc(id, profileID: profileID)
         if focusedLittleArcID == id { focusedLittleArcID = nil }
         cancelLittleArcOpenIn(for: id)
+    }
+
+    /// The page of Little Darni window `id` went away without the person: an
+    /// extension's `tabs.remove`, or the page's own `window.close()`. The window
+    /// has no other tab, so it closes as when the person closes it
+    /// (`closeLittleArcWindow`); the notice of windows behind stops counting it
+    /// with it. Nothing for a window that is already gone.
+    func littleArcPageClosed(_ id: LittleArcWindow.ID) {
+        guard store.littleArcWindow(withID: id) != nil else { return }
+        closeLittleArcWindow(id)
     }
 
     func promoteLittleArcWindow(_ id: LittleArcWindow.ID, into spaceID: Space.ID? = nil) {

@@ -386,13 +386,16 @@ struct SiteControlsExtensionGrid: View {
         let pointer = hover ?? previewed
         LazyVGrid(columns: columns, alignment: .leading, spacing: SiteControlCenterView.spacing) {
             ForEach(tiles) { tile in
-                SiteControlsExtensionTileView(tile: tile, pointer: pointer?.id == tile.id ? pointer : nil, manage: manage) {
+                SiteControlsExtensionTileView(tile: tile, pointer: pointer?.id == tile.id ? pointer : nil, manage: manage,
+                                              windowsAsTabs: controller.windowsAsTabs.isOn(tile.id)) {
                     switch tile {
                     case .action(let action, _): run(action.id)
                     case .add: add()
                     }
                 } togglePin: {
                     controller.togglePin(tile.id)
+                } toggleWindowsAsTabs: {
+                    controller.toggleWindowsAsTabs(tile.id)
                 } pointerMoved: { now in
                     // The next tile's arrival can come before this one's leave.
                     if let now { hover = now } else if hover?.id == tile.id { hover = nil }
@@ -429,8 +432,11 @@ private struct SiteControlsExtensionTileView: View {
     /// The pointer, while it is on this tile.
     let pointer: SiteControlCenter.TileHover?
     let manage: () -> Void
+    /// The extension's Open New Windows as Tabs (`ExtensionWindowsAsTabs`).
+    let windowsAsTabs: Bool
     let click: () -> Void
     let togglePin: () -> Void
+    let toggleWindowsAsTabs: () -> Void
     /// Nil: the pointer left.
     let pointerMoved: (SiteControlCenter.TileHover?) -> Void
     @State private var isOverTile = false
@@ -488,6 +494,7 @@ private struct SiteControlsExtensionTileView: View {
             if case .action(let action, let pinned) = tile {
                 Divider()
                 Button(pinned ? "Unpin \(action.name)" : "Pin \(action.name)", action: togglePin)
+                ExtensionWindowsAsTabsToggle(isOn: windowsAsTabs, toggle: toggleWindowsAsTabs)
             }
         }
     }

@@ -226,6 +226,10 @@ class Fixture(BaseHTTPRequestHandler):
         elif self.path.startswith("/pwt1/home"):
             body = b"<!doctype html><title>PWT1 home</title><p>home"
             mime = "text/html"
+        elif self.path.startswith("/agent/"):
+            # c_abi_agent_compat_host.mm: the pages an agent extension opens and works in.
+            body = b"<!doctype html><title>agent " + self.path[7:].encode() + b"</title><p>agent page"
+            mime = "text/html"
         elif self.path.startswith("/search?"):
             body = b"<!doctype html><title>ReArc search</title><p>results"
             mime = "text/html"
@@ -438,6 +442,184 @@ def write_watcher_extensions(root):
             "});")
         out.append(directory)
     return out
+def write_agent_compat_extension(root):
+    """A local unpacked MV3 "agent" for c_abi_agent_compat_host.mm: the APIs an agent extension
+    such as Claude in Chrome drives a browser with (windows, tabs, tabGroups, debugger,
+    sidePanel, captureVisibleTab, their events). A click on its action runs every call once and
+    writes what each gave into the clicked tab (`agentCompat`). It never fails as a whole: each
+    call is reported ok or with its error, and a call that does not answer in 8 s as a timeout."""
+    directory = root / "agent"
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "manifest.json").write_text(json.dumps({
+        "name": "ReArc agent compatibility probe", "version": "1.0", "manifest_version": 3,
+        "background": {"service_worker": "bg.js"},
+        "permissions": ["tabs", "tabGroups", "debugger", "sidePanel", "scripting", "storage"],
+        "host_permissions": ["<all_urls>"],
+        "action": {"default_title": "Agent probe"},
+        "side_panel": {"default_path": "panel.html"},
+    }))
+    (directory / "panel.html").write_text("<!doctype html><title>agent panel</title><p>panel")
+    (directory / "bg.js").write_text(
+        "const within=(p,ms=8000)=>Promise.race([p,new Promise((_,no)=>setTimeout(()=>no(new Error('timeout')),ms))]);"
+        "chrome.action.onClicked.addListener(tab=>{"
+        # sidePanel.open needs the click's user gesture: asked before the first await.
+        "let panel;try{panel=within(chrome.sidePanel.open({tabId:tab.id})).then(()=>'ok',e=>'error:'+e.message);}"
+        "catch(e){panel=Promise.resolve('error:'+e.message);}"
+        "run(tab,panel);});"
+        "async function run(tab,panel){"
+        "const r={};"
+        "const step=async(name,f)=>{try{r[name]={ok:true,value:await within(f())};}catch(e){r[name]={ok:false,error:String(e&&e.message||e)};}};"
+        "const origin=new URL(tab.url).origin;"
+        "r.clicked={id:tab.id,windowId:tab.windowId};"
+        "r.sidePanelOpen=await panel;"
+        "await step('sidePanelOptions',async()=>{await chrome.sidePanel.setPanelBehavior({openPanelOnActionClick:false});"
+        "await chrome.sidePanel.setOptions({tabId:tab.id,path:'panel.html',enabled:true});return (await chrome.sidePanel.getOptions({tabId:tab.id})).path;});"
+        "const events={};"
+        "for(const [ns,ev] of [['windows','onCreated'],['windows','onRemoved'],['windows','onFocusChanged'],['windows','onBoundsChanged'],"
+        "['tabs','onCreated'],['tabs','onUpdated'],['tabs','onActivated'],['tabs','onRemoved'],['tabs','onAttached'],['tabs','onDetached'],"
+        "['tabGroups','onCreated'],['tabGroups','onUpdated'],['tabGroups','onRemoved'],['debugger','onDetach'],['debugger','onEvent'],"
+        "['sidePanel','onOpened'],['sidePanel','onClosed']]){"
+        "const key=ns+'.'+ev;try{events[key]=0;chrome[ns][ev].addListener(()=>{events[key]++;});}catch(e){events[key]='error:'+e.message;}}"
+        "r.events=events;"
+        "await step('windowsGetAll',async()=>(await chrome.windows.getAll({populate:true})).map(w=>({id:w.id,focused:w.focused,tabs:w.tabs.length,type:w.type})));"
+        "await step('windowsGetCurrent',async()=>(await chrome.windows.getCurrent()).id);"
+        "await step('windowsGetLastFocused',async()=>(await chrome.windows.getLastFocused()).id);"
+        "let nw,second,group;"
+        "await step('windowsCreate',async()=>{nw=await chrome.windows.create({url:origin+'/agent/first',focused:true,type:'normal'});"
+        "return {id:nw.id,tabs:nw.tabs.map(t=>t.id),type:nw.type};});"
+        "if(nw)await step('tabsCreateInWindow',async()=>{second=await chrome.tabs.create({windowId:nw.id,url:origin+'/agent/second',active:false});"
+        "return {id:second.id,windowId:second.windowId};});"
+        "if(nw&&second)await step('tabsGroup',async()=>{group=await chrome.tabs.group({tabIds:[nw.tabs[0].id,second.id]});return group;});"
+        "if(group!==undefined){"
+        "await step('tabGroupsUpdate',async()=>{const g=await chrome.tabGroups.update(group,{title:'Agent',color:'yellow'});return {title:g.title,color:g.color,windowId:g.windowId};});"
+        "await step('tabGroupsQuery',async()=>(await chrome.tabGroups.query({windowId:nw.id})).length);"
+        "await step('tabsQueryGroup',async()=>(await chrome.tabs.query({groupId:group})).length);"
+        "await step('tabsUngroup',async()=>{await chrome.tabs.ungroup(second.id);return (await chrome.tabs.get(second.id)).groupId;});}"
+        "if(nw)await step('windowsUpdateFocused',async()=>{const w=await chrome.windows.update(nw.id,{focused:true});return {id:w.id,focused:w.focused};});"
+        # chrome.debugger in three steps, so a screenshot that never comes does not hide the attach.
+        "const debug=async(prefix,tabId)=>{const t={tabId};"
+        "await step(prefix+'Attach',async()=>{await chrome.debugger.attach(t,'1.3');"
+        "return (await chrome.debugger.sendCommand(t,'Runtime.evaluate',{expression:'6*7',returnByValue:true})).result.value;});"
+        "if(!r[prefix+'Attach'].ok)return;"
+        "await step(prefix+'Screenshot',async()=>(await within(chrome.debugger.sendCommand(t,'Page.captureScreenshot',{format:'png'}),5000)).data.length);"
+        "await step(prefix+'Detach',async()=>{await chrome.debugger.detach(t);return 'detached';});};"
+        "if(nw)await debug('debugger',nw.tabs[0].id);"
+        "await step('debuggerTargets',async()=>(await chrome.debugger.getTargets()).filter(t=>t.tabId!==undefined).length);"
+        "await step('captureVisibleTab',async()=>(await chrome.tabs.captureVisibleTab(tab.windowId,{format:'png'})).length);"
+        "const pause=()=>new Promise(ok=>setTimeout(ok,700));"
+        "await pause();"
+        "await step('captureVisibleTabCurrent',async()=>(await chrome.tabs.captureVisibleTab({format:'png'})).length);"
+        # The other space: a window whose tabs are not on screen (the host gives them no view).
+        "const windows=await chrome.windows.getAll({populate:true});"
+        "const hidden=windows.find(w=>w.id!==tab.windowId&&(!nw||w.id!==nw.id));"
+        "r.hiddenWindow=hidden?{id:hidden.id,tabs:hidden.tabs.length}:null;"
+        "if(hidden){"
+        "await pause();"
+        "await step('captureVisibleTabHiddenWindow',async()=>(await chrome.tabs.captureVisibleTab(hidden.id,{format:'png'})).length);"
+        "await debug('debuggerHiddenTab',hidden.tabs[0].id);}"
+        "if(nw)await step('windowsRemove',async()=>{await chrome.windows.remove(nw.id);return 'removed';});"
+        "for(const id of [second&&second.id,nw&&nw.tabs[0].id])if(id){try{await within(chrome.tabs.remove(id),3000);}catch(e){}}"
+        # Events are counted as they come; the last ones (tabs closed) are given a moment.
+        "await new Promise(ok=>setTimeout(ok,1000));"
+        "await chrome.scripting.executeScript({target:{tabId:tab.id},func:x=>{document.documentElement.dataset.agentCompat=x;},args:[JSON.stringify(r)]});}")
+    return [directory]
+
+
+def write_agent_compat_openai_extension(root):
+    """The same probe, making the calls OpenAI's ChatGPT extension makes (Web Store
+    hehggadaopoacecdllhhajmbjkdcmajg, 1.26.1120.11331, read from its package, never run): a tab
+    opened unselected in an existing window, an unfocused windows.create read through tabs.find,
+    one titled group per session, chrome.debugger on {tabId} and {targetId} with the CDP domains it
+    uses (no captureVisibleTab), scripting, the side panel, an offscreen document, its native host,
+    and the read-only browser data it lists. Never a notification: it would show on the screen."""
+    directory = root / "agent"
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "manifest.json").write_text(json.dumps({
+        "name": "ReArc agent compatibility probe", "version": "1.0", "manifest_version": 3,
+        "background": {"service_worker": "bg.js"},
+        "permissions": ["tabs", "tabGroups", "debugger", "scripting", "sidePanel", "offscreen", "nativeMessaging",
+                        "webNavigation", "bookmarks", "history", "sessions", "topSites", "downloads", "storage"],
+        "host_permissions": ["<all_urls>"],
+        "action": {"default_title": "Agent probe"},
+        "side_panel": {"default_path": "panel.html"},
+    }))
+    (directory / "panel.html").write_text("<!doctype html><title>agent panel</title><p>panel")
+    (directory / "offscreen.html").write_text("<!doctype html><title>offscreen</title><script src=offscreen.js></script>")
+    (directory / "offscreen.js").write_text("chrome.runtime.sendMessage({offscreen: 'up'});")
+    (directory / "bg.js").write_text(
+        "const within=(p,ms=8000)=>Promise.race([p,new Promise((_,no)=>setTimeout(()=>no(new Error('timeout')),ms))]);"
+        "let offscreenUp=0;chrome.runtime.onMessage.addListener(m=>{if(m&&m.offscreen)offscreenUp++;});"
+        "chrome.action.onClicked.addListener(tab=>{"
+        "let panel;try{panel=within(chrome.sidePanel.open({tabId:tab.id})).then(()=>'ok',e=>'error:'+e.message);}"
+        "catch(e){panel=Promise.resolve('error:'+e.message);}"
+        "run(tab,panel);});"
+        "async function run(tab,panel){"
+        "const r={};"
+        "const step=async(name,f)=>{try{r[name]={ok:true,value:await within(f())};}catch(e){r[name]={ok:false,error:String(e&&e.message||e)};}};"
+        "const origin=new URL(tab.url).origin;"
+        "r.clicked={id:tab.id,windowId:tab.windowId};r.sidePanelOpen=await panel;"
+        "const events={};"
+        "for(const [ns,ev] of [['windows','onFocusChanged'],['tabs','onCreated'],['tabs','onUpdated'],['tabs','onActivated'],"
+        "['tabs','onRemoved'],['tabs','onMoved'],['tabs','onAttached'],['tabs','onDetached'],['tabs','onReplaced'],"
+        "['tabGroups','onRemoved'],['debugger','onDetach'],['debugger','onEvent'],['webNavigation','onCommitted'],['webNavigation','onCompleted'],"
+        "['sidePanel','onOpened'],['sidePanel','onClosed']]){"
+        "const key=ns+'.'+ev;try{events[key]=0;chrome[ns][ev].addListener(()=>{events[key]++;});}catch(e){events[key]='error:'+e.message;}}"
+        "r.events=events;"
+        # Its session tab: an existing normal window, a tab opened unselected (it asks for about:blank, then navigates).
+        "let t1,win,group;"
+        "await step('windowsGetLastFocused',async()=>(await chrome.windows.getLastFocused()).id);"
+        "await step('tabsCreateUnselected',async()=>{t1=await chrome.tabs.create({windowId:tab.windowId,active:false,url:origin+'/agent/openai-session'});"
+        "return {id:t1.id,windowId:t1.windowId,active:t1.active};});"
+        # Only with no normal window: windows.create unfocused, its tab found in the answer's tabs.
+        "await step('windowsCreateUnfocused',async()=>{win=await chrome.windows.create({focused:false,type:'normal',url:origin+'/agent/openai-window'});"
+        "const found=(win.tabs||[]).find(t=>t.id!==undefined);return {id:win.id,focused:win.focused,tabs:(win.tabs||[]).map(t=>t.id),found:found?found.id:null};});"
+        "if(win)await step('tabsQueryWindow',async()=>(await chrome.tabs.query({windowId:win.id})).length);"
+        "if(win)await step('windowsUpdateFocused',async()=>{const w=await chrome.windows.update(win.id,{focused:true});return {id:w.id,focused:w.focused};});"
+        "if(t1)await step('tabsGroup',async()=>{group=await chrome.tabs.group({tabIds:[t1.id]});return group;});"
+        "if(group!==undefined){"
+        "await step('tabGroupsUpdate',async()=>{const g=await chrome.tabGroups.update(group,{title:'ChatGPT',color:'blue'});return {title:g.title,color:g.color};});"
+        "await step('tabGroupsGet',async()=>(await chrome.tabGroups.get(group)).title);"
+        "await step('tabGroupsMove',async()=>(await chrome.tabGroups.move(group,{index:-1})).id===group);"
+        "await step('tabsMove',async()=>{const m=await chrome.tabs.move(t1.id,{index:-1});return (Array.isArray(m)?m[0]:m).index;});"
+        "await step('tabsUngroup',async()=>{await chrome.tabs.ungroup(t1.id);return (await chrome.tabs.get(t1.id)).groupId;});}"
+        # chrome.debugger on the session tab, with the CDP it uses for reading and acting.
+        "const cdp=(t,m,p,ms)=>within(chrome.debugger.sendCommand(t,m,p||{}),ms||5000);"
+        "if(t1){const t={tabId:t1.id};"
+        "await step('debuggerAttach',async()=>{await chrome.debugger.attach(t,'1.3');return (await cdp(t,'Runtime.evaluate',{expression:'6*7',returnByValue:true})).result.value;});"
+        "if(r.debuggerAttach.ok){"
+        "await step('cdpDOMSnapshot',async()=>(await cdp(t,'DOMSnapshot.captureSnapshot',{computedStyles:[]})).documents.length);"
+        "await step('cdpAXTree',async()=>(await cdp(t,'Accessibility.getFullAXTree')).nodes.length);"
+        "await step('cdpScreenshot',async()=>(await cdp(t,'Page.captureScreenshot',{format:'png'})).data.length);"
+        "await step('cdpMouseMove',async()=>{await cdp(t,'Input.dispatchMouseEvent',{type:'mouseMoved',x:10,y:10});return 'ok';});"
+        "await step('cdpInsertText',async()=>{await cdp(t,'Input.insertText',{text:''});return 'ok';});"
+        "await step('cdpAutoAttachFlat',async()=>{await cdp(t,'Target.setAutoAttach',{autoAttach:true,waitForDebuggerOnStart:false,flatten:true});return 'ok';});"
+        "await step('cdpCookies',async()=>(await cdp(t,'Network.getCookies')).cookies.length);"
+        "await step('cdpBrowserVersion',async()=>(await cdp(t,'Browser.getVersion')).product);"
+        "await step('debuggerDetach',async()=>{await chrome.debugger.detach(t);return 'detached';});}"
+        "await step('debuggerTargetAttach',async()=>{const all=await chrome.debugger.getTargets();"
+        "const target=all.find(x=>x.tabId===t1.id);if(!target)throw new Error('no target for the tab among '+all.length);"
+        "const tt={targetId:target.id};await chrome.debugger.attach(tt,'1.3');"
+        "const v=(await cdp(tt,'Runtime.evaluate',{expression:'7*6',returnByValue:true})).result.value;await chrome.debugger.detach(tt);return v;});}"
+        "if(t1)await step('scriptingExecute',async()=>(await chrome.scripting.executeScript({target:{tabId:t1.id},func:()=>document.title}))[0].result);"
+        "await step('sidePanelOptions',async()=>{await chrome.sidePanel.setPanelBehavior({openPanelOnActionClick:false});"
+        "await chrome.sidePanel.setOptions({tabId:tab.id,path:'panel.html',enabled:true});return (await chrome.sidePanel.getOptions({tabId:tab.id})).path;});"
+        "await step('offscreenCreate',async()=>{await chrome.offscreen.createDocument({url:'offscreen.html',reasons:['IFRAME_SCRIPTING','WORKERS'],justification:'probe'});"
+        "await new Promise(ok=>setTimeout(ok,1000));return {contexts:(await chrome.runtime.getContexts({contextTypes:['OFFSCREEN_DOCUMENT']})).length,messages:offscreenUp};});"
+        "await step('offscreenClose',async()=>{await chrome.offscreen.closeDocument();return 'closed';});"
+        # Its desktop host: nothing installed for it in a test profile, so the port must close at once.
+        "await step('connectNative',()=>new Promise(ok=>{const port=chrome.runtime.connectNative('com.openai.codexextension');"
+        "port.onDisconnect.addListener(()=>ok('disconnected: '+(chrome.runtime.lastError?chrome.runtime.lastError.message:'')));}));"
+        "await step('bookmarksTree',async()=>(await chrome.bookmarks.getTree()).length);"
+        "await step('historySearch',async()=>(await chrome.history.search({text:'',maxResults:5})).length);"
+        "await step('sessionsRecentlyClosed',async()=>(await chrome.sessions.getRecentlyClosed({maxResults:5})).length);"
+        "await step('topSites',async()=>(await chrome.topSites.get()).length);"
+        "if(t1)await step('webNavigationFrames',async()=>(await chrome.webNavigation.getAllFrames({tabId:t1.id})).length);"
+        "await step('downloadsSearch',async()=>(await chrome.downloads.search({limit:1})).length);"
+        "await step('windowsGetAll',async()=>(await chrome.windows.getAll({populate:true})).map(w=>({id:w.id,focused:w.focused,tabs:w.tabs.length})));"
+        "for(const id of [t1&&t1.id,win&&win.tabs&&win.tabs[0]&&win.tabs[0].id])if(id){try{await within(chrome.tabs.remove(id),3000);}catch(e){}}"
+        "await new Promise(ok=>setTimeout(ok,1000));"
+        "await chrome.scripting.executeScript({target:{tabId:tab.id},func:x=>{document.documentElement.dataset.agentCompat=x;},args:[JSON.stringify(r)]});}")
+    return [directory]
 
 
 def pack_crx3(source, out, key):
@@ -836,7 +1018,7 @@ def main():
     worker = threading.Thread(target=server.serve_forever, daemon=True)
     worker.start()
     try:
-        for kind in (sys.argv[1:] or ("launch", "devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "history", "danger", "discard", "passwords", "context", "permissions", "files", "dialogs", "helpers", "find", "downloads", "webui", "migration", "shutdown", "shutdown_veto", "fast_quit", "core", "services", "urls", "eval", "scheme_return", "profiles", "containers", "identity", "zoom", "messages", "branding", "theme", "display_capture", "dark_mode", "freeze", "freeze_now", "local_passkeys", "otr_actions", "otr_visibility")):
+        for kind in (sys.argv[1:] or ("launch", "devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "history", "danger", "discard", "passwords", "context", "permissions", "files", "dialogs", "helpers", "find", "downloads", "webui", "migration", "shutdown", "shutdown_veto", "fast_quit", "core", "services", "urls", "eval", "scheme_return", "profiles", "containers", "identity", "zoom", "messages", "branding", "theme", "display_capture", "dark_mode", "freeze", "freeze_now", "local_passkeys", "otr_actions", "otr_visibility", "agent_compat")):
             source = ENGINE / f"tests/c_abi_{kind}_host.mm"
             refuse_offline_unsafe_host(kind, source.read_text(errors="replace"), OUT)
             subprocess.run([
@@ -881,6 +1063,17 @@ def main():
                 env["REARC_EXTENSION_DIRS"] = ",".join(str(f) for f in fixtures)
                 if drops_test_switches(OUT):
                     env["REARC_OTR_SKIP_SHUTDOWN"] = "1"
+            if kind == "agent_compat":
+                # What an agent extension can do with Darni's windows (agent integration step 1).
+                # REARC_AGENT_VARIANT=openai: the calls of OpenAI's ChatGPT extension instead of Claude's.
+                writer = write_agent_compat_openai_extension if os.environ.get("REARC_AGENT_VARIANT") == "openai" else write_agent_compat_extension
+                fixtures = writer((workspace / f"{kind}-fixtures").resolve())
+                env["REARC_AGENT_VARIANT"] = os.environ.get("REARC_AGENT_VARIANT", "claude")
+                env["REARC_EXTENSION_DIRS"] = ",".join(str(f) for f in fixtures)
+                if drops_test_switches(OUT):
+                    # A release engine with --load-extension ends ReArcEngineShutdown in Chromium's
+                    # teardown watchdog (c_abi_otr_actions_host.mm on t3/private-window-size-extensions).
+                    env["REARC_AGENT_SKIP_SHUTDOWN"] = "1"
             if kind in ("downloads", "danger", "extensions", "freeze"):
                 downloads = (workspace / f"downloads-{kind}").resolve()
                 downloads.mkdir(exist_ok=True)
@@ -906,14 +1099,14 @@ def main():
                 quiet_local_state(profile)
                 with log.open("wb") as output:
                     result = subprocess.run(merge_disabled_features([
-                        "timeout", "-k", "5", "300" if kind in ("freeze", "freeze_now") else "120" if kind in ("devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "helpers", "webui", "urls", "profiles", "migration", "dialogs", "files", "permissions", "context", "passwords", "display_capture", "dark_mode", "otr_actions", "otr_visibility") else "45", str(executable),
+                        "timeout", "-k", "5", "300" if kind in ("freeze", "freeze_now") else "120" if kind in ("devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "helpers", "webui", "urls", "profiles", "migration", "dialogs", "files", "permissions", "context", "passwords", "display_capture", "dark_mode", "otr_actions", "otr_visibility", "agent_compat") else "45", str(executable),
                         f"--user-data-dir={profile}", "--use-mock-keychain", f"--log-net-log={netlog}",
                         "--enable-logging=stderr",  # so an ignored test switch shows in the log (below)
                         *NO_OUTSIDE_NETWORK,
                         *(["--process-per-site", *(["--disable-features=WebContentsDiscard"] if phase else [])] if kind == "discard" else []),
                         *(["--safebrowsing-manual-download-blacklist=" + hashlib.sha256(b"a" * 65536).hexdigest()] if kind == "danger" else []),
                         *(["--remote-debugging-port=0", "--enable-logging=stderr", "--vmodule=close_controller=1,rearc_keep_alive=1,keep_alive_registry=1,devtools_ui_bindings=1"] if kind in ("display_capture", "devtools", "webui", "helpers", "permissions", "passwords", "fullscreen", "pip", "extensions", "autofill", "leak", "save", "interstitials") else []),
-                        *(["--disable-backgrounding-occluded-windows"] if kind in ("freeze", "freeze_now", "display_capture", "dark_mode", "theme", "devtools", "helpers", "permissions", "passwords", "fullscreen", "pip", "pip_embedded", "perf", "extensions", "otr_actions", "otr_visibility", "autofill", "leak", "save", "interstitials") else []),
+                        *(["--disable-backgrounding-occluded-windows"] if kind in ("freeze", "freeze_now", "display_capture", "dark_mode", "theme", "devtools", "helpers", "permissions", "passwords", "fullscreen", "pip", "pip_embedded", "perf", "extensions", "otr_actions", "otr_visibility", "agent_compat", "autofill", "leak", "save", "interstitials") else []),
                         *(["--use-fake-device-for-media-stream"] if kind == "permissions" else []),
                         # Chromium's own parameters: a tab hidden a second ago may be frozen (a release
                         # keeps five minutes). The sound of the page that must not be frozen goes to a
@@ -941,6 +1134,7 @@ def main():
                            f"--apps-gallery-url=http://localhost:{server.server_port}/",
                            f"--apps-gallery-update-url=http://localhost:{server.server_port}/webstore/extension.crx"] if kind in ("extensions", "otr_actions") else []),
                         *(["--load-extension=" + env["REARC_EXTENSION_DIRS"]] if kind == "otr_visibility" else []),
+                        *(["--load-extension=" + env["REARC_EXTENSION_DIRS"]] if kind == "agent_compat" else []),
                     ]), stdout=output, stderr=subprocess.STDOUT, env=env)
                 ignored = ignored_test_switches(log.read_text(errors="replace"))
                 assert not ignored, (f"{kind}: the engine ignored test switch(es) {ignored}; the host must call "

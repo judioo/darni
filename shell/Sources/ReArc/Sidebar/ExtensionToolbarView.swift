@@ -54,7 +54,25 @@ private struct ExtensionActionButton: View {
         .contextMenu {
             Text(action.name)
             Button("Unpin") { controller.togglePin(action.id) }
+            ExtensionWindowsAsTabsToggle(isOn: controller.windowsAsTabs.isOn(action.id)) {
+                controller.toggleWindowsAsTabs(action.id)
+            }
         }
+    }
+}
+
+/// An extension's menu item for `ExtensionWindowsAsTabs`, ticked when on:
+/// the windows it opens (an agent's tab group, a sign-in window) become tabs
+/// of the space on screen instead of Little Darni windows.
+struct ExtensionWindowsAsTabsToggle: View {
+    let isOn: Bool
+    let toggle: () -> Void
+
+    var body: some View {
+        Toggle(ExtensionWindowsAsTabs.label, isOn: Binding(get: { isOn }, set: { _ in toggle() }))
+            .help(ExtensionWindowsAsTabs.help)
+        // A menu shows plain text as a dimmed line: what the switch does not do.
+        Text(ExtensionWindowsAsTabs.note)
     }
 }
 

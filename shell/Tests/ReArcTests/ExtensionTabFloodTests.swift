@@ -377,6 +377,44 @@ final class ExtensionTabFloodTests: XCTestCase {
         XCTAssertEqual(model.extensionWindowNotice?.windows, (records + [fourth]).map(\.id))
     }
 
+    /// QA of 0f9938a2 (2026-11-30): the extension closed the only tab of its
+    /// Little Darni window with `tabs.remove`, and the window stayed, empty,
+    /// with its notice. It now closes as when the person closes it.
+    func testAWindowWhoseOnlyTabTheExtensionClosedClosesAndLeavesTheNotice() throws {
+        let (model, _) = makeModel()
+        let store = model.store
+        let host = Host(model: model) { [unowned self] in self.clock }
+        name(model, "Claude")
+        let closedByPage = try XCTUnwrap(host.windowsCreate(by: Self.extensionID, in: store.activeProfileID))
+        let closedByPerson = try XCTUnwrap(host.windowsCreate(by: Self.extensionID, in: store.activeProfileID))
+        XCTAssertEqual(model.extensionWindowNotice?.message, "Claude opened 2 windows behind this one")
+
+        // The engine reports the page closed (`ChromiumExtensionHost.littleArcTabClosed`).
+        model.littleArcPageClosed(closedByPage.id)
+        XCTAssertNil(store.littleArcWindow(withID: closedByPage.id), "the window goes; its view dismisses when the record does")
+        XCTAssertEqual(model.extensionWindowNotice?.message, "Claude opened a window behind this one")
+        XCTAssertEqual(model.extensionWindowNotice?.windows, [closedByPerson.id])
+
+        // The person's own close of the other one: the same path, the same result.
+        model.closeLittleArcWindow(closedByPerson.id)
+        XCTAssertNil(model.extensionWindowNotice, "no window left behind: the notice goes from every browser window")
+        let archived = store.archivedLittleArcWindows.filter { [closedByPage.id, closedByPerson.id].contains($0.id) }
+        XCTAssertEqual(archived.count, 2)
+        XCTAssertEqual(Set(archived.map(\.reason)).count, 1, "closed by the page or by the person, it is archived the same way")
+    }
+
+    func testAPageClosedAfterItsWindowWentDoesNothing() throws {
+        let (model, _) = makeModel()
+        let store = model.store
+        let host = Host(model: model) { [unowned self] in self.clock }
+        let record = try XCTUnwrap(host.windowsCreate(by: Self.extensionID, in: store.activeProfileID))
+        model.closeLittleArcWindow(record.id)
+        let archived = store.archivedLittleArcWindows
+        model.littleArcPageClosed(record.id)
+        XCTAssertEqual(store.archivedLittleArcWindows, archived, "archived once, not twice")
+        XCTAssertNil(model.extensionWindowNotice)
+    }
+
     func testShowBringsEveryCountedWindowForwardTheMostRecentLast() throws {
         let (model, presenter) = makeModel()
         let store = model.store

@@ -1040,6 +1040,7 @@ struct AdvancedSettingsPane: View {
     @AppStorage(AutoHideAddressBarPreference.key) private var autoHideAddressBar = AutoHideAddressBarPreference.defaultValue
     @AppStorage(ReorderHapticsPreference.key) private var reorderHaptics = ReorderHapticsPreference.defaultValue
     @AppStorage(ToolbarPageColorPreference.key) private var matchesPageColor = ToolbarPageColorPreference.defaultValue
+    @AppStorage(ScriptingControlPreference.key) private var allowsOtherAppsControl = ScriptingControlPreference.defaultValue
 
     private func icon(_ symbol: String, _ color: Color) -> SettingsIconTile {
         SettingsIconTile(systemImage: symbol, color: color)
@@ -1094,6 +1095,13 @@ struct AdvancedSettingsPane: View {
                                   icon: icon("chart.xyaxis.line", .orange),
                                   isOn: Binding(get: { model.taskManager.keepsBackgroundHistory },
                                                 set: { model.taskManager.setKeepsBackgroundHistory($0) }))
+            }
+            if model.engineHost.supportsOtherAppsControl {
+                SettingsGroup {
+                    // Off by default (security PRE, ruling 1); the person's own act, never asked for by a script.
+                    SettingsSwitchRow(label: ScriptingControlPreference.label, detail: ScriptingControlPreference.detail,
+                                      icon: icon("applescript.fill", .gray), isOn: $allowsOtherAppsControl)
+                }
             }
             if model.canOpenBrowserPage(.settings) {
                 HStack {

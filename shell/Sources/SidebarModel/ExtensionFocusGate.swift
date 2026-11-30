@@ -83,6 +83,19 @@ public struct ExtensionFocusGate: Equatable, Sendable {
         unspentInput = now
     }
 
+    /// A tab an extension's `windows.create` made in the space on screen (Open New
+    /// Windows as Tabs) takes the selection only as that window would have come
+    /// forward (FX-02): when the person's own key or click in Darni started it,
+    /// in the last `userInputWindow` seconds, and the loop breaker is not holding.
+    /// A yes spends the input, as a followed switch does. No: the tab is added
+    /// unselected.
+    public mutating func mayTakeSelection(at now: Date = Date()) -> Bool {
+        if isPaused(at: now) { return false }
+        guard let input = unspentInput, now >= input, now.timeIntervalSince(input) <= Self.userInputWindow else { return false }
+        unspentInput = nil
+        return true
+    }
+
     public func isPaused(at now: Date = Date()) -> Bool {
         pausedUntil.map { now < $0 } ?? false
     }

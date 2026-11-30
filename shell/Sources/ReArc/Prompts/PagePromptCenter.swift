@@ -287,6 +287,14 @@ final class PagePromptCenter {
     /// sign-in, a certificate or a dialog); an auto-hiding address bar stays shown meanwhile.
     var asksUser: Bool { permission != nil || permissionCovered }
 
+    /// Anything waiting for the person's answer over this page: a question
+    /// (`asksUser`), a password or address to save, a passkey or sharing request
+    /// at any step, or the file panel. Another app may not move the window or
+    /// select a tab meanwhile (`ScriptingController`, PRE ruling 5).
+    var holdsQuestion: Bool {
+        asksUser || password != nil || autofillSave != nil || passkey != nil || screenShare != nil || fileChooser != nil
+    }
+
     private func permissionUncovered() {
         if !permissionCovered { rearmPermissionInteractionDelay() }
     }
