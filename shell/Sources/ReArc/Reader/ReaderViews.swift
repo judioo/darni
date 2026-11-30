@@ -7,7 +7,7 @@ import SwiftUI
 /// has loaded, whether it is one.
 struct ReaderAddressButton: View {
     let model: BrowserViewModel
-    /// The page the button is for: a tab's id, or a private window's.
+    /// The page the button is for: a tab's id, or a private window's tab's.
     let pageID: UUID?
     let engine: (any WebEngine)?
     var ink: Color = .secondary

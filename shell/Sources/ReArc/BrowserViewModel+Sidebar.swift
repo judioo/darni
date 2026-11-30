@@ -225,8 +225,8 @@ extension BrowserViewModel {
         }
     }
 
-    /// The ⌘W item's title for the selected tab; a key private window
-    /// closes instead, so it keeps "Close Tab".
+    /// The ⌘W item's title for the selected tab; in a key private window it
+    /// closes the private tab, which is not archived: "Close Tab".
     var closeTabMenuTitle: String {
         guard keyPrivateWindow == nil else { return "Close Tab" }
         if let ids = keySelectionIDs { return closeMenuTitle(for: ids) }
@@ -414,6 +414,8 @@ extension BrowserViewModel {
     // MARK: - Cmd+1…9
 
     func selectItem(atPosition number: Int) {
+        // ⌘1…⌘9 in a private window are its own tabs.
+        if let window = keyPrivateWindow { return window.selectTab(atPosition: number) }
         PerfSignposts.interaction(.tabSwitch, "position \(number)")
         guard store.selectItem(atPosition: number) != nil else { return }
         loadSelectedIfNeeded()

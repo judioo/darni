@@ -635,7 +635,9 @@ extension BrowserViewModel {
             guard let engine = engineHost.existingLittleArcEngine(window.id, profileID: window.profileID) else { continue }
             holders[key(engine)] = .page(.littleDarni)
         }
-        for window in privateWindows.values { holders[key(window.engine)] = .page(.privateWindow) }
+        for window in privateWindows.values {
+            for tab in window.tabs { holders[key(tab.engine)] = .page(.privateWindow) }
+        }
         return holders
     }
 

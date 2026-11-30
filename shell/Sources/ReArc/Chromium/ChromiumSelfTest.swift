@@ -5070,20 +5070,20 @@ extension ChromiumSelfTest {
         }
         try await Task.sleep(for: .milliseconds(1200))
         Fixture.resetLazyRequests()
-        try check(!model.readerAsksForLazyPictures(forPage: window.id, engine: engine) && model.readerImageMode(forPage: window.id, engine: engine) == .off,
+        try check(!model.readerAsksForLazyPictures(forPage: window.selectedTabID, engine: engine) && model.readerImageMode(forPage: window.selectedTabID, engine: engine) == .off,
                   "reader lazy pictures: a private window's page would be asked for its pictures")
-        model.detectReaderArticle(forPage: window.id, engine: engine)
-        try await wait("the reader button in the private window") { model.readerButtonState(forPage: window.id, engine: engine) == .available }
-        model.toggleReader(pageID: window.id)
-        try await wait("the reader in the private window") { model.reader.isShowing(window.id) }
-        guard let article = model.reader.session(for: window.id)?.article else { throw Failure(description: "reader lazy pictures: no article in the private window") }
+        model.detectReaderArticle(forPage: window.selectedTabID, engine: engine)
+        try await wait("the reader button in the private window") { model.readerButtonState(forPage: window.selectedTabID, engine: engine) == .available }
+        model.toggleReader(pageID: window.selectedTabID)
+        try await wait("the reader in the private window") { model.reader.isShowing(window.selectedTabID) }
+        guard let article = model.reader.session(for: window.selectedTabID)?.article else { throw Failure(description: "reader lazy pictures: no article in the private window") }
         try await Task.sleep(for: .milliseconds(1500))
         let seen = try await engine.evaluate("window.lazySeen.join(' ')", in: .page) as? String
         try check(Fixture.lazyRequests.isEmpty && model.reader.lastLazyPictureLoad == .init() && article.imagesOff && article.imagesShown == 0 && seen == "",
                   "reader lazy pictures, private window: requests \(Fixture.lazyRequests), asked \(model.reader.lastLazyPictureLoad.asked), "
                     + "pictures off \(article.imagesOff), the page saw [\(seen ?? "?")]")
         log("PASS reader lazy pictures: a private window's reader shows no pictures and its page was asked for none (no request, nothing for the page to see)")
-        model.closeReader(pageID: window.id)
+        model.closeReader(pageID: window.selectedTabID)
     }
 
     /// Built-in ad and tracker blocking (CONTENT-BLOCKING.md §8 "Self-test",

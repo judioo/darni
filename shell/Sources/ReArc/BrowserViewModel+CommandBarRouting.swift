@@ -98,6 +98,12 @@ extension BrowserViewModel {
     /// current tab, or steps it while it is open. Without Control held (the
     /// menu) it switches at once.
     func cycleRecentTabs(forward: Bool, controlHeld: Bool = NSEvent.modifierFlags.contains(.control)) {
+        // ⌃Tab in a private window steps through its own tabs, in the list's order (no switcher card).
+        if let window = keyPrivateWindow {
+            cancelTabSwitcher()
+            window.selectTab(offset: forward ? 1 : -1)
+            return
+        }
         guard keyBrowserWindowIsFront, !isCommandBarPresented else {
             cancelTabSwitcher()
             return
@@ -174,6 +180,14 @@ extension BrowserViewModel {
         // A missed Control release (synthetic input, or focus lost mid-switch)
         // must not let an abandoned session take the next field's Return/Esc.
         // Use this event's flags, never the process-wide physical key state.
+        if let window = keyPrivateWindow {
+            // The page has the keyboard and would take ⌃Tab itself: the private window's tabs step here.
+            cancelTabSwitcher()
+            guard Self.isTabSwitcherKey(type: event.type, keyCode: event.keyCode, flags: flags),
+                  !(event.window is NSPanel), event.window?.attachedSheet == nil else { return false }
+            window.selectTab(offset: flags.contains(.shift) ? -1 : 1)
+            return true
+        }
         guard keyBrowserWindowIsFront, !isCommandBarPresented,
               !(event.window is NSPanel), event.window?.attachedSheet == nil else {
             cancelTabSwitcher()
@@ -184,7 +198,7 @@ extension BrowserViewModel {
             return false
         }
         switch event.type {
-        case .keyDown where event.keyCode == 48 && flags.contains(.control) && !flags.contains(.command) && !flags.contains(.option):
+        case .keyDown where Self.isTabSwitcherKey(type: event.type, keyCode: event.keyCode, flags: flags):
             cycleRecentTabs(forward: !flags.contains(.shift), controlHeld: true)
             return true
         case .keyDown where event.keyCode == 53 && tabSwitcher != nil:
@@ -205,7 +219,12 @@ extension BrowserViewModel {
         }
     }
 
-    /// Ctrl+Tab belongs to browser windows, not private windows.
+    /// ⌃Tab or ⌃⇧Tab, with neither ⌘ nor ⌥.
+    static func isTabSwitcherKey(type: NSEvent.EventType, keyCode: UInt16, flags: NSEvent.ModifierFlags) -> Bool {
+        type == .keyDown && keyCode == 48 && flags.contains(.control) && !flags.contains(.command) && !flags.contains(.option)
+    }
+
+    /// The tab switcher's card belongs to browser windows: a private window steps through its own tabs.
     private var keyBrowserWindowIsFront: Bool {
         keyPrivateWindow == nil && keyLittleArcID == nil
     }

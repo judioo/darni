@@ -171,32 +171,34 @@ final class ReaderShellTests: XCTestCase {
         let (model, _) = makeModel()
         let url = server.url(SelfTestReaderFixture.articlePath)
         let window = model.openPrivateWindow(url: url)
+        // A reader belongs to a page: the private window's tab.
+        let page = window.selectedTabID
         let engine = window.engine
         try await wait("the article in the private window") { !engine.isLoading && engine.currentURL == url && engine.pageTitle?.isEmpty == false }
         try await wait("its picture") { self.server.requests(for: SelfTestReaderFixture.picturePath).count >= 1 }
-        XCTAssertEqual(model.readerImageMode(forPage: window.id, engine: engine), .off)
-        model.detectReaderArticle(forPage: window.id, engine: engine)
-        try await wait("the button") { model.readerButtonState(forPage: window.id, engine: engine) == .available }
+        XCTAssertEqual(model.readerImageMode(forPage: page, engine: engine), .off)
+        model.detectReaderArticle(forPage: page, engine: engine)
+        try await wait("the button") { model.readerButtonState(forPage: page, engine: engine) == .available }
         let requests = server.contentRequests.count
-        model.toggleReader(pageID: window.id)
-        try await wait("the reader") { model.reader.isShowing(window.id) }
-        let article = try XCTUnwrap(model.reader.session(for: window.id)?.article)
+        model.toggleReader(pageID: page)
+        try await wait("the reader") { model.reader.isShowing(page) }
+        let article = try XCTUnwrap(model.reader.session(for: page)?.article)
         XCTAssertTrue(article.imagesOff)
         XCTAssertFalse(ReaderHTML.fragment(for: article.body).contains("<img"))
-        XCTAssertEqual(model.reader.session(for: window.id)?.page.webView.configuration.websiteDataStore.isPersistent, false)
+        XCTAssertEqual(model.reader.session(for: page)?.page.webView.configuration.websiteDataStore.isPersistent, false)
         try await Task.sleep(nanoseconds: 1_200_000_000)
         XCTAssertEqual(server.contentRequests.count, requests, "a private window's reader asked the network for \(server.contentRequests.dropFirst(requests))")
         // A link stays in the private window's own engine.
         let next = server.url(SelfTestReaderFixture.plainPath)
-        model.openReaderLink(next, fromPage: window.id, inNewTab: false)
-        XCTAssertFalse(model.reader.isShowing(window.id))
+        model.openReaderLink(next, fromPage: page, inNewTab: false)
+        XCTAssertFalse(model.reader.isShowing(page))
         try await wait("the link in the private window") { engine.currentURL == next && !engine.isLoading }
         XCTAssertEqual(model.store.displayTabs().count, 0, "no ordinary tab was made")
         // The window closes: its reader and its answer go with it.
-        model.toggleReader(pageID: window.id)
+        model.toggleReader(pageID: page)
         model.privateWindowClosed(window.id)
         XCTAssertTrue(model.reader.sessions.isEmpty)
-        XCTAssertEqual(model.reader.availability(for: window.id, url: next), .unknown)
+        XCTAssertEqual(model.reader.availability(for: page, url: next), .unknown)
     }
 
     func testAContainersReaderLoadsNoPictures() async throws {
@@ -263,17 +265,19 @@ final class ReaderShellTests: XCTestCase {
         let (model, _) = makeModel()
         let url = server.url(SelfTestReaderFixture.lazyArticlePath)
         let window = model.openPrivateWindow(url: url)
+        // A reader belongs to a page: the private window's tab.
+        let page = window.selectedTabID
         let engine = window.engine
         try await wait("the lazy article in the private window") { !engine.isLoading && engine.currentURL == url && engine.pageTitle?.isEmpty == false }
         try await wait("its first picture") { !self.server.requests(for: SelfTestReaderFixture.picturePath).isEmpty }
-        XCTAssertFalse(model.readerAsksForLazyPictures(forPage: window.id, engine: engine))
-        model.detectReaderArticle(forPage: window.id, engine: engine)
-        try await wait("the button") { model.readerButtonState(forPage: window.id, engine: engine) == .available }
+        XCTAssertFalse(model.readerAsksForLazyPictures(forPage: page, engine: engine))
+        model.detectReaderArticle(forPage: page, engine: engine)
+        try await wait("the button") { model.readerButtonState(forPage: page, engine: engine) == .available }
         let requests = server.contentRequests.count
-        model.toggleReader(pageID: window.id)
-        try await wait("the reader") { model.reader.isShowing(window.id) }
+        model.toggleReader(pageID: page)
+        try await wait("the reader") { model.reader.isShowing(page) }
         XCTAssertEqual(model.reader.lastLazyPictureLoad, .init())
-        XCTAssertEqual(model.reader.session(for: window.id)?.article.imagesOff, true)
+        XCTAssertEqual(model.reader.session(for: page)?.article.imagesOff, true)
         try await Task.sleep(nanoseconds: 1_500_000_000)
         XCTAssertEqual(lazyRequests(), [], "a private window's page was asked for a lazy picture")
         XCTAssertEqual(server.contentRequests.count, requests, "a private window's reader asked the network for \(server.contentRequests.dropFirst(requests))")

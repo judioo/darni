@@ -418,8 +418,9 @@ final class ChromiumShell: NSObject, BrowserWindowPresenting, NSWindowDelegate {
         }
         model.onPrivateSessionEnded = { [runtime] last in
             guard let engine = last.engine as? ChromiumEngine else { return }
-            // The session's last window keeps its engine (tab, lease, contexts) alive
-            // until the off-the-record profile close has completed.
+            // The session's last window keeps its engines (every tab's, with its lease and
+            // contexts) alive until the off-the-record profile close has completed: the
+            // completion holds the window.
             runtime.closeProfile(engine.profileKey, force: true) { status, cancelled in
                 ChromiumLog.info("private session ended: \(engine.profileKey) closed \(status.rearcName) "
                     + "cancelled=\(cancelled) (window \(last.id))")
@@ -654,23 +655,43 @@ final class ChromiumShell: NSObject, BrowserWindowPresenting, NSWindowDelegate {
         return window
     }
 
-    /// A private window (`BrowserViewModel.openPrivateWindow`): one page whose
+    /// A private window (`BrowserViewModel.openPrivateWindow`). A window with a
+    /// sidebar of private tabs is a browser window in its own right: the frame
+    /// of the window it was opened from (`PrivateWindowPlacement`), the
+    /// sidebar under the title bar. A popup a private page opened shows its
+    /// one page under a standard title bar, at the popup size. Every tab's
     /// engine is on the session's off-the-record profile.
     func presentPrivateWindow(_ privateWindow: PrivateWindowModel) {
         MainActor.assumeIsolated {
             guard let model, !terminating else { return }
-            let window = makeWindow(
-                size: NSSize(width: 1100, height: 760),
-                title: "Private Window",
-                content: NSHostingView(rootView: PrivateWindowView(model: model, window: privateWindow))
-            )
-            // PrivateWindowView has its own header below a standard title bar.
-            window.styleMask.remove(.fullSizeContentView)
-            window.titlebarAppearsTransparent = false
-            window.titleVisibility = .visible
-            cascade(window, offset: 30)
+            // Taken here, before the window's view can: the frame is set before the first order-in.
+            let placement = privateWindow.takePlacement()
+            let window: NSWindow
+            if privateWindow.opening == .page {
+                let hosting = NSHostingView(rootView: PrivateBrowserWindowView(model: model, window: privateWindow))
+                // Fixed limits, as a browser window's: no measuring of the tree for its minimum size.
+                hosting.sizingOptions = []
+                window = makeWindow(size: NSSize(width: 1280, height: 820), title: "Private Window", content: hosting)
+                window.contentMinSize = PrivateBrowserWindowView.minimumSize
+            } else {
+                window = makeWindow(
+                    size: PrivateWindowPlacement.popupSize,
+                    title: "Private Window",
+                    content: NSHostingView(rootView: PrivateWindowView(model: model, window: privateWindow))
+                )
+                // PrivateWindowView has its own header below a standard title bar.
+                window.styleMask.remove(.fullSizeContentView)
+                window.titlebarAppearsTransparent = false
+                window.titleVisibility = .visible
+            }
+            if let placement {
+                PrivateWindowPlacement.apply(placement, to: window)
+            } else {
+                cascade(window, offset: 30)
+            }
             track(window, .privateBrowsing(privateWindow))
             window.makeKeyAndOrderFront(nil)
+            if placement?.entersFullScreen == true { restoreFullScreen(window) }
         }
     }
 
@@ -1216,8 +1237,9 @@ final class ChromiumShell: NSObject, BrowserWindowPresenting, NSWindowDelegate {
     // MARK: Adopted (Chromium-created) tabs
 
     /// Popups and target=_blank contents stay in the opener's BrowserContext:
-    /// a private opener's popup becomes another private window of the same
-    /// session; anything else becomes a today tab in the active space.
+    /// a private opener's new tab joins its private window and its popup
+    /// becomes another private window, both on the same session; anything
+    /// else becomes a today tab in the active space.
     @MainActor
     private func adopt(_ event: ChromiumTabEvent) -> Bool {
         guard let model, !terminating else { return false }
@@ -1229,15 +1251,24 @@ final class ChromiumShell: NSObject, BrowserWindowPresenting, NSWindowDelegate {
         }
         if let key, case .offTheRecord(let session, let parent) = key {
             let url = event.url.flatMap(URL.init(string:)) ?? URL(string: "about:blank")!
+            let pageID = UUID()
             let engine = ChromiumEngine(
                 runtime: runtime,
                 adopting: event,
                 initialURL: url,
                 context: EngineProfileContext(profileID: parent, isEphemeral: true),
                 profileKey: key,
-                shellID: UUID()
+                shellID: pageID
             )
-            model.openPrivateWindow(session: session, parentProfileID: parent, engine: engine)
+            if PrivateTabOpening.opensAsTab(disposition: event.disposition) {
+                // target=_blank, window.open() as a tab: a tab of its opener's private window.
+                model.openPrivateTabFromPage(session: session, parentProfileID: parent, opener: runtime.engine(forTab: event.openerTabID),
+                                             engine: engine, pageID: pageID,
+                                             select: PrivateTabOpening.selects(disposition: event.disposition))
+            } else {
+                // A real popup (window.open() with features): its own window, on the same session.
+                model.openPrivateWindow(session: session, parentProfileID: parent, engine: engine, pageID: pageID)
+            }
             return true
         }
         return model.adoptChromiumTab(event, profileKey: key)
