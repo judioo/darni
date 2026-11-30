@@ -12,7 +12,8 @@ import Foundation
 ///
 /// - An element named in `ReaderTag` is kept, with the attributes its tag allows.
 /// - An element in `droppedWithContent`, or in any namespace but HTML (SVG,
-///   MathML), goes with everything under it.
+///   MathML), goes with everything under it. So does one the page keeps from
+///   sight (`isKeptFromSight`): its text is a control's label, not the article's.
 /// - Any other element is unwrapped: its children are kept, it is not.
 public struct ReaderSanitiser {
     public struct Limits: Sendable {
@@ -68,9 +69,9 @@ public struct ReaderSanitiser {
         let state = State()
         let top: [Piece]
         if let list = raw as? [Any] {
-            top = list.flatMap { pieces($0, depth: 0, inputDepth: 0, state: state) }
+            top = list.flatMap { pieces($0, depth: 0, inputDepth: 0, inFigure: false, state: state) }
         } else if let raw {
-            top = pieces(raw, depth: 0, inputDepth: 0, state: state)
+            top = pieces(raw, depth: 0, inputDepth: 0, inFigure: false, state: state)
         } else {
             top = []
         }
@@ -94,7 +95,8 @@ public struct ReaderSanitiser {
         case blockBreak
     }
 
-    private func pieces(_ raw: Any, depth: Int, inputDepth: Int, state: State) -> [Piece] {
+    /// `inFigure`: under a `<figure>`, where an image is one of the article's pictures.
+    private func pieces(_ raw: Any, depth: Int, inputDepth: Int, inFigure: Bool, state: State) -> [Piece] {
         if state.nodes >= limits.maxNodes {
             state.truncated = true
             return []
@@ -119,9 +121,11 @@ public struct ReaderSanitiser {
         if let namespace = element["ns"], !(namespace is NSNull) { return [] }
         if Self.droppedWithContent.contains(name) { return [] }
         let attributes = element["a"] as? [String: Any] ?? [:]
+        if Self.isKeptFromSight(attributes) { return [] }
         let rawChildren = element["c"] as? [Any] ?? []
+        let inFigure = inFigure || name == "figure"
         func children(at depth: Int) -> [Piece] {
-            rawChildren.flatMap { pieces($0, depth: depth, inputDepth: inputDepth + 1, state: state) }
+            rawChildren.flatMap { pieces($0, depth: depth, inputDepth: inputDepth + 1, inFigure: inFigure, state: state) }
         }
         guard let tag = Self.aliases[name] ?? ReaderTag(rawValue: name), depth < limits.maxDepth else {
             // Not on the list (or too deep): the element goes, its children stay.
@@ -134,7 +138,7 @@ public struct ReaderSanitiser {
         case .br, .hr:
             break
         case .img:
-            guard let image = image(attributes, shown: element["cs"] as? String, state: state) else { return [] }
+            guard let image = image(attributes, shown: element["cs"] as? String, inFigure: inFigure, state: state) else { return [] }
             result = image
         case .a:
             let inner = children(at: depth + 1)
@@ -172,7 +176,13 @@ public struct ReaderSanitiser {
     /// `shown` is the URL the page showed for this image (its `currentSrc`,
     /// which a `<picture>`'s `<source>` may have chosen): the first candidate,
     /// checked as every other one is. `<source>` itself is never written out.
-    private func image(_ attributes: [String: Any], shown: String?, state: State) -> ReaderElement? {
+    ///
+    /// An image the reader does not show is counted (`imagesWithheld`), so the
+    /// reader's note can say so. One with no web address at all (a loader's
+    /// `data:` placeholder, nothing) is counted only in a `<figure>`: there it
+    /// is a picture of the article's the page had not loaded; anywhere else it
+    /// is as likely a spacer or a tracking pixel.
+    private func image(_ attributes: [String: Any], shown: String?, inFigure: Bool, state: State) -> ReaderElement? {
         var candidates: [String] = []
         if let shown { candidates.append(shown) }
         if let src = attributes["src"] as? String { candidates.append(src) }
@@ -181,7 +191,10 @@ public struct ReaderSanitiser {
         if let srcset = attributes["srcset"] as? String { candidates += Self.srcsetURLs(srcset) }
         let allowed = candidates.prefix(limits.maxImageCandidates)
             .compactMap { ReaderURLPolicy.resolve($0, base: baseURL, use: .image) }
-        guard !allowed.isEmpty else { return nil }
+        guard !allowed.isEmpty else {
+            if inFigure { state.imagesWithheld += 1 }
+            return nil
+        }
         guard case .loadedByPage(let loaded) = images, let src = allowed.first(where: loaded.contains) else {
             state.imagesWithheld += 1
             return nil
@@ -318,6 +331,18 @@ public struct ReaderSanitiser {
     }
 
     // MARK: Values
+
+    /// What the page keeps from sight: the `hidden` attribute, or
+    /// `aria-hidden="true"` (the label of a zoom button, a decorative double).
+    /// It is Readability's own rule (`_isProbablyVisible`, its "fallback-image"
+    /// exception with it), applied again here because the article's photos that
+    /// are put back beside Readability's reading did not pass through it.
+    static func isKeptFromSight(_ attributes: [String: Any]) -> Bool {
+        if attributes["hidden"] != nil { return true }
+        guard let hidden = attributes["aria-hidden"] as? String,
+              hidden.trimmingCharacters(in: .whitespaces).lowercased() == "true" else { return false }
+        return (attributes["class"] as? String)?.contains("fallback-image") != true
+    }
 
     /// Without NUL and the other controls a parser treats specially; tab and line breaks stay.
     static func cleanText(_ text: String) -> String {

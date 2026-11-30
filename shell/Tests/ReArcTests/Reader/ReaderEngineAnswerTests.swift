@@ -37,6 +37,13 @@ final class ReaderEngineAnswerTests: XCTestCase {
             "waitMS": Int(ReaderScripts.lazyPictureWait.components.seconds) * 1000,
         ]
         try JSONSerialization.data(withJSONObject: facts).write(to: directory.appendingPathComponent("lazy.json"))
+        // The photo pages (`ReaderPhotoFixture`), under their own paths: photos/<path>.
+        let photos = directory.appendingPathComponent("photos", isDirectory: true)
+        for path in ReaderPhotoFixture.pages + ReaderPhotoFixture.allPictures {
+            let file = photos.appendingPathComponent(String(path.dropFirst()))
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try XCTUnwrap(ReaderPhotoFixture.response(forPath: path)).body.write(to: file)
+        }
     }
 
     /// The far end of scripts/probe-reader-live.sh: for each live page it opened, what the reader
