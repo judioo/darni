@@ -106,6 +106,40 @@ extension SidebarStore {
         return selected
     }
 
+    /// `window` keeps its space and shows nothing: no row is selected, and no
+    /// other row takes the selection (nothing loads by itself). The key
+    /// window's space is blank again when it comes back (`spacesLeftBlank`,
+    /// written on leaving); another window keeps a selection of its own that
+    /// is empty. False when it showed nothing already.
+    @discardableResult
+    public func showBlank(in window: SidebarWindowID?) -> Bool {
+        guard selectedItemID(in: window) != nil else { return false }
+        if let window, isOtherWindow(window) {
+            selectionByWindow[window] = WindowSelection(spaceID: focusedSpaceID(in: window), itemID: nil)
+        } else {
+            selectedItemID = nil
+        }
+        notifyMutation()
+        return true
+    }
+
+    /// Every window that shows `tabID`, as its selected tab or as a pane of
+    /// its selected split, goes blank (`showBlank(in:)`). A split goes as a
+    /// whole: a split with one pane empty is not something a window can show.
+    /// The shell asks before it unloads a page that is on screen. A space no
+    /// window shows keeps its rule: back on screen it shows its open tab
+    /// focused last, else nothing. Returns the windows that went blank (nil
+    /// stands for the one window of a store with none registered).
+    @discardableResult
+    public func showBlank(inWindowsShowing tabID: Tab.ID) -> [SidebarWindowID?] {
+        let row = splitContaining(tabID: tabID)?.split.id ?? tabID
+        // The key window first: a window on its space with no selection of its own follows it.
+        let others = focusedSpaceByWindow.keys.filter(isOtherWindow)
+        return ([keyWindowID] + others.map(Optional.some)).filter { window in
+            selectedItemID(in: window) == row && showBlank(in: window)
+        }
+    }
+
     /// A registered window that is not the key window.
     private func isOtherWindow(_ window: SidebarWindowID) -> Bool {
         guard let keyWindowID, window != keyWindowID else { return false }

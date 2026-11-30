@@ -135,4 +135,125 @@ struct WindowSelectionTests {
         #expect(shown(in: b).contains(.item(mail.id)), "b's own tab shows under its closed folder")
         #expect(!shown(in: a).contains(.item(mail.id)), "a shows another tab, so the folder stays shut there")
     }
+
+    // MARK: A window left blank (unloading the tab on screen, 2026-11-30)
+
+    /// The store alone counts every page open; the shell answers from its engines.
+    @Test func theKeyWindowGoesBlankAndNoOtherRowIsSelected() {
+        let (store, a, _, meet, mail) = twoWindows()
+        #expect(store.showBlank(inWindowsShowing: meet.id) == [a])
+        #expect(store.selectedItemID == nil)
+        #expect(store.selectedTab == nil)
+        #expect(store.selectedItemID(in: a) == nil)
+        #expect(store.tab(withID: meet.id) != nil, "the tab stays in the sidebar")
+        #expect(store.displayTabs().map(\.id) == [mail.id, meet.id], "where it was")
+        #expect(store.focusedSpaceID(in: a) == store.activeSpaceID, "the window keeps its space")
+
+        #expect(store.showBlank(inWindowsShowing: meet.id).isEmpty, "a window that shows nothing has nothing to give up")
+        #expect(!store.showBlank(in: a))
+        store.selectTab(meet.id)
+        #expect(store.selectedItemID == meet.id, "choosing it again selects it")
+    }
+
+    @Test func aTabNoWindowShowsChangesNoSelection() {
+        let (store, a, b, meet, mail) = twoWindows()
+        store.windowBecameKey(b)
+        store.selectTab(mail.id)
+        let other = store.addTab(kind: .today, title: "Other", url: url("other.test"))
+        #expect(store.showBlank(inWindowsShowing: other.id).isEmpty)
+        #expect(store.selectedItemID(in: a) == meet.id)
+        #expect(store.selectedItemID(in: b) == mail.id)
+    }
+
+    @Test func aWindowThatIsNotKeyGoesBlankAndTheKeyWindowKeepsItsTab() {
+        let (store, a, b, meet, mail) = twoWindows()
+        store.windowBecameKey(b)
+        store.selectTab(mail.id)
+        // b is key and shows mail; a keeps meet as a selection of its own.
+        #expect(store.showBlank(inWindowsShowing: meet.id) == [a])
+        #expect(store.selectedItemID(in: a) == nil)
+        #expect(store.selectedItemID(in: b) == mail.id)
+        #expect(store.selectedItemID == mail.id)
+
+        store.windowBecameKey(a)
+        #expect(store.selectedItemID == nil, "and it is blank when it is key again")
+        #expect(store.selectedItemID(in: b) == mail.id)
+    }
+
+    /// Two windows on a space that is not the key window's show that space's
+    /// tab, both of them: both go blank, and neither goes on to another row.
+    @Test func everyWindowThatShowsTheTabGoesBlank() {
+        let store = SidebarStore()
+        let home = store.activeSpaceID
+        let homeTab = store.addTab(kind: .today, title: "Home tab", url: url("home.test"))
+        let work = store.addSpace(name: "Work")
+        let shared = store.addTab(kind: .today, title: "Shared", url: url("shared.test"), in: work.id)
+        let older = store.addTab(kind: .today, title: "Older", url: url("older.test"), in: work.id)
+        let key = SidebarWindowID(), b = SidebarWindowID(), c = SidebarWindowID()
+        store.registerWindow(b, spaceID: work.id)
+        store.windowBecameKey(b)
+        store.selectTab(older.id)
+        store.selectTab(shared.id)
+        store.registerWindow(c, spaceID: work.id)
+        store.registerWindow(key, spaceID: home)
+        store.windowBecameKey(key)
+        store.selectTab(homeTab.id)
+        #expect(store.selectedItemID(in: b) == shared.id)
+        #expect(store.selectedItemID(in: c) == shared.id, "no selection of its own: the space's")
+
+        #expect(Set(store.showBlank(inWindowsShowing: shared.id)) == [b, c])
+        #expect(store.selectedItemID(in: b) == nil)
+        #expect(store.selectedItemID(in: c) == nil, "not the space's next open tab")
+        #expect(store.selectedTab(in: c) == nil)
+        #expect(store.focusedSpaceID(in: b) == work.id)
+        #expect(store.focusedSpaceID(in: c) == work.id)
+        #expect(store.selectedItemID(in: key) == homeTab.id, "the key window is not touched")
+        #expect(store.activeSpaceID == home)
+
+        store.windowBecameKey(c)
+        #expect(store.activeSpaceID == work.id)
+        #expect(store.selectedItemID == nil, "blank when it is key, too")
+        _ = older
+    }
+
+    /// A split on screen goes as a whole when one of its panes must leave the screen.
+    @Test func aSplitPaneTakesItsSplitOffScreen() throws {
+        let (store, a, _, meet, mail) = twoWindows()
+        let other = store.addTab(kind: .today, title: "Other", url: url("other.test"))
+        let split = try #require(store.createSplit(tabIDs: [meet.id, mail.id], orientation: .horizontal))
+        #expect(store.selectedItemID == split.id)
+        #expect(store.showBlank(inWindowsShowing: mail.id) == [a])
+        #expect(store.selectedItemID == nil, "not the next row outside the split")
+        #expect(store.split(withID: split.id)?.tabs.map(\.id) == [meet.id, mail.id], "the split is as it was")
+        store.selectTab(mail.id)
+        #expect(store.selectedItemID == split.id, "choosing the pane shows the split again")
+        #expect(store.split(withID: split.id)?.focusTabID == mail.id)
+        _ = other
+    }
+
+    /// A space left blank stays blank when the window comes back to it.
+    @Test func theSpaceIsStillBlankWhenTheWindowComesBack() {
+        let store = SidebarStore()
+        let home = store.activeSpaceID
+        let first = store.addTab(kind: .today, title: "First", url: url("first.test"))
+        let second = store.addTab(kind: .today, title: "Second", url: url("second.test"))
+        let work = store.addSpace(name: "Work")
+        store.selectTab(second.id)
+        store.selectTab(first.id)
+        #expect(store.showBlank(inWindowsShowing: first.id) == [nil], "no window registered: the only one")
+        store.selectSpace(work.id)
+        store.selectSpace(home)
+        #expect(store.selectedItemID == nil, "not the tab focused before it")
+    }
+
+    @Test func aWindowWithNoRegistrationIsTheKeyWindow() {
+        let store = SidebarStore()
+        let tab = store.addTab(kind: .today, title: "Only", url: url("only.test"))
+        store.selectTab(tab.id)
+        var changes: [[UUID?]] = []
+        store.onSelectionChange = { changes.append([$0, $1]) }
+        #expect(store.showBlank(in: nil))
+        #expect(store.selectedItemID == nil)
+        #expect(changes == [[tab.id, nil]])
+    }
 }
