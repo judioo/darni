@@ -7617,6 +7617,11 @@ extension ChromiumSelfTest {
             try await wait("peek page shown in its card", timeout: 20) {
                 peek.attachmentID != nil && peek.pageTitle == title && !peek.isLoading && peek.leaseHolder?.window === window
             }
+            // The card's cover takes clicks until the page has drawn (at the latest
+            // `settledGrace` after the load ends), then fades: click the page only
+            // once it is uncovered, as a person would.
+            try await wait("the Peek's page is uncovered", timeout: 10) { model.peekCover.isLifted && model.peekCoverPhase == .clear }
+            try await Task.sleep(nanoseconds: UInt64((PeekMotion.coverFadeDuration + 0.1) * 1_000_000_000))
             return (session, peek)
         }
         /// Follows the /links page's ordinary link to /a with a click on the
