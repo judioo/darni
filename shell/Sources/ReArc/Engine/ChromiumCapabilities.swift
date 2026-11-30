@@ -90,6 +90,7 @@ struct ChromiumCapabilities: Equatable {
     static let extensionTabMoveFeature = "extension_tab_move"
     /// tab/115: Turn Off on the debugger strip (`ReArcProfileDisableExtension`; nothing turns one on).
     static let extensionDisableFeature = "extension_disable"
+    static let extensionTabGroupsHostFeature = "extension_tab_groups_host"
 
     /// ABI minor version that introduced each adopted feature (C-ABI.md).
     static let introducedIn: [String: UInt32] = [
@@ -169,6 +170,7 @@ struct ChromiumCapabilities: Equatable {
         extensionTabSizeFeature: 78,
         extensionTabMoveFeature: 79,
         extensionDisableFeature: 80,
+        extensionTabGroupsHostFeature: 81,
     ]
 
     /// nil when the engine does not export `ReArcEngineABIMinorVersion`.
@@ -315,6 +317,8 @@ struct ChromiumCapabilities: Equatable {
     var extensionTabMove: Bool
     /// `ReArcProfileDisableExtension`, for Turn Off. Requires `debuggerSessions`.
     var extensionDisable: Bool
+    /// tab/116: extensions' tab groups told to the shell, the person's edits told back. Requires `extensionWindows`.
+    var extensionTabGroupsHost: Bool
     var pageThemeColor: Bool
     /// `ReArcEngineGetProcessDetails`: what the Task Manager shows besides
     /// the process list (pages and frames apart, extension and service
@@ -442,6 +446,7 @@ struct ChromiumCapabilities: Equatable {
         extensionTabSize = extensionWindows && adopted(Self.extensionTabSizeFeature)
         extensionTabMove = extensionWindows && adopted(Self.extensionTabMoveFeature)
         extensionDisable = debuggerSessions && adopted(Self.extensionDisableFeature)
+        extensionTabGroupsHost = extensionWindows && adopted(Self.extensionTabGroupsHostFeature)
     }
 
     /// Inspect in the page menu: the shell opens a hosted frontend itself
@@ -542,6 +547,7 @@ struct ChromiumCapabilities: Equatable {
             (Self.extensionTabSizeFeature, extensionTabSize),
             (Self.extensionTabMoveFeature, extensionTabMove),
             (Self.extensionDisableFeature, extensionDisable),
+            (Self.extensionTabGroupsHostFeature, extensionTabGroupsHost),
             (Self.pageThemeColorFeature, pageThemeColor),
             (Self.devToolsDockingFeature, devToolsDocking),
             (Self.extensionBackgroundTabsFeature, extensionBackgroundTabs),

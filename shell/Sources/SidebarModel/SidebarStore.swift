@@ -111,6 +111,9 @@ public final class SidebarStore {
     /// tab/116: an extension's group was handed over to the person (shared or pinned); the shell
     /// removes it from the engine so its creator can no longer address it. (group, extension ID)
     @ObservationIgnored public var onExtensionGroupHandedOver: ((TabGroup.ID, String) -> Void)?
+    /// tab/116: after every mutation (ExtensionTabGroupMirror compares the extensions' groups with
+    /// what it last saw, so the person's edits go back to the engine).
+    @ObservationIgnored public var onExtensionGroupsMayHaveChanged: (() -> Void)?
     public private(set) var closedTabStack = ClosedTabStack()
     public internal(set) var commandBarUsageBumps: [String: Int] = [:]
     public internal(set) var littleArcWindows: [LittleArcWindow] = []

@@ -11,6 +11,7 @@ extension SidebarStore {
             settlePendingSelection()
             validateMultiSelections()
             onDidMutate?()
+            onExtensionGroupsMayHaveChanged?()
         }
     }
 

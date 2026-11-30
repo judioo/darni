@@ -6613,6 +6613,8 @@ enum SelfTestExtensionFixture {
     static let floodName = "ReArc selftest flood"
     /// DB-01 and tab/114: attaches chrome.debugger, detaches, moves its tab (badge says each).
     static let debuggerName = "ReArc selftest debugger"
+    /// tab/116: groups the clicked tab, then reads its group back (badge says each).
+    static let groupsName = "ReArc selftest groups"
     /// How many tabs the flood fixture asks for at once: over `ExtensionTabRate.limit`.
     static let floodBurst = ExtensionTabRate.limit + 5
     static let popupSize = CGSize(width: 320, height: 180)
@@ -6748,7 +6750,34 @@ enum SelfTestExtensionFixture {
           } catch (e) { chrome.action.setBadgeText({text: 'e' + clicks}); }
         });
         """)
-        return [popup, click, front, flood, debugger]
+        // tab/116 (security PRE-extension-tab-groups.md): each click is one step, its badge says how
+        // it went. 1: group the clicked tab, title "Agent", orange (g); 2: read the group's title:
+        // r when it is the person's "Person", n otherwise; 3: read it again: x when the group is gone
+        // for the extension (the person shared it), y when it can still be read.
+        let groups = root.appendingPathComponent("groups")
+        file(groups, "manifest.json", """
+        {"name":"\(groupsName)","version":"1.0","manifest_version":3,"background":{"service_worker":"bg.js"},
+         "permissions":["tabs","tabGroups"],"action":{"default_title":"\(groupsName)"}}
+        """)
+        file(groups, "bg.js", """
+        let clicks = 0, group = -1;
+        chrome.action.onClicked.addListener(async (tab) => {
+          clicks += 1;
+          try {
+            if (clicks === 1) {
+              group = await chrome.tabs.group({tabIds: [tab.id]});
+              await chrome.tabGroups.update(group, {title: 'Agent', color: 'orange'});
+              chrome.action.setBadgeText({text: 'g'});
+            } else if (clicks === 2) {
+              chrome.action.setBadgeText({text: (await chrome.tabGroups.get(group)).title === 'Person' ? 'r' : 'n'});
+            } else {
+              try { await chrome.tabGroups.get(group); chrome.action.setBadgeText({text: 'y'}); }
+              catch (e) { chrome.action.setBadgeText({text: 'x'}); }
+            }
+          } catch (e) { chrome.action.setBadgeText({text: 'e' + clicks}); }
+        });
+        """)
+        return [popup, click, front, flood, debugger, groups]
     }
 
     private static func png(_ size: Int) -> Data {
@@ -7387,6 +7416,78 @@ extension ChromiumSelfTest {
         } else {
             log("ABI-GAP debugger_sessions not advertised: nothing marks a tab an extension debugs (DB-01)")
         }
+        if runtime.capabilities.extensionTabGroupsHost {
+            try await extensionTabGroupChecks(model: model, store: store, tab: tab, engine: engine)
+        } else {
+            log("ABI-GAP extension_tab_groups_host not advertised: an extension's tab group is not shown (tab/116)")
+        }
+    }
+
+    /// tab/116 (security PRE-extension-tab-groups.md), with the groups fixture and nobody at the
+    /// keyboard: the extension's group shows in the sidebar with its title and colour, marked as the
+    /// extension's and held from sync, and selects nothing; the person's rename reaches the
+    /// extension; sharing the group into another space ends the extension's reach. The tab is then
+    /// a plain tab again.
+    @MainActor
+    private func extensionTabGroupChecks(model: BrowserViewModel, store: SidebarStore, tab: Tab, engine: ChromiumEngine) async throws {
+        let controller = model.extensions
+        let name = SelfTestExtensionFixture.groupsName
+        func action() -> ExtensionActionItem? { controller.actions(for: engine).first { $0.name == name } }
+        func click(_ label: String, until finished: @escaping (String) -> Bool) async throws -> String {
+            guard let item = action() else { throw Failure(description: "extension groups: \(label): the fixture's action is gone") }
+            controller.run(item.id, for: engine, anchor: nil)
+            var badge = ""
+            try await waitAsync("extension groups: \(label): the fixture's badge", timeout: 20) {
+                controller.refresh(engine, scale: 2)
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                badge = action()?.badgeText ?? ""
+                return finished(badge)
+            }
+            return badge
+        }
+        model.selectTab(tab.id)
+        try await wait("extension groups: tab A shown", timeout: 15) { store.selectedTab?.id == tab.id && engine.leaseHolder?.window != nil }
+        try await waitAsync("extension groups: the fixture's action", timeout: 20) {
+            controller.refresh(engine, scale: 2)
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            return action() != nil
+        }
+        let fixtureID = try XUnwrap(action()?.id, "the groups fixture's ID")
+        let home = store.activeSpaceID
+
+        // 1. The extension's group in the sidebar: its title and colour, marked, held from sync, nothing selected.
+        try check(try await click("group", until: { $0 == "g" || $0.hasPrefix("e") }) == "g", "extension groups: tabs.group failed")
+        try await wait("extension groups: the group shown", timeout: 10) {
+            store.tabGroupID(holding: tab.id).flatMap { store.tabGroup(withID: $0) }?.name == "Agent"
+        }
+        let groupID = try XUnwrap(store.tabGroupID(holding: tab.id), "the group")
+        let group = try XUnwrap(store.tabGroup(withID: groupID), "the group")
+        try check(group.extensionOwnerID == fixtureID && group.color == .orange, "extension groups: not marked or not orange: \(group.color)")
+        try check(store.spaces(showingTabGroup: groupID).map(\.id) == [home], "extension groups: shown in other spaces")
+        try check(store.selectedTab?.id == tab.id && store.activeSpaceID == home, "extension groups: the group changed the selection")
+        let records = SidebarSyncProjection.extract(store.makeSnapshot())
+        try check(records[SyncRecordKind.tabGroup.recordName(for: groupID)] == nil, "extension groups: the group would sync")
+        log("PASS extension groups (1): the extension's group shows in its space with its title and colour, marked as its, held from sync, and selects nothing")
+
+        // 2. The person renames it: the extension reads the new title.
+        store.renameTabGroup(groupID, to: "Person")
+        try check(try await click("read the title", until: { $0 == "r" || $0 == "n" || $0.hasPrefix("e") }) == "r",
+                  "extension groups: the person's rename did not reach the extension")
+        log("PASS extension groups (2): the person's rename reaches the extension")
+
+        // 3. The person shares it into another space: the group is the person's, and the extension cannot address it.
+        let other = store.addSpace(name: "Groups shared", profileID: store.activeProfileID)
+        guard case .success = store.addTabGroup(groupID, to: other.id) else { throw Failure(description: "extension groups: sharing failed") }
+        try check(store.tabGroup(withID: groupID)?.extensionOwnerID == nil, "extension groups: still marked after sharing")
+        try check(try await click("read after sharing", until: { $0 == "x" || $0 == "y" || $0.hasPrefix("e") }) == "x",
+                  "extension groups: the extension can still read the group after the handover")
+        log("PASS extension groups (3): sharing the group into another space hands it over; the extension can no longer address it")
+
+        // Back to a plain tab, as the next steps expect.
+        _ = store.ungroupTabGroup(groupID, in: home)
+        _ = store.removeSpace(other.id)
+        model.selectTab(tab.id)
+        try await wait("extension groups: tab A a plain tab again", timeout: 10) { store.tabGroupID(holding: tab.id) == nil && store.selectedTab?.id == tab.id }
     }
 
     /// DB-01 (tab/112) and tabs.move (tab/114), with the debugger fixture and nobody at the keyboard:

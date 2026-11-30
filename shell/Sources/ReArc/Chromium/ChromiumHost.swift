@@ -271,6 +271,7 @@ final class ChromiumShell: NSObject, BrowserWindowPresenting, NSWindowDelegate {
     /// Toolbar actions, popups, extension prompts, windows and tab requests (wave 27).
     private(set) var extensionHost: ChromiumExtensionHost?
     private(set) var debuggerSessions: ChromiumDebuggerSessions?
+    private(set) var extensionTabGroups: ChromiumExtensionTabGroups?
     private(set) var devToolsHost: ChromiumDevToolsHost?
     /// The window showing the HTML-fullscreen page, the native state the
     /// shell wants for it (nil: leave it as the user has it), and the
@@ -450,6 +451,10 @@ final class ChromiumShell: NSObject, BrowserWindowPresenting, NSWindowDelegate {
         let debuggerSessions = ChromiumDebuggerSessions(model: model, runtime: runtime)
         debuggerSessions.install()
         self.debuggerSessions = debuggerSessions
+        // tab/116: extensions' tab groups shown as Darni tab groups.
+        let extensionTabGroups = ChromiumExtensionTabGroups(model: model, runtime: runtime)
+        extensionTabGroups.install()
+        self.extensionTabGroups = extensionTabGroups
         ScriptingController.current = scripting
         let devToolsHost = ChromiumDevToolsHost(runtime: runtime, model: model)
         devToolsHost.install()

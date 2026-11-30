@@ -1,0 +1,192 @@
+import XCTest
+@testable import SidebarModel
+
+/// tab/116 (security PRE-extension-tab-groups.md): the mapping from an extension's group events to
+/// Darni's tab groups, row by row, and the person's edits back to the engine.
+final class ExtensionTabGroupMirrorTests: XCTestCase {
+    private let agent = "fcoeoabgfenejglbffodgkkbkcdhcgfn"
+    private var store: SidebarStore!
+    private var mirror: ExtensionTabGroupMirror!
+    private var sent: [ExtensionTabGroupMirror.Command] = []
+    private var toasts: [String] = []
+    private var clock = Date(timeIntervalSince1970: 1_000_000)
+
+    override func setUp() {
+        store = SidebarStore(spaces: [Space(name: "Personal", sortRank: "a"), Space(name: "Work", sortRank: "b")])
+        sent = []
+        toasts = []
+        mirror = ExtensionTabGroupMirror(store: store, send: { [unowned self] in sent.append($0) },
+                                         toast: { [unowned self] in toasts.append($0) }, now: { [unowned self] in clock })
+    }
+
+    private func todayTab(_ title: String) -> Tab {
+        store.addTab(kind: .today, title: title, url: URL(string: "https://example.com/\(title)")!, in: store.activeSpaceID)
+    }
+    private func event(_ kind: ExtensionTabGroupMirror.Event.Kind, _ group: Int32 = 1, tab: Tab.ID? = nil, title: String = "",
+                       color: UInt32 = 0, collapsed: Bool = false, extensionID: String? = nil) {
+        mirror.handle(.init(kind: kind, group: group, tab: tab, title: title, color: color, collapsed: collapsed,
+                            extensionID: extensionID ?? agent))
+    }
+    private func darni(_ group: Int32 = 1) throws -> TabGroup {
+        try XCTUnwrap(mirror.darniGroup(for: group).flatMap { store.tabGroup(withID: $0) })
+    }
+
+    func testCreatedThenJoinedMakesAMarkedGroupInTheTabsSpaceWithNoSelectionChange() throws {
+        let a = todayTab("a"), b = todayTab("b")
+        store.selectedItemID = a.id
+        let selected = store.selectedItemID
+        event(.created, title: "Claude\u{202E}x", color: 8)
+        XCTAssertNil(mirror.darniGroup(for: 1), "nothing shown before a tab joins")
+        event(.tabJoined, tab: b.id)
+        event(.tabJoined, tab: a.id)
+        let group = try darni()
+        XCTAssertEqual(group.extensionOwnerID, agent)
+        XCTAssertEqual(group.name, "Claudex", "the title is cleaned")
+        XCTAssertEqual(group.color, .orange)
+        XCTAssertEqual(Set(group.tabs.map(\.id)), [a.id, b.id])
+        XCTAssertEqual(store.spaces(showingTabGroup: group.id).map(\.id), [store.activeSpaceID], "one space only")
+        XCTAssertEqual(store.selectedItemID, selected, "no focus: the selection stays")
+        XCTAssertEqual(sent, [], "no echo")
+    }
+
+    func testUpdatedRenamesRecoloursAndClosesUntilThePersonRenames() throws {
+        let a = todayTab("a"), b = todayTab("b")
+        store.selectedItemID = b.id
+        event(.created)
+        event(.tabJoined, tab: a.id)
+        event(.updated, title: "Agent", color: 2, collapsed: true)
+        var group = try darni()
+        XCTAssertEqual(group.name, "Agent")
+        XCTAssertEqual(group.color, .red)
+        let row = try XCTUnwrap(store.tabGroupReference(ofGroup: group.id))
+        XCTAssertFalse(store.isTabGroupExpanded(row.id))
+        XCTAssertEqual(sent, [])
+        // The person renames: that name stays; the extension's later title is not shown.
+        store.renameTabGroup(group.id, to: "Mine")
+        XCTAssertEqual(sent, [.setProperties(group: 1, title: "Mine", color: -1, collapsed: -1)])
+        event(.updated, title: "Agent 2", color: 2, collapsed: true)
+        group = try darni()
+        XCTAssertEqual(group.name, "Mine")
+    }
+
+    func testClosingIsNotAppliedWhileTheGroupHoldsTheSelectedTab() throws {
+        let a = todayTab("a")
+        store.selectedItemID = a.id
+        event(.created)
+        event(.tabJoined, tab: a.id)
+        event(.updated, collapsed: true)
+        let row = try XCTUnwrap(store.tabGroupReference(ofGroup: try darni().id))
+        XCTAssertTrue(store.isTabGroupExpanded(row.id), "an extension cannot blank the person's page")
+        XCTAssertEqual(store.selectedItemID, a.id)
+    }
+
+    func testTabLeftAndRemovedUngroupWithoutQuestionAndKeepTheTabs() throws {
+        let a = todayTab("a"), b = todayTab("b")
+        event(.created)
+        event(.tabJoined, tab: a.id)
+        event(.tabJoined, tab: b.id)
+        event(.tabLeft, tab: b.id)
+        XCTAssertNil(store.tabGroupID(holding: b.id))
+        XCTAssertNotNil(store.tab(withID: b.id), "the tab stays")
+        let groupID = try darni().id
+        event(.tabLeft, tab: a.id)
+        event(.removed)
+        XCTAssertNil(store.tabGroup(withID: groupID))
+        XCTAssertNotNil(store.tab(withID: a.id), "no tab closes")
+        XCTAssertNil(mirror.darniGroup(for: 1))
+        XCTAssertEqual(sent, [], "no echo")
+    }
+
+    func testRemovedWithTabsStillInItUngroupsThem() throws {
+        let a = todayTab("a")
+        event(.created)
+        event(.tabJoined, tab: a.id)
+        event(.removed)
+        XCTAssertNil(store.tabGroupID(holding: a.id))
+        XCTAssertNotNil(store.tab(withID: a.id))
+    }
+
+    func testThePersonsEditsGoBack() throws {
+        let a = todayTab("a"), b = todayTab("b"), c = todayTab("c")
+        event(.created)
+        event(.tabJoined, tab: a.id)
+        event(.tabJoined, tab: b.id)
+        let group = try darni()
+        store.setTabGroupColor(.blue, for: group.id)
+        let row = try XCTUnwrap(store.tabGroupReference(ofGroup: group.id))
+        store.setTabGroupExpanded(row.id, false)
+        store.removeTabFromGroup(b.id)
+        _ = store.moveItem(c.id, to: .tabGroup(group.id), index: 1)
+        XCTAssertEqual(sent, [
+            .setProperties(group: 1, title: nil, color: 1, collapsed: -1),
+            .setProperties(group: 1, title: nil, color: -1, collapsed: 1),
+            .setTab(b.id, group: -1),
+            .setTab(c.id, group: 1),
+        ])
+    }
+
+    func testHandoverAndUngroupEndTheExtensionsReach() throws {
+        let a = todayTab("a")
+        event(.created)
+        event(.tabJoined, tab: a.id)
+        let group = try darni()
+        let work = try XCTUnwrap(store.spaces.first { $0.name == "Work" })
+        _ = store.addTabGroup(group.id, to: work.id)
+        XCTAssertEqual(sent, [.remove(group: 1)])
+        XCTAssertNil(mirror.darniGroup(for: 1))
+        // The extension's later events no longer reach the person's group.
+        event(.updated, title: "Agent")
+        XCTAssertNotEqual(store.tabGroup(withID: group.id)?.name, "Agent")
+        XCTAssertNil(store.tabGroup(withID: group.id)?.extensionOwnerID)
+
+        sent = []
+        let b = todayTab("b")
+        event(.created, 2)
+        event(.tabJoined, 2, tab: b.id)
+        store.ungroupTabGroup(try darni(2).id)
+        XCTAssertEqual(sent, [.remove(group: 2)])
+    }
+
+    func testPinnedTabsAndThePersonsGroupsAreNotTaken() throws {
+        let pinned = store.addTab(kind: .pinned, title: "p", url: URL(string: "https://example.com/p")!, in: store.activeSpaceID)
+        let mine = todayTab("mine")
+        let personal = try XCTUnwrap(store.createTabGroup(name: "Mine", containing: [mine.id]))
+        event(.created)
+        event(.tabJoined, tab: pinned.id)
+        event(.tabJoined, tab: mine.id)
+        XCTAssertNil(mirror.darniGroup(for: 1))
+        XCTAssertEqual(store.tabGroupID(holding: mine.id), personal.groupID)
+        // A tab the sidebar does not list (a private window, Little Darni): shown nowhere.
+        event(.tabJoined, tab: UUID())
+        XCTAssertNil(mirror.darniGroup(for: 1))
+    }
+
+    func testCreateAndUpdateAreCappedPerExtensionWithOneToastPerBurst() throws {
+        let a = todayTab("a")
+        event(.created)
+        event(.tabJoined, tab: a.id)
+        for n in 0..<(ExtensionEventRate.limit + 5) {
+            event(.updated, title: "t\(n)")
+        }
+        XCTAssertEqual(toasts.count, 1)
+        XCTAssertEqual(try darni().name, "t\(ExtensionEventRate.limit - 2)", "events past the budget are dropped")
+        // Another extension has its own budget.
+        let b = todayTab("b")
+        event(.created, 2, extensionID: "b".padding(toLength: 32, withPad: "b", startingAt: 0))
+        event(.tabJoined, 2, tab: b.id)
+        XCTAssertNotNil(mirror.darniGroup(for: 2))
+        clock += ExtensionEventRate.window + 1
+        event(.updated, title: "later")
+        XCTAssertEqual(try darni().name, "later")
+    }
+
+    func testAMarkedGroupMakesNoSyncRecord() throws {
+        let a = todayTab("a")
+        event(.created)
+        event(.tabJoined, tab: a.id)
+        let group = try darni()
+        let records = SidebarSyncProjection.extract(store.makeSnapshot())
+        XCTAssertNil(records[SyncRecordKind.tabGroup.recordName(for: group.id)])
+        XCTAssertNil(records[SyncRecordKind.item.recordName(for: a.id)])
+    }
+}
