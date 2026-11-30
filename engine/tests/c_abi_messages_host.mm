@@ -70,4 +70,8 @@ static void ready(void*,uint64_t p){
  ReArcScriptScope scope{"127.0.0.1","/test",false,1};ReArcScript script{"installed",&scope,1,0,"rearcPostMessage(JSON.stringify({kind:'boost',value:42}));",""};
  assert(ReArcTabSetScripts(tab,&script,1,[](void*,ReArcStatus s,bool c){assert(s==0&&!c);assert(ReArcTabNavigate(tab,url.c_str(),0)==0);},nullptr)==0);
 }
-int main(int argc,const char** argv){@autoreleasepool{setbuf(stdout,nullptr);url="http://127.0.0.1:"+std::string(getenv("REARC_TEST_PORT"))+"/test";ReArcCallbacks c{ready,event,nullptr,nullptr};ReArcEngineSetPageMessageCallback(message,nullptr);assert(ReArcEngineConfigure(1,&c,nullptr)==0);int r=ReArcEngineRun(argc,argv);assert(r==0&&stopped);return r;}}
+int main(int argc,const char** argv){@autoreleasepool{
+ // Off screen (agent integration chip, 2026-12-01): no Dock tile, no menu bar, never the active app,
+ // so the kind runs with nobody at the screen.
+ {ProcessSerialNumber process={0,kCurrentProcess};TransformProcessType(&process,kProcessTransformToUIElementApplication);}
+setbuf(stdout,nullptr);url="http://127.0.0.1:"+std::string(getenv("REARC_TEST_PORT"))+"/test";ReArcCallbacks c{ready,event,nullptr,nullptr};ReArcEngineSetPageMessageCallback(message,nullptr);assert(ReArcEngineConfigure(1,&c,nullptr)==0);int r=ReArcEngineRun(argc,argv);assert(r==0&&stopped);return r;}}
