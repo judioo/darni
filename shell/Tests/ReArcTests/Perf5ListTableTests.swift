@@ -23,10 +23,15 @@ final class Perf5ListTableTests: XCTestCase {
         return (store, model, controller, table)
     }
 
-    /// Lets the queued rebuild run.
-    private func drain() {
-        let deadline = Date().addingTimeInterval(0.2)
-        while Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+    /// Lets the queued rebuild run. The controller queues it on the main queue
+    /// the moment a row's source changes, so it has run once the main queue has
+    /// had its turn: no length of time says that. Spinning the run loop for
+    /// 0.2 s did not: in six full runs (2026-11-29 and 11-30, on the 30th
+    /// beside other runs) the rows were still the old ones after it. The
+    /// further turns are for what the rebuild queues after itself (selection
+    /// tracking, measured heights).
+    private func drain(file: StaticString = #filePath, line: UInt = #line) {
+        TestWait.forMainQueue(turns: 3, file: file, line: line)
     }
 
     func testRowsFollowTheOutline() throws {
