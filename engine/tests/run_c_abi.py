@@ -825,7 +825,7 @@ def main():
     worker = threading.Thread(target=server.serve_forever, daemon=True)
     worker.start()
     try:
-        for kind in (sys.argv[1:] or ("launch", "devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "history", "danger", "discard", "passwords", "context", "permissions", "files", "dialogs", "helpers", "find", "downloads", "webui", "migration", "shutdown", "shutdown_veto", "fast_quit", "core", "services", "urls", "eval", "scheme_return", "profiles", "containers", "identity", "zoom", "messages", "branding", "theme", "display_capture", "dark_mode", "freeze", "freeze_now", "local_passkeys", "native_messaging", "safe_browsing_state", "old_downloads", "initial_preferences", "external_extensions")):
+        for kind in (sys.argv[1:] or ("launch", "devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "history", "danger", "discard", "passwords", "context", "permissions", "files", "dialogs", "helpers", "find", "downloads", "webui", "migration", "shutdown", "shutdown_veto", "fast_quit", "core", "services", "urls", "eval", "scheme_return", "profiles", "containers", "identity", "zoom", "messages", "branding", "theme", "display_capture", "dark_mode", "freeze", "freeze_now", "local_passkeys", "native_messaging", "safe_browsing_state", "old_downloads", "initial_preferences", "external_extensions", "otr_actions")):
             source = ENGINE / f"tests/c_abi_{kind}_host.mm"
             refuse_offline_unsafe_host(kind, source.read_text(errors="replace"), OUT)
             subprocess.run([
@@ -854,11 +854,16 @@ def main():
                 env["REARC_TEST_MTLS_PORTS"] = ",".join(str(m.server_port) for m in mtls)
                 env["REARC_TEST_SPKI"] = spki
                 env["REARC_CLIENT_FP_A"], env["REARC_CLIENT_FP_D"] = fingerprints["client_1"], fingerprints["client_2"]
-            if kind == "extensions":
-                fixtures = write_extensions((workspace / "extensions-fixtures").resolve())
+            if kind in ("extensions", "otr_actions"):
+                # otr_actions (a private window's toolbar): the same popup and onClicked fixtures.
+                fixtures = write_extensions((workspace / f"{kind}-fixtures").resolve())
                 env["REARC_EXTENSION_DIRS"] = ",".join(str(f) for f in fixtures)
                 env["REARC_DROP_CRX"] = os.environ["REARC_DROP_CRX"]
                 env["REARC_DROP_CRX_ID"] = os.environ["REARC_DROP_CRX_ID"]
+                if kind == "otr_actions" and drops_test_switches(OUT):
+                    # A release engine with --load-extension ends ReArcEngineShutdown in Chromium's
+                    # teardown watchdog (exit code 2), whatever the host did before it.
+                    env["REARC_OTR_SKIP_SHUTDOWN"] = "1"
             if kind in ("downloads", "danger", "extensions", "freeze"):
                 downloads = (workspace / f"downloads-{kind}").resolve()
                 downloads.mkdir(exist_ok=True)
@@ -921,7 +926,7 @@ def main():
                 quiet_local_state(profile)
                 with log.open("wb") as output:
                     result = subprocess.run(merge_disabled_features([
-                        "timeout", "-k", "5", "300" if kind in ("freeze", "freeze_now") else "120" if kind in ("devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "helpers", "webui", "urls", "profiles", "migration", "dialogs", "files", "permissions", "context", "passwords", "display_capture", "dark_mode") else "45", str(executable),
+                        "timeout", "-k", "5", "300" if kind in ("freeze", "freeze_now") else "120" if kind in ("devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "helpers", "webui", "urls", "profiles", "migration", "dialogs", "files", "permissions", "context", "passwords", "display_capture", "dark_mode", "otr_actions") else "45", str(executable),
                         f"--user-data-dir={profile}", "--use-mock-keychain", f"--log-net-log={netlog}",
                         "--enable-logging=stderr",  # so an ignored test switch shows in the log (below)
                         # Chromium's "Your profile could not be opened correctly" is a modal alert on
@@ -932,7 +937,7 @@ def main():
                         *(["--process-per-site", *(["--disable-features=WebContentsDiscard"] if phase else [])] if kind == "discard" else []),
                         *(["--safebrowsing-manual-download-blacklist=" + hashlib.sha256(b"a" * 65536).hexdigest()] if kind == "danger" else []),
                         *(["--remote-debugging-port=0", "--enable-logging=stderr", "--vmodule=close_controller=1,rearc_keep_alive=1,keep_alive_registry=1,devtools_ui_bindings=1"] if kind in ("display_capture", "devtools", "webui", "helpers", "permissions", "passwords", "fullscreen", "pip", "extensions", "autofill", "leak", "save", "interstitials") else []),
-                        *(["--disable-backgrounding-occluded-windows"] if kind in ("freeze", "freeze_now", "display_capture", "dark_mode", "theme", "devtools", "helpers", "permissions", "passwords", "fullscreen", "pip", "pip_embedded", "perf", "extensions", "autofill", "leak", "save", "interstitials") else []),
+                        *(["--disable-backgrounding-occluded-windows"] if kind in ("freeze", "freeze_now", "display_capture", "dark_mode", "theme", "devtools", "helpers", "permissions", "passwords", "fullscreen", "pip", "pip_embedded", "perf", "extensions", "otr_actions", "autofill", "leak", "save", "interstitials") else []),
                         *(["--use-fake-device-for-media-stream"] if kind == "permissions" else []),
                         # Chromium's own parameters: a tab hidden a second ago may be frozen (a release
                         # keeps five minutes). The sound of the page that must not be frozen goes to a
@@ -969,7 +974,7 @@ def main():
                            f"--rearc-test-client-cert-dir={CLIENT_CERTS}", "--enable-logging=stderr"] if kind == "client_certificates" else []),
                         *(["--load-extension=" + env["REARC_EXTENSION_DIRS"],
                            f"--apps-gallery-url=http://localhost:{server.server_port}/",
-                           f"--apps-gallery-update-url=http://localhost:{server.server_port}/webstore/extension.crx"] if kind == "extensions" else []),
+                           f"--apps-gallery-update-url=http://localhost:{server.server_port}/webstore/extension.crx"] if kind in ("extensions", "otr_actions") else []),
                     ]), stdout=output, stderr=subprocess.STDOUT, env=env)
                 ignored = ignored_test_switches(log.read_text(errors="replace"))
                 assert not ignored, (f"{kind}: the engine ignored test switch(es) {ignored}; the host must call "
