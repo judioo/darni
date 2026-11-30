@@ -135,9 +135,7 @@ enum ReaderScripts {
     // made before the name is.
     var shownSources = [], shownMark = null;
     if (typeof crypto === "object" && crypto && typeof crypto.getRandomValues === "function") {
-      shownMark = "data-darni-shown-" + Array.prototype.map.call(crypto.getRandomValues(new Uint8Array(16)), function (byte) {
-        return (byte < 16 ? "0" : "") + byte.toString(16);
-      }).join("");
+      shownMark = \(randomMark("data-darni-shown-"));
     }
     function markShown(image, url) {
       if (!shownMark) return;
@@ -222,6 +220,16 @@ enum ReaderScripts {
         """
     }
 
+    /// A JavaScript expression: an attribute name, `prefix` and 32 hex digits
+    /// from `crypto.getRandomValues`, that only this run knows. The page cannot
+    /// guess it, so a mark it names cannot be one the page wrote. The caller
+    /// checks `crypto` first. The extraction's shown mark and the lazy
+    /// pictures' mark are both made here.
+    static func randomMark(_ prefix: String) -> String {
+        "\"\(prefix)\" + Array.prototype.map.call(crypto.getRandomValues(new Uint8Array(16)), function (byte) { "
+            + "return (byte < 16 ? \"0\" : \"\") + byte.toString(16); }).join(\"\")"
+    }
+
     // MARK: The page's own lazy pictures
 
     /// When the person opens the reader, the page is asked to load the article's
@@ -279,9 +287,7 @@ enum ReaderScripts {
           for (var i = 0; i < images.length; i++) { if (waits(images[i])) waiting.push(i); }
           if (!waiting.length) return answer(0);
           if (typeof crypto !== "object" || !crypto || typeof crypto.getRandomValues !== "function") return answer(0);
-          var mark = "data-darni-waits-" + Array.prototype.map.call(crypto.getRandomValues(new Uint8Array(16)), function (byte) {
-            return (byte < 16 ? "0" : "") + byte.toString(16);
-          }).join("");
+          var mark = \(randomMark("data-darni-waits-"));
           var copy = document.cloneNode(true), copies = byTag.call(copy, "img");
           if (copies.length !== images.length) return answer(0);
           for (var w = 0; w < waiting.length; w++) setAttribute.call(copies[waiting[w]], mark, String(waiting[w]));

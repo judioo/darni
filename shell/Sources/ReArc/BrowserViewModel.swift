@@ -305,6 +305,13 @@ final class BrowserViewModel {
     @ObservationIgnored var heldExtensionToast: HeldExtensionToast?
     /// An import's extensions, whose own tabs open in the background.
     @ObservationIgnored var quietExtensionInstalls = QuietExtensionInstalls()
+    /// Other apps' AppleScript commands (Chromium only: Darni.sdef ships in that bundle).
+    @ObservationIgnored var scripting: ScriptingController?
+    /// The person's last key or button press in a Darni window (`noteUserInput`).
+    @ObservationIgnored var lastPersonInput: Date?
+    /// Windows extensions made as tabs of a space (Open New Windows as Tabs).
+    /// Observed: the extension host reports windows again when one changes.
+    var extensionSpaceWindows = ExtensionSpaceWindows()
     /// Whether an extension or a page may change the space on screen, and the
     /// loop breaker behind it (`BrowserViewModel+ExtensionFocus`).
     @ObservationIgnored var extensionFocusGate = ExtensionFocusGate()
@@ -316,6 +323,10 @@ final class BrowserViewModel {
     /// that the user has not brought forward yet, oldest first
     /// (`extensionWindowNotice`).
     var extensionWindowsBehind: [ExtensionWindowBehind] = []
+    /// Extensions' chrome.debugger sessions (DB-01): the page strip, the row and space marks.
+    var debuggerSessions = DebuggerSessions()
+    /// Ends one session through the engine (Chrome's Cancel); the detach event then removes it.
+    @ObservationIgnored var stopDebuggerSession: (UInt64) -> Void = { _ in }
     /// The Dock icon has bounced for them since the user was last at Darni.
     @ObservationIgnored var extensionWindowAttentionRequested = false
     /// Whether Darni is the active app, and the Dock icon's single bounce
@@ -724,6 +735,9 @@ final class BrowserViewModel {
     var privateWindowOpenRequests: [UUID] = []
     /// Runs when the last window of a private session closes, with that window.
     @ObservationIgnored var onPrivateSessionEnded: ((PrivateWindowModel) -> Void)?
+    /// The app's key window, for commands that go to a private window when
+    /// one is key (`keyPrivateWindow`). A test gives its own.
+    @ObservationIgnored var keyWindowProvider: () -> NSWindow? = { NSApp?.keyWindow }
     private var didRestoreLittleArcWindows = false
 
     var boostEditorDraftByTab: [Tab.ID: BoostEditorDraft] = [:]
@@ -1504,13 +1518,20 @@ final class BrowserViewModel {
         title == "about:blank" && url.absoluteString != "about:blank"
     }
 
+    /// A new engine's empty first document (about:blank) committing in place
+    /// of `intended`, the page it was made for: not that page. A tab and a
+    /// Peek both ignore it.
+    static func isEmptyFirstDocument(_ committed: URL?, standingInFor intended: URL) -> Bool {
+        committed?.absoluteString == "about:blank" && intended.absoluteString != "about:blank"
+    }
+
     func handleTabNavigationCommit(tabID: Tab.ID, url: URL?, title: String?) {
         boostSessionApplyByTab[tabID] = BoostSessionApplyMap()
         lastNavigationAt[tabID] = Date()
         guard let url else { return }
         // That empty document commits before the tab's page: not the tab going
         // to about:blank, so its URL and title stay (break check 426).
-        if url.absoluteString == "about:blank", let tab = store.tab(withID: tabID), tab.url.absoluteString != "about:blank",
+        if let tab = store.tab(withID: tabID), Self.isEmptyFirstDocument(url, standingInFor: tab.url),
            engineHost.engine(forTabID: tabID, profileID: profileID(for: tab))?.canGoBack != true { return }
         let title = Self.isBlankDocumentTitle(title, for: url) ? nil : title
         if let tab = store.tab(withID: tabID) { websiteDarkModePageCommitted(.tab(tabID), profile: profileID(for: tab), url: url) }
@@ -1755,7 +1776,7 @@ final class BrowserViewModel {
                 else if let navURL { session.title = navURL.host() ?? session.title }
                 self.peekSession = session
                 // A new engine's first document can be an empty about:blank: not the Peek's page.
-                if navURL?.absoluteString != "about:blank" || url.absoluteString == "about:blank" {
+                if !Self.isEmptyFirstDocument(navURL, standingInFor: url) {
                     self.peekPageNavigated(engineID: engineID, url: navURL, isLoading: engine?.isLoading ?? false)
                 }
             }
@@ -1971,6 +1992,16 @@ final class BrowserViewModel {
         engineHost.removeLittleArc(id, profileID: profileID)
         if focusedLittleArcID == id { focusedLittleArcID = nil }
         cancelLittleArcOpenIn(for: id)
+    }
+
+    /// The page of Little Darni window `id` went away without the person: an
+    /// extension's `tabs.remove`, or the page's own `window.close()`. The window
+    /// has no other tab, so it closes as when the person closes it
+    /// (`closeLittleArcWindow`); the notice of windows behind stops counting it
+    /// with it. Nothing for a window that is already gone.
+    func littleArcPageClosed(_ id: LittleArcWindow.ID) {
+        guard store.littleArcWindow(withID: id) != nil else { return }
+        closeLittleArcWindow(id)
     }
 
     func promoteLittleArcWindow(_ id: LittleArcWindow.ID, into spaceID: Space.ID? = nil) {

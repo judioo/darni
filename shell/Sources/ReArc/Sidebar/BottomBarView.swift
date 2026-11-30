@@ -385,6 +385,12 @@ private struct SpaceIconButton: View {
     /// Dot ↔ icon in about 0.15 s (§5.2: 130–200 ms).
     static let morphResponse = 0.15
 
+    private var spaceAccessibilityLabel: String {
+        var label = model.store.container(ofSpace: space.id) == nil ? space.name : "\(space.name), container: own sign-ins"
+        if model.debuggedSpaceIDs.contains(space.id) { label += ", " + DebuggerSessionText.spaceHelp.lowercased() }
+        return label
+    }
+
     var body: some View {
         Button { model.selectSpace(space.id) } label: {
             ZStack {
@@ -405,13 +411,20 @@ private struct SpaceIconButton: View {
             }
             // A container's space: the ring around its icon or its dot.
             .containerMark(model.containerLabel(forSpace: space.id), ring: containerRing, badge: isCircle ? 10 : nil)
+            // DB-01: a tab here is controlled by an extension's debugger; seen from any space.
+            .overlay(alignment: .topTrailing) {
+                if model.debuggedSpaceIDs.contains(space.id) {
+                    Circle().fill(DebuggerMarker.color).frame(width: 5, height: 5).offset(x: 3, y: -3)
+                        .help(DebuggerSessionText.spaceHelp)
+                }
+            }
             .frame(width: width, height: 24)
             .background(isTargeted ? Color.accentColor.opacity(0.35) : .clear, in: RoundedRectangle(cornerRadius: 5))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .anchorPreference(key: SpaceDotChipAnchor.self, value: .bounds) { isLabelled ? $0 : nil }
-        .accessibilityLabel(model.store.container(ofSpace: space.id) == nil ? space.name : "\(space.name), container: own sign-ins")
+        .accessibilityLabel(spaceAccessibilityLabel)
         .accessibilityHint("Drop a tab here to move it to this space")
         .contextMenu { SpaceContextMenu(model: model, space: space) }
         .onDrag {

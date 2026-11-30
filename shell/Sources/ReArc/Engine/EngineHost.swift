@@ -190,6 +190,13 @@ final class EngineHost {
         #endif
     }
 
+    /// The app carries Darni's AppleScript dictionary (bundle-chromium.sh), so
+    /// Settings offers "Allow other apps to control Darni". A build without it
+    /// (the WebKit app, a bare `swift run`) has nothing to switch on.
+    var supportsOtherAppsControl: Bool {
+        Bundle.main.object(forInfoDictionaryKey: "OSAScriptingDefinition") as? String == "Darni.sdef"
+    }
+
     /// PiP video plays in shell views (Chromium `pip_embedded`, ABI 1.43).
     var supportsLiveVideo: Bool {
         #if REARC_CHROMIUM

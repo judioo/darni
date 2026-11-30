@@ -1093,6 +1093,24 @@ def outside_connects(path):
                    for a in addresses if outside(a)})
 
 
+def outside_connect_details(path, addresses):
+    """For a failed audit: each event of every socket that touched one of `addresses`, so a
+    one-off failure can be read after the run. The usual case is not secure DNS (tests start
+    with it off, quiet_local_state) but HostResolver's IPv6 reachability probe, which connects
+    a UDP socket to 2001:4860:4860::8888:443 and normally sends nothing."""
+    try:
+        log = json.loads(path.read_text(errors="replace"))
+    except (OSError, ValueError):
+        return ["<unparsable net log>"]
+    names = {v: k for k, v in log["constants"]["logEventTypes"].items()}
+    types = {v: k for k, v in log["constants"]["logSourceType"].items()}
+    sources = {e["source"]["id"] for e in log["events"] if any(a in json.dumps(e.get("params", {})) for a in addresses)}
+    parents = {e["params"]["source_dependency"]["id"] for e in log["events"]
+               if e["source"]["id"] in sources and "source_dependency" in e.get("params", {})}
+    return [f'{e["source"]["id"]} {types.get(e["source"]["type"])} {names.get(e["type"])} {json.dumps(e.get("params", {}))[:160]}'
+            for e in log["events"] if e["source"]["id"] in sources | parents]
+
+
 def audit_netlog(path, label):
     """Every non-loopback host a process's net log names (URL requests,
     sockets and DNS), so fixtures can prove they reach no outside service."""
@@ -1442,6 +1460,8 @@ def main():
                     print(f"{kind}: the net log was not finished within 10 s; its whole events are audited", flush=True)
                 outside = audit_netlog(netlog, f"{kind}{suffix}")
                 connects = outside_connects(netlog)
+                if connects:
+                    print(f"{kind}: outside connects {connects}; the sockets' events:", *outside_connect_details(netlog, connects), sep="\n  ")
                 assert netlog.exists() and not connects, (kind, connects, netlog)
                 if kind == "leak":
                     leak = "passwordsleakcheck" in (netlog.read_text(errors="replace") if netlog.exists() else "")

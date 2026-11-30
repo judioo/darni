@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE dictionary SYSTEM "file://localhost/System/Library/DTDs/sdef.dtd">
+<!--
+  Darni's AppleScript dictionary (agent integration step 3; security/PRE-agent-integration-applescript.md).
+  Three commands and nothing else: no Standard Suite, no make, delete, set, close, save, print or
+  duplicate, no element classes, and only name and version on the application (ruling 7). Each
+  command is its own NSScriptCommand subclass (ScriptingController.swift). Every command fails while
+  Settings › Advanced › "Allow other apps to control Darni" is off. It replaces Chromium's
+  scripting.sdef, which bundle-chromium.sh removes from the app.
+-->
+<dictionary title="Darni Terminology">
+  <suite name="Darni Suite" code="Darn" description="List Darni's spaces, switch to one, and open a web address in one. Works only when Settings › Advanced › Allow other apps to control Darni is on.">
+    <class name="application" code="capp" description="Darni. Nothing in it can be listed, made, changed or deleted.">
+      <cocoa class="NSApplication"/>
+      <property name="name" code="pnam" type="text" access="r" description="The application's name.">
+        <cocoa key="darniScriptName"/>
+      </property>
+      <property name="version" code="vers" type="text" access="r" description="The application's version.">
+        <cocoa key="darniScriptVersion"/>
+      </property>
+    </class>
+
+    <record-type name="space info" code="DspI" description="A space. Its id changes each time Darni starts.">
+      <property name="id" code="ID  " type="text" description="Pass this to focus space and open url.">
+        <cocoa key="id"/>
+      </property>
+      <property name="name" code="pnam" type="text" description="The space's name.">
+        <cocoa key="name"/>
+      </property>
+      <property name="kind" code="DspK" type="text" description="&quot;profile&quot; or &quot;container&quot;.">
+        <cocoa key="kind"/>
+      </property>
+      <property name="profile" code="DspP" type="text" description="The name of the space's profile, or of its container.">
+        <cocoa key="profile"/>
+      </property>
+    </record-type>
+
+    <command name="list spaces" code="DarnLsSp" description="Lists Darni's spaces: name, kind, profile and an id. Never tabs, addresses or private windows.">
+      <cocoa class="DarniListSpacesCommand"/>
+      <result description="The spaces.">
+        <type type="space info" list="yes"/>
+      </result>
+    </command>
+
+    <command name="focus space" code="DarnFcSp" description="Shows a space in Darni's window. Refused while the person is typing or clicking in Darni, or while a sheet, prompt or dialog is open. Darni does not come to the front.">
+      <cocoa class="DarniFocusSpaceCommand"/>
+      <direct-parameter type="text" description="The space's id from list spaces."/>
+    </command>
+
+    <command name="open url" code="DarnOpnU" description="Opens an http or https address in a new tab of a space. The tab is not selected while the person is using Darni or the space is not on screen.">
+      <cocoa class="DarniOpenURLCommand"/>
+      <direct-parameter type="text" description="An http or https address."/>
+      <parameter name="in space" code="DspT" type="text" description="The space's id from list spaces.">
+        <cocoa key="space"/>
+      </parameter>
+    </command>
+  </suite>
+</dictionary>

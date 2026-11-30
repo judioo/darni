@@ -483,7 +483,7 @@ struct PlainRowState: Equatable {
     /// Drawn at mini width (⇧⌘S).
     var isMini = false
     /// Something only the SwiftUI row draws (a loading ring, a crash glyph,
-    /// an audio or Picture in Picture badge, the rename hint), or a rename
+    /// an audio, Picture in Picture or debugger badge, the rename hint), or a rename
     /// field that keeps focus wherever the pointer goes.
     var needsHosting = false
     var chrome = PlainRowState.blankChrome
@@ -510,6 +510,7 @@ struct PlainRowState: Equatable {
             state.needsHosting = model.tabActivity(tab.id) != .idle
                 || model.showsAudibleIndicator(for: tab.id)
                 || model.isPictureInPicture(tab.id)
+                || model.debuggerSessions.isDebugged(tab.id)
                 || model.renameHint?.tabID == tab.id
                 || model.inlineRename(forRow: tab.id) != nil
                 || model.itemIconEditorID == tab.id
