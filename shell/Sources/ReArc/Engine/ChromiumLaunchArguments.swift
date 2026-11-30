@@ -50,7 +50,19 @@ enum ChromiumLaunchArguments {
     ///   fetched when Live Caption is turned on, as in Chrome. A profile that already has it
     ///   keeps it until Chromium's own 30-day unused timer removes it; the feature's
     ///   preferences are read the same way with it off.
-    static let disabledEngineFeatureNames = ["SafeBrowsingLocalListsUseSBv5", "LazyBrowserInterfaceBroker", "PreemptiveSodaDownload"]
+    /// - `AimEnabled` and `AimUrlNavigationFetchEnabled`, both on by default in Chromium 156:
+    ///   with the first, Chromium asks Google whether the person may use Google's AI Mode
+    ///   (`https://www.google.com/async/folae`, traffic annotation `aim_eligibility_fetch`)
+    ///   at every profile start and on every change of the signed-in Google accounts, when the
+    ///   default search engine is Google, and sends the person's google.com cookies with it.
+    ///   The second asks again on a visit to an AI Mode address. Darni ships no AI and nothing
+    ///   in it reads the answer (security, 2026-11-30: a browser policy does not stop the
+    ///   request, the features do). Off, the service returns before it watches anything or
+    ///   asks, and no navigation throttle is added. The answer an earlier build stored in a
+    ///   profile (`aim_eligibility_service.aim_eligibility_response`) stays and is never read;
+    ///   an older build asks again, as it always did.
+    static let disabledEngineFeatureNames = ["SafeBrowsingLocalListsUseSBv5", "LazyBrowserInterfaceBroker", "PreemptiveSodaDownload",
+                                             "AimEnabled", "AimUrlNavigationFetchEnabled"]
     static let disabledEngineFeatures = "--disable-features=" + disabledEngineFeatureNames.joined(separator: ",")
 
     enum KeychainMode: Equatable {
