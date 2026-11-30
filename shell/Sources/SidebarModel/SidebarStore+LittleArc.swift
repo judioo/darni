@@ -158,4 +158,16 @@ extension SidebarStore {
         }
         return ids
     }
+
+    /// The same for the setting's choice (Settings › Links › Archive Little
+    /// Darnis after): "Never" archives none.
+    @discardableResult
+    public func autoArchiveIdleLittleArcWindows(
+        referenceDate: Date = Date(),
+        after threshold: AutoArchiveThreshold,
+        keeping: Set<LittleArcWindow.ID> = []
+    ) -> [LittleArcWindow.ID] {
+        guard let interval = threshold.interval else { return [] }
+        return autoArchiveIdleLittleArcWindows(referenceDate: referenceDate, threshold: interval, keeping: keeping)
+    }
 }

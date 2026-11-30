@@ -1242,6 +1242,8 @@ public final class SidebarStore {
             customIcon: tab.customIcon
         )
         copy.customTitleIsAutomatic = tab.customTitleIsAutomatic
+        // Reopen Closed Tab is an undo: the tab's "Keep from Auto-Archive" mark comes back with it.
+        copy.isKeptFromAutoArchive = tab.isKeptFromAutoArchive
         return copy
     }
 

@@ -34,6 +34,8 @@ struct TabRowView<Menu: View>: View {
     var rename: SidebarRowRename? = nil
     /// In a multi-row selection without being the active row: Arc's grey row.
     var isMultiSelected = false
+    /// A Today tab marked "Keep from Auto-Archive": a small quiet glyph says so.
+    var isKeptFromAutoArchive = false
     @ViewBuilder let menu: () -> Menu
 
     @State private var isHovering = false
@@ -92,6 +94,17 @@ struct TabRowView<Menu: View>: View {
             }
             .contentShape(Rectangle())
             .help(tooltip)
+
+            // Quieter than the buttons beside it: a mark, not a control. It stays
+            // under the pointer, so its tooltip can be read.
+            if isKeptFromAutoArchive, rename == nil {
+                Image(systemName: AutoArchiveKeepChoice.indicatorSymbol)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(chrome.secondaryText)
+                    .opacity(0.7)
+                    .help(AutoArchiveKeepChoice.indicatorHelp)
+                    .accessibilityLabel(AutoArchiveKeepChoice.indicatorHelp)
+            }
 
             if isInPictureInPicture {
                 Button {

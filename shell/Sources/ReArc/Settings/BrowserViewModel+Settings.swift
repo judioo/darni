@@ -296,7 +296,7 @@ extension BrowserViewModel {
     /// auto-archive. The key window stays; an archived window closes.
     func runLittleArcAutoArchive(now: Date = Date()) {
         let keep = Set([keyLittleArcID].compactMap { $0 })
-        let archived = store.autoArchiveIdleLittleArcWindows(referenceDate: now, threshold: littleArcArchiveAfter.interval, keeping: keep)
+        let archived = store.autoArchiveIdleLittleArcWindows(referenceDate: now, after: littleArcArchiveAfter, keeping: keep)
         for id in archived {
             let profileID = store.littleArcArchivedWindows.last(where: { $0.id == id })?.window.profileID ?? store.activeProfileID
             engineHost.removeLittleArc(id, profileID: profileID)

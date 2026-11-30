@@ -828,6 +828,20 @@ extension BrowserViewModel {
         runAutoArchive()
     }
 
+    /// Keep from Auto-Archive / Allow Auto-Archive for `ids`; with none, for
+    /// the key window's selection, else the selected tab (the Tab menu and
+    /// the command bar). Nil when no row is a plain Today tab.
+    func keepFromAutoArchiveChoice(_ ids: [UUID]? = nil) -> AutoArchiveKeepChoice? {
+        store.autoArchiveKeepChoice(for: ids ?? keySelectionIDs ?? [store.selectedTabID].compactMap { $0 })
+    }
+
+    /// Does what `keepFromAutoArchiveChoice` says. A tab let go again waits
+    /// for the next check of the clock like any other.
+    @discardableResult
+    func toggleKeepFromAutoArchive(_ ids: [UUID]? = nil) -> AutoArchiveKeepChoice? {
+        store.toggleKeptFromAutoArchive(for: ids ?? keySelectionIDs ?? [store.selectedTabID].compactMap { $0 })
+    }
+
     /// Archives idle Today tabs and drops their engines.
     func runAutoArchive() {
         // A tab with a media session or a call is in use, however long ago it was shown.

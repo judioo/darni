@@ -43,6 +43,12 @@ public struct Tab: Identifiable, Hashable, Codable {
     /// Set when the tab becomes pinned, cleared when it leaves Pinned.
     public var savedURL: URL?
     public var savedTitle: String?
+    /// "Keep from Auto-Archive": the clock never archives this tab, whatever
+    /// its profile's "Archive tabs after" says. It only matters while the tab
+    /// is a Today tab; it stays through a pin and an unpin, and goes when the
+    /// tab comes back from the archive. This Mac's own (Today tabs and the
+    /// archive are per Mac), saved only when true.
+    public var isKeptFromAutoArchive = false
 
     /// A pinned tab that navigated away from the URL it was pinned at.
     public var isAwayFromSavedURL: Bool {
@@ -103,6 +109,7 @@ public struct Tab: Identifiable, Hashable, Codable {
 
     enum CodingKeys: String, CodingKey {
         case id, kind, title, customTitle, customTitleIsAutomatic = "customTitleAuto", customIcon, url, faviconToken, isUnread, sortRank, lastActiveAt, savedURL, savedTitle
+        case isKeptFromAutoArchive = "keepFromAutoArchive"
     }
 
     public init(from decoder: Decoder) throws {
@@ -120,6 +127,8 @@ public struct Tab: Identifiable, Hashable, Codable {
         customTitleIsAutomatic = automatic && customTitle != nil
         customIcon = try c.decodeIfPresent(SidebarItemIcon.self, forKey: .customIcon)
         lastActiveAt = try c.decodeIfPresent(Date.self, forKey: .lastActiveAt)
+        // Not there in files from before the option, and never a reason to fail one.
+        isKeptFromAutoArchive = (try? c.decodeIfPresent(Bool.self, forKey: .isKeptFromAutoArchive)) ?? false
         if kind == .pinned {
             // Pinned tabs saved before wave 19 keep the URL they had.
             savedURL = try c.decodeIfPresent(URL.self, forKey: .savedURL) ?? url
@@ -142,6 +151,7 @@ public struct Tab: Identifiable, Hashable, Codable {
         try c.encodeIfPresent(lastActiveAt, forKey: .lastActiveAt)
         try c.encodeIfPresent(savedURL, forKey: .savedURL)
         try c.encodeIfPresent(savedTitle, forKey: .savedTitle)
+        if isKeptFromAutoArchive { try c.encode(true, forKey: .isKeptFromAutoArchive) }
     }
 
     public static func makeFaviconToken(for url: URL) -> String {
