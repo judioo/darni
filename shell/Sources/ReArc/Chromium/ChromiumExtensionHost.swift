@@ -298,7 +298,9 @@ final class ChromiumExtensionHost: ExtensionToolbarBackend {
                 runtime.respondExtensionTabRequest(request.id, tab: tabID)
                 return
             }
-            let showing = model.extensionActivatedTab(tab.id, newlyOpened: true)
+            // A window made as a tab is selected only as the window would have come forward (FX-02).
+            let showing = request.kind == .createWindow ? model.extensionWindowTabShown(tab.id)
+                : model.extensionActivatedTab(tab.id, newlyOpened: true)
             if showing != .onScreen { ChromiumLog.info("extension tab request \(request.id): new tab \(tabID) not brought forward (\(showing))") }
             answerActive(request, tab: tabID)
         case .backgroundTab(let space):

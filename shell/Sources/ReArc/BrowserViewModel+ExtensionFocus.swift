@@ -94,6 +94,23 @@ extension BrowserViewModel {
         }
     }
 
+    /// A tab an extension's `windows.create` just made in the space on screen
+    /// (Open New Windows as Tabs, security merge review of dbdb0c55..f430d496): it
+    /// is selected only when the person's own key or click started it, as the
+    /// Little Darni window it replaces would have come forward (FX-02,
+    /// `ExtensionFocusGate.mayTakeSelection`). Otherwise it stays unselected: the
+    /// person's tab stays on screen, and the new tab is still the active tab of
+    /// the extension's own window (`ExtensionSpaceWindows`), as the engine needs.
+    @discardableResult
+    func extensionWindowTabShown(_ id: Tab.ID, at now: Date = Date()) -> ExtensionTabShowing {
+        guard store.tab(withID: id) != nil else { return .unavailable }
+        guard store.spaceContaining(tabID: id) == store.activeSpaceID, extensionFocusGate.mayTakeSelection(at: now) else {
+            return .inItsSpace(.noUserInput)
+        }
+        selectTab(id)
+        return .onScreen
+    }
+
     /// Forgets the tabs that left the space of the extension window they were in.
     func pruneExtensionSpaceWindows() {
         guard !extensionSpaceWindows.windows.isEmpty else { return }

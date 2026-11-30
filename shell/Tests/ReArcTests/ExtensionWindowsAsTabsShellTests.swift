@@ -111,7 +111,11 @@ final class ExtensionWindowsAsTabsShellTests: XCTestCase {
                 let tab = store.addTab(kind: .today, title: "New Tab", url: URL(string: "about:blank")!, in: space)
                 model.noteExtensionOpenedTab(tab.id, for: request, in: space)
                 model.fileExtensionTab(tab.id, for: request, in: space, window: windowKey)
-                model.extensionActivatedTab(tab.id, newlyOpened: true, at: clock())
+                if kind == .createWindow {
+                    model.extensionWindowTabShown(tab.id, at: clock())
+                } else {
+                    model.extensionActivatedTab(tab.id, newlyOpened: true, at: clock())
+                }
                 return .tab(tab.id, window: window(of: tab.id)?.id ?? 0)
             case .littleArc:
                 if let refusal = model.extensionWindowRefusal(for: request, profile: profile, at: clock()) { return .declined(refusal) }
@@ -157,12 +161,68 @@ final class ExtensionWindowsAsTabsShellTests: XCTestCase {
         }
         XCTAssertEqual(store.displayTabs(in: store.activeSpaceID).count, before + 1, "an ordinary tab of the space")
         XCTAssertEqual(store.spaceContaining(tabID: agent), store.activeSpaceID)
-        XCTAssertEqual(store.selectedTabID, agent, "asked for as active, in the space on screen: no space switch")
+        XCTAssertEqual(store.selectedTabID, mine, "no key or click started it: the person's tab stays selected (FX-02)")
         XCTAssertTrue(store.littleArcLiveWindows.isEmpty, "no Little Darni window")
         let window = try XCTUnwrap(host.window(of: agent))
         XCTAssertEqual(window.id, windowID)
         XCTAssertEqual(window.tabs, [host.bridge(agent)], "tabs[0] is the new tab: the extension never takes the user's tab for its own")
         XCTAssertNotEqual(host.window(of: mine)?.id, windowID, "the user's tabs are in the space's own window")
+    }
+
+    // MARK: The selection (security merge review of dbdb0c55..f430d496: FX-02's rule)
+
+    func testWithoutThePersonsInputTheNewTabIsNotSelected() throws {
+        let model = try makeModel()
+        let store = model.store
+        let host = Host(model: model) { [unowned self] in self.clock }
+        turnOn(model)
+        let mine = try XCTUnwrap(store.selectedTabID)
+        // A key six seconds ago is too old to have started it.
+        model.noteUserInput(at: clock.addingTimeInterval(-6))
+        guard case .tab(let agent, let windowID) = host.request(.createWindow, by: Self.claude, profile: store.activeProfileID) else {
+            return XCTFail("a tab")
+        }
+        XCTAssertEqual(store.selectedTabID, mine, "the person's tab stays on screen")
+        XCTAssertEqual(store.spaceContaining(tabID: agent), store.activeSpaceID, "the tab is there, unselected")
+        // The engine still gets what it needs: the new tab is its window's active tab.
+        let window = try XCTUnwrap(host.logicalWindows().first { $0.tabs.contains(host.bridge(agent)) })
+        XCTAssertEqual(window.activeTab, host.bridge(agent))
+        XCTAssertFalse(window.focused, "the person's space window keeps the focus")
+        XCTAssertEqual(host.window(of: agent)?.id, windowID)
+    }
+
+    func testThePersonsClickWithinFiveSecondsSelectsItOnce() throws {
+        let model = try makeModel()
+        let store = model.store
+        let host = Host(model: model) { [unowned self] in self.clock }
+        turnOn(model)
+        // The person clicked the extension's button 2 s ago, as for tabs.create({active: true}).
+        model.noteUserInput(at: clock.addingTimeInterval(-2))
+        guard case .tab(let first, _) = host.request(.createWindow, by: Self.claude, profile: store.activeProfileID) else {
+            return XCTFail("a tab")
+        }
+        XCTAssertEqual(store.selectedTabID, first, "the person started it: selected")
+        let window = try XCTUnwrap(host.logicalWindows().first { $0.tabs.contains(host.bridge(first)) })
+        XCTAssertTrue(window.focused)
+        // The click is spent: a second window in the same burst does not take the selection.
+        guard case .tab(let second, _) = host.request(.createWindow, by: Self.claude, profile: store.activeProfileID) else {
+            return XCTFail("a tab")
+        }
+        XCTAssertNotEqual(store.selectedTabID, second)
+        XCTAssertEqual(store.selectedTabID, first)
+    }
+
+    func testTheGateRuleItself() {
+        var gate = ExtensionFocusGate()
+        let now = clock
+        XCTAssertFalse(gate.mayTakeSelection(at: now), "no input at all")
+        gate.noteUserInput(at: now.addingTimeInterval(-ExtensionFocusGate.userInputWindow - 0.1))
+        XCTAssertFalse(gate.mayTakeSelection(at: now), "older than 5 s")
+        gate.noteUserInput(at: now.addingTimeInterval(-ExtensionFocusGate.userInputWindow))
+        XCTAssertTrue(gate.mayTakeSelection(at: now), "5 s exactly")
+        XCTAssertFalse(gate.mayTakeSelection(at: now), "spent")
+        gate.noteUserInput(at: now.addingTimeInterval(1))
+        XCTAssertFalse(gate.mayTakeSelection(at: now), "input from the future (a clock that went back)")
     }
 
     func testTheExtensionsNextTabJoinsItsWindow() throws {
