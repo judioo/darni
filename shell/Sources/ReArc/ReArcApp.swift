@@ -32,13 +32,22 @@ struct ReArcApp: App {
 
         WindowGroup("Private Window", id: "private", for: UUID.self) { $windowID in
             if let windowID, let window = model.privateWindows[windowID] {
-                PrivateWindowView(model: model, window: window)
-                    .onDisappear { model.privateWindowClosed(windowID) }
+                Group {
+                    if window.opening == .page {
+                        PrivateBrowserWindowView(model: model, window: window)
+                    } else {
+                        PrivateWindowView(model: model, window: window)
+                    }
+                }
+                .onDisappear { model.privateWindowClosed(windowID) }
             } else {
                 ClosedPrivateWindowView()
             }
         }
-        .defaultSize(width: 1000, height: 720)
+        // The sidebar runs up under the title bar, as in a browser window. The window is then
+        // moved to the frame of the window it was opened from (`PrivateWindowPlacement.place`).
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 1280, height: 820)
         .commands {
             // The rest of the old ReArc menu's switches are in Settings (wave 35).
             CommandGroup(replacing: .appInfo) {

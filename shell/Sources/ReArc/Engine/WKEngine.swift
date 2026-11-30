@@ -285,10 +285,11 @@ final class WKEngine: NSObject, WebEngine {
         didSet { linkPeekBridge.onURL = shiftClickPeekEnabled ? linkPeekHandler : nil }
     }
 
-    init(context: EngineProfileContext) {
+    /// `privateSession`: the private session an ephemeral page is of; its pages share one store.
+    init(context: EngineProfileContext, privateSession: UUID? = nil) {
         profileContext = context
         let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = WebKitProfileStores.store(for: context)
+        configuration.websiteDataStore = WebKitProfileStores.store(for: context, privateSession: privateSession)
         // Element.requestFullscreen(): WebKit runs its own fullscreen window over
         // the browser window and restores the page when it exits (Esc included).
         configuration.preferences.isElementFullscreenEnabled = true

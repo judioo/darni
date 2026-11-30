@@ -455,8 +455,16 @@ final class BrowserViewModel {
             for id in [oldValue, keyLittleArcID].compactMap({ $0 }) { store.touchLittleArcWindow(id: id) }
             // A window an extension opened behind is no longer behind (`extensionWindowNotice`).
             if let keyLittleArcID { extensionWindowCameForward(keyLittleArcID) }
+            // The keyboard left the private window that had it.
+            if keyLittleArcID != nil, keyPrivateWindowID != nil { keyPrivateWindowID = nil }
         }
     }
+    /// The private window that last took the keyboard, until a browser window
+    /// or a Little Darni takes it or the private window closes. Extensions
+    /// see it as the focused window (`extensionWindowFocus`). It stays while
+    /// an extension's popup, a panel of this window, has the keyboard: the
+    /// popup's "current tab" is this window's.
+    var keyPrivateWindowID: UUID?
     /// A Little Arc whose address field should start editing (⌘L, New Little Arc Window).
     var littleArcFocusRequest: LittleArcWindow.ID?
     /// Open in ▸ a space of another session, waiting for its answer on that
@@ -724,6 +732,9 @@ final class BrowserViewModel {
     var privateWindowOpenRequests: [UUID] = []
     /// Runs when the last window of a private session closes, with that window.
     @ObservationIgnored var onPrivateSessionEnded: ((PrivateWindowModel) -> Void)?
+    /// The app's key window, for commands that go to a private window when
+    /// one is key (`keyPrivateWindow`). A test gives its own.
+    @ObservationIgnored var keyWindowProvider: () -> NSWindow? = { NSApp?.keyWindow }
     private var didRestoreLittleArcWindows = false
 
     var boostEditorDraftByTab: [Tab.ID: BoostEditorDraft] = [:]
@@ -1104,11 +1115,13 @@ final class BrowserViewModel {
     }
 
     func selectNextTab() {
+        if let window = keyPrivateWindow { return window.selectTab(offset: 1) }
         store.selectNextTab()
         loadSelectedIfNeeded()
     }
 
     func selectPreviousTab() {
+        if let window = keyPrivateWindow { return window.selectTab(offset: -1) }
         store.selectPreviousTab()
         loadSelectedIfNeeded()
     }
@@ -2046,6 +2059,9 @@ final class BrowserViewModel {
     /// Cmd+T: the field takes focus without mutating or replacing the page.
     /// Choosing a page creates its Today tab; Escape has nothing to undo.
     func newTab() {
+        // A private window has its own tabs and a plain address field: nothing
+        // typed there meets the profile's history, tabs or suggestions.
+        if let window = keyPrivateWindow { return newPrivateTab(in: window) }
         PerfSignposts.interaction(.newTab)
         let previous = store.selectedTabID
         openCommandBar(target: nil, text: "")
@@ -2058,6 +2074,11 @@ final class BrowserViewModel {
     /// in and selected; pressed again it closes the bar (Arc's
     /// `toggleOpenOmnibox:`).
     func focusLocation() {
+        // A private window's own address field, never the command bar.
+        if let window = keyPrivateWindow {
+            window.addressFocusRequest += 1
+            return
+        }
         PerfSignposts.interaction(.commandBarOpen, isCommandBarPresented ? "close" : "open")
         if isCommandBarPresented {
             dismissCommandBar()

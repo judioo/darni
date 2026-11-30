@@ -13,8 +13,8 @@ enum ReaderButtonState: Equatable {
 
 /// The reader view in a browser window and in a private window
 /// (docs/FEATURE-SPECS/READER-VIEW.md §3): the button, the View menu's item
-/// and ⌥⌘R all come here. A reader belongs to a page: a tab (by the tab's
-/// id) or a private window (by the window's id), with that page's engine.
+/// and ⌥⌘R all come here. A reader belongs to a page: a tab or a private
+/// window's tab, by the tab's id, with that page's engine.
 extension BrowserViewModel {
     static let readerMenuKey: Character = "r"
     static let readerMenuModifiers: NSEvent.ModifierFlags = [.command, .option]
@@ -23,14 +23,14 @@ extension BrowserViewModel {
 
     /// The page ⌥⌘R and the menu item act on: the key private window's, else the tab the window shows.
     private func readerPage(in window: SidebarWindowID?) -> (id: UUID, engine: (any WebEngine)?)? {
-        if !privateWindows.isEmpty, let privateWindow = keyPrivateWindow { return (privateWindow.id, privateWindow.engine) }
+        if let privateWindow = keyPrivateWindow { return (privateWindow.selectedTabID, privateWindow.engine) }
         guard let tab = selectedTab(in: window) else { return nil }
         return (tab.id, focusedEngine(in: window))
     }
 
     /// The engine of the page a reader belongs to.
     private func readerEngine(forPage id: UUID) -> (any WebEngine)? {
-        if let privateWindow = privateWindows[id] { return privateWindow.engine }
+        if let page = privateTab(withID: id) { return page.tab.engine }
         guard let tab = store.tab(withID: id) else { return nil }
         return engineHost.engine(forTabID: id, profileID: profileID(for: tab))
     }
@@ -77,7 +77,7 @@ extension BrowserViewModel {
     /// Which images a page's reader may load. The reader's page is not the
     /// page's Chromium profile, so a private window or a container shows none.
     func readerImageMode(forPage id: UUID, engine: any WebEngine) -> ReaderImageMode {
-        let isPrivate = engine.pagePrompts.privateSession != nil || privateWindows[id] != nil
+        let isPrivate = engine.pagePrompts.privateSession != nil || privateTab(withID: id) != nil
         let profile = engine.pagePrompts.profileID ?? store.tab(withID: id).map(profileID(for:))
         return ReaderImageRule.mode(isPrivate: isPrivate, isContainer: profile.map(store.isContainer) ?? false)
     }

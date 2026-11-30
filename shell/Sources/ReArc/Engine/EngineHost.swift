@@ -126,8 +126,8 @@ final class EngineHost {
     /// ChromiumEngine opens one named engine profile per shell profile, or an
     /// off-the-record profile for an ephemeral context (`ChromiumProfileKey`).
     /// `privateSession` groups the engines of one private browsing session
-    /// into one off-the-record context (Chromium; WebKit gives each ephemeral
-    /// engine its own non-persistent store).
+    /// into one off-the-record context (Chromium) or one non-persistent store
+    /// (WebKit; an ephemeral engine of no session has a store of its own).
     private func makeEngine(
         context: EngineProfileContext,
         role: EngineRole,
@@ -158,13 +158,13 @@ final class EngineHost {
         }
         ChromiumLog.info("WebKit engine made for a \(role) page in a Chromium build: the engine is \(runtime.stage)")
         #endif
-        let engine = WKEngine(context: context)
+        let engine = WKEngine(context: context, privateSession: privateSession)
         engine.downloadCenter = downloadCenter
         return engine
     }
 
-    /// Engine for a private window. Not cached: the window owns it, and its
-    /// storage is off the record under `parentProfileID`.
+    /// Engine for a private window's tab. Not cached: the window owns it, and its
+    /// storage is off the record under `parentProfileID`, shared with the other pages of `session`.
     func privateEngine(session: UUID, parentProfileID: Profile.ID, shellID: UUID) -> any WebEngine {
         let context = EngineProfileContext(profileID: parentProfileID, isEphemeral: true)
         return makeEngine(context: context, role: .privateWindow, shellID: shellID, privateSession: session)

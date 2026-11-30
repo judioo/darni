@@ -364,6 +364,8 @@ struct SiteControlsExtensionGrid: View {
     let engine: (any WebEngine)?
     /// A preview's pointer, by tile (`SiteControlsPreview`).
     var preview: String?
+    /// The + tile (the Chrome Web Store). A private window has none: nothing is installed from one.
+    var showsAdd = true
     let manage: () -> Void
     let run: (String) -> Void
     let add: () -> Void
@@ -379,7 +381,7 @@ struct SiteControlsExtensionGrid: View {
 
     var body: some View {
         let controller = model.extensions
-        let tiles = SiteControlCenter.extensionTiles(controller.actions(for: engine), pins: controller.pins, order: order)
+        let tiles = SiteControlCenter.extensionTiles(controller.actions(for: engine), pins: controller.pins, order: order, includesAdd: showsAdd)
         let previewed = preview.flatMap { SiteControlCenter.previewHover($0, in: tiles) }
         let pointer = hover ?? previewed
         LazyVGrid(columns: columns, alignment: .leading, spacing: SiteControlCenterView.spacing) {
