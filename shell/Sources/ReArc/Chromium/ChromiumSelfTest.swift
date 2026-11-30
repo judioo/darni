@@ -5003,7 +5003,11 @@ extension ChromiumSelfTest {
             let loadingAfter = try await pageText(engine, "Array.prototype.map.call(document.querySelectorAll('[loading]'), function (e) { return e.id + '=' + e.getAttribute('loading'); }).join(' ')")
             try check(before == after && loadingBefore == loadingAfter && !after.contains("darni"),
                       "reader lazy pictures: the page is not as it was (loading attributes \(loadingBefore) -> \(loadingAfter))")
-            let seen = try await pageText(engine, "window.lazySeen.slice().sort().join(' ')")
+            // The engine's boost-style refresh (rearc_services_abi.cc RefreshStyles) rewrites
+            // `data-rearc-abi-plan` on <html> in any tab the shell has given a script plan, at
+            // its own times and whether or not the reader opens: not the reader's doing, so it is
+            // left out here (a page-visible marker of its own, raised with security).
+            let seen = try await pageText(engine, "window.lazySeen.filter(function (s) { return s.indexOf('html:data-rearc-abi-plan:') !== 0; }).sort().join(' ')")
             let expected = ["lazy-src", "lazy-picture", "lazy-other"].flatMap { ["\($0):loading:lazy>lazy", "\($0):loading:eager>lazy"] }
                 + ["lazy-srcset:loading:LAZY>LAZY", "lazy-srcset:loading:eager>LAZY"]
             try check(seen == expected.sorted().joined(separator: " "), "reader lazy pictures: the page saw \(seen), not only loading changing twice on the four pictures")
