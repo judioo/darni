@@ -16,6 +16,8 @@ struct TaskManagerMenuTarget {
     var hasProcess: Bool
     /// What End task ends, as a selection (`TaskManagerEndPlan`).
     var endKeys: Set<TaskManagerSelectionKey>
+    /// How many stacks End task acts on: "End N Tasks" when it is more than one.
+    var endCount: Int
 
     /// A row of the List: a stack's, or a process's under it. A row inside
     /// the selection speaks for all of it, as the End task button does;
@@ -28,6 +30,8 @@ struct TaskManagerMenuTarget {
         hasProcess = !row.pids.isEmpty
         let own = Set(row.selectionKeys)
         endKeys = own.isSubset(of: controller.selection) ? controller.selection : own
+        let keys = endKeys
+        endCount = max(1, controller.allStacks.filter { !keys.isDisjoint(with: $0.selectionKeys) }.count)
     }
 
     /// A row of the Heat grid or a tile of the Memory map: always that stack alone.
@@ -38,6 +42,7 @@ struct TaskManagerMenuTarget {
         stackID = stack.id
         hasProcess = !stack.members.isEmpty
         endKeys = Set(stack.selectionKeys)
+        endCount = 1
     }
 }
 
@@ -90,12 +95,15 @@ enum TaskManagerStackMenu {
         }
         guard target.hasProcess else { return [tabItems] }
         let canEnd = controller.canEnd(target.endKeys)
-        let end = Entry(action: .endTask, title: "End Task", isEnabled: canEnd,
+        let end = Entry(action: .endTask, title: endTitle(target.endCount), isEnabled: canEnd,
                         help: canEnd ? endHelp : "Nothing here can be ended: \(Brand.name)'s own processes keep running.") { [weak controller] in
             controller?.endTask(selecting: target.endKeys, stackID: target.stackID)
         }
         return [tabItems, [end]]
     }
+
+    /// "End Task", or "End N Tasks" when a List row speaks for a selection of several stacks.
+    static func endTitle(_ count: Int) -> String { count > 1 ? "End \(count) Tasks" : "End Task" }
 
     static let endHelp = "Ends its processes, leaving alone a frame's process another tab also uses. They stop until you reload them."
 

@@ -407,9 +407,14 @@ final class TaskManagerStackMenuTests: XCTestCase {
         controller.selection = [.row("tab/1"), .row("tab/2")]
         let mail = TaskManagerMenuTarget(row: try row("Tab: Mail"), controller: controller)
         XCTAssertEqual(mail.endKeys, [.row("tab/1"), .row("tab/2")])
+        // Security's wording: the item names how many tasks it ends.
+        XCTAssertEqual(mail.endCount, 2)
+        XCTAssertTrue(look(TaskManagerStackMenu.items(for: mail, controller: controller)).contains("End 2 Tasks+"))
         // Opened on a row outside the selection: that row alone, which becomes the selection.
         let bank = TaskManagerMenuTarget(row: try row("Tab: Bank"), controller: controller)
         XCTAssertEqual(bank.endKeys, [.row("tab/3")])
+        XCTAssertEqual(bank.endCount, 1)
+        XCTAssertEqual(TaskManagerStackMenu.endTitle(1), "End Task")
         let menu = NSMenu.darniContextMenu()
         for item in TaskManagerStackMenu.items(for: bank, controller: controller) { menu.addItem(item) }
         try choose("End Task", in: menu)
