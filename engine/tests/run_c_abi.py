@@ -965,6 +965,19 @@ def probe_attempts(path):
     return sockets, results
 
 
+def check_fast_quit_left_nothing(workspace, profile, quit_at):
+    """fast_quit's correctness, whatever its time bound (security PIN-159 addendum 5): after the
+    host has returned, no process of this run's engine is left, and nothing in the profile is
+    written after the quit."""
+    time.sleep(2)
+    left = subprocess.run(["pgrep", "-f", str(workspace / "Chromium.app")], capture_output=True, text=True).stdout.split()
+    assert not left, f"fast_quit: engine processes left after the quit: {left}"
+    late = [str(p.relative_to(profile)) for p in profile.rglob("*")
+            if p.is_file() and not p.is_symlink() and p.stat().st_mtime > quit_at + 0.5]
+    assert not late, f"fast_quit: profile files written after the quit: {late[:10]}"
+    print("FAST QUIT no engine process left and no profile write after the quit PASS", flush=True)
+
+
 def check_no_ipv6_probe(phase, text, netlog):
     """Security PRE-tab-117 condition 6: with the switch no probe and no outside socket; without it
     the probe still runs (a -109 failure counts); a --disable-features naming the feature, in either
@@ -1059,6 +1072,16 @@ def engine_names(out, text):
                     return True
                 tail = chunk[-64:]
     return False
+
+
+def engine_major(out):
+    """The engine's Chromium major version, from its app's Info.plist (0 when unreadable)."""
+    import plistlib
+    try:
+        with (out / "Chromium.app/Contents/Info.plist").open("rb") as f:
+            return int(str(plistlib.load(f).get("CFBundleShortVersionString", "0")).split(".")[0])
+    except (OSError, ValueError):
+        return 0
 
 
 def knows_no_ipv6_probe(out):
@@ -1486,6 +1509,12 @@ function arm(ms) {
 def main():
     build_gate()
     strict_audit = knows_no_ipv6_probe(OUT)
+    # Security PIN-159 addendum 5: detection fails closed. Every 159 engine of this line has
+    # tab/117; one where it can't be found in any engine binary is not run with a weaker audit.
+    if engine_major(OUT) >= 159 and not strict_audit:
+        raise SystemExit(f"{OUT} is a Chromium {engine_major(OUT)} engine, but tab/117's "
+                         f"{NO_IPV6_PROBE_SWITCH} is in none of its binaries (the framework, libchrome_dll.dylib). "
+                         "Not run: the strict audit can't be trusted to be on.")
     if drops_test_switches(OUT) and not engine_names(OUT, REQUIRE_TEST_SWITCHES_ENV):
         print(f"{OUT} has no {REQUIRE_TEST_SWITCHES_ENV} refusal (before tab/117): a host is refused only by its "
               "source (refuse_offline_unsafe_host)", flush=True)
@@ -1643,6 +1672,8 @@ def main():
                     env["REARC_SHUTDOWN_MODE"] = str(phase)
                 elif kind == "fast_quit":
                     env["REARC_FAST_QUIT_MODE"] = str(phase)
+                    # Security PIN-159 addendum 5: a debug engine gets 10 s; the 1 s bound counts on release only.
+                    env["REARC_FAST_QUIT_BOUND_MS"] = "1000" if drops_test_switches(OUT) else "10000"
                 elif phase and kind != "discard":
                     env["REARC_CONTAINER_SECOND" if kind == "containers" else "REARC_MIGRATION_SECOND" if kind == "migration" else "REARC_PROFILE_SECOND" if kind == "profiles" else "REARC_LEAK_SECOND" if kind == "leak" else "REARC_OLD_DOWNLOADS_SECOND" if kind == "old_downloads" else "REARC_ZOOM_SECOND"] = "1"
                 if kind == "old_downloads" and phase:
@@ -1713,6 +1744,7 @@ def main():
                         *(["--load-extension=" + env["REARC_EXTENSION_DIRS"], "--silent-debugger-extension-api"]
                           if kind == "debugger_sessions" else []),
                     ]), stdout=output, stderr=subprocess.STDOUT, env=env)
+                quit_at = time.time()
                 assert REFUSED_LINE not in log.read_text(errors="replace"), (
                     f"{kind}: the engine refused to start: it would have dropped a test switch (the host did not "
                     f"call ReArcEngineAllowTestSwitches first); nothing ran; {log}")
@@ -1731,6 +1763,8 @@ def main():
                 assert netlog.exists() and not connects, (kind, connects, netlog)
                 if kind == "no_ipv6_probe":
                     check_no_ipv6_probe(phase, log.read_text(errors="replace"), netlog)
+                if kind == "fast_quit":
+                    check_fast_quit_left_nothing(workspace, profile, quit_at)
                 if kind == "leak":
                     leak = "passwordsleakcheck" in (netlog.read_text(errors="replace") if netlog.exists() else "")
                     print(f"leak phase={phase} leak-check request attempted={leak}", flush=True)
