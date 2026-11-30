@@ -235,6 +235,15 @@ plutil -replace ReArcDefaultEngine -string chromium "$PLIST"
 # the bundle never depends on what the engine's own plist declares.
 plutil -replace CFBundleURLTypes -json \
   '[{"CFBundleURLName":"Web site URL","CFBundleTypeRole":"Viewer","CFBundleURLSchemes":["http","https"]}]' "$PLIST"
+# AppleScript: Darni's own dictionary (Resources/Darni.sdef: list spaces, focus space, open url,
+# security/PRE-agent-integration-applescript.md), never Chromium's scripting.sdef with its Standard
+# Suite, windows, tabs, bookmarks and execute javascript, which the engine's plist turns on. Every
+# command fails until the person turns on Settings › Advanced › Allow other apps to control Darni,
+# and macOS asks the person once for each sending app. No entitlement: a receiver needs none.
+cp "$SHELL_DIR/Resources/Darni.sdef" "$APP/Contents/Resources/Darni.sdef"
+rm -f "$APP/Contents/Resources/scripting.sdef"
+plutil -replace NSAppleScriptEnabled -bool true "$PLIST"
+plutil -replace OSAScriptingDefinition -string Darni.sdef "$PLIST"
 # Usage strings macOS shows when a page the user allowed asks for the camera, microphone
 # or location (TCC). Without them the request is denied silently.
 plutil -replace NSCameraUsageDescription -string "A website you allowed wants to use your camera." "$PLIST"

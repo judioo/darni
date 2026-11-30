@@ -19,6 +19,8 @@ extension BrowserViewModel {
     /// A key or a mouse button went down in one of Darni's windows.
     func noteUserInput(at now: Date = Date()) {
         extensionFocusGate.noteUserInput(at: now)
+        // Kept, not spent: other apps' commands wait for 2 s without input (`ScriptFocusRule`).
+        lastPersonInput = now
         // The user is at Darni: the next window opened behind while they are away bounces the Dock icon again.
         extensionWindowAttentionRequested = false
     }

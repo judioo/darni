@@ -442,6 +442,10 @@ final class ChromiumShell: NSObject, BrowserWindowPresenting, NSWindowDelegate {
         let extensionHost = ChromiumExtensionHost(runtime: runtime, model: model)
         extensionHost.install()
         self.extensionHost = extensionHost
+        // Darni.sdef's commands (Allow other apps to control Darni; off until the person turns it on).
+        let scripting = ScriptingController(model: model)
+        model.scripting = scripting
+        ScriptingController.current = scripting
         let devToolsHost = ChromiumDevToolsHost(runtime: runtime, model: model)
         devToolsHost.install()
         self.devToolsHost = devToolsHost

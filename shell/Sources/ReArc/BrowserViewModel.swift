@@ -305,6 +305,10 @@ final class BrowserViewModel {
     @ObservationIgnored var heldExtensionToast: HeldExtensionToast?
     /// An import's extensions, whose own tabs open in the background.
     @ObservationIgnored var quietExtensionInstalls = QuietExtensionInstalls()
+    /// Other apps' AppleScript commands (Chromium only: Darni.sdef ships in that bundle).
+    @ObservationIgnored var scripting: ScriptingController?
+    /// The person's last key or button press in a Darni window (`noteUserInput`).
+    @ObservationIgnored var lastPersonInput: Date?
     /// Windows extensions made as tabs of a space (Open New Windows as Tabs).
     /// Observed: the extension host reports windows again when one changes.
     var extensionSpaceWindows = ExtensionSpaceWindows()
