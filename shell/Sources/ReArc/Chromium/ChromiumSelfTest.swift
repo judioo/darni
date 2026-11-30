@@ -1576,6 +1576,7 @@ final class ChromiumSelfTest {
         } else {
             log("NOTE the private window is not key (app inactive); its zoom-command routing is not exercised")
         }
+        try await privateWindowSizeAndTabsChecks(model: model, shell: shell, privateWindow: privateWindow, privateEngine: privateEngine, base: base)
         let privateProfileID = privateEngine.engineProfileID
         var events: [String] = []
         runtime.onProfileEvent = { events.append($0) }
@@ -6707,6 +6708,9 @@ extension ChromiumSelfTest {
         }
         try await extensionChecks(model: model, store: store, shell: shell, tab: tab, engine: engine)
         try await extensionFocusChecks(model: model, store: store, shell: shell, tab: tab, engine: engine, base: base)
+        // After the other extension checks: it loads the popup fixture again (Allow in Incognito does).
+        model.selectTab(tab.id)
+        try await privateWindowExtensionChecks(model: model, store: store, shell: shell, tab: tab, engine: engine, base: base)
         try await autofillChecks(model: model, store: store, tab: tab, engine: engine, base: base, window: window)
         try await httpAuthChecks(model: model, tab: tab, engine: engine, base: base)
         try await linkOpenChecks(model: model, store: store, tab: tab, engine: engine, base: base, window: window)
@@ -7151,6 +7155,258 @@ extension ChromiumSelfTest {
         model.deleteTab(created.id)
         model.selectTab(tab.id)
         controller.togglePin(popupAction.id)
+    }
+
+    // MARK: A private window is a browser window of its own (owner, 2026-11-30)
+
+    /// A private window opens at the size of the browser window it was opened
+    /// from, and holds several tabs on one private session:
+    ///
+    /// 1. Its window has a browser window's size, on that window's screen (in
+    ///    full screen when that window is).
+    /// 2. A second tab is on the first tab's off-the-record profile: the
+    ///    cookie the first tab set (`rearc_private_window`, by the caller) is
+    ///    visible in it, and it is no tab of the sidebar's store.
+    /// 3. A second private window is another session: another engine profile,
+    ///    without that cookie.
+    /// 4. Closing the second tab keeps the window, the session and the cookie.
+    @MainActor
+    private func privateWindowSizeAndTabsChecks(model: BrowserViewModel, shell: ChromiumShell, privateWindow: PrivateWindowModel,
+                                                privateEngine: ChromiumEngine, base: String) async throws {
+        guard let host = privateWindow.hostWindow else { throw Failure(description: "private window has no NSWindow") }
+        try check(privateWindow.opening == .page, "⇧⌘N's private window is a popup")
+        // 1. The size.
+        let browsers = shell.browserWindows
+        if browsers.contains(where: { $0.styleMask.contains(.fullScreen) }) {
+            try await wait("the private window in full screen, as the browser window is", timeout: 15) { host.styleMask.contains(.fullScreen) }
+            log("PASS private window size: opened from a browser window in full screen, it is in full screen too")
+        } else {
+            let source = browsers.first { $0.frame.size == host.frame.size && $0.screen == host.screen }
+            try check(source != nil, "private window frame \(host.frame) is no browser window's size on its screen "
+                      + "(browser windows \(browsers.map(\.frame)))")
+            let stepped = source.map { $0.frame.origin != host.frame.origin } ?? false
+            log("PASS private window size: \(Int(host.frame.width))x\(Int(host.frame.height)), the browser window's, on its screen, "
+                + (stepped ? "stepped off it so both show" : "over it (the browser window leaves no room on its screen to step)"))
+        }
+
+        // 2. A second tab, on the same session.
+        let firstTab = privateWindow.selectedTabID
+        let sidebarTabs = model.store.displayTabs().map(\.id)
+        let second = model.openPrivateTab(in: privateWindow, url: URL(string: "\(base)/a")!)
+        guard let secondEngine = second.engine as? ChromiumEngine else { throw Failure(description: "the second private tab's engine is not Chromium") }
+        try await wait("the second private tab attached and loaded", timeout: 20) {
+            secondEngine.attachmentID != nil && secondEngine.pageTitle == Self.titleA && !secondEngine.isLoading
+        }
+        try check(privateWindow.tabs.count == 2 && privateWindow.selectedTabID == second.id && model.privateWindows.count == 1,
+                  "a new private tab opened \(model.privateWindows.count) window(s), \(privateWindow.tabs.count) tab(s)")
+        try check(secondEngine.profileKey == privateEngine.profileKey && secondEngine.engineProfileID == privateEngine.engineProfileID
+                  && secondEngine.role == .privateWindow && secondEngine.leaseHolder?.window === host,
+                  "second private tab: \(secondEngine.profileKey) engine profile \(secondEngine.engineProfileID), "
+                  + "first \(privateEngine.engineProfileID)")
+        let secondCookies = try await cookies(secondEngine)
+        try check(secondCookies.contains("rearc_private_window"), "a cookie set in private tab 1 is not visible in tab 2 ('\(secondCookies)')")
+        try check(model.store.tab(withID: second.id) == nil && model.store.displayTabs().map(\.id) == sidebarTabs,
+                  "a private tab reached the sidebar's store")
+
+        // 3. A second private window: another session.
+        let other = model.openPrivateWindow(url: URL(string: "\(base)/a")!)
+        guard let otherEngine = other.engine as? ChromiumEngine else { throw Failure(description: "the other private window's engine is not Chromium") }
+        try await wait("the other private window attached and loaded", timeout: 20) {
+            otherEngine.attachmentID != nil && otherEngine.pageTitle == Self.titleA && !otherEngine.isLoading && other.hostWindow != nil
+        }
+        let otherCookies = try await cookies(otherEngine)
+        try check(other.session != privateWindow.session && otherEngine.engineProfileID != privateEngine.engineProfileID
+                  && !otherCookies.contains("rearc_private_window"),
+                  "a second private window shares the first one's session: engine profile \(otherEngine.engineProfileID), cookies '\(otherCookies)'")
+        let otherKey = otherEngine.profileKey
+        if let otherHost = other.hostWindow { shell.closeWindow(otherHost) }
+        try await wait("the other private session closed", timeout: 20) {
+            model.privateWindows.count == 1 && runtime.engineProfileID(for: otherKey) == nil
+        }
+
+        // 4. Closing a tab keeps the window and its session.
+        model.closePrivateTab(second.id, in: privateWindow)
+        try await wait("the first private tab shown again", timeout: 15) {
+            privateWindow.selectedTabID == firstTab && privateEngine.attachmentID != nil && privateEngine.leaseHolder?.window === host
+        }
+        try check(privateWindow.tabs.count == 1 && model.privateWindows[privateWindow.id] != nil && host.isVisible
+                  && runtime.engineProfileID(for: privateEngine.profileKey) == privateEngine.engineProfileID,
+                  "closing one of two private tabs closed the window or its session")
+        let kept = try await cookies(privateEngine)
+        try check(kept.contains("rearc_private_window"), "the private session lost its cookie when a tab closed ('\(kept)')")
+        log("PASS private window tabs: tab 2 on tab 1's engine profile \(privateEngine.engineProfileID) with its cookie, no sidebar tab; "
+            + "a second private window on engine profile \(otherEngine.engineProfileID) without it; closing tab 2 kept the window, the session and the cookie")
+    }
+
+    // MARK: Extensions in a private window (owner, 2026-11-30)
+
+    /// A switch of a Chromium page (chrome://extensions), found in the page's
+    /// accessibility tree by the start of its name. The engine refuses script
+    /// evaluation on its own pages, so the self-test presses the switch as an
+    /// assistive client does (engine/tests/c_abi_otr_actions_host.mm does the same).
+    @MainActor
+    private func pageToggle(named prefix: String, under root: NSObject) -> NSObject? {
+        var budget = 30_000
+        func string(_ node: NSObject, _ name: String) -> String? {
+            let selector = NSSelectorFromString(name)
+            guard node.responds(to: selector) else { return nil }
+            return node.perform(selector)?.takeUnretainedValue() as? String
+        }
+        func walk(_ node: NSObject, _ depth: Int) -> NSObject? {
+            guard depth < 120, budget > 0 else { return nil }
+            budget -= 1
+            let role = string(node, "accessibilityRole")
+            let name = [string(node, "accessibilityLabel"), string(node, "accessibilityTitle")].compactMap { $0 }.first { !$0.isEmpty }
+            if let name, name.hasPrefix(prefix), role == "AXCheckBox" || role == "AXButton" || role == "AXSwitch" { return node }
+            let children = NSSelectorFromString("accessibilityChildren")
+            guard node.responds(to: children), let list = node.perform(children)?.takeUnretainedValue() as? [Any] else { return nil }
+            for child in list {
+                if let object = child as? NSObject, let found = walk(object, depth + 1) { return found }
+            }
+            return nil
+        }
+        return walk(root, 0)
+    }
+
+    private func pageToggleIsOn(_ toggle: NSObject) -> Bool {
+        let selector = NSSelectorFromString("accessibilityValue")
+        guard toggle.responds(to: selector) else { return false }
+        return (toggle.perform(selector)?.takeUnretainedValue() as? NSNumber)?.boolValue ?? false
+    }
+
+    private func pressPageToggle(_ toggle: NSObject) -> Bool {
+        typealias Press = @convention(c) (AnyObject, Selector) -> Bool
+        let selector = NSSelectorFromString("accessibilityPerformPress")
+        guard toggle.responds(to: selector), let method = toggle.method(for: selector) else { return false }
+        return unsafeBitCast(method, to: Press.self)(toggle, selector)
+    }
+
+    /// Sets a chrome://extensions switch to `on`, in the page shown by `page`.
+    @MainActor
+    private func setPageToggle(named prefix: String, on: Bool, in page: ChromiumEngine) async throws {
+        var toggle: NSObject?
+        try await wait("the \"\(prefix)\" switch on chrome://extensions", timeout: 40) {
+            toggle = page.leaseHolder.flatMap { pageToggle(named: prefix, under: $0) }
+            return toggle != nil
+        }
+        guard let toggle else { return }
+        guard pageToggleIsOn(toggle) != on else { return }
+        try check(pressPageToggle(toggle), "the \"\(prefix)\" switch took no press")
+        try await wait("the \"\(prefix)\" switch \(on ? "on" : "off")", timeout: 10) {
+            page.leaseHolder.flatMap { pageToggle(named: prefix, under: $0) }.map(pageToggleIsOn) == on
+        }
+        // The page flips its switch at once and then tells the browser.
+        try await Task.sleep(nanoseconds: 1_500_000_000)
+    }
+
+    /// A private window's toolbar shows the pinned extensions that are allowed
+    /// in Incognito, and a click acts on the private tab (the engine side is
+    /// engine/tests/c_abi_otr_actions_host.mm):
+    ///
+    /// 1. Not allowed (the default): the private tab lists no action of the
+    ///    popup fixture, pinned or not, and the engine refuses a run.
+    /// 2. Allowed, as a person allows it (Developer mode, so the unpacked
+    ///    fixture survives the reload, then "Allow in Incognito" on
+    ///    chrome://extensions): its action is in the private tab's list and
+    ///    among the private window's pins.
+    /// 3. A click opens its popup for the private tab, in the private window,
+    ///    and lights its button there and not in the browser window.
+    /// 4. Allowed no longer: it leaves the private tab's list.
+    @MainActor
+    private func privateWindowExtensionChecks(model: BrowserViewModel, store: SidebarStore, shell: ChromiumShell, tab: Tab,
+                                              engine: ChromiumEngine, base: String) async throws {
+        guard runtime.capabilities.extensionActions, runtime.capabilities.profileOffTheRecord, let host = shell.extensionHost else {
+            log("ABI-GAP extension_actions or profile_off_the_record not advertised: no extensions in a private window")
+            return
+        }
+        let controller = model.extensions
+        func ask(_ engine: ChromiumEngine) async -> [ExtensionActionItem] {
+            controller.refresh(engine, scale: 2)
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            return controller.actions(for: engine)
+        }
+        func fixture(in actions: [ExtensionActionItem]) -> ExtensionActionItem? { actions.first { $0.name == SelfTestExtensionFixture.popupName } }
+        var normal: ExtensionActionItem?
+        try await waitAsync("the popup fixture's action in the browser window's tab", timeout: 20) {
+            normal = fixture(in: await ask(engine))
+            return normal != nil
+        }
+        guard let normal else { return }
+        let wasPinned = controller.pins.isPinned(normal.id)
+        if !wasPinned { controller.togglePin(normal.id) }
+
+        let window = model.openPrivateWindow(url: URL(string: "\(base)/a")!)
+        guard let privateEngine = window.engine as? ChromiumEngine else { throw Failure(description: "private window engine is not Chromium") }
+        try await wait("the private window for the extension checks", timeout: 20) {
+            privateEngine.attachmentID != nil && privateEngine.pageTitle == Self.titleA && !privateEngine.isLoading && window.hostWindow != nil
+        }
+
+        // 1. Not allowed in Incognito.
+        try await waitAsync("the private tab's action list", timeout: 20) {
+            _ = await ask(privateEngine)
+            return controller.actionsByEngine[ObjectIdentifier(privateEngine)] != nil
+        }
+        let before = controller.actions(for: privateEngine)
+        try check(fixture(in: before) == nil && !controller.pinnedActions(for: privateEngine).contains { $0.id == normal.id },
+                  "an extension that is not allowed in Incognito is in the private tab's list: \(before.map(\.name))")
+        try check(controller.pinnedActions(for: engine).contains { $0.id == normal.id }, "the pin left the browser window's toolbar")
+        let refused = runtime.runExtensionAction(tab: privateEngine.tabID, extensionID: normal.id)
+        try check(refused.1 == nil, "the engine ran an action that is not allowed in Incognito on a private tab (\(refused.0.rearcName))")
+        log("PASS private window extensions, not allowed: the private tab lists \(before.count) action(s), none of the pinned popup fixture; "
+            + "a run is refused (\(refused.0.rearcName))")
+
+        // 2. Allowed, as a person allows it.
+        (NSApp as NSObject).accessibilitySetValue(true, forAttribute: NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface"))
+        defer { (NSApp as NSObject).accessibilitySetValue(false, forAttribute: NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")) }
+        model.openPageInNewTab(URL(string: "chrome://extensions/")!, title: "Extensions")
+        guard let pageTab = store.selectedTab, pageTab.url.scheme == "chrome",
+              let page = model.engineHost.engine(forTabID: pageTab.id, profileID: model.profileID(for: pageTab)) as? ChromiumEngine else {
+            throw Failure(description: "chrome://extensions did not open in a tab")
+        }
+        try await wait("chrome://extensions attached and loaded", timeout: 20) { page.attachmentID != nil && !page.isLoading }
+        try await setPageToggle(named: "Developer mode", on: true, in: page)
+        page.load(URL(string: "chrome://extensions/?id=\(normal.id)")!)
+        try await setPageToggle(named: "Allow in Incognito", on: true, in: page)
+        var allowed: ExtensionActionItem?
+        try await waitAsync("the allowed fixture's action in the private tab", timeout: 30) {
+            allowed = fixture(in: await ask(privateEngine))
+            return allowed != nil && controller.pinnedActions(for: privateEngine).contains { $0.id == normal.id }
+        }
+        try check(allowed?.id == normal.id && allowed?.hasPopup == true && allowed?.isEnabled == true && allowed?.iconPNG != nil,
+                  "the allowed fixture's action in the private tab: \(String(describing: allowed))")
+        log("PASS private window extensions, allowed: after Allow in Incognito the private tab lists '\(allowed?.title ?? "")' "
+            + "and the private window's toolbar shows its pin")
+
+        // 3. A click: its popup, for the private tab, in the private window.
+        try await waitAsync("no popup left open") { host.popups.engine == nil }
+        controller.run(normal.id, for: privateEngine, anchor: nil)
+        try await wait("the fixture's popup for the private tab", timeout: 15) { host.popups.engine?.attachmentID != nil }
+        try check(host.popups.ownerTabID == privateEngine.tabID && host.popups.extensionID == normal.id,
+                  "the popup is for tab \(host.popups.ownerTabID ?? 0), the private tab is \(privateEngine.tabID)")
+        try check(host.popups.window?.parent === window.hostWindow, "the popup is not the private window's")
+        try check(controller.isActionHighlighted(normal.id, for: privateEngine, in: nil)
+                  && !controller.isActionHighlighted(normal.id, for: engine, in: store.keyWindowID),
+                  "the open popup's button: private \(controller.isActionHighlighted(normal.id, for: privateEngine, in: nil)), "
+                  + "browser window \(controller.isActionHighlighted(normal.id, for: engine, in: store.keyWindowID))")
+        let popupTab = host.popups.popupTabID ?? 0
+        host.popups.dismiss()
+        try check(host.popups.engine == nil && controller.openPopupExtensionID == nil, "the popup stayed after its dismissal")
+        log("PASS private window extensions, popup: a click opened popup tab \(popupTab) for private tab \(privateEngine.tabID) "
+            + "in the private window; its button is lit there and not in the browser window")
+
+        // 4. Allowed no longer.
+        try await setPageToggle(named: "Allow in Incognito", on: false, in: page)
+        try await waitAsync("the fixture's action gone from the private tab", timeout: 30) { fixture(in: await ask(privateEngine)) == nil }
+        log("PASS private window extensions, allowed no longer: the action left the private tab's list")
+
+        model.deleteTab(pageTab.id)
+        model.selectTab(tab.id)
+        if !wasPinned, controller.pins.isPinned(normal.id) { controller.togglePin(normal.id) }
+        let key = privateEngine.profileKey
+        if let privateNSWindow = window.hostWindow { shell.closeWindow(privateNSWindow) }
+        try await wait("the extension checks' private session closed", timeout: 20) {
+            model.privateWindows[window.id] == nil && runtime.engineProfileID(for: key) == nil
+        }
     }
 
     // MARK: Extensions in two profiles do not pass the window between them
