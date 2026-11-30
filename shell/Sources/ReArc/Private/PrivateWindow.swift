@@ -330,9 +330,13 @@ extension BrowserViewModel {
 
     /// The window extensions see as focused (`chrome.windows`, `tabs.query({currentWindow})`):
     /// the private window that has the keyboard, else a key Little Darni,
-    /// else the key browser window's space.
+    /// else the key browser window's space. A private window counts whether its
+    /// view has told (`keyPrivateWindowID`, which also covers its own extension
+    /// popup) or AppKit's key window is its host (`keyPrivateWindow`), so an
+    /// agent's window never becomes a tab of the space behind it in between.
     var extensionWindowFocus: ExtensionWindowFocus {
         if let id = keyPrivateWindowID, privateWindows[id] != nil { return .privateWindow(id) }
+        if let window = keyPrivateWindow { return .privateWindow(window.id) }
         if let id = keyLittleArcID { return .littleArc(id) }
         return .space
     }
