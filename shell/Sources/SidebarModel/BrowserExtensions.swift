@@ -120,6 +120,10 @@ public struct ExtensionPins: Codable, Equatable, Sendable {
 /// absent key (a new install, a build before this switch) means off.
 public struct ExtensionWindowsAsTabs: Equatable, Sendable {
     public static let defaultsKey = "ReArcExtensionWindowsAsTabs"
+    /// The menu item, its tooltip, and the line under it (security, 2026-11-30, DB-01 notes).
+    public static let label = "Open New Windows as Tabs"
+    public static let help = "Windows this extension opens become tabs in the space you are in, not separate small windows"
+    public static let note = "This only changes where the extension’s windows open. It gives the extension no new access."
 
     public private(set) var extensionIDs: Set<String>
 

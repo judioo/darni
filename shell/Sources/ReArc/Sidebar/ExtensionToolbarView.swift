@@ -69,8 +69,10 @@ struct ExtensionWindowsAsTabsToggle: View {
     let toggle: () -> Void
 
     var body: some View {
-        Toggle("Open New Windows as Tabs", isOn: Binding(get: { isOn }, set: { _ in toggle() }))
-            .help("Windows this extension opens become tabs in the space you are in, not separate small windows")
+        Toggle(ExtensionWindowsAsTabs.label, isOn: Binding(get: { isOn }, set: { _ in toggle() }))
+            .help(ExtensionWindowsAsTabs.help)
+        // A menu shows plain text as a dimmed line: what the switch does not do.
+        Text(ExtensionWindowsAsTabs.note)
     }
 }
 

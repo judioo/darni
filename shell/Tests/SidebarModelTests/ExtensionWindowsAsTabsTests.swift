@@ -159,4 +159,11 @@ final class ExtensionWindowsAsTabsTests: XCTestCase {
         let ids = Dictionary(uniqueKeysWithValues: tabs.enumerated().map { ($1, UInt64($0 + 1)) })
         return { ids[$0] }
     }
+
+    /// Security's line under the switch (2026-11-30, with DB-01): it moves windows, it grants nothing.
+    func testTheMenuSaysItGivesNoNewAccess() {
+        XCTAssertEqual(ExtensionWindowsAsTabs.label, "Open New Windows as Tabs")
+        XCTAssertEqual(ExtensionWindowsAsTabs.note,
+                       "This only changes where the extension\u{2019}s windows open. It gives the extension no new access.")
+    }
 }
