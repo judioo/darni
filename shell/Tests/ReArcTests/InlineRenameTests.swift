@@ -228,10 +228,8 @@ final class InlineRenameTests: XCTestCase {
         let scroll = controller.makeScrollView()
         scroll.frame = NSRect(x: 0, y: 0, width: 228, height: 600)
         let table = try XCTUnwrap(scroll.documentView as? NSTableView)
-        func drain() {
-            let deadline = Date().addingTimeInterval(0.2)
-            while Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
-        }
+        // The sidebar list's queued rebuild, as `Perf5ListTableTests.drain` waits for it.
+        func drain() { TestWait.forMainQueue(turns: 3) }
         func cell() throws -> SidebarPlainRowCell {
             let index = try XCTUnwrap(controller.rows.firstIndex { $0.id == .item(tab.id) })
             return try XCTUnwrap(controller.tableView(table, viewFor: table.tableColumns.first, row: index) as? SidebarPlainRowCell)
