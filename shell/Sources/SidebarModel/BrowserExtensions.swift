@@ -111,6 +111,42 @@ public struct ExtensionPins: Codable, Equatable, Sendable {
     }
 }
 
+/// The extensions whose `windows.create` opens a tab in the space on screen
+/// instead of a Little Darni window ("Open New Windows as Tabs", off for
+/// every extension until the user turns it on in the extension's menu).
+/// An agent extension keeps all its tabs in the space the user is working
+/// in, where its later `tabs.create({windowId})` calls find a space, not a
+/// one-page window. Per extension ID, in every profile, like the pins; an
+/// absent key (a new install, a build before this switch) means off.
+public struct ExtensionWindowsAsTabs: Equatable, Sendable {
+    public static let defaultsKey = "ReArcExtensionWindowsAsTabs"
+
+    public private(set) var extensionIDs: Set<String>
+
+    public init(extensionIDs: Set<String> = []) {
+        self.extensionIDs = extensionIDs.filter { !$0.isEmpty }
+    }
+
+    public func isOn(_ id: String) -> Bool { !id.isEmpty && extensionIDs.contains(id) }
+
+    public mutating func toggle(_ id: String) {
+        guard !id.isEmpty else { return }
+        if extensionIDs.remove(id) == nil { extensionIDs.insert(id) }
+    }
+
+    public static func load(from defaults: UserDefaults) -> ExtensionWindowsAsTabs {
+        ExtensionWindowsAsTabs(extensionIDs: Set(defaults.stringArray(forKey: defaultsKey) ?? []))
+    }
+
+    public func save(to defaults: UserDefaults) {
+        if extensionIDs.isEmpty {
+            defaults.removeObject(forKey: Self.defaultsKey)
+        } else {
+            defaults.set(extensionIDs.sorted(), forKey: Self.defaultsKey)
+        }
+    }
+}
+
 /// Popup sizes the renderer asks for (event kind 3), within Chromium's
 /// ExtensionPopup bounds.
 public enum ExtensionPopupGeometry {
@@ -310,6 +346,95 @@ public struct ExtensionLogicalWindow: Equatable, Sendable {
     }
 }
 
+/// The windows extensions made as tabs of a space (Open New Windows as
+/// Tabs, `ExtensionWindowsAsTabs`). In the sidebar their tabs are ordinary
+/// tabs of the space. To extensions each is a window of its own holding only
+/// the tabs made for it: `windows.create` answers with a window whose
+/// `tabs[0]` is the new tab (Claude in Chrome takes `tabs[0]` as its own and
+/// groups and drives it), and `tabs.create({windowId})` on it adds to it.
+/// Never persisted: extension windows end with the session, as Little Darni
+/// windows an extension made do.
+public struct ExtensionSpaceWindows: Equatable, Sendable {
+    public struct Window: Equatable, Sendable {
+        /// The logical window key (`ExtensionWindowReporter`).
+        public let id: UUID
+        public let space: UUID
+        /// Sidebar tab IDs, in the order they joined.
+        public fileprivate(set) var tabs: [UUID]
+    }
+
+    public private(set) var windows: [Window] = []
+
+    public init() {}
+
+    /// A new window in `space` holding `tab`; its key.
+    @discardableResult
+    public mutating func open(tab: UUID, in space: UUID, id: UUID = UUID()) -> UUID {
+        remove(tab: tab)
+        windows.append(Window(id: id, space: space, tabs: [tab]))
+        return id
+    }
+
+    /// `tab` joins the window `id`; false when there is no such window.
+    @discardableResult
+    public mutating func add(tab: UUID, to id: UUID) -> Bool {
+        guard windows.contains(where: { $0.id == id }) else { return false }
+        remove(tab: tab)
+        guard let index = windows.firstIndex(where: { $0.id == id }) else { return false }
+        windows[index].tabs.append(tab)
+        return true
+    }
+
+    public func window(withID id: UUID) -> Window? { windows.first { $0.id == id } }
+
+    public func window(containing tab: UUID) -> Window? { windows.first { $0.tabs.contains(tab) } }
+
+    /// Forgets tabs that left their window's space (closed, archived, moved
+    /// to another space) and windows left with none. `spaceOf`: the space a
+    /// sidebar tab is in now.
+    public mutating func prune(spaceOf: (UUID) -> UUID?) {
+        for index in windows.indices {
+            let space = windows[index].space
+            windows[index].tabs.removeAll { spaceOf($0) != space }
+        }
+        windows.removeAll { $0.tabs.isEmpty }
+    }
+
+    private mutating func remove(tab: UUID) {
+        for index in windows.indices { windows[index].tabs.removeAll { $0 == tab } }
+        windows.removeAll { $0.tabs.isEmpty }
+    }
+
+    /// `space` as extensions see it: the space's own window with every tab
+    /// that is in none of its extension windows, then each extension window.
+    /// `tabs`: the space's tabs in sidebar order; `selected`: its selected
+    /// tab; `focused`: the space is on screen with the keyboard. The window
+    /// holding the selected tab is the focused one, and the selected tab is
+    /// its active tab. An extension window without it shows its newest tab
+    /// as active; the space window without it has none. A tab that left
+    /// the space is in no extension window here, before `prune`.
+    public func logicalWindows(space: UUID, tabs: [UUID], selected: UUID?, focused: Bool,
+                               bridge: (UUID) -> UInt64?) -> [ExtensionLogicalWindow] {
+        let inSpace = Set(tabs)
+        let own = windows.filter { $0.space == space }.map { window in
+            (window, window.tabs.filter(inSpace.contains))
+        }.filter { !$0.1.isEmpty }
+        let claimed = Set(own.flatMap(\.1))
+        let spaceTabs = tabs.filter { !claimed.contains($0) }
+        let selectedInSpace = selected.flatMap { spaceTabs.contains($0) ? $0 : nil }
+        var result = [ExtensionLogicalWindow(key: space, tabs: spaceTabs.compactMap(bridge),
+                                             activeTab: selectedInSpace.flatMap(bridge),
+                                             focused: focused && (selected == nil || selectedInSpace != nil))]
+        for (window, members) in own {
+            let holdsSelected = selected.map(members.contains) ?? false
+            let active = holdsSelected ? selected : members.last
+            result.append(ExtensionLogicalWindow(key: window.id, tabs: members.compactMap(bridge),
+                                                 activeTab: active.flatMap(bridge), focused: focused && holdsSelected))
+        }
+        return result
+    }
+}
+
 public struct ExtensionWindowCall: Equatable, Sendable {
     public var tab: UInt64
     public var state: ExtensionWindowState
@@ -454,7 +579,8 @@ public enum ExtensionTabPlacement: Equatable, Sendable {
     /// the request asked: an extension an import is installing quietly
     /// (`QuietExtensionInstalls`) opening its welcome page.
     case backgroundTab(space: UUID)
-    /// windows.create: a Little Arc window, its own logical window.
+    /// windows.create: a Little Arc window, its own logical window (or a new
+    /// tab, `newTab`, for an extension with Open New Windows as Tabs on).
     case littleArc
     /// Select this existing tab and answer with it.
     case activate(tab: UInt64)
@@ -468,16 +594,28 @@ public enum ExtensionTabPlacement: Equatable, Sendable {
     /// outlives its space's listing (`ExtensionWindowReporter` never forgets
     /// one), so a window that names no listed space is no space: an extension
     /// cannot open a tab in an archived space, where nothing would show it.
+    ///
+    /// `windowTabSpace`: for an extension with Open New Windows as Tabs on
+    /// (`ExtensionWindowsAsTabs`), the space whose browser window has the
+    /// keyboard; nil when the switch is off or a Little Darni or private
+    /// window has it. Its `windows.create` then opens a tab there, but only
+    /// in a listed space the extension can see, the same rule as `tabs.create`
+    /// with a `windowId`: a container is its own engine profile, so another
+    /// profile's extension (one only its parent profile has) never puts a tab
+    /// in it. Anything else keeps the Little Darni window.
     public static func resolve(
         _ request: ExtensionTabRequest,
         currentSpace: UUID?,
         windowSpace: UUID?,
         spaces: [UUID],
         quiet: Bool = false,
+        windowTabSpace: UUID? = nil,
         profileMatches: (UUID) -> Bool
     ) -> ExtensionTabPlacement {
-        if quiet, request.kind == .createTab || request.kind == .optionsPage {
-            let placed = resolve(request, currentSpace: currentSpace, windowSpace: windowSpace, spaces: spaces, profileMatches: profileMatches)
+        if quiet {
+            // An installing extension's new tab, whichever call made it, waits in the background.
+            let placed = resolve(request, currentSpace: currentSpace, windowSpace: windowSpace, spaces: spaces,
+                                 windowTabSpace: windowTabSpace, profileMatches: profileMatches)
             if case .newTab(let space) = placed { return .backgroundTab(space: space) }
             return placed
         }
@@ -485,6 +623,7 @@ public enum ExtensionTabPlacement: Equatable, Sendable {
         case .activate:
             return request.tabID == 0 ? .decline("no tab to activate") : .activate(tab: request.tabID)
         case .createWindow:
+            if let space = windowTabSpace, spaces.contains(space), profileMatches(space) { return .newTab(space: space) }
             return .littleArc
         case .createTab, .optionsPage:
             if request.windowID > 0 {

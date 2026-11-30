@@ -63,6 +63,43 @@ extension BrowserViewModel {
 
     // MARK: Windows an extension makes
 
+    /// Where `windows.create` by `extensionID` opens a tab instead of a Little
+    /// Darni window (`ExtensionTabPlacement.resolve`'s `windowTabSpace`): the
+    /// space on screen, when the extension's Open New Windows as Tabs is on and
+    /// a browser window has the keyboard. Nil while a Little Darni or a private
+    /// window has it: neither is a space, and a private window's pages are not
+    /// the profile's to add to.
+    func extensionWindowTabSpace(for extensionID: String) -> Space.ID? {
+        guard extensions.windowsAsTabs.isOn(extensionID), keyLittleArcID == nil, keyPrivateWindow == nil else { return nil }
+        return store.activeSpaceID
+    }
+
+    /// Puts a tab the shell just opened for `request` in `space` into the
+    /// extension window it belongs to (`ExtensionSpaceWindows`): a new one for
+    /// `windows.create`; the one `window` names (`tabs.create({windowId})`);
+    /// or, for the current window (`windowId` 0), the one holding the tab on
+    /// screen in `space`, as Chrome adds to the focused window. Otherwise it
+    /// is a tab of the space's own window.
+    func fileExtensionTab(_ tab: Tab.ID, for request: ExtensionTabRequest, in space: Space.ID, window: UUID?) {
+        if request.kind == .createWindow {
+            extensionSpaceWindows.open(tab: tab, in: space)
+        } else if let window, let named = extensionSpaceWindows.window(withID: window), named.space == space {
+            extensionSpaceWindows.add(tab: tab, to: named.id)
+        } else if request.windowID == 0, space == store.activeSpaceID, keyLittleArcID == nil, keyPrivateWindow == nil,
+                  let shown = store.selectedTab(inSpace: space)?.id, shown != tab,
+                  let current = extensionSpaceWindows.window(containing: shown), current.space == space {
+            extensionSpaceWindows.add(tab: tab, to: current.id)
+        }
+    }
+
+    /// Forgets the tabs that left the space of the extension window they were in.
+    func pruneExtensionSpaceWindows() {
+        guard !extensionSpaceWindows.windows.isEmpty else { return }
+        var windows = extensionSpaceWindows
+        windows.prune { store.spaceContaining(tabID: $0) }
+        if windows != extensionSpaceWindows { extensionSpaceWindows = windows }
+    }
+
     /// Shows the Little Darni window an extension made with `windows.create`
     /// (security RC-2026.1122.1231 FX-02). It is asked for like any other move
     /// of the window: it comes to the front and takes the keyboard only when

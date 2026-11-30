@@ -196,10 +196,13 @@ final class ChromiumExtensionHost: ExtensionToolbarBackend {
         }
         var windows: [ExtensionLogicalWindow] = []
         for space in [active] + store.visibleSpaces.map(\.id).filter({ $0 != active }) {
-            let tabs = store.displayTabs(in: space).compactMap(bridgeTab)
-            let selected = store.selectedTab(inSpace: space).flatMap(bridgeTab)
-            windows.append(ExtensionLogicalWindow(key: space, tabs: tabs, activeTab: selected,
-                                                  focused: space == active && littleArcKey == nil))
+            let tabs = store.displayTabs(in: space)
+            let byID = Dictionary(tabs.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            // The space's own window, then the windows extensions made as its tabs (Open New Windows as Tabs).
+            windows += model.extensionSpaceWindows.logicalWindows(
+                space: space, tabs: tabs.map(\.id), selected: store.selectedTab(inSpace: space)?.id,
+                focused: space == active && littleArcKey == nil
+            ) { id in withEngines.contains(id) ? byID[id].flatMap(bridgeTab) : nil }
         }
         for record in store.littleArcLiveWindows {
             guard let engine = model.engineHost.existingLittleArcEngine(record.id, profileID: record.profileID) as? ChromiumEngine,
@@ -214,6 +217,7 @@ final class ChromiumExtensionHost: ExtensionToolbarBackend {
     @MainActor
     func reconcileWindows() {
         guard runtime.capabilities.extensionWindows, runtime.isReady, !runtime.isStopping else { return }
+        model?.pruneExtensionSpaceWindows()
         for call in reporter.plan(logicalWindows()) where runtime.setExtensionWindow(tab: call.tab, call.state) != .rearcOK {
             reporter.forget(tab: call.tab)
         }
@@ -244,13 +248,16 @@ final class ChromiumExtensionHost: ExtensionToolbarBackend {
         guard let model else { return decline(request, "no browser model") }
         let store = model.store
         reconcileWindows()
-        let windowSpace = request.windowID > 0 ? reporter.key(forWindowID: request.windowID).flatMap { store.listedSpace(withID: $0)?.id } : nil
+        // A positive window ID names a space, or a window an extension made as tabs of one.
+        let windowKey = request.windowID > 0 ? reporter.key(forWindowID: request.windowID) : nil
+        let windowSpace = windowKey.flatMap { store.listedSpace(withID: model.extensionSpaceWindows.window(withID: $0)?.space ?? $0)?.id }
         let active = store.activeSpaceID
         let order = [active] + store.visibleSpaces.map(\.id).filter { $0 != active }
         // An import's new extension: its welcome page waits in the background.
         let quiet = runtime.capabilities.extensionBackgroundTabs && model.quietExtensionInstalls.isQuiet(request.extensionID)
         let placement = ExtensionTabPlacement.resolve(
-            request, currentSpace: active, windowSpace: windowSpace, spaces: order, quiet: quiet
+            request, currentSpace: active, windowSpace: windowSpace, spaces: order, quiet: quiet,
+            windowTabSpace: request.kind == .createWindow ? model.extensionWindowTabSpace(for: request.extensionID) : nil
         ) { [runtime] space in
             guard let profile = store.space(withID: space)?.profileID else { return false }
             return runtime.engineProfileID(for: .persistent(profile)) == request.profileID
@@ -285,6 +292,7 @@ final class ChromiumExtensionHost: ExtensionToolbarBackend {
                 return decline(request, "tab creation failed")
             }
             model.noteExtensionOpenedTab(tab.id, for: request, in: space)
+            model.fileExtensionTab(tab.id, for: request, in: space, window: windowKey)
             guard request.active else {
                 reconcileWindows()
                 runtime.respondExtensionTabRequest(request.id, tab: tabID)
@@ -299,6 +307,7 @@ final class ChromiumExtensionHost: ExtensionToolbarBackend {
                 return decline(request, "tab creation failed")
             }
             model.noteExtensionOpenedTab(tab.id, for: request, in: space)
+            model.fileExtensionTab(tab.id, for: request, in: space, window: windowKey)
             reconcileWindows()
             ChromiumLog.info("extension \(request.extensionID) tab request \(request.id) opened in the background (import install)")
             if runtime.respondExtensionTabRequestInBackground(request.id, tab: tabID) != .rearcOK {

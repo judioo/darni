@@ -305,6 +305,9 @@ final class BrowserViewModel {
     @ObservationIgnored var heldExtensionToast: HeldExtensionToast?
     /// An import's extensions, whose own tabs open in the background.
     @ObservationIgnored var quietExtensionInstalls = QuietExtensionInstalls()
+    /// Windows extensions made as tabs of a space (Open New Windows as Tabs).
+    /// Observed: the extension host reports windows again when one changes.
+    var extensionSpaceWindows = ExtensionSpaceWindows()
     /// Whether an extension or a page may change the space on screen, and the
     /// loop breaker behind it (`BrowserViewModel+ExtensionFocus`).
     @ObservationIgnored var extensionFocusGate = ExtensionFocusGate()
@@ -724,6 +727,9 @@ final class BrowserViewModel {
     var privateWindowOpenRequests: [UUID] = []
     /// Runs when the last window of a private session closes, with that window.
     @ObservationIgnored var onPrivateSessionEnded: ((PrivateWindowModel) -> Void)?
+    /// The app's key window, for commands that go to a private window when
+    /// one is key (`keyPrivateWindow`). A test gives its own.
+    @ObservationIgnored var keyWindowProvider: () -> NSWindow? = { NSApp?.keyWindow }
     private var didRestoreLittleArcWindows = false
 
     var boostEditorDraftByTab: [Tab.ID: BoostEditorDraft] = [:]

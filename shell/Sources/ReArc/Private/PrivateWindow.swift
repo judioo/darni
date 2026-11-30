@@ -85,7 +85,7 @@ extension BrowserViewModel {
 
     /// The private window that is the key window, if any.
     var keyPrivateWindow: PrivateWindowModel? {
-        guard let key = NSApp.keyWindow else { return nil }
+        guard !privateWindows.isEmpty, let key = keyWindowProvider() else { return nil }
         return privateWindows.values.first { $0.hostWindow === key }
     }
 
