@@ -447,6 +447,7 @@ final class ChromiumShell: NSObject, BrowserWindowPresenting, NSWindowDelegate {
         // Darni.sdef's commands (Allow other apps to control Darni; off until the person turns it on).
         let scripting = ScriptingController(model: model)
         model.scripting = scripting
+        model.pinnedNativeHosts = runtime.pinnedNativeHosts
         // DB-01: the engine's debugger sessions mark the tabs they control.
         let debuggerSessions = ChromiumDebuggerSessions(model: model, runtime: runtime)
         debuggerSessions.install()

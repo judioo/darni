@@ -1103,6 +1103,12 @@ struct AdvancedSettingsPane: View {
                                       icon: icon("applescript.fill", .gray), isOn: $allowsOtherAppsControl)
                 }
             }
+            ForEach(model.pinnedNativeHosts, id: \.host.hostName) { host in
+                SettingsGroup {
+                    // Off by default (security PRE-openai-native-host.md §1); the person's own act.
+                    PinnedNativeHostRow(host: host, icon: icon("bubble.left.and.text.bubble.right.fill", .gray))
+                }
+            }
             if model.canOpenBrowserPage(.settings) {
                 HStack {
                     Button("More Settings…") { model.openBrowserPage(.settings) }
@@ -1147,5 +1153,35 @@ struct SafeBrowsingRow: Equatable {
                 + ", so new threats are not recognised. Check your network or firewall."
             isWarning = true
         }
+    }
+}
+
+/// One pinned native host's switch: unavailable, with the reason, until its extension is installed
+/// from the Web Store and the app's connection passes Darni's checks (security
+/// PRE-openai-native-host.md §1).
+struct PinnedNativeHostRow: View {
+    let host: PinnedNativeHostController
+    let icon: SettingsIconTile
+    @State private var isOn = false
+    @State private var reason: PinnedNativeHosts.Refusal?
+
+    var body: some View {
+        SettingsSwitchRow(label: host.host.label, detail: Self.detail(host.host, mode: host.mode, reason: reason),
+                          icon: icon,
+                          isOn: Binding(get: { isOn }, set: { host.setOn($0); refresh() }))
+            .disabled(host.mode == .qaOverride || (!isOn && reason != nil))
+            .onAppear { refresh() }
+    }
+
+    static func detail(_ entry: PinnedNativeHost, mode: PinnedNativeHostController.Mode, reason: PinnedNativeHosts.Refusal?) -> String {
+        var text = entry.detail
+        if mode == .qaOverride { text += " On for this test launch." }
+        if let reason { text += " " + reason.message(for: entry) }
+        return text
+    }
+
+    private func refresh() {
+        isOn = host.isOn
+        reason = host.unavailableReason()
     }
 }

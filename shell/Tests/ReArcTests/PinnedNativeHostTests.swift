@@ -1,0 +1,370 @@
+import XCTest
+import SidebarModel
+@testable import ReArc
+
+/// OpenAI's native messaging host behind its own switch (security PRE-openai-native-host.md,
+/// unit tests). The signer checks run against real signatures: copies of /bin/ls, as Apple signed
+/// it (another team), signed again ad hoc with and without the hardened runtime, and with a byte
+/// changed after signing.
+final class PinnedNativeHostTests: XCTestCase {
+    private let host = PinnedNativeHost.openAI
+    private var root: URL!
+    private var home: String!
+    private let chatGPT = "chrome-extension://hehggadaopoacecdllhhajmbjkdcmajg/"
+    /// OpenAI's Edge add-on, which its manifest also lists.
+    private let edge = "chrome-extension://odlomjlbamekndcpllcnffbgeohgkmjh/"
+    /// The test folder sits under /private/var/folders; the real list is tested on its own.
+    private let forbidden = ["/tmp", "/Volumes"]
+    private let pluginFolder = ".codex/plugins/chatgpt"
+
+    /// Structure only: the helper passes as a Mach-O with OpenAI's signature.
+    private var signedStub: PinnedNativeHosts.FileFacts {
+        var facts = PinnedNativeHosts.FileFacts.live
+        facts.isMachO = { _ in true }
+        facts.signature = { _, _, _ in .success(.init(identifier: "extension-host", version: "1.2.3")) }
+        return facts
+    }
+
+    override func setUpWithError() throws {
+        let made = FileManager.default.temporaryDirectory.appendingPathComponent("rearc-pin-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: made, withIntermediateDirectories: true)
+        root = URL(fileURLWithPath: PinnedNativeHosts.FileFacts.live.resolve(made.path)!, isDirectory: true)
+        home = root.appendingPathComponent("home").path
+        try FileManager.default.createDirectory(atPath: home + "/" + pluginFolder + "/1.2.3", withIntermediateDirectories: true)
+        try chmod(0o755, home, home + "/.codex", home + "/.codex/plugins", home + "/" + pluginFolder, home + "/" + pluginFolder + "/1.2.3")
+        try FileManager.default.createSymbolicLink(atPath: home + "/" + pluginFolder + "/latest", withDestinationPath: "1.2.3")
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    // MARK: helpers
+
+    private func chmod(_ mode: mode_t, _ paths: String...) throws {
+        for path in paths { XCTAssertEqual(Darwin.chmod(path, mode), 0, path) }
+    }
+
+    /// The helper in a version folder: a script unless `binary` is given.
+    @discardableResult
+    private func helper(version: String = "1.2.3", binary: String? = nil, mode: mode_t = 0o755) throws -> String {
+        let folder = home + "/" + pluginFolder + "/" + version
+        try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        try chmod(0o755, folder)
+        let path = folder + "/extension-host"
+        try? FileManager.default.removeItem(atPath: path)
+        if let binary {
+            // One architecture: a cdhash requirement names one slice's code directory, and the
+            // check covers every architecture. The slice keeps its own signature.
+            try lipo(["-thin", arm64Slice(binary), binary, "-output", path])
+        } else {
+            try Data("#!/bin/sh\nexit 0\n".utf8).write(to: URL(fileURLWithPath: path))
+        }
+        try chmod(mode, path)
+        return path
+    }
+
+    private var latestPath: String { home + "/" + pluginFolder + "/latest/extension-host" }
+
+    private func sourceFolder(_ name: String = "chrome") throws -> URL {
+        let url = root.appendingPathComponent(name, isDirectory: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    @discardableResult
+    private func source(in folder: URL, name: String? = nil, file: String? = nil, path: String? = nil,
+                        type: String = "stdio", origins: [String]? = nil) throws -> String {
+        let name = name ?? host.hostName
+        let json: [String: Any] = ["name": name, "description": "ChatGPT for Chrome", "path": path ?? latestPath,
+                                   "type": type, "allowed_origins": origins ?? [chatGPT, edge]]
+        let url = folder.appendingPathComponent(file ?? name + ".json")
+        try JSONSerialization.data(withJSONObject: json).write(to: url)
+        try chmod(0o644, url.path)
+        return url.path
+    }
+
+    private func check(_ path: String, facts: PinnedNativeHosts.FileFacts? = nil,
+                       requirement: String? = PinnedNativeHost.openAI.signerRequirement) -> Result<PinnedNativeHosts.Written, PinnedNativeHosts.Refusal> {
+        PinnedNativeHosts.manifest(for: host, fromSourceAt: path, home: home, requirement: requirement,
+                                   facts: facts ?? signedStub, forbidden: forbidden)
+    }
+
+    private func refusal(_ result: Result<PinnedNativeHosts.Written, PinnedNativeHosts.Refusal>) -> PinnedNativeHosts.Refusal? {
+        if case .failure(let refusal) = result { return refusal }
+        return nil
+    }
+
+    private func written(_ result: Result<PinnedNativeHosts.Written, PinnedNativeHosts.Refusal>) throws -> [String: Any] {
+        guard case .success(let made) = result else { XCTFail("refused: \(result)"); return [:] }
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: made.data) as? [String: Any])
+    }
+
+    private func dataFolder() throws -> URL { try sourceFolder("data") }
+    private func copyExists(_ data: URL) -> Bool {
+        FileManager.default.fileExists(atPath: data.appendingPathComponent("NativeMessagingHosts/\(host.manifestName)").path)
+    }
+
+    private func apply(_ data: URL, enabled: Bool, store: Bool = true, sources: [URL],
+                       facts: PinnedNativeHosts.FileFacts? = nil) -> PinnedNativeHosts.Status {
+        let facts = facts ?? signedStub
+        return PinnedNativeHosts.apply(host, enabled: enabled, userDataDir: data, installedFromWebStore: store, manifest: { [home, forbidden, host] in
+            PinnedNativeHosts.manifest(for: host, sources: sources, home: home!, requirement: host.signerRequirement,
+                                       facts: facts, forbidden: forbidden)
+        })
+    }
+
+    private func arm64Slice(_ binary: String) throws -> String {
+        let process = Process()
+        let pipe = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/lipo")
+        process.arguments = ["-archs", binary]
+        process.standardOutput = pipe
+        try process.run()
+        process.waitUntilExit()
+        let archs = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).split(separator: " ")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        return try XCTUnwrap(archs.first { $0.hasPrefix("arm64") })
+    }
+
+    private func lipo(_ arguments: [String]) throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/lipo")
+        process.arguments = arguments
+        try process.run()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0, "lipo \(arguments)")
+    }
+
+    /// `codesign` on a copy, as a developer would sign the helper.
+    private func codesign(_ path: String, _ arguments: [String]) throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        process.arguments = arguments + [path]
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0, "codesign \(arguments)")
+    }
+
+    private func liveSigner(_ path: String, requirement: String?) -> Result<PinnedNativeHosts.Signer, PinnedNativeHosts.Refusal> {
+        PinnedNativeHosts.liveSignature(path, requirement: requirement, hardenedRuntime: true)
+    }
+
+    private func cdhashRequirement(_ path: String) throws -> String {
+        var code: SecStaticCode?
+        XCTAssertEqual(SecStaticCodeCreateWithPath(URL(fileURLWithPath: path) as CFURL, [], &code), errSecSuccess)
+        var info: CFDictionary?
+        XCTAssertEqual(SecCodeCopySigningInformation(try XCTUnwrap(code), SecCSFlags(rawValue: kSecCSSigningInformation), &info), errSecSuccess)
+        let hash = try XCTUnwrap((info as? [String: Any])?[kSecCodeInfoUnique as String] as? Data)
+        return "cdhash H\"" + hash.map { String(format: "%02x", $0) }.joined() + "\""
+    }
+
+    // MARK: the manifest Darni writes
+
+    func testAValidSourceGivesDarnisManifestWithTheResolvedPathAndOnlyTheChromeOrigin() throws {
+        try helper()
+        let out = try written(check(try source(in: try sourceFolder())))
+        XCTAssertEqual(out["name"] as? String, "com.openai.codexextension")
+        XCTAssertEqual(out["type"] as? String, "stdio")
+        XCTAssertEqual(out["allowed_origins"] as? [String], ["chrome-extension://hehggadaopoacecdllhhajmbjkdcmajg/"], "the Edge ID is dropped")
+        XCTAssertEqual(out["path"] as? String, home + "/" + pluginFolder + "/1.2.3/extension-host", "latest is resolved")
+        XCTAssertEqual(Set(out.keys), ["name", "description", "path", "type", "allowed_origins"])
+    }
+
+    func testTheNameIsPinnedNotAPrefix() throws {
+        try helper()
+        let folder = try sourceFolder()
+        XCTAssertEqual(refusal(check(try source(in: folder, name: "com.openai.codexextension2"))), .wrongName)
+        XCTAssertEqual(refusal(check(try source(in: folder, name: "com.openai.codex"))), .wrongName)
+        XCTAssertEqual(refusal(check(try source(in: folder, file: "com.openai.other.json"))), .wrongName)
+        XCTAssertEqual(refusal(check(try source(in: folder, name: "com.openai.x", file: host.manifestName))), .wrongName)
+        // The 1Password mirror never takes it, and never removes Darni's copy of it.
+        XCTAssertFalse(ChromiumNativeMessagingHosts.isAllowed(host.manifestName))
+        XCTAssertEqual(PinnedNativeHost.entry(forManifest: host.manifestName), host)
+        XCTAssertNil(PinnedNativeHost.entry(forManifest: "com.anthropic.claude_code_browser_extension.json"), "the unused Claude PRE is not in the table")
+    }
+
+    func testWithoutTheChromeOriginNothingIsWritten() throws {
+        try helper()
+        let folder = try sourceFolder()
+        XCTAssertEqual(refusal(check(try source(in: folder, origins: [edge]))), .originMissing)
+        XCTAssertEqual(refusal(check(try source(in: folder, origins: []))), .originMissing)
+        let data = try dataFolder()
+        XCTAssertEqual(apply(data, enabled: true, sources: [folder]), .unavailable(.originMissing))
+        XCTAssertFalse(copyExists(data))
+    }
+
+    func testTheSourceMustBeStdioJSONOfAtMost64KB() throws {
+        try helper()
+        let folder = try sourceFolder()
+        XCTAssertEqual(refusal(check(try source(in: folder, type: "unix"))), .notStdio)
+        let path = folder.appendingPathComponent(host.manifestName).path
+        try Data("not json".utf8).write(to: URL(fileURLWithPath: path))
+        XCTAssertEqual(refusal(check(path)), .sourceNotJSON)
+        try Data(repeating: 32, count: 64 * 1024 + 1).write(to: URL(fileURLWithPath: path))
+        XCTAssertEqual(refusal(check(path)), .sourceTooLarge)
+    }
+
+    // MARK: the source file and the path
+
+    func testEveryPathRefusal() throws {
+        try helper()
+        let folder = try sourceFolder()
+        // A symlinked source.
+        let real = try source(in: try sourceFolder("real"))
+        let link = folder.appendingPathComponent(host.manifestName).path
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: real)
+        XCTAssertEqual(refusal(check(link)), .sourceIsSymlink)
+        try FileManager.default.removeItem(atPath: link)
+        // A source others can change.
+        let writable = try source(in: folder)
+        try chmod(0o666, writable)
+        XCTAssertEqual(refusal(check(writable)), .sourceWritableByOthers)
+        try chmod(0o644, writable)
+        // Not absolute, outside home, a forbidden place.
+        XCTAssertEqual(refusal(check(try source(in: folder, path: "extension-host"))), .pathNotAbsolute)
+        XCTAssertEqual(refusal(check(try source(in: folder, path: "/bin/ls"))), .pathOutsideHome)
+        XCTAssertEqual(refusal(check(try source(in: folder, path: "/tmp/extension-host"))), .pathInForbiddenPlace)
+        // Not executable, writable by others, in a folder others can change.
+        let path = try helper(mode: 0o644)
+        XCTAssertEqual(refusal(check(try source(in: folder))), .helperNotExecutable)
+        try chmod(0o777, path)
+        XCTAssertEqual(refusal(check(try source(in: folder))), .helperWritableByOthers)
+        try chmod(0o755, path)
+        try chmod(0o777, home + "/" + pluginFolder)
+        guard case .folderWritableByOthers? = refusal(check(try source(in: folder))) else { return XCTFail("a writable folder passed") }
+        try chmod(0o755, home + "/" + pluginFolder)
+        // The real list of forbidden places.
+        XCTAssertEqual(PinnedNativeHosts.forbiddenPlaces, ["/tmp", "/private", "/Volumes"])
+    }
+
+    // MARK: the signer
+
+    func testASignerOtherThanOpenAIsIsRefused() throws {
+        // /bin/ls: Apple-signed, valid, hardened, but not Developer ID and not Team 2DC432GLL2.
+        let apple = try helper(binary: "/bin/ls")
+        XCTAssertEqual(PinnedNativeHosts.liveSignature(apple, requirement: nil, hardenedRuntime: false).isSuccess, true, "a valid signature")
+        XCTAssertEqual(liveSigner(apple, requirement: host.signerRequirement), .failure(.wrongSigner))
+        XCTAssertEqual(refusal(check(try source(in: try sourceFolder()), facts: .live)), .wrongSigner)
+    }
+
+    func testAnAdHocSignatureFailsThePin() throws {
+        let path = try helper(binary: "/bin/ls")
+        try codesign(path, ["--force", "--sign", "-", "--options", "runtime"])
+        XCTAssertEqual(liveSigner(path, requirement: host.signerRequirement), .failure(.wrongSigner))
+        // With a requirement it meets, it passes: the pin is what refuses it.
+        let requirement = try cdhashRequirement(path)
+        guard case .success(let signer) = liveSigner(path, requirement: requirement) else { return XCTFail("its own cdhash refused it") }
+        XCTAssertFalse(signer.identifier.isEmpty)
+    }
+
+    func testNoHardenedRuntimeIsRefused() throws {
+        let path = try helper(binary: "/bin/ls")
+        try codesign(path, ["--force", "--sign", "-"])
+        let requirement = try cdhashRequirement(path)
+        XCTAssertEqual(liveSigner(path, requirement: requirement), .failure(.noHardenedRuntime))
+    }
+
+    func testABrokenSignatureIsRefused() throws {
+        let path = try helper(binary: "/bin/ls")
+        try codesign(path, ["--force", "--sign", "-", "--options", "runtime"])
+        let requirement = try cdhashRequirement(path)
+        // One byte of code changed after signing.
+        var bytes = try Data(contentsOf: URL(fileURLWithPath: path))
+        let at = bytes.count / 2
+        bytes[at] ^= 0xff
+        try bytes.write(to: URL(fileURLWithPath: path))
+        XCTAssertEqual(liveSigner(path, requirement: requirement), .failure(.badSignature))
+    }
+
+    func testAScriptCannotCarryThePinnedSigner() throws {
+        try helper()
+        XCTAssertEqual(refusal(check(try source(in: try sourceFolder()), facts: .live)), .notMachO)
+    }
+
+    // MARK: the switch and the re-checks
+
+    func testOffAndAFailedRecheckRemoveTheCopy() throws {
+        try helper()
+        let folder = try sourceFolder()
+        try source(in: folder)
+        let data = try dataFolder()
+        XCTAssertEqual(apply(data, enabled: true, sources: [folder]), .on(helper: home + "/" + pluginFolder + "/1.2.3/extension-host"))
+        XCTAssertTrue(copyExists(data))
+        XCTAssertEqual(apply(data, enabled: false, sources: [folder]), .off)
+        XCTAssertFalse(copyExists(data))
+        XCTAssertEqual(apply(data, enabled: true, sources: [folder]), .on(helper: home + "/" + pluginFolder + "/1.2.3/extension-host"))
+        // The next check fails (the source loses the Chrome ID): the copy goes.
+        try source(in: folder, origins: [edge])
+        XCTAssertEqual(apply(data, enabled: true, sources: [folder]), .unavailable(.originMissing))
+        XCTAssertFalse(copyExists(data))
+        // Not from the Web Store: nothing written.
+        try source(in: folder)
+        XCTAssertEqual(apply(data, enabled: true, store: false, sources: [folder]), .unavailable(.notFromWebStore))
+        XCTAssertFalse(copyExists(data))
+    }
+
+    func testANewLatestIsCheckedAgainAndItsFolderIsWatched() throws {
+        let first = try helper(binary: "/bin/ls")
+        try codesign(first, ["--force", "--sign", "-", "--options", "runtime"])
+        let requirement = try cdhashRequirement(first)
+        let folder = try sourceFolder()
+        try source(in: folder)
+        XCTAssertEqual(PinnedNativeHosts.symlinkFolders(of: latestPath), [home + "/" + pluginFolder])
+        guard case .success(let made) = PinnedNativeHosts.manifest(for: host, fromSourceAt: folder.appendingPathComponent(host.manifestName).path,
+                                                                   home: home, requirement: requirement, forbidden: forbidden) else {
+            return XCTFail("the first version was refused")
+        }
+        XCTAssertEqual(made.helper, home + "/" + pluginFolder + "/1.2.3/extension-host")
+        XCTAssertEqual(made.signer?.version, "1.2.3", "logged with the version")
+        // A new version moves latest: its binary is checked again (here it does not meet the requirement).
+        let second = try helper(version: "1.2.4", binary: "/bin/ls")
+        // Another build: another code directory (signing the same bytes ad hoc gives the same cdhash).
+        try codesign(second, ["--force", "--sign", "-", "--options", "runtime", "--identifier", "com.example.next"])
+        try FileManager.default.removeItem(atPath: home + "/" + pluginFolder + "/latest")
+        try FileManager.default.createSymbolicLink(atPath: home + "/" + pluginFolder + "/latest", withDestinationPath: "1.2.4")
+        let again = PinnedNativeHosts.manifest(for: host, fromSourceAt: folder.appendingPathComponent(host.manifestName).path,
+                                               home: home, requirement: requirement, forbidden: forbidden)
+        XCTAssertEqual(refusal(again), .wrongSigner)
+    }
+
+    // MARK: QA
+
+    func testAShippedBundleIgnoresTheQAOverrideAndTheTestRequirement() {
+        let shipped: [String: Any] = [ShippedBuild.releaseKey: true]
+        let verifying: [String: Any] = [ShippedBuild.releaseKey: true, ShippedBuild.verificationKey: true]
+        let environment = [host.qaOverrideEnvironmentKey: "1", host.testRequirementEnvironmentKey: "cdhash H\"00\""]
+        XCTAssertFalse(host.qaOverride(environment: environment, infoDictionary: shipped))
+        XCTAssertTrue(host.qaOverride(environment: environment, infoDictionary: verifying))
+        XCTAssertTrue(host.qaOverride(environment: environment, infoDictionary: [:]))
+        XCTAssertEqual(host.requirement(environment: environment, infoDictionary: shipped), host.signerRequirement)
+        XCTAssertEqual(host.requirement(testRequirement: "cdhash H\"11\"", environment: [:], infoDictionary: shipped), host.signerRequirement)
+        XCTAssertEqual(host.requirement(environment: environment, infoDictionary: verifying), "cdhash H\"00\"")
+        XCTAssertEqual(host.requirement(testRequirement: "cdhash H\"11\"", environment: environment, infoDictionary: verifying), "cdhash H\"11\"")
+        XCTAssertEqual(host.requirement(environment: [:], infoDictionary: verifying), host.signerRequirement)
+    }
+
+    func testTheSwitchIsOffByDefaultWithSecuritysText() {
+        let defaults = UserDefaults(suiteName: "rearc-pin-\(UUID().uuidString)")!
+        XCTAssertFalse(host.isOn(in: defaults))
+        XCTAssertEqual(host.label, "Allow the ChatGPT app to use the ChatGPT extension")
+        XCTAssertEqual(host.detail, "Lets the ChatGPT and Codex apps on this Mac read and act on your pages through the ChatGPT "
+            + "extension, and read your history and bookmarks, in every profile where it is installed, including sites you are "
+            + "signed in to. What they read goes to OpenAI with your ChatGPT account.")
+        XCTAssertEqual(host.signerRequirement, "anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists "
+            + "and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"2DC432GLL2\"")
+    }
+
+    func testOnlyAWebStoreInstallCounts() {
+        func prefs(_ entry: [String: Any]) -> [String: Any] { ["extensions": ["settings": [host.extensionID: entry]]] }
+        XCTAssertTrue(PinnedNativeHosts.isWebStoreEntry(prefs(["from_webstore": true, "location": 1, "state": 1]), extensionID: host.extensionID))
+        XCTAssertFalse(PinnedNativeHosts.isWebStoreEntry(prefs(["from_webstore": false, "location": 4]), extensionID: host.extensionID), "unpacked")
+        XCTAssertFalse(PinnedNativeHosts.isWebStoreEntry(prefs(["from_webstore": true, "location": 3]), extensionID: host.extensionID), "external")
+        XCTAssertFalse(PinnedNativeHosts.isWebStoreEntry(prefs(["from_webstore": true, "location": 5]), extensionID: host.extensionID), "policy")
+    }
+}
+
+private extension Result {
+    var isSuccess: Bool { if case .success = self { return true } else { return false } }
+}

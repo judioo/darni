@@ -143,7 +143,8 @@ enum ChromiumNativeMessagingHosts {
             copied.insert(name)
             changed.append(name)
         }
-        for name in copied where wanted[name] == nil {
+        // A pinned host has its own switch and checks (`PinnedNativeHosts.apply`).
+        for name in copied where wanted[name] == nil && PinnedNativeHost.entry(forManifest: name) == nil {
             try? fm.removeItem(at: target.appendingPathComponent(name))
             copied.remove(name)
         }
