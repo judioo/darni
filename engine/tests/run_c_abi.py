@@ -224,6 +224,10 @@ class Fixture(BaseHTTPRequestHandler):
             # c_abi_debugger_sessions_host.mm: a shared worker, a target that belongs to no tab.
             body = b"onconnect = (e) => e.ports[0].postMessage('up');"
             mime = "text/javascript"
+        elif self.path.startswith("/grp/"):
+            # The pages of c_abi_extension_tab_groups_host.mm (tab/116).
+            body = b"<!doctype html><title>grp " + self.path[5:].encode() + b"</title><p>grp page"
+            mime = "text/html"
         elif self.path.startswith("/dbg/"):
             # The pages of c_abi_debugger_sessions_host.mm; the one on screen starts the shared worker.
             body = (b"<!doctype html><title>dbg " + self.path[5:].encode() + b"</title><p>dbg page" +
@@ -415,6 +419,41 @@ def write_extensions(root):
     os.environ["REARC_DROP_CRX_ID"] = pack_crx3(drop, crx, root / "dropped.pem")
     os.environ["REARC_DROP_CRX"] = str(crx)
     return [cs, act, click]
+
+
+def write_group_extensions(root):
+    """c_abi_extension_tab_groups_host.mm (tab/116): two fixtures, "grp one" and "grp two", the
+    same code. The host drives them from its page with chrome.runtime.sendMessage
+    (externally_connectable), so no click is needed; each keeps a log of the tab group events it
+    receives (tabGroups.onCreated/onUpdated/onRemoved, tabs.onUpdated groupId)."""
+    made = []
+    for name in ("one", "two"):
+        d = root / f"grp-{name}"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "manifest.json").write_text(json.dumps({
+            "name": f"ReArc grp {name}", "version": "1.0", "manifest_version": 3,
+            "background": {"service_worker": "bg.js"}, "permissions": ["tabs", "tabGroups"],
+            "action": {"default_title": f"grp {name}"},
+            "externally_connectable": {"matches": ["http://127.0.0.1/*"]}}))
+        (d / "bg.js").write_text(
+            "const log=[];"
+            "chrome.tabGroups.onCreated.addListener(g=>log.push({e:'created',id:g.id}));"
+            "chrome.tabGroups.onUpdated.addListener(g=>log.push({e:'updated',id:g.id,title:g.title,color:g.color,collapsed:g.collapsed}));"
+            "chrome.tabGroups.onRemoved.addListener(g=>log.push({e:'removed',id:g.id}));"
+            "chrome.tabs.onUpdated.addListener((id,c)=>{if('groupId' in c)log.push({e:'tabGroup',tab:id,groupId:c.groupId});});"
+            "const ops={"
+            "tabs:async()=>(await chrome.tabs.query({})).filter(t=>t.url&&t.url.includes('/grp/')).map(t=>({id:t.id,windowId:t.windowId,groupId:t.groupId,url:t.url})),"
+            "group:async m=>await chrome.tabs.group(m.groupId!==undefined?{tabIds:m.tabIds,groupId:m.groupId}:{tabIds:m.tabIds}),"
+            "ungroup:async m=>{await chrome.tabs.ungroup(m.tabIds);return 'ok';},"
+            "update:async m=>{const g=await chrome.tabGroups.update(m.groupId,m.props);return {title:g.title,color:g.color,collapsed:g.collapsed};},"
+            "move:async m=>(await chrome.tabGroups.move(m.groupId,{index:-1})).id,"
+            "get:async m=>(await chrome.tabGroups.get(m.groupId)).title,"
+            "query:async()=>(await chrome.tabGroups.query({})).map(g=>g.id),"
+            "log:async()=>log.splice(0)};"
+            "chrome.runtime.onMessageExternal.addListener((m,s,reply)=>{ops[m.op](m).then(v=>reply({ok:true,value:v}),"
+            "e=>reply({ok:false,error:String(e&&e.message||e)}));return true;});")
+        made.append(d)
+    return made
 
 
 def write_debugger_session_extensions(root):
@@ -1450,7 +1489,7 @@ def main():
     if lsof:
         lsof.thread.start()
     try:
-        for kind in (sys.argv[1:] or ("launch", "devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "history", "danger", "discard", "passwords", "context", "permissions", "files", "dialogs", "helpers", "find", "downloads", "webui", "migration", "shutdown", "shutdown_veto", "fast_quit", "core", "services", "urls", "eval", "scheme_return", "profiles", "containers", "identity", "zoom", "messages", "branding", "theme", "display_capture", "dark_mode", "freeze", "freeze_now", "local_passkeys", "native_messaging", "safe_browsing_state", "old_downloads", "initial_preferences", "external_extensions", "otr_actions", "otr_visibility", "boost_markers", "debugger_sessions", "agent_compat", "no_ipv6_probe")):
+        for kind in (sys.argv[1:] or ("launch", "devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "history", "danger", "discard", "passwords", "context", "permissions", "files", "dialogs", "helpers", "find", "downloads", "webui", "migration", "shutdown", "shutdown_veto", "fast_quit", "core", "services", "urls", "eval", "scheme_return", "profiles", "containers", "identity", "zoom", "messages", "branding", "theme", "display_capture", "dark_mode", "freeze", "freeze_now", "local_passkeys", "native_messaging", "safe_browsing_state", "old_downloads", "initial_preferences", "external_extensions", "otr_actions", "otr_visibility", "boost_markers", "debugger_sessions", "agent_compat", "extension_tab_groups", "no_ipv6_probe")):
             if lsof:
                 lsof.kind = kind
             ran_kinds.append(kind)
@@ -1514,6 +1553,12 @@ def main():
                     # A release engine with --load-extension ends ReArcEngineShutdown in Chromium's
                     # teardown watchdog.
                     env["REARC_AGENT_SKIP_SHUTDOWN"] = "1"
+            if kind == "extension_tab_groups":
+                # Extension tab groups told to the host (tab/116): two fixtures.
+                fixtures = write_group_extensions((workspace / f"{kind}-fixtures").resolve())
+                env["REARC_EXTENSION_DIRS"] = ",".join(str(f) for f in fixtures)
+                if drops_test_switches(OUT):
+                    env["REARC_GRP_SKIP_SHUTDOWN"] = "1"
             if kind == "debugger_sessions":
                 # Debugger sessions told to the host (tab/112, DB-01): two fixtures.
                 fixtures = write_debugger_session_extensions((workspace / f"{kind}-fixtures").resolve())
@@ -1593,7 +1638,7 @@ def main():
                 quiet_local_state(profile)
                 with log.open("wb") as output:
                     result = subprocess.run(merge_disabled_features([
-                        "timeout", "-k", "5", "300" if kind in ("freeze", "freeze_now") else "120" if kind in ("devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "helpers", "webui", "urls", "profiles", "migration", "dialogs", "files", "permissions", "context", "passwords", "display_capture", "dark_mode", "otr_actions", "otr_visibility", "boost_markers", "debugger_sessions", "agent_compat") else "45", str(executable),
+                        "timeout", "-k", "5", "300" if kind in ("freeze", "freeze_now") else "120" if kind in ("devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "helpers", "webui", "urls", "profiles", "migration", "dialogs", "files", "permissions", "context", "passwords", "display_capture", "dark_mode", "otr_actions", "otr_visibility", "boost_markers", "debugger_sessions", "agent_compat", "extension_tab_groups") else "45", str(executable),
                         f"--user-data-dir={profile}", "--use-mock-keychain", f"--log-net-log={netlog}",
                         "--enable-logging=stderr",  # so an ignored test switch shows in the log (below)
                         # Chromium's "Your profile could not be opened correctly" is a modal alert on
@@ -1606,7 +1651,7 @@ def main():
                         *(["--process-per-site", *(["--disable-features=WebContentsDiscard"] if phase else [])] if kind == "discard" else []),
                         *(["--safebrowsing-manual-download-blacklist=" + hashlib.sha256(b"a" * 65536).hexdigest()] if kind == "danger" else []),
                         *(["--remote-debugging-port=0", "--enable-logging=stderr", "--vmodule=close_controller=1,rearc_keep_alive=1,keep_alive_registry=1,devtools_ui_bindings=1"] if kind in ("display_capture", "devtools", "webui", "helpers", "permissions", "passwords", "fullscreen", "pip", "extensions", "autofill", "leak", "save", "interstitials") else []),
-                        *(["--disable-backgrounding-occluded-windows"] if kind in ("freeze", "freeze_now", "display_capture", "dark_mode", "theme", "devtools", "helpers", "permissions", "passwords", "fullscreen", "pip", "pip_embedded", "perf", "extensions", "otr_actions", "otr_visibility", "boost_markers", "debugger_sessions", "agent_compat", "autofill", "leak", "save", "interstitials") else []),
+                        *(["--disable-backgrounding-occluded-windows"] if kind in ("freeze", "freeze_now", "display_capture", "dark_mode", "theme", "devtools", "helpers", "permissions", "passwords", "fullscreen", "pip", "pip_embedded", "perf", "extensions", "otr_actions", "otr_visibility", "boost_markers", "debugger_sessions", "agent_compat", "extension_tab_groups", "autofill", "leak", "save", "interstitials") else []),
                         *(["--use-fake-device-for-media-stream"] if kind == "permissions" else []),
                         # Chromium's own parameters: a tab hidden a second ago may be frozen (a release
                         # keeps five minutes). The sound of the page that must not be frozen goes to a
@@ -1646,6 +1691,7 @@ def main():
                            f"--apps-gallery-update-url=http://localhost:{server.server_port}/webstore/extension.crx"] if kind in ("extensions", "otr_actions") else []),
                         *(["--load-extension=" + env["REARC_EXTENSION_DIRS"]] if kind == "otr_visibility" else []),
                         *(["--load-extension=" + env["REARC_EXTENSION_DIRS"]] if kind == "agent_compat" else []),
+                        *(["--load-extension=" + env["REARC_EXTENSION_DIRS"]] if kind == "extension_tab_groups" else []),
                         # tab/112: Chrome's switch that hides its own warning must hide nothing from the host.
                         *(["--load-extension=" + env["REARC_EXTENSION_DIRS"], "--silent-debugger-extension-api"]
                           if kind == "debugger_sessions" else []),
