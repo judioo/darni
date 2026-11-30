@@ -108,6 +108,9 @@ public final class SidebarStore {
     }
     /// Each change of `selectedItemID` (diagnostics: the shell traces who moved it).
     @ObservationIgnored public var onSelectionChange: ((UUID?, UUID?) -> Void)?
+    /// tab/116: an extension's group was handed over to the person (shared or pinned); the shell
+    /// removes it from the engine so its creator can no longer address it. (group, extension ID)
+    @ObservationIgnored public var onExtensionGroupHandedOver: ((TabGroup.ID, String) -> Void)?
     public private(set) var closedTabStack = ClosedTabStack()
     public internal(set) var commandBarUsageBumps: [String: Int] = [:]
     public internal(set) var littleArcWindows: [LittleArcWindow] = []
@@ -881,6 +884,12 @@ public final class SidebarStore {
         guard let source = parent(of: id), let entry = entry(withID: id) else { return false }
         let target = resolvedParent(destination)
         guard canPlace(entry, in: target) else { return false }
+        // Pinning an extension's group hands it over to the person (tab/116), once the row is pinned.
+        var pinnedGroup: TabGroup.ID?
+        if case .tabGroup(let reference) = entry, case .section(_, .pinned) = target { pinnedGroup = reference.groupID }
+        defer {
+            if let group = pinnedGroup, case .section(_, .pinned)? = parent(of: id) { handOverExtensionGroup(group) }
+        }
 
         var removed = entry
         if case .favorites(let profileID) = source {

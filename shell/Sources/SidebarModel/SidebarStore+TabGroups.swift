@@ -270,7 +270,21 @@ extension SidebarStore {
         setSectionEntries(entries, for: section, spaceID: spaceID)
         expandedFolderIDs.insert(reference.id)
         notifyMutation(.insertItem(id: reference.id, spaceID: spaceID, container: section == .pinned ? .pinned : .unpinned, sortRank: reference.sortRank))
+        // An extension's group shared into a second space is the person's from now on.
+        handOverExtensionGroup(groupID)
         return .success(reference)
+    }
+
+    /// tab/116: the person shared an extension's group into another space or pinned it. It is
+    /// theirs for good: the extension's mark is cleared (so it syncs as any group from now on) and
+    /// `onExtensionGroupHandedOver` lets the shell remove it from the engine, so the extension can
+    /// no longer address it.
+    public func handOverExtensionGroup(_ groupID: TabGroup.ID) {
+        guard var group = tabGroupsByID[groupID], let owner = group.extensionOwnerID else { return }
+        group.extensionOwnerID = nil
+        writeTabGroup(group)
+        mutationJournal.record(.upsertItem(id: group.id))
+        onExtensionGroupHandedOver?(groupID, owner)
     }
 
     /// New Tab in Group: a tab at the end of the group's tabs. Not selected.
