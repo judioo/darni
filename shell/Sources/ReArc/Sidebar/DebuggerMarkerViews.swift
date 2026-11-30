@@ -1,3 +1,4 @@
+import AppKit
 import SidebarModel
 import SwiftUI
 
@@ -30,7 +31,11 @@ struct DebuggerMarkerLayer: View {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .strokeBorder(DebuggerMarker.color, lineWidth: DebuggerMarker.edgeWidth)
                     .allowsHitTesting(false)
-                DebuggerStrip(text: text) { tabIDs.forEach { model.stopDebugging(tab: $0) } }
+                DebuggerStrip(text: text, details: DebuggerSessionText.details(sessions),
+                              icon: sessions.first.flatMap { model.extensions.iconPNG(of: $0.extensionID) }.flatMap(NSImage.init(data:)),
+                              turnOff: tabIDs.flatMap { model.debuggerSessions.reattachedAfterStop(onTab: $0) }
+                                .map { session in (DebuggerSessionText.turnOffLabel(session), { model.turnOffDebuggingExtension(session.extensionID) }) },
+                              stop: { tabIDs.forEach { model.stopDebugging(tab: $0) } })
                     .padding(.top, toolbarHeight + 8 + topOffset)
             }
             .transition(.opacity)
@@ -38,22 +43,57 @@ struct DebuggerMarkerLayer: View {
     }
 }
 
-/// The strip: drawn as a toast is, with the symbol and Stop.
+/// Sessions on targets with no tab (another extension's worker, a browser-wide
+/// target): said in every browser window, as the windows-behind notice is,
+/// until they end. Stop ends them.
+struct DebuggerAppNoticeLayer: View {
+    let model: BrowserViewModel
+    var toolbarHeight: CGFloat = 0
+    var topOffset: CGFloat = 0
+
+    var body: some View {
+        let sessions = model.debuggerSessions.withoutTab
+        if let text = DebuggerSessionText.appNotice(sessions) {
+            DebuggerStrip(text: text, details: DebuggerSessionText.details(sessions),
+                          icon: sessions.first.flatMap { model.extensions.iconPNG(of: $0.extensionID) }.flatMap(NSImage.init(data:)),
+                          turnOff: model.debuggerSessions.reattachedAfterStop(onTab: nil)
+                            .map { session in (DebuggerSessionText.turnOffLabel(session), { model.turnOffDebuggingExtension(session.extensionID) }) },
+                          stop: { model.stopDebuggingWithoutTab() })
+                .padding(.top, toolbarHeight + 8 + topOffset)
+        }
+    }
+}
+
+/// The strip: drawn as a toast is, with the extension's icon (its name is its
+/// own claim; the icon and, in the tooltip, its ID make it checkable), Stop,
+/// and Turn Off for an extension that attached again after a Stop.
 struct DebuggerStrip: View {
     let text: String
+    var details: String = ""
+    var icon: NSImage? = nil
+    var turnOff: [(String, () -> Void)] = []
     let stop: () -> Void
 
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: DebuggerMarker.symbol)
                 .foregroundStyle(DebuggerMarker.color)
+            if let icon {
+                Image(nsImage: icon).resizable().interpolation(.high).frame(width: 16, height: 16)
+            }
             Text(text)
                 .font(.system(size: 12, weight: .medium))
                 .lineLimit(1)
                 .truncationMode(.tail)
+                .help(details)
             Button(DebuggerSessionText.stopLabel, action: stop)
                 .controlSize(.small)
                 .accessibilityHint("Ends the extension's control of this tab")
+            ForEach(Array(turnOff.enumerated()), id: \.offset) { _, item in
+                Button(item.0, action: item.1)
+                    .controlSize(.small)
+                    .accessibilityHint("Turns the extension off, so it cannot attach again")
+            }
         }
         .padding(.horizontal, 12)
         .frame(height: ShellToastView.height)

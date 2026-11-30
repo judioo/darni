@@ -325,8 +325,14 @@ final class BrowserViewModel {
     var extensionWindowsBehind: [ExtensionWindowBehind] = []
     /// Extensions' chrome.debugger sessions (DB-01): the page strip, the row and space marks.
     var debuggerSessions = DebuggerSessions()
+    /// tabs.move budget per extension (tab/114): 30 in 10 s, one toast per burst.
+    @ObservationIgnored var extensionMoveRate = ExtensionMoveRate()
     /// Ends one session through the engine (Chrome's Cancel); the detach event then removes it.
     @ObservationIgnored var stopDebuggerSession: (UInt64) -> Void = { _ in }
+    /// Turn Off <Extension> after a Stop: the engine's switch when it has one, else the extension's own page.
+    @ObservationIgnored var turnOffExtension: ((String) -> Void)?
+    /// DB-01's local log (`RotatingLog.debuggerURL`); nil writes nothing (tests).
+    @ObservationIgnored var debuggerLog: ((String) -> Void)? = nil
     /// The Dock icon has bounced for them since the user was last at Darni.
     @ObservationIgnored var extensionWindowAttentionRequested = false
     /// Whether Darni is the active app, and the Dock icon's single bounce

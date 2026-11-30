@@ -270,6 +270,7 @@ final class ChromiumShell: NSObject, BrowserWindowPresenting, NSWindowDelegate {
     private var downloadBackend: ChromiumDownloadBackend?
     /// Toolbar actions, popups, extension prompts, windows and tab requests (wave 27).
     private(set) var extensionHost: ChromiumExtensionHost?
+    private(set) var debuggerSessions: ChromiumDebuggerSessions?
     private(set) var devToolsHost: ChromiumDevToolsHost?
     /// The window showing the HTML-fullscreen page, the native state the
     /// shell wants for it (nil: leave it as the user has it), and the
@@ -445,6 +446,10 @@ final class ChromiumShell: NSObject, BrowserWindowPresenting, NSWindowDelegate {
         // Darni.sdef's commands (Allow other apps to control Darni; off until the person turns it on).
         let scripting = ScriptingController(model: model)
         model.scripting = scripting
+        // DB-01: the engine's debugger sessions mark the tabs they control.
+        let debuggerSessions = ChromiumDebuggerSessions(model: model, runtime: runtime)
+        debuggerSessions.install()
+        self.debuggerSessions = debuggerSessions
         ScriptingController.current = scripting
         let devToolsHost = ChromiumDevToolsHost(runtime: runtime, model: model)
         devToolsHost.install()

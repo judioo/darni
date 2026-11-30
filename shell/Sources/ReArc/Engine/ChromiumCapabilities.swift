@@ -82,6 +82,12 @@ struct ChromiumCapabilities: Equatable {
     static let tabFreezeNowFeature = "tab_freeze_now"
     static let websiteDarkModeFeature = "website_dark_mode"
     static let localPasskeysFeature = "local_passkeys"
+    /// tab/112 (security DB-01): chrome.debugger sessions told to the host, with Stop.
+    static let debuggerSessionsFeature = "debugger_sessions"
+    /// tab/113: an extension's new tab gets its window's size (engine-only; listed for the log).
+    static let extensionTabSizeFeature = "extension_tab_size"
+    /// tab/114: tabs.move asked of the host (extension tab request kind 5).
+    static let extensionTabMoveFeature = "extension_tab_move"
 
     /// ABI minor version that introduced each adopted feature (C-ABI.md).
     static let introducedIn: [String: UInt32] = [
@@ -156,6 +162,10 @@ struct ChromiumCapabilities: Equatable {
         // Numbered 1.72 and applied to the engine after 1.73's patch: the minor says an engine
         // may have it (72 or more), and only the feature's name says it does.
         localPasskeysFeature: 72,
+        debuggerSessionsFeature: 78,
+        // Bridge 0.93.0 (tab/113): a behaviour of the extension tab requests, no new call.
+        extensionTabSizeFeature: 78,
+        extensionTabMoveFeature: 79,
     ]
 
     /// nil when the engine does not export `ReArcEngineABIMinorVersion`.
@@ -294,6 +304,12 @@ struct ChromiumCapabilities: Equatable {
     /// `ReArcExtensionTabRequestRespondInBackground`: an import's new
     /// extensions open their pages unselected. Requires `extensionWindows`.
     var extensionBackgroundTabs: Bool
+    /// `ReArcEngineSetDebuggerCallback`, `ReArcDebuggerStop`, `ReArcDebuggerGetSessions` (DB-01).
+    var debuggerSessions: Bool
+    /// The engine sizes an extension's new tab (no shell call; the log says it).
+    var extensionTabSize: Bool
+    /// Extension tab request kind 5 and `ReArcExtensionTabRequestGetIndex`. Requires `extensionWindows`.
+    var extensionTabMove: Bool
     var pageThemeColor: Bool
     /// `ReArcEngineGetProcessDetails`: what the Task Manager shows besides
     /// the process list (pages and frames apart, extension and service
@@ -417,6 +433,9 @@ struct ChromiumCapabilities: Equatable {
         websiteDarkMode = profiles && adopted(Self.websiteDarkModeFeature)
         localPasskeys = profiles && adopted(Self.localPasskeysFeature)
         extensionBackgroundTabs = extensionWindows && adopted(Self.extensionBackgroundTabsFeature)
+        debuggerSessions = adopted(Self.debuggerSessionsFeature)
+        extensionTabSize = extensionWindows && adopted(Self.extensionTabSizeFeature)
+        extensionTabMove = extensionWindows && adopted(Self.extensionTabMoveFeature)
     }
 
     /// Inspect in the page menu: the shell opens a hosted frontend itself
@@ -513,6 +532,9 @@ struct ChromiumCapabilities: Equatable {
             (Self.displayCaptureHiddenTabFeature, screenSharingHiddenTabs),
             (Self.websiteDarkModeFeature, websiteDarkMode),
             (Self.localPasskeysFeature, localPasskeys),
+            (Self.debuggerSessionsFeature, debuggerSessions),
+            (Self.extensionTabSizeFeature, extensionTabSize),
+            (Self.extensionTabMoveFeature, extensionTabMove),
             (Self.pageThemeColorFeature, pageThemeColor),
             (Self.devToolsDockingFeature, devToolsDocking),
             (Self.extensionBackgroundTabsFeature, extensionBackgroundTabs),

@@ -8,10 +8,13 @@ import SidebarModel
 extension BrowserViewModel {
     func debuggerSessionAttached(_ session: DebuggerSession) {
         debuggerSessions.attached(session)
+        debuggerLog?(DebuggerSessionText.logLine(.attach, session))
     }
 
-    func debuggerSessionDetached(_ id: UInt64) {
-        debuggerSessions.detached(id)
+    /// `reason`: the engine's (0 ended, 1 stopped).
+    func debuggerSessionDetached(_ id: UInt64, reason: UInt32 = 0) {
+        guard let session = debuggerSessions.detached(id) else { return }
+        debuggerLog?(DebuggerSessionText.logLine(.detach, session, reason: reason))
     }
 
     /// The sessions on a tab (a sidebar tab or a Little Darni window, by its ID), oldest first.
@@ -19,14 +22,33 @@ extension BrowserViewModel {
         debuggerSessions.sessions(onTab: id)
     }
 
-    /// Stop on the strip: every session on that tab ends, as Chrome's Cancel does.
+    /// Stop on the strip: every session on that tab ends, as Chrome's Cancel does. Only these
+    /// sessions: an extension may attach again, and then the strip also offers Turn Off.
     func stopDebugging(tab id: UUID) {
-        for session in debuggerSessions.sessions(onTab: id) { stopDebuggerSession(session.id) }
+        stop(debuggerSessions.sessions(onTab: id))
     }
 
     /// Stop on the app-level notice: the sessions with no tab.
     func stopDebuggingWithoutTab() {
-        for session in debuggerSessions.withoutTab { stopDebuggerSession(session.id) }
+        stop(debuggerSessions.withoutTab)
+    }
+
+    private func stop(_ sessions: [DebuggerSession]) {
+        debuggerSessions.noteStopped(sessions.map(\.extensionID))
+        for session in sessions {
+            debuggerLog?(DebuggerSessionText.logLine(.stop, session))
+            stopDebuggerSession(session.id)
+        }
+    }
+
+    /// Turn Off <Extension>: offered only after a Stop, when the extension attached again.
+    func turnOffDebuggingExtension(_ extensionID: String) {
+        if let turnOffExtension {
+            turnOffExtension(extensionID)
+        } else if let url = URL(string: "chrome://extensions/?id=\(extensionID)") {
+            // No engine switch yet: the extension's own page, whose switch turns it off.
+            _ = openInNewTab(url)
+        }
     }
 
     /// Spaces holding a controlled tab: their icon is marked in the space switcher.

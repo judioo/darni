@@ -541,6 +541,8 @@ public struct ExtensionWindowReporter: Sendable {
 
 public enum ExtensionTabRequestKind: UInt32, Sendable {
     case createTab = 0, createWindow, optionsPage, activate
+    /// tabs.move (ABI 1.79, tab/114); 4 is the engine's link-open request, never sent here.
+    case move = 5
 }
 
 /// An extension's tabs.create / windows.create / openOptionsPage / tabs.update(active).
@@ -557,10 +559,13 @@ public struct ExtensionTabRequest: Identifiable, Equatable, Sendable {
     public var active: Bool
     public var url: String
     public var extensionID: String
+    /// kind move: the tab's place among the target window's tabs, -1 the end.
+    public var index: Int32
 
     public init(
         id: UInt64, profileID: UInt64, tabID: UInt64 = 0, openerTabID: UInt64 = 0, windowID: Int32 = 0,
-        kind: ExtensionTabRequestKind, isWithdrawal: Bool = false, active: Bool = true, url: String = "", extensionID: String = ""
+        kind: ExtensionTabRequestKind, isWithdrawal: Bool = false, active: Bool = true, url: String = "", extensionID: String = "",
+        index: Int32 = -1
     ) {
         self.id = id
         self.profileID = profileID
@@ -572,6 +577,7 @@ public struct ExtensionTabRequest: Identifiable, Equatable, Sendable {
         self.active = active
         self.url = url
         self.extensionID = extensionID
+        self.index = index
     }
 }
 
@@ -624,6 +630,9 @@ public enum ExtensionTabPlacement: Equatable, Sendable {
             return placed
         }
         switch request.kind {
+        case .move:
+            // tabs.move is placed by ExtensionTabMove, never here.
+            return .decline("a move places no new tab")
         case .activate:
             return request.tabID == 0 ? .decline("no tab to activate") : .activate(tab: request.tabID)
         case .createWindow:

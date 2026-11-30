@@ -52,9 +52,12 @@ struct ScriptSender: Equatable {
 
 /// Darni's local log of other apps' commands (ruling 9): one line per call,
 /// never synced or sent, kept to two files of `maxBytes`.
-enum ScriptingLog {
+/// A local log of two files of at most 256 KB each (`name`, `name.1`), in Darni's data folder:
+/// AppleScript commands (`scripting.log`) and extensions' debugger sessions (`debugger.log`).
+enum RotatingLog {
     static let maxBytes = 256 * 1024
-    static var defaultURL: URL { ShellDataLocation.root.appendingPathComponent("scripting.log", isDirectory: false) }
+    static var scriptingURL: URL { ShellDataLocation.root.appendingPathComponent("scripting.log", isDirectory: false) }
+    static var debuggerURL: URL { ShellDataLocation.root.appendingPathComponent("debugger.log", isDirectory: false) }
     private static let lock = NSLock()
 
     static func append(_ line: String, to url: URL, at time: Date = Date()) {
@@ -95,10 +98,10 @@ final class ScriptingController {
     private(set) var tokens = ScriptSpaceTokens()
     private var limits = ScriptRateLimits()
 
-    init(model: BrowserViewModel, defaults: UserDefaults = .standard, logFile: URL? = ScriptingLog.defaultURL) {
+    init(model: BrowserViewModel, defaults: UserDefaults = .standard, logFile: URL? = RotatingLog.scriptingURL) {
         self.model = model
         self.defaults = defaults
-        writeLog = { line in if let logFile { ScriptingLog.append(line, to: logFile) } }
+        writeLog = { line in if let logFile { RotatingLog.append(line, to: logFile) } }
     }
 
     var isAllowed: Bool { ScriptingControlPreference.isOn(in: defaults) }

@@ -66,4 +66,27 @@ final class DebuggerSessionsTests: XCTestCase {
         XCTAssertEqual(names, ["Helper (aaaaaa)", "Helper (bbbbbb)"])
         XCTAssertEqual(DebuggerSessionText.names([session(1, tab, "x", "")]), ["An extension"])
     }
+
+    /// Security PRE §1: Stop ends one session; a reattach shows again at once and offers Turn Off.
+    func testAReattachAfterStopIsShownAtOnceWithTurnOff() {
+        var sessions = DebuggerSessions()
+        sessions.attached(session(1, tab))
+        XCTAssertTrue(sessions.reattachedAfterStop(onTab: tab).isEmpty, "no Turn Off before a Stop")
+        sessions.noteStopped(["fcoeoabgfenejglbffodgkkbkcdhcgfn"])
+        sessions.detached(1)
+        sessions.attached(session(2, tab, at: 1))
+        XCTAssertTrue(sessions.isDebugged(tab), "no cool-down: the mark is back at once")
+        XCTAssertEqual(sessions.reattachedAfterStop(onTab: tab).map(\.id), [2])
+        XCTAssertEqual(DebuggerSessionText.turnOffLabel(session(2, tab)), "Turn Off Claude")
+    }
+
+    func testTheDetailsAlwaysGiveTheIDAndTheLogHasNoAddress() {
+        let details = DebuggerSessionText.details([session(1, tab)])
+        XCTAssertTrue(details.contains("Claude (fcoeoabgfenejglbffodgkkbkcdhcgfn)"))
+        let line = DebuggerSessionText.logLine(.detach, session(1, tab), reason: 1)
+        XCTAssertEqual(line, "debugger detach extension=fcoeoabgfenejglbffodgkkbkcdhcgfn tab=\(tab.uuidString) session=1 reason=stopped")
+        XCTAssertFalse(line.contains("http"))
+        XCTAssertEqual(DebuggerSessionText.logLine(.attach, session(3, nil)),
+                       "debugger attach extension=fcoeoabgfenejglbffodgkkbkcdhcgfn tab=none session=3")
+    }
 }

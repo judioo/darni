@@ -31,6 +31,10 @@ public struct DebuggerSession: Identifiable, Equatable, Sendable {
 /// saved and never synced.
 public struct DebuggerSessions: Equatable, Sendable {
     public private(set) var byID: [UInt64: DebuggerSession] = [:]
+    /// Extensions the person stopped this run. Stop ends one session only; if
+    /// one attaches again its mark returns at once and the strip also offers
+    /// to turn the extension off (security PRE §1, question 2). No cool-down.
+    public private(set) var stoppedByPerson: Set<String> = []
 
     public init() {}
 
@@ -45,6 +49,18 @@ public struct DebuggerSessions: Equatable, Sendable {
     @discardableResult
     public mutating func detached(_ id: UInt64) -> DebuggerSession? {
         byID.removeValue(forKey: id)
+    }
+
+    /// Stop pressed for these extensions.
+    public mutating func noteStopped(_ extensionIDs: [String]) {
+        stoppedByPerson.formUnion(extensionIDs)
+    }
+
+    /// Extensions controlling the tab again after the person stopped them: the strip offers Turn Off.
+    public func reattachedAfterStop(onTab tabID: UUID?) -> [DebuggerSession] {
+        let sessions = tabID.map { self.sessions(onTab: $0) } ?? withoutTab
+        var seen = Set<String>()
+        return sessions.filter { stoppedByPerson.contains($0.extensionID) && seen.insert($0.extensionID).inserted }
     }
 
     /// The tab closed: its sessions end with it (the engine also says so).
@@ -109,6 +125,29 @@ public enum DebuggerSessionText {
     }
 
     public static let stopLabel = "Stop"
+
+    public static func turnOffLabel(_ session: DebuggerSession) -> String {
+        "Turn Off \(names([session]).first ?? "Extension")"
+    }
+
+    /// The strip's details: each extension's name and its ID, which a name
+    /// alone cannot prove (an extension may call itself anything).
+    public static func details(_ sessions: [DebuggerSession]) -> String {
+        var seen = Set<String>()
+        return sessions.filter { seen.insert($0.extensionID).inserted }
+            .map { "\($0.extensionName.isEmpty ? "An extension" : $0.extensionName) (\($0.extensionID))" }
+            .joined(separator: "\n") + "\nIt uses the page debugger: it can read this page and act in it."
+    }
+
+    public enum LogEvent: String, Sendable { case attach, detach, stop }
+
+    /// A line of the local log: time is added by the log; extension ID, tab, session and
+    /// reason only. Never an address, a title or a page's content.
+    public static func logLine(_ event: LogEvent, _ session: DebuggerSession, reason: UInt32? = nil) -> String {
+        var line = "debugger \(event.rawValue) extension=\(session.extensionID) tab=\(session.tabID?.uuidString ?? "none") session=\(session.id)"
+        if let reason { line += reason == 1 ? " reason=stopped" : " reason=ended" }
+        return line
+    }
     /// The space icon's tooltip when a tab in that space is controlled.
     public static let spaceHelp = "An extension is controlling a tab in this space"
 }

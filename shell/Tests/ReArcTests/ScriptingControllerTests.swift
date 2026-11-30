@@ -220,9 +220,9 @@ final class ScriptingControllerTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("rearc-scripting-log-\(UUID().uuidString)")
         let file = directory.appendingPathComponent("scripting.log")
         let line = String(repeating: "x", count: 1000)
-        for _ in 0..<300 { ScriptingLog.append(line, to: file) }
+        for _ in 0..<300 { RotatingLog.append(line, to: file) }
         let size = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int)
-        XCTAssertLessThanOrEqual(size, ScriptingLog.maxBytes)
+        XCTAssertLessThanOrEqual(size, RotatingLog.maxBytes)
         XCTAssertTrue(FileManager.default.fileExists(atPath: file.appendingPathExtension("1").path), "one older file is kept")
         try? FileManager.default.removeItem(at: directory)
     }

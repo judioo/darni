@@ -67,6 +67,14 @@ final class ExtensionsController {
         return nil
     }
 
+    /// The extension's toolbar icon, when a tab has shown its action (the debugger strip shows it by the name).
+    func iconPNG(of extensionID: String) -> Data? {
+        for items in actionsByEngine.values {
+            if let png = items.first(where: { $0.id == extensionID })?.iconPNG { return png }
+        }
+        return nil
+    }
+
     func setActions(_ items: [ExtensionActionItem], for engine: AnyObject) {
         let key = ObjectIdentifier(engine)
         if actionsByEngine[key] != items { actionsByEngine[key] = items }

@@ -529,6 +529,13 @@ struct BrowserView: View {
                                 toolbarHeight: showsCardToolbar ? CardToolbarView.height : 0,
                                 topOffset: model.extensionWindowNotice(in: windowID) == nil ? 0 : ShellToastView.height + 6)
         }
+        // DB-01: sessions on targets with no tab, in every browser window.
+        .overlay(alignment: .top) {
+            DebuggerAppNoticeLayer(model: model, toolbarHeight: showsCardToolbar ? CardToolbarView.height : 0,
+                                   topOffset: (model.extensionWindowNotice(in: windowID) == nil ? 0 : ShellToastView.height + 6)
+                                       + (model.visibleTabIDs(in: windowID).contains(where: model.debuggerSessions.isDebugged)
+                                          ? ShellToastView.height + 6 : 0))
+        }
         // The whole card, its toolbar strip too, as in Arc.
         .overlay {
             PeekBackdropWash(isShown: model.showsPeek(in: windowID) && !model.isPeekPageFullscreen) {

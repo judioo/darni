@@ -256,8 +256,64 @@ final class ChromiumExtensionHost: ExtensionToolbarBackend {
         model.littleArcPageClosed(record.id)
     }
 
+    /// tabs.move (tab/114, security PRE §3): the shell's call. Only a plain Today tab moves, inside its
+    /// section or into another space of its profile; never pinned, a favorite or split by it; nothing
+    /// is selected, shown or focused; 30 moves in 10 s per extension, one toast per burst.
+    @MainActor
+    private func handleMove(_ request: ExtensionTabRequest) {
+        guard let model else { return decline(request, "no browser model") }
+        let store = model.store
+        let admitted = model.extensionMoveRate.admit(request.extensionID, at: Date())
+        guard admitted.allowed else {
+            if admitted.firstRefusal {
+                model.showToast("\(model.extensionToastName(request.extensionID)) moved many tabs; Darni stopped it",
+                                systemImage: "hand.raised")
+            }
+            return decline(request, "move rate")
+        }
+        reconcileWindows()
+        guard let engine = runtime.engine(forTab: request.tabID), engine.role == .tab,
+              case .tab(let tab)? = store.entry(withID: engine.shellID) else { return decline(request, "not a sidebar tab") }
+        let sourceSpace = store.spaceContaining(tabID: tab.id)
+        let targetKey = reporter.key(forWindowID: request.windowID)
+        // A space's own window (not an extension's window inside one).
+        let targetSpace = targetKey.flatMap { model.extensionSpaceWindows.window(withID: $0) == nil ? store.listedSpace(withID: $0)?.id : nil }
+        let parent = store.parent(of: tab.id)
+        let inSection: Bool = { if case .section(_, .unpinned)? = parent { return true } else { return false } }()
+        let currentWindow = reporter.reported[request.tabID]?.windowID
+        let siblings: [UUID] = {
+            guard case .section(let space, let section)? = parent else { return [] }
+            return store.entries(in: .section(spaceID: space, section: section)).compactMap { entry -> UUID? in
+                guard case .tab(let other) = entry, let id = runtime.engineTabIDs[other.id],
+                      reporter.reported[id]?.windowID == currentWindow else { return nil }
+                return other.id
+            }
+        }()
+        let sameProfile = targetSpace.flatMap { store.space(withID: $0)?.profileID } == sourceSpace.flatMap { store.space(withID: $0)?.profileID }
+        let shown = store.spaces.contains { store.isSelected(tab.id, inSpace: $0.id) }
+        switch ExtensionTabMove.decide(tabID: tab.id, kind: tab.kind, inSplitOrGroup: !inSection || store.splitContaining(tabID: tab.id) != nil,
+                                       isShown: shown, sourceSpace: sourceSpace, targetSpace: targetSpace, sameProfile: sameProfile,
+                                       index: Int(request.index), siblings: siblings) {
+        case .decline(let reason):
+            return decline(request, reason)
+        case .reorder(let neighbour):
+            if let neighbour {
+                _ = store.moveItem(tab.id, relativeTo: neighbour, after: false)
+            } else if let last = siblings.last(where: { $0 != tab.id }) {
+                _ = store.moveItem(tab.id, relativeTo: last, after: true)
+            }
+        case .toSpace(let space):
+            guard store.moveItem(tab.id, to: .section(spaceID: space, section: .unpinned), index: 0) else {
+                return decline(request, "could not move")
+            }
+        }
+        reconcileWindows()
+        _ = runtime.respondExtensionTabRequest(request.id, tab: request.tabID)
+    }
+
     @MainActor
     private func handleTabRequest(_ request: ExtensionTabRequest) {
+        if request.kind == .move { return handleMove(request) }
         guard let model else { return decline(request, "no browser model") }
         let store = model.store
         reconcileWindows()
