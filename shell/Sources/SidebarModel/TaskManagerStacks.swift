@@ -153,6 +153,10 @@ public struct TaskManagerTabSleep: Equatable, Sendable {
         self.openedInDarni = openedInDarni
     }
 
+    /// No page in memory: unloaded, or not loaded since Darni started. Dimmed
+    /// as in the sidebar, and Show Tab loads it (a row's, a tile's).
+    public var hasNoPage: Bool { state == .unloaded || state == .notLoaded }
+
     /// The Idle cell.
     public var idleText: String {
         openedInDarni || isOnScreen ? TaskManagerFormat.idle(idle, onScreen: isOnScreen) : TaskManagerHelp.notOpened
@@ -566,7 +570,7 @@ public struct TaskManagerRow: Equatable, Identifiable, Sendable {
     public var pid: Int32? { pids.count == 1 ? pids[0] : nil }
 
     /// No page in memory (unloaded or not loaded): dimmed, as in the sidebar.
-    public var isUnloaded: Bool { sleep?.state == .unloaded || sleep?.state == .notLoaded }
+    public var isUnloaded: Bool { sleep?.hasNoPage == true }
 
     /// Grey words after the title: which tab a frame is in, who shares the process.
     public var note: String {
