@@ -2000,6 +2000,12 @@ final class BrowserViewModel {
         cancelLittleArcOpenIn(for: id)
     }
 
+    /// The live Little Darni window whose page `engine` is, if any (an
+    /// extension's request or a closed tab names the engine, not the window).
+    func littleArcWindow(showing engine: AnyObject) -> LittleArcWindow? {
+        store.littleArcLiveWindows.first { engineHost.existingLittleArcEngine($0.id, profileID: $0.profileID) === engine }
+    }
+
     /// The page of Little Darni window `id` went away without the person: an
     /// extension's `tabs.remove`, or the page's own `window.close()`. The window
     /// has no other tab, so it closes as when the person closes it
