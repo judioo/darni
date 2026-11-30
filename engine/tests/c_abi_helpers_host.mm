@@ -95,7 +95,7 @@ static void advance() {
       // HistoryService query through Chromium's own page handler, then the
       // rendered chrome://history list itself.
       evaluate("chrome://history", [NSString stringWithFormat:@"const {BrowserProxyImpl}=await import('/browser_proxy.js');"
-          "const urls=await wait(async()=>{const r=await BrowserProxyImpl.getInstance().handler.queryHistory('',100,null,true,false);"
+          "const urls=await wait(async()=>{const r=await BrowserProxyImpl.getInstance().handler.queryHistory('',100,null,null,true,false,[]);"
           "const u=r.results.value.map(e=>e.url+'|'+e.title);return u.includes('%s/visit-a|ReArc visit A')&&u.includes('%s/visit-b|ReArc visit B')&&u;},'history service');"
           "const app=document.querySelector('history-app');await app.updateComplete;"
           "const titles=await wait(()=>{const list=app.shadowRoot.querySelector('history-list');const items=list?.shadowRoot?.querySelectorAll('history-item')||[];"

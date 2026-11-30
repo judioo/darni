@@ -1048,7 +1048,10 @@ class LsofSample:
 
 def engine_names(out, text):
     """True when the engine's framework holds `text` (read from the binary, not run)."""
-    for binary in (out / "Chromium.app/Contents/Frameworks").glob("Chromium Framework.framework/Versions/*/Chromium Framework"):
+    # A component (debug) build keeps the bridge in libchrome_dll.dylib, not in the framework binary.
+    binaries = [*(out / "Chromium.app/Contents/Frameworks").glob("Chromium Framework.framework/Versions/*/Chromium Framework"),
+                *[p for p in [out / "libchrome_dll.dylib"] if p.exists()]]
+    for binary in binaries:
         with binary.open("rb") as f:
             tail = b""
             while chunk := f.read(1 << 24):
@@ -1197,6 +1200,11 @@ def seed_old_downloads(history, folder):
             db.execute("INSERT INTO downloads_url_chains (id, chain_index, url) VALUES (?, 0, ?)",
                        (index + 1, f"http://127.0.0.1:1/old-download-{days}.txt"))
         db.commit()
+
+
+def scaled_timeout(seconds):
+    """A kind's time limit, times REARC_TIMEOUT_SCALE (default 1): a debug engine is several times slower."""
+    return str(int(float(seconds) * float(os.environ.get("REARC_TIMEOUT_SCALE", "1"))))
 
 
 def merge_disabled_features(args):
@@ -1647,7 +1655,7 @@ def main():
                 quiet_local_state(profile)
                 with log.open("wb") as output:
                     result = subprocess.run(merge_disabled_features([
-                        "timeout", "-k", "5", "300" if kind in ("freeze", "freeze_now") else "120" if kind in ("devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "helpers", "webui", "urls", "profiles", "migration", "dialogs", "files", "permissions", "context", "passwords", "display_capture", "dark_mode", "otr_actions", "otr_visibility", "boost_markers", "debugger_sessions", "agent_compat", "extension_tab_groups") else "45", str(executable),
+                        "timeout", "-k", "5", scaled_timeout("300" if kind in ("freeze", "freeze_now") else "120" if kind in ("devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "helpers", "webui", "urls", "profiles", "migration", "dialogs", "files", "permissions", "context", "passwords", "display_capture", "dark_mode", "otr_actions", "otr_visibility", "boost_markers", "debugger_sessions", "agent_compat", "extension_tab_groups") else "45"), str(executable),
                         f"--user-data-dir={profile}", "--use-mock-keychain", f"--log-net-log={netlog}",
                         "--enable-logging=stderr",  # so an ignored test switch shows in the log (below)
                         # Chromium's "Your profile could not be opened correctly" is a modal alert on
