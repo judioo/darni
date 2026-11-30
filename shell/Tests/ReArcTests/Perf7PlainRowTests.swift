@@ -23,9 +23,9 @@ final class Perf7PlainRowTests: XCTestCase {
         return (store, model, controller, table)
     }
 
-    private func drain() {
-        let deadline = Date().addingTimeInterval(0.2)
-        while Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+    /// Lets the sidebar list's queued rebuild run, as `Perf5ListTableTests.drain` does.
+    private func drain(file: StaticString = #filePath, line: UInt = #line) {
+        TestWait.forMainQueue(turns: 3, file: file, line: line)
     }
 
     private func cell(_ controller: SidebarListController, _ table: NSTableView, _ id: UUID) throws -> SidebarPlainRowCell {

@@ -263,9 +263,7 @@ final class ChromiumExtensionHost: ExtensionToolbarBackend {
     @MainActor
     private func littleArcTabClosed(_ event: ChromiumTabEvent, engine: ChromiumEngine) {
         guard event.closedReason != 0, engine.role == .littleArc, let model,
-              let record = model.store.littleArcLiveWindows.first(where: {
-                  model.engineHost.existingLittleArcEngine($0.id, profileID: $0.profileID) === engine
-              }) else { return }
+              let record = model.littleArcWindow(showing: engine) else { return }
         model.littleArcPageClosed(record.id)
     }
 
@@ -326,9 +324,7 @@ final class ChromiumExtensionHost: ExtensionToolbarBackend {
             runtime.respondExtensionTabRequestInBackground(request.id, tab: tab)
         case .activate(let tab):
             guard let engine = runtime.engine(forTab: tab) else { return decline(request, "tab \(tab) is not open") }
-            if engine.role == .littleArc, let record = store.littleArcLiveWindows.first(where: {
-                model.engineHost.existingLittleArcEngine($0.id, profileID: $0.profileID) === engine
-            }) {
+            if engine.role == .littleArc, let record = model.littleArcWindow(showing: engine) {
                 // Its one tab is its active tab already; the window comes forward only for the user.
                 if case .follow = model.programMayShow(littleArc: record, source: .extensionRequest) {
                     model.requestLittleArcWindow(record.id)

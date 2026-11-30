@@ -1054,12 +1054,12 @@ final class ChromiumShell: NSObject, BrowserWindowPresenting, NSWindowDelegate {
     /// state already did.
     @MainActor
     private func restoreFullScreen(_ window: NSWindow) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self, weak window] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + NewWindowPlacement.fullScreenDelay) { [weak self, weak window] in
             MainActor.assumeIsolated {
-                guard let self, let window, window.isVisible, !self.terminating,
-                      !window.styleMask.contains(.fullScreen),
+                guard let self, let window, !self.terminating,
                       self.sessionRecorder?.transitioning.contains(ObjectIdentifier(window)) != true else { return }
-                window.toggleFullScreen(nil)
+                // Visible and not in full screen already: as a new private window's.
+                NewWindowPlacement.enterFullScreen(window)
             }
         }
     }

@@ -22,11 +22,9 @@ enum PrivateWindowTheme {
 
     static func chrome(dark: Bool) -> ThemeChromeColors { dark ? Self.dark : light }
 
-    /// As a space's chrome is made (`SpaceThemeColorCache`).
+    /// As a space's chrome is made (`ThemeChromeColors.sidebar`).
     private static func makeChrome(dark: Bool) -> ThemeChromeColors {
-        let theme = theme(dark: dark)
-        let backdrop = SidebarBackdrop(theme: theme, dark: dark)
-        return ThemeChromeColors(theme: theme, dark: backdrop.prefersLightInk, windowDark: dark, backdrop: backdrop)
+        ThemeChromeColors.sidebar(theme: theme(dark: dark), dark: dark)
     }
 }
 
@@ -167,17 +165,7 @@ struct PrivateSidebarView: View {
     }
 
     private func navButton(_ symbol: String, help: String, enabled: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 13))
-                .frame(width: 26, height: 22)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(enabled ? chrome.glyph : chrome.tertiaryText)
-        .disabled(!enabled)
-        .help(help)
-        .accessibilityLabel(help)
+        SidebarNavButton(symbol: symbol, help: help, enabled: enabled, action: action)
     }
 
     // MARK: The address
@@ -326,9 +314,7 @@ private struct PrivateTabRow: View {
 extension BrowserViewModel {
     /// Copy URL on a private tab's row: the link as Copy URL gives it, without trackers.
     func copyPrivateTabURL(_ url: URL) {
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setString(linkForCopying(url).url.absoluteString, forType: .string)
+        writeCopiedLinks(linkForCopying(url).url.absoluteString)
     }
 
     /// Manage Extensions from a private window. chrome://extensions is the

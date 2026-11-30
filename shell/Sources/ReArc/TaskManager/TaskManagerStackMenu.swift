@@ -34,10 +34,13 @@ struct TaskManagerMenuTarget {
         endCount = max(1, controller.allStacks.filter { !keys.isDisjoint(with: $0.selectionKeys) }.count)
     }
 
+    /// Show Tab's title: it loads a tab with no page in memory, and says so.
+    var showTabTitle: String { isUnloaded ? "Show and Load Tab" : "Show Tab" }
+
     /// A row of the Heat grid or a tile of the Memory map: always that stack alone.
     init(stack: TaskManagerStack) {
         tab = stack.tab
-        isUnloaded = stack.sleep?.state == .unloaded || stack.sleep?.state == .notLoaded
+        isUnloaded = stack.sleep?.hasNoPage == true
         self.stack = stack
         stackID = stack.id
         hasProcess = !stack.members.isEmpty
@@ -68,7 +71,7 @@ enum TaskManagerStackMenu {
 
     /// The menu in sections; a divider goes between them.
     static func sections(for target: TaskManagerMenuTarget, controller: TaskManagerController) -> [[Entry]] {
-        var tabItems = [Entry(action: .showTab, title: target.isUnloaded ? "Show and Load Tab" : "Show Tab",
+        var tabItems = [Entry(action: .showTab, title: target.showTabTitle,
                               isEnabled: controller.canShowTab(target.tab), help: nil) { [weak controller] in
             guard let controller, controller.endQuestion == nil else { return }
             controller.showTab(target.tab)
@@ -164,7 +167,7 @@ extension View {
     func taskManagerShowTabAction(_ stack: TaskManagerStack, controller: TaskManagerController) -> some View {
         accessibilityActions {
             if controller.canShowTab(stack.tab) {
-                Button(TaskManagerMenuTarget(stack: stack).isUnloaded ? "Show and Load Tab" : "Show Tab") {
+                Button(TaskManagerMenuTarget(stack: stack).showTabTitle) {
                     TaskManagerStackMenu.click(stack, count: 2, controller: controller)
                 }
             }
