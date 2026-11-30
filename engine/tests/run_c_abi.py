@@ -218,6 +218,10 @@ class Fixture(BaseHTTPRequestHandler):
         elif self.path == "/ext":
             body = b"<!doctype html><title>ext</title><p>extension fixture page"
             mime = "text/html"
+        elif self.path.startswith("/agent/"):
+            # c_abi_agent_compat_host.mm: the pages an agent extension opens and works in.
+            body = b"<!doctype html><title>agent " + self.path[7:].encode() + b"</title><p>agent page"
+            mime = "text/html"
         elif self.path.startswith("/search?"):
             body = b"<!doctype html><title>ReArc search</title><p>results"
             mime = "text/html"
@@ -385,6 +389,89 @@ def write_extensions(root):
     os.environ["REARC_DROP_CRX_ID"] = pack_crx3(drop, crx, root / "dropped.pem")
     os.environ["REARC_DROP_CRX"] = str(crx)
     return [cs, act, click]
+
+
+def write_agent_compat_extension(root):
+    """A local unpacked MV3 "agent" for c_abi_agent_compat_host.mm: the APIs an agent extension
+    such as Claude in Chrome drives a browser with (windows, tabs, tabGroups, debugger,
+    sidePanel, captureVisibleTab, their events). A click on its action runs every call once and
+    writes what each gave into the clicked tab (`agentCompat`). It never fails as a whole: each
+    call is reported ok or with its error, and a call that does not answer in 8 s as a timeout."""
+    directory = root / "agent"
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "manifest.json").write_text(json.dumps({
+        "name": "ReArc agent compatibility probe", "version": "1.0", "manifest_version": 3,
+        "background": {"service_worker": "bg.js"},
+        "permissions": ["tabs", "tabGroups", "debugger", "sidePanel", "scripting", "storage"],
+        "host_permissions": ["<all_urls>"],
+        "action": {"default_title": "Agent probe"},
+        "side_panel": {"default_path": "panel.html"},
+    }))
+    (directory / "panel.html").write_text("<!doctype html><title>agent panel</title><p>panel")
+    (directory / "bg.js").write_text(
+        "const within=(p,ms=8000)=>Promise.race([p,new Promise((_,no)=>setTimeout(()=>no(new Error('timeout')),ms))]);"
+        "chrome.action.onClicked.addListener(tab=>{"
+        # sidePanel.open needs the click's user gesture: asked before the first await.
+        "let panel;try{panel=within(chrome.sidePanel.open({tabId:tab.id})).then(()=>'ok',e=>'error:'+e.message);}"
+        "catch(e){panel=Promise.resolve('error:'+e.message);}"
+        "run(tab,panel);});"
+        "async function run(tab,panel){"
+        "const r={};"
+        "const step=async(name,f)=>{try{r[name]={ok:true,value:await within(f())};}catch(e){r[name]={ok:false,error:String(e&&e.message||e)};}};"
+        "const origin=new URL(tab.url).origin;"
+        "r.clicked={id:tab.id,windowId:tab.windowId};"
+        "r.sidePanelOpen=await panel;"
+        "await step('sidePanelOptions',async()=>{await chrome.sidePanel.setPanelBehavior({openPanelOnActionClick:false});"
+        "await chrome.sidePanel.setOptions({tabId:tab.id,path:'panel.html',enabled:true});return (await chrome.sidePanel.getOptions({tabId:tab.id})).path;});"
+        "const events={};"
+        "for(const [ns,ev] of [['windows','onCreated'],['windows','onRemoved'],['windows','onFocusChanged'],['windows','onBoundsChanged'],"
+        "['tabs','onCreated'],['tabs','onUpdated'],['tabs','onActivated'],['tabs','onRemoved'],['tabs','onAttached'],['tabs','onDetached'],"
+        "['tabGroups','onCreated'],['tabGroups','onUpdated'],['tabGroups','onRemoved'],['debugger','onDetach'],['debugger','onEvent'],"
+        "['sidePanel','onOpened'],['sidePanel','onClosed']]){"
+        "const key=ns+'.'+ev;try{events[key]=0;chrome[ns][ev].addListener(()=>{events[key]++;});}catch(e){events[key]='error:'+e.message;}}"
+        "r.events=events;"
+        "await step('windowsGetAll',async()=>(await chrome.windows.getAll({populate:true})).map(w=>({id:w.id,focused:w.focused,tabs:w.tabs.length,type:w.type})));"
+        "await step('windowsGetCurrent',async()=>(await chrome.windows.getCurrent()).id);"
+        "await step('windowsGetLastFocused',async()=>(await chrome.windows.getLastFocused()).id);"
+        "let nw,second,group;"
+        "await step('windowsCreate',async()=>{nw=await chrome.windows.create({url:origin+'/agent/first',focused:true,type:'normal'});"
+        "return {id:nw.id,tabs:nw.tabs.map(t=>t.id),type:nw.type};});"
+        "if(nw)await step('tabsCreateInWindow',async()=>{second=await chrome.tabs.create({windowId:nw.id,url:origin+'/agent/second',active:false});"
+        "return {id:second.id,windowId:second.windowId};});"
+        "if(nw&&second)await step('tabsGroup',async()=>{group=await chrome.tabs.group({tabIds:[nw.tabs[0].id,second.id]});return group;});"
+        "if(group!==undefined){"
+        "await step('tabGroupsUpdate',async()=>{const g=await chrome.tabGroups.update(group,{title:'Agent',color:'yellow'});return {title:g.title,color:g.color,windowId:g.windowId};});"
+        "await step('tabGroupsQuery',async()=>(await chrome.tabGroups.query({windowId:nw.id})).length);"
+        "await step('tabsQueryGroup',async()=>(await chrome.tabs.query({groupId:group})).length);"
+        "await step('tabsUngroup',async()=>{await chrome.tabs.ungroup(second.id);return (await chrome.tabs.get(second.id)).groupId;});}"
+        "if(nw)await step('windowsUpdateFocused',async()=>{const w=await chrome.windows.update(nw.id,{focused:true});return {id:w.id,focused:w.focused};});"
+        # chrome.debugger in three steps, so a screenshot that never comes does not hide the attach.
+        "const debug=async(prefix,tabId)=>{const t={tabId};"
+        "await step(prefix+'Attach',async()=>{await chrome.debugger.attach(t,'1.3');"
+        "return (await chrome.debugger.sendCommand(t,'Runtime.evaluate',{expression:'6*7',returnByValue:true})).result.value;});"
+        "if(!r[prefix+'Attach'].ok)return;"
+        "await step(prefix+'Screenshot',async()=>(await within(chrome.debugger.sendCommand(t,'Page.captureScreenshot',{format:'png'}),5000)).data.length);"
+        "await step(prefix+'Detach',async()=>{await chrome.debugger.detach(t);return 'detached';});};"
+        "if(nw)await debug('debugger',nw.tabs[0].id);"
+        "await step('debuggerTargets',async()=>(await chrome.debugger.getTargets()).filter(t=>t.tabId!==undefined).length);"
+        "await step('captureVisibleTab',async()=>(await chrome.tabs.captureVisibleTab(tab.windowId,{format:'png'})).length);"
+        "const pause=()=>new Promise(ok=>setTimeout(ok,700));"
+        "await pause();"
+        "await step('captureVisibleTabCurrent',async()=>(await chrome.tabs.captureVisibleTab({format:'png'})).length);"
+        # The other space: a window whose tabs are not on screen (the host gives them no view).
+        "const windows=await chrome.windows.getAll({populate:true});"
+        "const hidden=windows.find(w=>w.id!==tab.windowId&&(!nw||w.id!==nw.id));"
+        "r.hiddenWindow=hidden?{id:hidden.id,tabs:hidden.tabs.length}:null;"
+        "if(hidden){"
+        "await pause();"
+        "await step('captureVisibleTabHiddenWindow',async()=>(await chrome.tabs.captureVisibleTab(hidden.id,{format:'png'})).length);"
+        "await debug('debuggerHiddenTab',hidden.tabs[0].id);}"
+        "if(nw)await step('windowsRemove',async()=>{await chrome.windows.remove(nw.id);return 'removed';});"
+        "for(const id of [second&&second.id,nw&&nw.tabs[0].id])if(id){try{await within(chrome.tabs.remove(id),3000);}catch(e){}}"
+        # Events are counted as they come; the last ones (tabs closed) are given a moment.
+        "await new Promise(ok=>setTimeout(ok,1000));"
+        "await chrome.scripting.executeScript({target:{tabId:tab.id},func:x=>{document.documentElement.dataset.agentCompat=x;},args:[JSON.stringify(r)]});}")
+    return [directory]
 
 
 def pack_crx3(source, out, key):
@@ -783,7 +870,7 @@ def main():
     worker = threading.Thread(target=server.serve_forever, daemon=True)
     worker.start()
     try:
-        for kind in (sys.argv[1:] or ("launch", "devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "history", "danger", "discard", "passwords", "context", "permissions", "files", "dialogs", "helpers", "find", "downloads", "webui", "migration", "shutdown", "shutdown_veto", "fast_quit", "core", "services", "urls", "eval", "scheme_return", "profiles", "containers", "identity", "zoom", "messages", "branding", "theme", "display_capture", "dark_mode", "freeze", "freeze_now", "local_passkeys")):
+        for kind in (sys.argv[1:] or ("launch", "devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "history", "danger", "discard", "passwords", "context", "permissions", "files", "dialogs", "helpers", "find", "downloads", "webui", "migration", "shutdown", "shutdown_veto", "fast_quit", "core", "services", "urls", "eval", "scheme_return", "profiles", "containers", "identity", "zoom", "messages", "branding", "theme", "display_capture", "dark_mode", "freeze", "freeze_now", "local_passkeys", "agent_compat")):
             source = ENGINE / f"tests/c_abi_{kind}_host.mm"
             refuse_offline_unsafe_host(kind, source.read_text(errors="replace"), OUT)
             subprocess.run([
@@ -817,6 +904,14 @@ def main():
                 env["REARC_EXTENSION_DIRS"] = ",".join(str(f) for f in fixtures)
                 env["REARC_DROP_CRX"] = os.environ["REARC_DROP_CRX"]
                 env["REARC_DROP_CRX_ID"] = os.environ["REARC_DROP_CRX_ID"]
+            if kind == "agent_compat":
+                # What an agent extension can do with Darni's windows (agent integration step 1).
+                fixtures = write_agent_compat_extension((workspace / f"{kind}-fixtures").resolve())
+                env["REARC_EXTENSION_DIRS"] = ",".join(str(f) for f in fixtures)
+                if drops_test_switches(OUT):
+                    # A release engine with --load-extension ends ReArcEngineShutdown in Chromium's
+                    # teardown watchdog (c_abi_otr_actions_host.mm on t3/private-window-size-extensions).
+                    env["REARC_AGENT_SKIP_SHUTDOWN"] = "1"
             if kind in ("downloads", "danger", "extensions", "freeze"):
                 downloads = (workspace / f"downloads-{kind}").resolve()
                 downloads.mkdir(exist_ok=True)
@@ -842,14 +937,14 @@ def main():
                 quiet_local_state(profile)
                 with log.open("wb") as output:
                     result = subprocess.run(merge_disabled_features([
-                        "timeout", "-k", "5", "300" if kind in ("freeze", "freeze_now") else "120" if kind in ("devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "helpers", "webui", "urls", "profiles", "migration", "dialogs", "files", "permissions", "context", "passwords", "display_capture", "dark_mode") else "45", str(executable),
+                        "timeout", "-k", "5", "300" if kind in ("freeze", "freeze_now") else "120" if kind in ("devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "helpers", "webui", "urls", "profiles", "migration", "dialogs", "files", "permissions", "context", "passwords", "display_capture", "dark_mode", "agent_compat") else "45", str(executable),
                         f"--user-data-dir={profile}", "--use-mock-keychain", f"--log-net-log={netlog}",
                         "--enable-logging=stderr",  # so an ignored test switch shows in the log (below)
                         *NO_OUTSIDE_NETWORK,
                         *(["--process-per-site", *(["--disable-features=WebContentsDiscard"] if phase else [])] if kind == "discard" else []),
                         *(["--safebrowsing-manual-download-blacklist=" + hashlib.sha256(b"a" * 65536).hexdigest()] if kind == "danger" else []),
                         *(["--remote-debugging-port=0", "--enable-logging=stderr", "--vmodule=close_controller=1,rearc_keep_alive=1,keep_alive_registry=1,devtools_ui_bindings=1"] if kind in ("display_capture", "devtools", "webui", "helpers", "permissions", "passwords", "fullscreen", "pip", "extensions", "autofill", "leak", "save", "interstitials") else []),
-                        *(["--disable-backgrounding-occluded-windows"] if kind in ("freeze", "freeze_now", "display_capture", "dark_mode", "theme", "devtools", "helpers", "permissions", "passwords", "fullscreen", "pip", "pip_embedded", "perf", "extensions", "autofill", "leak", "save", "interstitials") else []),
+                        *(["--disable-backgrounding-occluded-windows"] if kind in ("freeze", "freeze_now", "display_capture", "dark_mode", "theme", "devtools", "helpers", "permissions", "passwords", "fullscreen", "pip", "pip_embedded", "perf", "extensions", "agent_compat", "autofill", "leak", "save", "interstitials") else []),
                         *(["--use-fake-device-for-media-stream"] if kind == "permissions" else []),
                         # Chromium's own parameters: a tab hidden a second ago may be frozen (a release
                         # keeps five minutes). The sound of the page that must not be frozen goes to a
@@ -876,6 +971,7 @@ def main():
                         *(["--load-extension=" + env["REARC_EXTENSION_DIRS"],
                            f"--apps-gallery-url=http://localhost:{server.server_port}/",
                            f"--apps-gallery-update-url=http://localhost:{server.server_port}/webstore/extension.crx"] if kind == "extensions" else []),
+                        *(["--load-extension=" + env["REARC_EXTENSION_DIRS"]] if kind == "agent_compat" else []),
                     ]), stdout=output, stderr=subprocess.STDOUT, env=env)
                 ignored = ignored_test_switches(log.read_text(errors="replace"))
                 assert not ignored, (f"{kind}: the engine ignored test switch(es) {ignored}; the host must call "
