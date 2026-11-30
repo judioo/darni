@@ -17,13 +17,17 @@ public struct DebuggerSession: Identifiable, Equatable, Sendable {
     public var extensionID: String
     public var extensionName: String
     public var startedAt: Date
+    /// The engine's profile of the session (a container is its own): Turn Off acts in it only.
+    public var engineProfileID: UInt64
 
-    public init(id: UInt64, tabID: UUID?, extensionID: String, extensionName: String, startedAt: Date = Date()) {
+    public init(id: UInt64, tabID: UUID?, extensionID: String, extensionName: String, startedAt: Date = Date(),
+                engineProfileID: UInt64 = 0) {
         self.id = id
         self.tabID = tabID
         self.extensionID = extensionID
         self.extensionName = extensionName
         self.startedAt = startedAt
+        self.engineProfileID = engineProfileID
     }
 }
 
@@ -89,14 +93,15 @@ public struct DebuggerSessions: Equatable, Sendable {
 /// What the page strip, the row mark and the app-level notice say.
 public enum DebuggerSessionText {
     /// Each extension once, in the order it started. Two extensions with the
-    /// same name are told apart by the start of their IDs.
+    /// same name are told apart by their IDs' first 12 characters (security,
+    /// MERGE-DB-01-shell-159: 6 were too few to check against chrome://extensions).
     public static func names(_ sessions: [DebuggerSession]) -> [String] {
         var seen = Set<String>()
         let distinct = sessions.filter { seen.insert($0.extensionID).inserted }
         let counts = Dictionary(grouping: distinct, by: \.extensionName).mapValues(\.count)
         return distinct.map { session in
             let name = session.extensionName.isEmpty ? "An extension" : session.extensionName
-            return (counts[session.extensionName] ?? 0) > 1 ? "\(name) (\(session.extensionID.prefix(6)))" : name
+            return (counts[session.extensionName] ?? 0) > 1 ? "\(name) (\(session.extensionID.prefix(Self.inlineIDLength)))" : name
         }
     }
 
@@ -125,6 +130,8 @@ public enum DebuggerSessionText {
     }
 
     public static let stopLabel = "Stop"
+    /// How much of an ID is shown inline when two names clash (the full ID is always in the details).
+    public static let inlineIDLength = 12
 
     public static func turnOffLabel(_ session: DebuggerSession) -> String {
         "Turn Off \(names([session]).first ?? "Extension")"
@@ -139,7 +146,7 @@ public enum DebuggerSessionText {
             .joined(separator: "\n") + "\nIt uses the page debugger: it can read this page and act in it."
     }
 
-    public enum LogEvent: String, Sendable { case attach, detach, stop }
+    public enum LogEvent: String, Sendable { case attach, detach, stop, turnOff = "turn-off" }
 
     /// A line of the local log: time is added by the log; extension ID, tab, session and
     /// reason only. Never an address, a title or a page's content.
@@ -150,4 +157,9 @@ public enum DebuggerSessionText {
     }
     /// The space icon's tooltip when a tab in that space is controlled.
     public static let spaceHelp = "An extension is controlling a tab in this space"
+
+    /// Turn Off refused by the management policy (a policy install).
+    public static func managed(_ name: String) -> String {
+        "\(name) is managed by your organisation and can\u{2019}t be turned off here"
+    }
 }

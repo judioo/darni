@@ -41,13 +41,20 @@ extension BrowserViewModel {
         }
     }
 
-    /// Turn Off <Extension>: offered only after a Stop, when the extension attached again.
-    func turnOffDebuggingExtension(_ extensionID: String) {
-        if let turnOffExtension {
-            turnOffExtension(extensionID)
-        } else if let url = URL(string: "chrome://extensions/?id=\(extensionID)") {
-            // No engine switch yet: the extension's own page, whose switch turns it off.
-            _ = openInNewTab(url)
+    /// Turn Off <Extension>: offered only after a Stop, when the extension attached again, and
+    /// reached only from the person's click on the strip (security: no script, AppleScript or
+    /// extension path). Disable only, in the session's profile; never uninstall.
+    func turnOffDebuggingExtension(_ session: DebuggerSession) {
+        debuggerLog?(DebuggerSessionText.logLine(.turnOff, session))
+        switch turnOffExtension?(session.extensionID, session.engineProfileID) ?? .unavailable {
+        case .turnedOff:
+            return
+        case .managed:
+            let name = session.extensionName.isEmpty ? extensionToastName(session.extensionID) : session.extensionName
+            showToast(DebuggerSessionText.managed(name), systemImage: "lock.fill")
+        case .unavailable:
+            // An engine without the call: the extension's own page, whose switch turns it off.
+            if let url = URL(string: "chrome://extensions/?id=\(session.extensionID)") { _ = openInNewTab(url) }
         }
     }
 
@@ -55,4 +62,13 @@ extension BrowserViewModel {
     var debuggedSpaceIDs: Set<Space.ID> {
         Set(debuggerSessions.debuggedTabIDs.compactMap { store.spaceContaining(tabID: $0) })
     }
+}
+
+/// What the engine said to Turn Off (tab/115).
+enum ExtensionTurnOffResult: Equatable {
+    case turnedOff
+    /// The management policy keeps it on (a policy install), or it is Darni's own component.
+    case managed
+    /// No such call in this engine, or the extension or profile is gone.
+    case unavailable
 }

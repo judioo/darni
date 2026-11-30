@@ -37,7 +37,7 @@ final class ExtensionTabMoveTests: XCTestCase {
     }
 
     func testThirtyMovesInTenSecondsThenOneToastPerBurst() {
-        var rate = ExtensionMoveRate()
+        var rate = ExtensionEventRate()
         let t0 = Date(timeIntervalSinceReferenceDate: 800_000_000)
         for i in 0..<30 { XCTAssertTrue(rate.admit("x", at: t0.addingTimeInterval(Double(i) * 0.1)).allowed) }
         XCTAssertEqual(rate.admit("x", at: t0.addingTimeInterval(3)).firstRefusal, true)

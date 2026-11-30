@@ -39,9 +39,9 @@ public enum ExtensionTabMove {
     }
 }
 
-/// Moves count against a per-extension budget: 30 in 10 s (security §3), one
-/// toast per burst. A refused move does nothing, then or later.
-public struct ExtensionMoveRate: Equatable, Sendable {
+/// A per-extension budget of tab moves (tab/114) or group events (tab/116): 30 in 10 s
+/// (security), one toast per burst. A refused one does nothing, then or later. One instance per kind.
+public struct ExtensionEventRate: Equatable, Sendable {
     public static let limit = 30
     public static let window: TimeInterval = 10
     private var times: [String: [Date]] = [:]

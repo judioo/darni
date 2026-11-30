@@ -88,6 +88,8 @@ struct ChromiumCapabilities: Equatable {
     static let extensionTabSizeFeature = "extension_tab_size"
     /// tab/114: tabs.move asked of the host (extension tab request kind 5).
     static let extensionTabMoveFeature = "extension_tab_move"
+    /// tab/115: Turn Off on the debugger strip (`ReArcProfileDisableExtension`; nothing turns one on).
+    static let extensionDisableFeature = "extension_disable"
 
     /// ABI minor version that introduced each adopted feature (C-ABI.md).
     static let introducedIn: [String: UInt32] = [
@@ -166,6 +168,7 @@ struct ChromiumCapabilities: Equatable {
         // Bridge 0.93.0 (tab/113): a behaviour of the extension tab requests, no new call.
         extensionTabSizeFeature: 78,
         extensionTabMoveFeature: 79,
+        extensionDisableFeature: 80,
     ]
 
     /// nil when the engine does not export `ReArcEngineABIMinorVersion`.
@@ -310,6 +313,8 @@ struct ChromiumCapabilities: Equatable {
     var extensionTabSize: Bool
     /// Extension tab request kind 5 and `ReArcExtensionTabRequestGetIndex`. Requires `extensionWindows`.
     var extensionTabMove: Bool
+    /// `ReArcProfileDisableExtension`, for Turn Off. Requires `debuggerSessions`.
+    var extensionDisable: Bool
     var pageThemeColor: Bool
     /// `ReArcEngineGetProcessDetails`: what the Task Manager shows besides
     /// the process list (pages and frames apart, extension and service
@@ -436,6 +441,7 @@ struct ChromiumCapabilities: Equatable {
         debuggerSessions = adopted(Self.debuggerSessionsFeature)
         extensionTabSize = extensionWindows && adopted(Self.extensionTabSizeFeature)
         extensionTabMove = extensionWindows && adopted(Self.extensionTabMoveFeature)
+        extensionDisable = debuggerSessions && adopted(Self.extensionDisableFeature)
     }
 
     /// Inspect in the page menu: the shell opens a hosted frontend itself
@@ -535,6 +541,7 @@ struct ChromiumCapabilities: Equatable {
             (Self.debuggerSessionsFeature, debuggerSessions),
             (Self.extensionTabSizeFeature, extensionTabSize),
             (Self.extensionTabMoveFeature, extensionTabMove),
+            (Self.extensionDisableFeature, extensionDisable),
             (Self.pageThemeColorFeature, pageThemeColor),
             (Self.devToolsDockingFeature, devToolsDocking),
             (Self.extensionBackgroundTabsFeature, extensionBackgroundTabs),

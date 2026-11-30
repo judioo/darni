@@ -326,11 +326,12 @@ final class BrowserViewModel {
     /// Extensions' chrome.debugger sessions (DB-01): the page strip, the row and space marks.
     var debuggerSessions = DebuggerSessions()
     /// tabs.move budget per extension (tab/114): 30 in 10 s, one toast per burst.
-    @ObservationIgnored var extensionMoveRate = ExtensionMoveRate()
+    @ObservationIgnored var extensionMoveRate = ExtensionEventRate()
     /// Ends one session through the engine (Chrome's Cancel); the detach event then removes it.
     @ObservationIgnored var stopDebuggerSession: (UInt64) -> Void = { _ in }
-    /// Turn Off <Extension> after a Stop: the engine's switch when it has one, else the extension's own page.
-    @ObservationIgnored var turnOffExtension: ((String) -> Void)?
+    /// Turn Off <Extension> after a Stop (tab/115): the engine's disable, in the session's profile.
+    /// nil (an engine without it): the extension's own page instead.
+    @ObservationIgnored var turnOffExtension: ((_ extensionID: String, _ engineProfileID: UInt64) -> ExtensionTurnOffResult)?
     /// DB-01's local log (`RotatingLog.debuggerURL`); nil writes nothing (tests).
     @ObservationIgnored var debuggerLog: ((String) -> Void)? = nil
     /// The Dock icon has bounced for them since the user was last at Darni.

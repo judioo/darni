@@ -6720,7 +6720,8 @@ enum SelfTestExtensionFixture {
         """)
         // DB-01 (security PRE-debugger-sessions-and-extension-tabs.md): each click is one step and its
         // badge says how it went. 1, 2: attach to the clicked tab (a1, a2); 3: detach and tabs.move to
-        // index 0 (m<index>); 4, 5: attach to and detach from the tab at /dbgsel-hidden (h, x). Its
+        // index 0 (m<index>); 4, 5: attach to and detach from the tab at /dbgsel-hidden (h, x); 6: attach
+        // to the clicked tab again (a6), for Turn Off. Its
         // onDetach says the reason: dc for canceled_by_user (the host's Stop), dt otherwise.
         let debugger = root.appendingPathComponent("debugger")
         file(debugger, "manifest.json", """
@@ -6742,7 +6743,8 @@ enum SelfTestExtensionFixture {
               const moved = await chrome.tabs.move(tab.id, {index: 0});
               chrome.action.setBadgeText({text: 'm' + moved.index});
             } else if (clicks === 4) { await chrome.debugger.attach({tabId: (await hidden()).id}, '1.3'); chrome.action.setBadgeText({text: 'h'}); }
-            else { await chrome.debugger.detach({tabId: (await hidden()).id}); chrome.action.setBadgeText({text: 'x'}); }
+            else if (clicks === 5) { await chrome.debugger.detach({tabId: (await hidden()).id}); chrome.action.setBadgeText({text: 'x'}); }
+            else { await chrome.debugger.attach({tabId: tab.id}, '1.3'); chrome.action.setBadgeText({text: 'a' + clicks}); }
           } catch (e) { chrome.action.setBadgeText({text: 'e' + clicks}); }
         });
         """)
@@ -7472,6 +7474,26 @@ extension ChromiumSelfTest {
         model.deleteTab(hiddenTab.id)
         _ = store.removeSpace(otherSpace.id)
         log("PASS debugger marker (5): a session on a tab in a space not on screen marks that space's icon, and the mark goes on detach")
+
+        // 6. Turn Off (tab/115), last: the fixture attaches again (it was stopped before), the strip
+        // offers Turn Off, and Turn Off disables it in the session's profile; its session ends and its
+        // action leaves the toolbar. Turning it on again is the person's, in the extensions UI.
+        if runtime.capabilities.extensionDisable {
+            try check(try await click("reattach for Turn Off", until: { $0 == "a6" || $0.hasPrefix("e") }) == "a6",
+                      "debugger marker: the last attach failed")
+            try await wait("debugger marker: marked again", timeout: 10) { model.debuggerSessions.isDebugged(tab.id) }
+            let session = try XUnwrap(model.debuggerSessions.reattachedAfterStop(onTab: tab.id).first, "Turn Off offered")
+            model.turnOffDebuggingExtension(session)
+            try await wait("debugger marker: Turn Off ended the session", timeout: 10) { !model.debuggerSessions.isDebugged(tab.id) }
+            try await waitAsync("debugger marker: the turned-off fixture's action gone", timeout: 15) {
+                controller.refresh(engine, scale: 2)
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                return action() == nil
+            }
+            log("PASS debugger marker (6): Turn Off disables the extension in the session's profile; its session ends and its action leaves the toolbar")
+        } else {
+            log("ABI-GAP extension_disable not advertised: Turn Off opens the extension's page (tab/115)")
+        }
         log("SKIP debugger marker (private window): the fixture is not allowed in Incognito here; on screen QA until the page-toggle helper is merged")
     }
 

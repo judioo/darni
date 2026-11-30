@@ -34,7 +34,7 @@ struct DebuggerMarkerLayer: View {
                 DebuggerStrip(text: text, details: DebuggerSessionText.details(sessions),
                               icon: sessions.first.flatMap { model.extensions.iconPNG(of: $0.extensionID) }.flatMap(NSImage.init(data:)),
                               turnOff: tabIDs.flatMap { model.debuggerSessions.reattachedAfterStop(onTab: $0) }
-                                .map { session in (DebuggerSessionText.turnOffLabel(session), { model.turnOffDebuggingExtension(session.extensionID) }) },
+                                .map { session in (DebuggerSessionText.turnOffLabel(session), { model.turnOffDebuggingExtension(session) }) },
                               stop: { tabIDs.forEach { model.stopDebugging(tab: $0) } })
                     .padding(.top, toolbarHeight + 8 + topOffset)
             }
@@ -57,7 +57,7 @@ struct DebuggerAppNoticeLayer: View {
             DebuggerStrip(text: text, details: DebuggerSessionText.details(sessions),
                           icon: sessions.first.flatMap { model.extensions.iconPNG(of: $0.extensionID) }.flatMap(NSImage.init(data:)),
                           turnOff: model.debuggerSessions.reattachedAfterStop(onTab: nil)
-                            .map { session in (DebuggerSessionText.turnOffLabel(session), { model.turnOffDebuggingExtension(session.extensionID) }) },
+                            .map { session in (DebuggerSessionText.turnOffLabel(session), { model.turnOffDebuggingExtension(session) }) },
                           stop: { model.stopDebuggingWithoutTab() })
                 .padding(.top, toolbarHeight + 8 + topOffset)
         }

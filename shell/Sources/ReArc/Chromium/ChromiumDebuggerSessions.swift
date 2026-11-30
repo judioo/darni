@@ -26,6 +26,16 @@ final class ChromiumDebuggerSessions {
         Self.current = self
         model.stopDebuggerSession = { ReArcDebuggerStop($0) }
         model.debuggerLog = { RotatingLog.append($0, to: RotatingLog.debuggerURL) }
+        // tab/115: Turn Off through the engine, in the session's profile (only from the strip's button).
+        if runtime.capabilities.extensionDisable {
+            model.turnOffExtension = { extensionID, profileID in
+                switch ReArcProfileDisableExtension(profileID, extensionID) {
+                case ReArcStatus(REARC_OK): return .turnedOff
+                case ReArcStatus(REARC_INVALID_STATE), ReArcStatus(REARC_INVALID_ARGUMENT): return .managed
+                default: return .unavailable
+                }
+            }
+        }
         ReArcEngineSetDebuggerCallback({ _, event in
             guard let event else { return }
             let copy = event.pointee
@@ -51,7 +61,8 @@ final class ChromiumDebuggerSessions {
         }
         let tabID = event.tab_id == 0 ? nil : runtime.engine(forTab: event.tab_id)?.shellID
         model.debuggerSessionAttached(DebuggerSession(id: event.session_id, tabID: tabID, extensionID: extensionID,
-                                                      extensionName: name.isEmpty ? (model.extensions.name(of: extensionID) ?? "") : name))
+                                                      extensionName: name.isEmpty ? (model.extensions.name(of: extensionID) ?? "") : name,
+                                                      engineProfileID: event.profile_id))
     }
 }
 #endif

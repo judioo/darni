@@ -63,7 +63,12 @@ final class DebuggerSessionsTests: XCTestCase {
     func testTwoExtensionsWithOneNameAreToldApartAndANamelessOneIsAnExtension() {
         let names = DebuggerSessionText.names([session(1, tab, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "Helper"),
                                                session(2, tab, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "Helper", at: 1)])
-        XCTAssertEqual(names, ["Helper (aaaaaa)", "Helper (bbbbbb)"])
+        XCTAssertEqual(names, ["Helper (aaaaaaaaaaaa)", "Helper (bbbbbbbbbbbb)"])
+        // Two IDs that share their first 6 characters are still told apart (security: at least 12).
+        let close = DebuggerSessionText.names([session(1, tab, "fcoeoaxxxxxxxxxxxxxxxxxxxxxxxxxx", "Claude"),
+                                               session(2, tab, "fcoeoabgfenejglbffodgkkbkcdhcgfn", "Claude", at: 1)])
+        XCTAssertEqual(close, ["Claude (fcoeoaxxxxxx)", "Claude (fcoeoabgfene)"])
+        XCTAssertGreaterThanOrEqual(DebuggerSessionText.inlineIDLength, 12)
         XCTAssertEqual(DebuggerSessionText.names([session(1, tab, "x", "")]), ["An extension"])
     }
 

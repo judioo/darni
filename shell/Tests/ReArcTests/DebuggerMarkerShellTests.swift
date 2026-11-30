@@ -95,4 +95,32 @@ final class DebuggerMarkerShellTests: XCTestCase {
         XCTAssertEqual(shown, [tab.id])
         XCTAssertEqual(DebuggerSessionText.strip(shown.flatMap { model.controllingSessions(onTab: $0) }), "Claude is controlling this tab")
     }
+
+    /// tab/115 (security MERGE-DB-01-shell-159): Turn Off calls the engine with the session's own
+    /// profile (a container is its own), disable only; a managed extension is said; no engine call,
+    /// the extension's page.
+    func testTurnOffCallsTheEngineWithTheSessionsProfile() throws {
+        let model = makeModel()
+        let store = model.store
+        let tab = store.addTab(kind: .today, title: "A", url: URL(string: "https://example.com/a")!, in: store.activeSpaceID)
+        let session = DebuggerSession(id: 4, tabID: tab.id, extensionID: "fcoeoabgfenejglbffodgkkbkcdhcgfn",
+                                      extensionName: "Claude", engineProfileID: 7)
+        model.debuggerSessionAttached(session)
+        var calls: [(String, UInt64)] = []
+        var answer = ExtensionTurnOffResult.turnedOff
+        model.turnOffExtension = { id, profile in calls.append((id, profile)); return answer }
+        model.turnOffDebuggingExtension(session)
+        XCTAssertEqual(calls.map(\.0), ["fcoeoabgfenejglbffodgkkbkcdhcgfn"])
+        XCTAssertEqual(calls.map(\.1), [7], "the session's profile, not the active one")
+        XCTAssertNil(model.toast)
+
+        answer = .managed
+        model.turnOffDebuggingExtension(session)
+        XCTAssertEqual(model.toast?.message, "Claude is managed by your organisation and can\u{2019}t be turned off here")
+
+        // No engine call: the extension's own page opens instead.
+        model.turnOffExtension = nil
+        model.turnOffDebuggingExtension(session)
+        XCTAssertEqual(store.selectedTab?.url.absoluteString, "chrome://extensions/?id=fcoeoabgfenejglbffodgkkbkcdhcgfn")
+    }
 }

@@ -1,0 +1,198 @@
+From: ReArc Authors
+Subject: [PATCH] P-TAB-001 Turn Off for DB-01: ReArcProfileDisableExtension, disable only (ABI 1.80, bridge 0.94.0)
+
+Security DB-01, ruling in MERGE-DB-01-shell-159.md: the debugger strip offers "Turn Off
+<Extension>" once an extension attaches again after the person's Stop, and it must be a real off
+switch. The ABI had no call to turn an extension off, so the shell opened chrome://extensions.
+
+Now ReArcProfileDisableExtension(profile_id, extension_id) disables the extension in
+that profile only (a container is its own profile), through Chromium's own path and reason, as
+the switch on chrome://extensions (ExtensionRegistrar::DisableExtension, DISABLE_USER_ACTION). Its
+sessions and pages end as on that switch. It never uninstalls, and nothing in the ABI turns an
+extension on (security, orchestrator's decision: EnableExtension clears every disable reason;
+turning one on stays in the extensions UI). The management policy decides: an
+extension that must stay on (UserMayModifySettings false, MustRemainEnabled: a policy install) is
+invalid_state, a component (Darni's blocker) invalid_argument; an unknown profile or ID
+not_found; an extension already off is OK and nothing is done. The host calls it only from the
+person's click on Turn Off.
+
+ABI 1.80, feature extension_disable, bridge 0.94.0. Nothing persisted beyond Chromium's own
+disable reason, as the extensions page writes it.
+
+Tested: run_c_abi.py debugger_sessions, off screen, on the release engine: turning off "dbg two"
+while it holds a session ends the session (detach, reason 0); a second call is OK and changes
+nothing (the extension is still installed); no enable call is exported (dlsym); the PDF viewer
+(a component) is refused; an unknown extension or profile is not_found.
+
+Touches: rearc_extension_disable.cc (new), rearc_engine_abi.{h,mm}, rearc_engine_entry_mac.mm,
+chrome/browser/BUILD.gn, framework.exports, framework.order.
+
+First applied: 2026-11-30 onto Chromium 159.0.8154.34, after tab/114.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+diff --git a/chrome/app/framework.exports b/chrome/app/framework.exports
+index fe8a8e27b0..dc7386ff2f 100644
+--- a/chrome/app/framework.exports
++++ b/chrome/app/framework.exports
+@@ -77,6 +77,7 @@ _ReArcEngineSetDebuggerCallback
+ _ReArcDebuggerStop
+ _ReArcDebuggerGetSessions
+ _ReArcExtensionTabRequestGetIndex
++_ReArcProfileDisableExtension
+ _ReArcEngineSetDownloadHistoryCallback
+ _ReArcDownloadSetHistoryPolicy
+ _ReArcDownloadLoadHistory
+diff --git a/chrome/app/framework.order b/chrome/app/framework.order
+index 096a81609a..53e8efb4c7 100644
+--- a/chrome/app/framework.order
++++ b/chrome/app/framework.order
+@@ -86,6 +86,7 @@ _ReArcEngineSetDebuggerCallback
+ _ReArcDebuggerStop
+ _ReArcDebuggerGetSessions
+ _ReArcExtensionTabRequestGetIndex
++_ReArcProfileDisableExtension
+ _ReArcEngineSetDownloadHistoryCallback
+ _ReArcDownloadSetHistoryPolicy
+ _ReArcDownloadLoadHistory
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+index bcb57427a7..16a75a1de4 100644
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1804,6 +1804,7 @@ source_set("core") {
+       "rearc_bridge/rearc_extension_side_panels.h",
+       "rearc_bridge/rearc_debugger_sessions.cc",
+       "rearc_bridge/rearc_debugger_sessions.h",
++      "rearc_bridge/rearc_extension_disable.cc",
+       "rearc_bridge/rearc_autofill_popup.cc",
+       "rearc_bridge/rearc_autofill_popup.h",
+       "rearc_bridge/rearc_password_leak_abi.cc",
+diff --git a/chrome/browser/rearc_bridge/rearc_engine_abi.h b/chrome/browser/rearc_bridge/rearc_engine_abi.h
+index 8d90532b84..361e493225 100644
+--- a/chrome/browser/rearc_bridge/rearc_engine_abi.h
++++ b/chrome/browser/rearc_bridge/rearc_engine_abi.h
+@@ -42,7 +42,7 @@ enum {
+   REARC_SCRIPT_ERROR = 17,
+   REARC_TIMEOUT = 18
+ };
+-enum { REARC_ABI_VERSION = 1, REARC_ABI_MINOR_VERSION = 79, REARC_MAX_BLOB_BYTES = 16777216 };
++enum { REARC_ABI_VERSION = 1, REARC_ABI_MINOR_VERSION = 80, REARC_MAX_BLOB_BYTES = 16777216 };
+ 
+ // kind: 0 created, 1 updated, 2 closed, 3 navigation committed, 4 failed.
+ // ABI 1.25 adds kind 5 discarded, 6 discard cleared (also on state refresh).
+@@ -2353,6 +2353,19 @@ REARC_ENGINE_EXPORT ReArcStatus ReArcDebuggerStop(uint64_t session_id);
+ // call. A null `each`: invalid_argument.
+ REARC_ENGINE_EXPORT ReArcStatus ReArcDebuggerGetSessions(
+     ReArcDebuggerCallback each, void* context);
++// extension_disable (ABI 1.80, tab/115, bridge 0.94.0): "Turn Off <Extension>"
++// on the debugger strip, after the person's Stop and a reattach. Disable only,
++// by its signature: nothing in the ABI turns an extension on (that stays in
++// the extensions UI, where Chromium checks every disable reason). Chromium's
++// own path and reason, as the switch on chrome://extensions
++// (DISABLE_USER_ACTION); never uninstall; the extension's sessions and pages
++// end as on that switch. In profile_id only (a container is its own profile).
++// Refused: an extension the management policy keeps on (a policy install),
++// invalid_state; a component (Darni's blocker), invalid_argument; an unknown
++// profile or ID, not_found. An extension already off: OK, nothing done. The
++// host calls it only from the person's click.
++REARC_ENGINE_EXPORT ReArcStatus ReArcProfileDisableExtension(
++    uint64_t profile_id, const char* extension_id);
+ 
+ #ifdef __cplusplus
+ }  // extern "C"
+diff --git a/chrome/browser/rearc_bridge/rearc_engine_abi.mm b/chrome/browser/rearc_bridge/rearc_engine_abi.mm
+index 3b60d53e0d..a7862b3d41 100644
+--- a/chrome/browser/rearc_bridge/rearc_engine_abi.mm
++++ b/chrome/browser/rearc_bridge/rearc_engine_abi.mm
+@@ -1001,6 +1001,7 @@ bool ReArcEngineHasFeature(const char* feature) {
+          std::string(feature) == "debugger_sessions" ||
+          std::string(feature) == "extension_tab_size" ||
+          std::string(feature) == "extension_tab_move" ||
++         std::string(feature) == "extension_disable" ||
+          std::string(feature) == "extension_tab_groups" ||
+          std::string(feature) == "autofill_save_prompts" ||
+          std::string(feature) == "http_auth" ||
+diff --git a/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm b/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm
+index cf71e3e3c4..0551a58fef 100644
+--- a/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm
++++ b/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm
+@@ -45,7 +45,7 @@ bool HandleTerminateCancel() override {
+ 
+ const char* ReArcEngineBridgeVersion(void) {
+   CHECK([NSThread isMainThread]);
+-  return "0.93.0";
++  return "0.94.0";
+ }
+ 
+ void ReArcEngineSetLifecycleCallbacks(
+diff --git a/chrome/browser/rearc_bridge/rearc_extension_disable.cc b/chrome/browser/rearc_bridge/rearc_extension_disable.cc
+new file mode 100644
+index 0000000000..b22207b500
+--- /dev/null
++++ b/chrome/browser/rearc_bridge/rearc_extension_disable.cc
+@@ -0,0 +1,65 @@
++// Copyright 2026 The ReArc Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// tab/115 (extension_disable, ABI 1.80, bridge 0.94.0; security DB-01): the
++// strip's "Turn Off <Extension>", after the person stopped an extension's
++// debugger session and it attached again (ReArcProfileDisableExtension).
++// Disable only, through Chromium's own
++// path and reason (the switch on chrome://extensions); never uninstall; turning
++// an extension on again stays in the extensions UI. The management policy
++// decides what may be turned off: an extension that must stay on (a policy
++// install) and a component (Darni's own blocker) are refused.
++
++#include <pthread.h>
++
++#include <string>
++
++#include "base/check.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/rearc_bridge/rearc_engine_abi.h"
++#include "chrome/browser/rearc_bridge/rearc_profile_registry.h"
++#include "extensions/browser/disable_reason.h"
++#include "extensions/browser/extension_registrar.h"
++#include "extensions/browser/extension_registry.h"
++#include "extensions/browser/extension_system.h"
++#include "extensions/browser/management_policy.h"
++#include "extensions/common/extension.h"
++#include "extensions/common/manifest.h"
++
++// Disable only, by its signature: there is no way to turn an extension on
++// through the ABI (security: EnableExtension clears every disable reason,
++// a permission increase, a blocklisting, an integrity failure).
++ReArcStatus ReArcProfileDisableExtension(uint64_t profile_id,
++                                         const char* extension_id) {
++  CHECK(pthread_main_np());
++  if (!extension_id || !*extension_id) {
++    return REARC_INVALID_ARGUMENT;
++  }
++  Profile* profile = rearc::FindBridgeProfile(profile_id);
++  if (!profile) {
++    return REARC_NOT_FOUND;
++  }
++  auto* registry = extensions::ExtensionRegistry::Get(profile);
++  const extensions::Extension* extension =
++      registry->GetInstalledExtension(extension_id);
++  if (!extension) {
++    return REARC_NOT_FOUND;
++  }
++  if (extensions::Manifest::IsComponentLocation(extension->location())) {
++    return REARC_INVALID_ARGUMENT;
++  }
++  if (!registry->enabled_extensions().Contains(extension_id)) {
++    // Already off (or loading off): nothing to do, as a second press.
++    return REARC_OK;
++  }
++  auto* policy =
++      extensions::ExtensionSystem::Get(profile)->management_policy();
++  if (!policy || !policy->UserMayModifySettings(extension, nullptr) ||
++      policy->MustRemainEnabled(extension, nullptr)) {
++    return REARC_INVALID_STATE;
++  }
++  extensions::ExtensionRegistrar::Get(profile)->DisableExtension(
++      extension_id, {extensions::disable_reason::DISABLE_USER_ACTION});
++  return REARC_OK;
++}
