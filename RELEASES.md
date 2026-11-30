@@ -24,7 +24,7 @@ that adds the entry, so write it as the last commit before the release, with
 Merged since the last release and not yet in a build. The next release's entry takes these
 lines and this section starts empty again.
 
-## Darni 2026.1201.1611 — 2026-12-01
+## Darni 2026.1201.1615 — 2026-12-01
 
 **New**
 - Private windows are full browser windows. ⇧⌘N opens a private window at the size of the
@@ -61,6 +61,8 @@ lines and this section starts empty again.
   text meant only for screen readers, such as "Press enter or click to view image in full size",
   no longer shows. The reader opens straight to its content, without an empty frame.
 - Peek's card is dark when Darni's appearance is Dark, also in light-coloured spaces.
+- Closing a new, empty window no longer takes the page out of the window you were using, and
+  no longer leaves the engine holding on to the closed window.
 
 **Known issues**
 - In a private window, an extension's popup may act on the page in your main browser window
