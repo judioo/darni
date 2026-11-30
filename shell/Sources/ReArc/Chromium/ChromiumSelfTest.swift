@@ -7169,7 +7169,8 @@ extension ChromiumSelfTest {
     ///    visible in it, and it is no tab of the sidebar's store.
     /// 3. A second private window is another session: another engine profile,
     ///    without that cookie.
-    /// 4. Closing the second tab keeps the window, the session and the cookie.
+    /// 4. The second tab's page closes itself (`window.close()`): its row
+    ///    goes, and the window, the session and the cookie stay.
     @MainActor
     private func privateWindowSizeAndTabsChecks(model: BrowserViewModel, shell: ChromiumShell, privateWindow: PrivateWindowModel,
                                                 privateEngine: ChromiumEngine, base: String) async throws {
@@ -7224,18 +7225,27 @@ extension ChromiumSelfTest {
             model.privateWindows.count == 1 && runtime.engineProfileID(for: otherKey) == nil
         }
 
-        // 4. Closing a tab keeps the window and its session.
-        model.closePrivateTab(second.id, in: privateWindow)
+        // 4. The second tab's page closes itself (window.close()): its row goes as with ⌘W, and the
+        // window and its session stay. (The row used to stay, with no page behind it.)
+        try await wait("the second private tab shown before its page closes itself", timeout: 15) {
+            privateWindow.selectedTabID == second.id && secondEngine.attachmentID != nil
+        }
+        let secondTab = secondEngine.tabID
+        _ = try? await secondEngine.evaluate("(setTimeout(() => window.close(), 100), true)", in: .page)
+        try await wait("the row of the private tab whose page closed itself gone", timeout: 15) { privateWindow.tab(withID: second.id) == nil }
+        try check(model.privateTab(withID: second.id) == nil && runtime.engine(forTab: secondTab) == nil,
+                  "a private page's window.close() left its tab \(secondTab) or its row")
         try await wait("the first private tab shown again", timeout: 15) {
             privateWindow.selectedTabID == firstTab && privateEngine.attachmentID != nil && privateEngine.leaseHolder?.window === host
         }
         try check(privateWindow.tabs.count == 1 && model.privateWindows[privateWindow.id] != nil && host.isVisible
                   && runtime.engineProfileID(for: privateEngine.profileKey) == privateEngine.engineProfileID,
-                  "closing one of two private tabs closed the window or its session")
+                  "a private page's window.close() in one of two tabs closed the window or its session")
         let kept = try await cookies(privateEngine)
         try check(kept.contains("rearc_private_window"), "the private session lost its cookie when a tab closed ('\(kept)')")
         log("PASS private window tabs: tab 2 on tab 1's engine profile \(privateEngine.engineProfileID) with its cookie, no sidebar tab; "
-            + "a second private window on engine profile \(otherEngine.engineProfileID) without it; closing tab 2 kept the window, the session and the cookie")
+            + "a second private window on engine profile \(otherEngine.engineProfileID) without it; "
+            + "tab 2's own window.close() took its row and kept the window, the session and the cookie")
     }
 
     // MARK: Extensions in a private window (owner, 2026-11-30)
@@ -7312,6 +7322,9 @@ extension ChromiumSelfTest {
     /// 3. A click opens its popup for the private tab, in the private window,
     ///    and lights its button there and not in the browser window.
     /// 4. Allowed no longer: it leaves the private tab's list.
+    ///
+    /// Before those: the private tab is reported to the engine as an
+    /// extension window of its own, focused while it is the key window.
     @MainActor
     private func privateWindowExtensionChecks(model: BrowserViewModel, store: SidebarStore, shell: ChromiumShell, tab: Tab,
                                               engine: ChromiumEngine, base: String) async throws {
@@ -7339,6 +7352,28 @@ extension ChromiumSelfTest {
         guard let privateEngine = window.engine as? ChromiumEngine else { throw Failure(description: "private window engine is not Chromium") }
         try await wait("the private window for the extension checks", timeout: 20) {
             privateEngine.attachmentID != nil && privateEngine.pageTitle == Self.titleA && !privateEngine.isLoading && window.hostWindow != nil
+        }
+
+        // The private window is an extension window of its own (security PW-T1). What an extension
+        // then sees of it, allowed in Incognito or not, is engine/tests/c_abi_otr_visibility_host.mm.
+        host.reconcileWindows()
+        let reportedPrivate = host.reportedWindows[privateEngine.tabID]
+        let reportedBrowser = host.reportedWindows[engine.tabID]
+        let (stateStatus, engineState) = runtime.extensionState(tab: privateEngine.tabID)
+        try check(reportedPrivate.map { $0.windowID > 0 && $0.active } == true && reportedPrivate?.windowID != reportedBrowser?.windowID,
+                  "the private tab is not reported as its own extension window: \(String(describing: reportedPrivate)), "
+                  + "the browser window's tab \(String(describing: reportedBrowser))")
+        try check(stateStatus == .rearcOK && engineState.window_id == reportedPrivate?.windowID && engineState.active,
+                  "the engine holds window \(engineState.window_id) active \(engineState.active) for the private tab (\(stateStatus.rearcName))")
+        if NSApp.keyWindow === window.hostWindow {
+            try check(reportedPrivate?.focused == true && reportedBrowser?.focused != true && engineState.focused,
+                      "the key private window is not the extensions' focused window: private \(String(describing: reportedPrivate)), "
+                      + "browser \(String(describing: reportedBrowser))")
+            log("PASS private window as an extension window: tab \(privateEngine.tabID) in window \(engineState.window_id), active, focused; "
+                + "the browser window's space is not focused meanwhile")
+        } else {
+            log("NOTE private window as an extension window: tab \(privateEngine.tabID) in window \(engineState.window_id), active; "
+                + "the window is not key (app inactive), so its focus is not exercised")
         }
 
         // 1. Not allowed in Incognito.

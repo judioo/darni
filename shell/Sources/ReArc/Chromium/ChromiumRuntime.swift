@@ -664,6 +664,10 @@ final class ChromiumRuntime {
     var onSidePanelEvent: ((ChromiumSidePanelEvent) -> Void)?
     /// Every tab.closed, after the engine saw it.
     var onTabClosed: ((ChromiumTabEvent) -> Void)?
+    /// A tab the engine closed while the shell still held its page, with the
+    /// reason (C-ABI.md: 1 the page's own `window.close()`, 2 the engine).
+    /// After the engine saw it: its tab is gone.
+    var onEngineClosedTab: ((ChromiumEngine, UInt32) -> Void)?
     /// "Manage…" in the suggestions: Chromium's settings page for the product.
     var onAutofillSettings: ((URL, ChromiumEngine?) -> Void)?
     /// ReArc > Check Passwords for Leaks; applied to each persistent profile as it opens.
@@ -1487,6 +1491,7 @@ final class ChromiumRuntime {
             engines[event.tabID] = nil
             if engineTabIDs[engine.shellID] == event.tabID { engineTabIDs[engine.shellID] = nil }
             onTabClosed?(event)
+            if event.closedReason != 0 { onEngineClosedTab?(engine, event.closedReason) }
         }
     }
 

@@ -429,6 +429,15 @@ final class ChromiumShell: NSObject, BrowserWindowPresenting, NSWindowDelegate {
         runtime.onAdoptedTab = { [weak self] event in
             self?.adopt(event) ?? false
         }
+        runtime.onEngineClosedTab = { [weak self, weak model] engine, reason in
+            guard PrivateTabClose.removesRow(closedReason: reason) else { return }
+            // After the engine's own callback has unwound: the last tab closes its window and
+            // with it the session's profile, which the engine refuses from inside an event.
+            DispatchQueue.main.async {
+                guard let self, !self.terminating else { return }
+                model?.privatePageClosedItself(engine)
+            }
+        }
         if runtime.capabilities.downloads {
             let backend = ChromiumDownloadBackend(runtime: runtime, controller: model.downloads)
             backend.install()
