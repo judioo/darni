@@ -474,6 +474,103 @@ def write_agent_compat_extension(root):
     return [directory]
 
 
+def write_agent_compat_openai_extension(root):
+    """The same probe, making the calls OpenAI's ChatGPT extension makes (Web Store
+    hehggadaopoacecdllhhajmbjkdcmajg, 1.26.1120.11331, read from its package, never run): a tab
+    opened unselected in an existing window, an unfocused windows.create read through tabs.find,
+    one titled group per session, chrome.debugger on {tabId} and {targetId} with the CDP domains it
+    uses (no captureVisibleTab), scripting, the side panel, an offscreen document, its native host,
+    and the read-only browser data it lists. Never a notification: it would show on the screen."""
+    directory = root / "agent"
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "manifest.json").write_text(json.dumps({
+        "name": "ReArc agent compatibility probe", "version": "1.0", "manifest_version": 3,
+        "background": {"service_worker": "bg.js"},
+        "permissions": ["tabs", "tabGroups", "debugger", "scripting", "sidePanel", "offscreen", "nativeMessaging",
+                        "webNavigation", "bookmarks", "history", "sessions", "topSites", "downloads", "storage"],
+        "host_permissions": ["<all_urls>"],
+        "action": {"default_title": "Agent probe"},
+        "side_panel": {"default_path": "panel.html"},
+    }))
+    (directory / "panel.html").write_text("<!doctype html><title>agent panel</title><p>panel")
+    (directory / "offscreen.html").write_text("<!doctype html><title>offscreen</title><script src=offscreen.js></script>")
+    (directory / "offscreen.js").write_text("chrome.runtime.sendMessage({offscreen: 'up'});")
+    (directory / "bg.js").write_text(
+        "const within=(p,ms=8000)=>Promise.race([p,new Promise((_,no)=>setTimeout(()=>no(new Error('timeout')),ms))]);"
+        "let offscreenUp=0;chrome.runtime.onMessage.addListener(m=>{if(m&&m.offscreen)offscreenUp++;});"
+        "chrome.action.onClicked.addListener(tab=>{"
+        "let panel;try{panel=within(chrome.sidePanel.open({tabId:tab.id})).then(()=>'ok',e=>'error:'+e.message);}"
+        "catch(e){panel=Promise.resolve('error:'+e.message);}"
+        "run(tab,panel);});"
+        "async function run(tab,panel){"
+        "const r={};"
+        "const step=async(name,f)=>{try{r[name]={ok:true,value:await within(f())};}catch(e){r[name]={ok:false,error:String(e&&e.message||e)};}};"
+        "const origin=new URL(tab.url).origin;"
+        "r.clicked={id:tab.id,windowId:tab.windowId};r.sidePanelOpen=await panel;"
+        "const events={};"
+        "for(const [ns,ev] of [['windows','onFocusChanged'],['tabs','onCreated'],['tabs','onUpdated'],['tabs','onActivated'],"
+        "['tabs','onRemoved'],['tabs','onMoved'],['tabs','onAttached'],['tabs','onDetached'],['tabs','onReplaced'],"
+        "['tabGroups','onRemoved'],['debugger','onDetach'],['debugger','onEvent'],['webNavigation','onCommitted'],['webNavigation','onCompleted'],"
+        "['sidePanel','onOpened'],['sidePanel','onClosed']]){"
+        "const key=ns+'.'+ev;try{events[key]=0;chrome[ns][ev].addListener(()=>{events[key]++;});}catch(e){events[key]='error:'+e.message;}}"
+        "r.events=events;"
+        # Its session tab: an existing normal window, a tab opened unselected (it asks for about:blank, then navigates).
+        "let t1,win,group;"
+        "await step('windowsGetLastFocused',async()=>(await chrome.windows.getLastFocused()).id);"
+        "await step('tabsCreateUnselected',async()=>{t1=await chrome.tabs.create({windowId:tab.windowId,active:false,url:origin+'/agent/openai-session'});"
+        "return {id:t1.id,windowId:t1.windowId,active:t1.active};});"
+        # Only with no normal window: windows.create unfocused, its tab found in the answer's tabs.
+        "await step('windowsCreateUnfocused',async()=>{win=await chrome.windows.create({focused:false,type:'normal',url:origin+'/agent/openai-window'});"
+        "const found=(win.tabs||[]).find(t=>t.id!==undefined);return {id:win.id,focused:win.focused,tabs:(win.tabs||[]).map(t=>t.id),found:found?found.id:null};});"
+        "if(win)await step('tabsQueryWindow',async()=>(await chrome.tabs.query({windowId:win.id})).length);"
+        "if(win)await step('windowsUpdateFocused',async()=>{const w=await chrome.windows.update(win.id,{focused:true});return {id:w.id,focused:w.focused};});"
+        "if(t1)await step('tabsGroup',async()=>{group=await chrome.tabs.group({tabIds:[t1.id]});return group;});"
+        "if(group!==undefined){"
+        "await step('tabGroupsUpdate',async()=>{const g=await chrome.tabGroups.update(group,{title:'ChatGPT',color:'blue'});return {title:g.title,color:g.color};});"
+        "await step('tabGroupsGet',async()=>(await chrome.tabGroups.get(group)).title);"
+        "await step('tabGroupsMove',async()=>(await chrome.tabGroups.move(group,{index:-1})).id===group);"
+        "await step('tabsMove',async()=>{const m=await chrome.tabs.move(t1.id,{index:-1});return (Array.isArray(m)?m[0]:m).index;});"
+        "await step('tabsUngroup',async()=>{await chrome.tabs.ungroup(t1.id);return (await chrome.tabs.get(t1.id)).groupId;});}"
+        # chrome.debugger on the session tab, with the CDP it uses for reading and acting.
+        "const cdp=(t,m,p,ms)=>within(chrome.debugger.sendCommand(t,m,p||{}),ms||5000);"
+        "if(t1){const t={tabId:t1.id};"
+        "await step('debuggerAttach',async()=>{await chrome.debugger.attach(t,'1.3');return (await cdp(t,'Runtime.evaluate',{expression:'6*7',returnByValue:true})).result.value;});"
+        "if(r.debuggerAttach.ok){"
+        "await step('cdpDOMSnapshot',async()=>(await cdp(t,'DOMSnapshot.captureSnapshot',{computedStyles:[]})).documents.length);"
+        "await step('cdpAXTree',async()=>(await cdp(t,'Accessibility.getFullAXTree')).nodes.length);"
+        "await step('cdpScreenshot',async()=>(await cdp(t,'Page.captureScreenshot',{format:'png'})).data.length);"
+        "await step('cdpMouseMove',async()=>{await cdp(t,'Input.dispatchMouseEvent',{type:'mouseMoved',x:10,y:10});return 'ok';});"
+        "await step('cdpInsertText',async()=>{await cdp(t,'Input.insertText',{text:''});return 'ok';});"
+        "await step('cdpAutoAttachFlat',async()=>{await cdp(t,'Target.setAutoAttach',{autoAttach:true,waitForDebuggerOnStart:false,flatten:true});return 'ok';});"
+        "await step('cdpCookies',async()=>(await cdp(t,'Network.getCookies')).cookies.length);"
+        "await step('cdpBrowserVersion',async()=>(await cdp(t,'Browser.getVersion')).product);"
+        "await step('debuggerDetach',async()=>{await chrome.debugger.detach(t);return 'detached';});}"
+        "await step('debuggerTargetAttach',async()=>{const all=await chrome.debugger.getTargets();"
+        "const target=all.find(x=>x.tabId===t1.id);if(!target)throw new Error('no target for the tab among '+all.length);"
+        "const tt={targetId:target.id};await chrome.debugger.attach(tt,'1.3');"
+        "const v=(await cdp(tt,'Runtime.evaluate',{expression:'7*6',returnByValue:true})).result.value;await chrome.debugger.detach(tt);return v;});}"
+        "if(t1)await step('scriptingExecute',async()=>(await chrome.scripting.executeScript({target:{tabId:t1.id},func:()=>document.title}))[0].result);"
+        "await step('sidePanelOptions',async()=>{await chrome.sidePanel.setPanelBehavior({openPanelOnActionClick:false});"
+        "await chrome.sidePanel.setOptions({tabId:tab.id,path:'panel.html',enabled:true});return (await chrome.sidePanel.getOptions({tabId:tab.id})).path;});"
+        "await step('offscreenCreate',async()=>{await chrome.offscreen.createDocument({url:'offscreen.html',reasons:['IFRAME_SCRIPTING','WORKERS'],justification:'probe'});"
+        "await new Promise(ok=>setTimeout(ok,1000));return {contexts:(await chrome.runtime.getContexts({contextTypes:['OFFSCREEN_DOCUMENT']})).length,messages:offscreenUp};});"
+        "await step('offscreenClose',async()=>{await chrome.offscreen.closeDocument();return 'closed';});"
+        # Its desktop host: nothing installed for it in a test profile, so the port must close at once.
+        "await step('connectNative',()=>new Promise(ok=>{const port=chrome.runtime.connectNative('com.openai.codexextension');"
+        "port.onDisconnect.addListener(()=>ok('disconnected: '+(chrome.runtime.lastError?chrome.runtime.lastError.message:'')));}));"
+        "await step('bookmarksTree',async()=>(await chrome.bookmarks.getTree()).length);"
+        "await step('historySearch',async()=>(await chrome.history.search({text:'',maxResults:5})).length);"
+        "await step('sessionsRecentlyClosed',async()=>(await chrome.sessions.getRecentlyClosed({maxResults:5})).length);"
+        "await step('topSites',async()=>(await chrome.topSites.get()).length);"
+        "if(t1)await step('webNavigationFrames',async()=>(await chrome.webNavigation.getAllFrames({tabId:t1.id})).length);"
+        "await step('downloadsSearch',async()=>(await chrome.downloads.search({limit:1})).length);"
+        "await step('windowsGetAll',async()=>(await chrome.windows.getAll({populate:true})).map(w=>({id:w.id,focused:w.focused,tabs:w.tabs.length})));"
+        "for(const id of [t1&&t1.id,win&&win.tabs&&win.tabs[0]&&win.tabs[0].id])if(id){try{await within(chrome.tabs.remove(id),3000);}catch(e){}}"
+        "await new Promise(ok=>setTimeout(ok,1000));"
+        "await chrome.scripting.executeScript({target:{tabId:tab.id},func:x=>{document.documentElement.dataset.agentCompat=x;},args:[JSON.stringify(r)]});}")
+    return [directory]
+
+
 def pack_crx3(source, out, key):
     """Packs `source` as a CRX3 signed with a fresh local RSA key (openssl).
     Returns the extension ID. Test-only: no publisher proof, so Chromium
@@ -906,7 +1003,10 @@ def main():
                 env["REARC_DROP_CRX_ID"] = os.environ["REARC_DROP_CRX_ID"]
             if kind == "agent_compat":
                 # What an agent extension can do with Darni's windows (agent integration step 1).
-                fixtures = write_agent_compat_extension((workspace / f"{kind}-fixtures").resolve())
+                # REARC_AGENT_VARIANT=openai: the calls of OpenAI's ChatGPT extension instead of Claude's.
+                writer = write_agent_compat_openai_extension if os.environ.get("REARC_AGENT_VARIANT") == "openai" else write_agent_compat_extension
+                fixtures = writer((workspace / f"{kind}-fixtures").resolve())
+                env["REARC_AGENT_VARIANT"] = os.environ.get("REARC_AGENT_VARIANT", "claude")
                 env["REARC_EXTENSION_DIRS"] = ",".join(str(f) for f in fixtures)
                 if drops_test_switches(OUT):
                     # A release engine with --load-extension ends ReArcEngineShutdown in Chromium's

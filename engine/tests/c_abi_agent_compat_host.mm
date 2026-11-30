@@ -85,6 +85,12 @@ static void set_window(uint64_t id, int window_id, bool active, bool focused) {
   assert(status == REARC_OK);
 }
 
+// REARC_AGENT_VARIANT=openai: the probe makes the calls of OpenAI's ChatGPT extension (run_c_abi.py).
+static bool openai() {
+  const char* variant = getenv("REARC_AGENT_VARIANT");
+  return variant && std::string(variant) == "openai";
+}
+
 // The shell's answers (ChromiumExtensionHost.handleTabRequest), reduced to the three windows.
 static void route(void*, const ReArcExtensionTabRequest* e) {
   if (e->phase) { printf("AGENT route %llu withdrawn\n", e->request_id); return; }
@@ -104,14 +110,18 @@ static void route(void*, const ReArcExtensionTabRequest* e) {
     assert(target == kSpace || target == kAgentWindow);
     assert(ReArcTabCreate(e->profile_id, 1, "about:blank", &id) == REARC_OK);
     if (e->kind == 1) {
-      // Asked for as active: selected in the space on screen, so its window has the keyboard.
-      assert(e->active);
-      focused_window = kAgentWindow;
+      // Claude asks for its window focused: selected in the space on screen, so its window has
+      // the keyboard. OpenAI's agent asks for it unfocused: the shell opens it behind (FX-02),
+      // with its one tab active in it.
+      assert(e->active || openai());
       agent_window_tab = id;
-      // The other windows' tabs lose focus as the shell's reporter sends it.
-      set_window(tab, kSpace, true, false);
+      if (e->active) {
+        focused_window = kAgentWindow;
+        // The other windows' tabs lose focus as the shell's reporter sends it.
+        set_window(tab, kSpace, true, false);
+      }
     }
-    set_window(id, target, e->active, target == focused_window);
+    set_window(id, target, e->kind == 1 ? true : e->active, target == focused_window);
     if (e->kind == 1) {
       // Shown, as the shell shows it: the selected tab of the space on screen (or a Little Darni window).
       assert(ReArcViewAttach(id, 1, 400, 300, 1, &agent_lease) == REARC_OK);
@@ -168,6 +178,21 @@ static void check(NSString* raw) {
                                                        : describe(events[key]).UTF8String);
   printf("AGENT routes: tabs.create %d, windows.create %d, activate %d; side panel open requests %d\n", routes[0], routes[1], routes[3],
          side_panel_open_requests);
+
+  if (openai()) {
+    // Its session tab: opened unselected in the window it was asked for, then driven by chrome.debugger.
+    NSDictionary* session = value(r, @"tabsCreateUnselected");
+    assert(session && [session[@"windowId"] intValue] == [r[@"clicked"][@"windowId"] intValue] && ![session[@"active"] boolValue]);
+    puts("AGENT openai: tabs.create({windowId, active:false}) opens its session tab unselected in that window PASS");
+    NSDictionary* created = value(r, @"windowsCreateUnfocused");
+    assert(created && [created[@"found"] intValue] == agent_state.tab_id && routes[1] == 1);
+    puts("AGENT openai: windows.create({focused:false}) answers a window whose tabs hold the new tab PASS");
+    assert([value(r, @"debuggerAttach") intValue] == 42);
+    puts("AGENT openai: chrome.debugger attach and Runtime.evaluate on its session tab PASS");
+    puts("AGENT note: the host received no event for chrome.debugger.attach (the ABI has none)");
+    finish();
+    return;
+  }
 
   // windows.create: a window of its own whose tabs[0] is the new tab (Claude groups and drives tabs[0]).
   NSDictionary* created = value(r, @"windowsCreate");
