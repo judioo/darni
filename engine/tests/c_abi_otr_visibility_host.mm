@@ -483,6 +483,7 @@ static bool none_incognito(NSDictionary* r) {
 // Outside private windows: a third window of the browser's own profile, behind the focused
 // browser window, as a Little Darni window or another space is to the engine. The watcher that
 // is not allowed in Incognito is clicked there.
+static void group_stage();
 static void third_window_stage() {
   assert(ReArcTabCreate(profile, 1, (base + "/pwt1/home?popup").c_str(), &third_tab) == REARC_OK);
   set_window(third_tab, kThirdWindow, true, false);
@@ -506,7 +507,63 @@ static void third_window_stage() {
         assert(is_window(r[@"lastFocused"], kNormalWindow, false, true) && is_only_tab(r[@"activeLastFocused"], normal_ext_id));
         assert(none_incognito(r));
         puts("VIS in a third window of the browser's profile a popup's current window is its tab's window and a service worker's the focused one; nothing off-the-record for an extension not allowed in Incognito PASS");
-        window_close_stage();
+        if (ReArcEngineHasFeature("extension_tab_groups_host")) group_stage(); else window_close_stage();
+      });
+    });
+  });
+}
+// tab/116 (security PRE-extension-tab-groups.md §4): a group in the private window. The allowed
+// watcher groups the private tab; the host hears of it in the off-the-record profile and window 2;
+// the watcher that is not allowed in Incognito sees no group and cannot read it. The browser
+// window's page sends both messages (externally_connectable).
+static std::vector<ReArcTabGroupEvent> group_events;
+static std::function<void(NSDictionary*)> message_done;
+static void message(const std::string& id, NSString* body, std::function<void(NSDictionary*)> done) {
+  message_done = std::move(done);
+  NSString* source = [NSString stringWithFormat:@"chrome.runtime.sendMessage('%s', %@)", id.c_str(), body];
+  assert(ReArcTabEvaluateScript(tab, source.UTF8String, 1, nullptr, 20000,
+      [](void*, ReArcStatus s, uint64_t, uint64_t, const char* json, const char*) {
+        assert(s == REARC_OK && json);
+        NSDictionary* r = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:json length:strlen(json)] options:0 error:nil];
+        assert([r isKindOfClass:NSDictionary.class]);
+        auto done = std::move(message_done);
+        done(r);
+      }, nullptr) == REARC_OK);
+}
+static void group_stage() {
+  ReArcEngineSetTabGroupCallback([](void*, const ReArcTabGroupEvent* e) {
+    printf("VIS group event kind=%u group=%d window=%d tab=%llu profile=%llu\n", e->kind, e->group_id, e->window_id, e->tab_id, e->profile_id);
+    group_events.push_back(*e);
+  }, nullptr);
+  message(allowed_id, [NSString stringWithFormat:@"{op:'group',tabId:%d}", private_ext_id], [](NSDictionary* r) {
+    printf("VIS allowed watcher groups the private tab: %s\n", [[r description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "].UTF8String);
+    assert([r[@"ok"] boolValue]);
+    const int group = [r[@"value"] intValue];
+    after([] { return group_events.size() >= 2; }, [group] {
+      assert(group_events[0].kind == 0 && group_events[0].group_id == group && group_events[0].profile_id == otr_profile &&
+             group_events[0].window_id == kPrivateWindow);
+      assert(group_events[1].kind == 3 && group_events[1].tab_id == private_tab);
+      puts("VIS tab/116: a group in the private window is told to the host in the off-the-record profile and the private window PASS");
+      message(blind_id, @"{op:'groups'}", [group](NSDictionary* b) {
+        assert([b[@"ok"] boolValue] && [b[@"value"] count] == 0);
+        message(blind_id, [NSString stringWithFormat:@"{op:'get',groupId:%d}", group], [group](NSDictionary* g) {
+          assert(![g[@"ok"] boolValue]);
+          message(allowed_id, @"{op:'groups'}", [group](NSDictionary* a) {
+            assert([a[@"ok"] boolValue]);
+            bool seen = false;
+            for (NSDictionary* x in a[@"value"]) seen = seen || [x[@"id"] intValue] == group;
+            assert(seen);
+            puts("VIS tab/116: an extension not allowed in Incognito sees no private window's group and cannot read it; the allowed one does PASS");
+            message(allowed_id, [NSString stringWithFormat:@"{op:'ungroup',tabId:%d}", private_ext_id], [](NSDictionary* u) {
+              assert([u[@"ok"] boolValue]);
+              after([] { return group_events.size() >= 4; }, [] {
+                assert(group_events[2].kind == 4 && group_events[3].kind == 2);
+                ReArcEngineSetTabGroupCallback(nullptr, nullptr);
+                window_close_stage();
+              });
+            });
+          });
+        });
       });
     });
   });

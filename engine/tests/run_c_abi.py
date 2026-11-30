@@ -523,8 +523,10 @@ def write_watcher_extensions(root):
         (directory / "manifest.json").write_text(json.dumps({
             "name": name, "version": "1.0", "manifest_version": 3,
             "background": {"service_worker": "bg.js"},
-            "permissions": ["tabs", "activeTab", "scripting", "storage"],
+            "permissions": ["tabs", "activeTab", "scripting", "storage", "tabGroups"],
             "action": {"default_title": name},
+            # tab/116: the host asks for a group and a group query from the browser window's page.
+            "externally_connectable": {"matches": ["http://127.0.0.1/*"]},
         }))
         # The log is kept in storage.session: a service worker that was stopped in between loses nothing.
         (directory / "bg.js").write_text(
@@ -535,6 +537,13 @@ def write_watcher_extensions(root):
             "chrome.tabs.onCreated.addListener(t=>note({type:'created',id:t.id,url:t.url||t.pendingUrl||'',title:t.title||'',incognito:!!t.incognito}));"
             "chrome.tabs.onUpdated.addListener((id,change,t)=>note({type:'updated',id,url:t.url||'',title:t.title||'',incognito:!!t.incognito}));"
             "chrome.tabs.onActivated.addListener(i=>note({type:'activated',id:i.tabId,windowId:i.windowId}));"
+            # tab/116: group a tab, list the groups it can see, read one, ungroup.
+            "chrome.runtime.onMessageExternal.addListener((m,s,reply)=>{(async()=>{"
+            "if(m.op==='group')return await chrome.tabs.group({tabIds:[m.tabId]});"
+            "if(m.op==='groups')return (await chrome.tabGroups.query({})).map(g=>({id:g.id,windowId:g.windowId}));"
+            "if(m.op==='get')return (await chrome.tabGroups.get(m.groupId)).id;"
+            "if(m.op==='ungroup'){await chrome.tabs.ungroup([m.tabId]);return 'ok';}"
+            "throw new Error('op');})().then(v=>reply({ok:true,value:v}),e=>reply({ok:false,error:String(e&&e.message||e)}));return true;});"
             "chrome.action.onClicked.addListener(async tab=>{"
             "await chain;"
             "const probe=Number(new URL(tab.url).searchParams.get('probe'))||-1;"
