@@ -13,7 +13,7 @@ final class WebKitProfileStoresTests: XCTestCase {
 
     override func tearDown() async throws {
         WebKitProfileStores.keepsProfilesOnDisk = false
-        for id in onDisk { try? await WKWebsiteDataStore.remove(forIdentifier: id) }
+        await WebKitTestStores.remove(onDisk)
         onDisk = []
     }
 

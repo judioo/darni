@@ -26,8 +26,9 @@ final class WebKitEngineSmokeTests: XCTestCase {
     override func tearDown() async throws {
         server.stop()
         server = nil
-        // The stores are on disk under the test runner's own WebKit folder: leave none behind.
-        for id in profiles { try? await WKWebsiteDataStore.remove(forIdentifier: id) }
+        // The stores are on disk under the test runner's own WebKit folder. Removed
+        // without a wait that has no limit: see `WebKitTestStores` for the stalls that caused.
+        await WebKitTestStores.remove(profiles)
         profiles = []
         try? FileManager.default.removeItem(at: scratch)
         WebKitProfileStores.keepsProfilesOnDisk = false
@@ -40,7 +41,7 @@ final class WebKitEngineSmokeTests: XCTestCase {
         return WKEngine(context: EngineProfileContext(profileID: id))
     }
 
-    private func wait(_ what: String, timeout: TimeInterval = 15, file: StaticString = #filePath, line: UInt = #line,
+    private func wait(_ what: String, timeout: TimeInterval = TestWait.limit, file: StaticString = #filePath, line: UInt = #line,
                       until done: () -> Bool) async throws {
         let deadline = Date().addingTimeInterval(timeout)
         while !done() {
@@ -93,7 +94,9 @@ final class WebKitEngineSmokeTests: XCTestCase {
         let engine = engine()
         try await load(engine, "/a", title: "Inbox")
         try await wait("the shell to see the first title") { engine.pageTitle == "Inbox" }
-        _ = try await engine.webView.evaluateJavaScript("document.title = 'Inbox (3)'; true")
+        _ = try await TestWait.answer("the page to take its new title") {
+            try await engine.webView.evaluateJavaScript("document.title = 'Inbox (3)'; true")
+        }
         try await wait("the changed title") { engine.pageTitle == "Inbox (3)" }
     }
 
@@ -254,9 +257,11 @@ final class WebKitEngineSmokeTests: XCTestCase {
         var peeked: [URL] = []
         engine.linkPeekHandler = { peeked.append($0) }
         try await load(engine, "/a", title: "page A")
-        _ = try await engine.webView.evaluateJavaScript("""
-        document.getElementById('link').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, shiftKey: true })); true
-        """)
+        _ = try await TestWait.answer("the page to take the Shift-click") {
+            try await engine.webView.evaluateJavaScript("""
+            document.getElementById('link').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, shiftKey: true })); true
+            """)
+        }
         try await wait("the link to reach Peek") { !peeked.isEmpty }
         XCTAssertEqual(peeked, [server.url("/b")])
         XCTAssertEqual(engine.webView.title, "page A")
