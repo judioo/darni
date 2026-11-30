@@ -1,0 +1,285 @@
+From: ReArc Authors
+Subject: [PATCH] P-TAB-001 tabs.move for mapped tabs, asked of the host (ABI 1.79, bridge 0.93.0)
+
+TabsMoveFunction had no embedded-mode branch (tabs.create, remove, group and
+ungroup have one): it looked for a Chromium browser window, found none and
+failed "Invalid value for state". OpenAI's ChatGPT extension moves its tabs.
+Ruling: security/PRE-debugger-sessions-and-extension-tabs.md.
+
+Now tabs.move of one mapped tab asks the host (RequestExtensionTabMove,
+extension tab request kind 5 with the target window and index):
+- The engine refuses first a window of another profile or off-the-record
+  state (a container is another profile; a private window only for an
+  extension allowed in Incognito, which is the only one that can see it) and
+  a window the function may not see.
+- The host decides: it replies with the tab (after ReArcTabSetExtensionWindow
+  when the window changes) or 0 to decline ("Tab move cancelled.").
+- On a yes the bridge places the tab at the index among its window's tabs (its
+  order index, the order extensions are told) and sends tabs.onMoved. A move
+  never selects, shows or focuses anything.
+One tab per call ("Shell tabs.move accepts one tab at a time.").
+
+ABI 1.79 (request kind 5 and ReArcExtensionTabRequestGetIndex, which gives the
+target index; no struct layout changes), feature extension_tab_move,
+bridge 0.93.0. Nothing persisted in the engine.
+
+Tested: run_c_abi.py agent_compat with REARC_AGENT_VARIANT=openai, off screen,
+on the release engine: a reorder the host accepts (index 0, still unselected),
+a move to another window the host declines, a move into an off-the-record
+window refused before the host is asked.
+
+Touches: tabs_api.cc, rearc_extension_windows.{h,cc}, rearc_engine_abi.{h,mm},
+framework.exports, framework.order.
+
+First applied: 2026-11-30 onto Chromium 159.0.8154.34, after tab/113. Built in
+out/ReArc-codecs-arm64: overlay 18f700cb66.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+diff --git a/chrome/app/framework.exports b/chrome/app/framework.exports
+index 49158c9094..fe8a8e27b0 100644
+--- a/chrome/app/framework.exports
++++ b/chrome/app/framework.exports
+@@ -76,6 +76,7 @@ _ReArcEngineSetSidePanelCallback
+ _ReArcEngineSetDebuggerCallback
+ _ReArcDebuggerStop
+ _ReArcDebuggerGetSessions
++_ReArcExtensionTabRequestGetIndex
+ _ReArcEngineSetDownloadHistoryCallback
+ _ReArcDownloadSetHistoryPolicy
+ _ReArcDownloadLoadHistory
+diff --git a/chrome/app/framework.order b/chrome/app/framework.order
+index a31d844502..096a81609a 100644
+--- a/chrome/app/framework.order
++++ b/chrome/app/framework.order
+@@ -85,6 +85,7 @@ _ReArcEngineSetSidePanelCallback
+ _ReArcEngineSetDebuggerCallback
+ _ReArcDebuggerStop
+ _ReArcDebuggerGetSessions
++_ReArcExtensionTabRequestGetIndex
+ _ReArcEngineSetDownloadHistoryCallback
+ _ReArcDownloadSetHistoryPolicy
+ _ReArcDownloadLoadHistory
+diff --git a/chrome/browser/extensions/api/tabs/tabs_api.cc b/chrome/browser/extensions/api/tabs/tabs_api.cc
+index 626133918b..4417a37d19 100644
+--- a/chrome/browser/extensions/api/tabs/tabs_api.cc
++++ b/chrome/browser/extensions/api/tabs/tabs_api.cc
+@@ -1841,6 +1841,29 @@ ExtensionFunction::ResponseValue TabsUpdateFunction::GetResult(
+ ExtensionFunction::ResponseAction TabsMoveFunction::Run() {
+   std::optional<tabs::Move::Params> params = tabs::Move::Params::Create(args());
+   EXTENSION_FUNCTION_VALIDATE(params);
++#if BUILDFLAG(IS_MAC)
++  // tab/114: Darni's tabs are in no Chromium window; the host places them.
++  if (rearc::IsEngineEmbeddedMode()) {
++    std::vector<int> ids;
++    if (params->tab_ids.as_integers) ids = *params->tab_ids.as_integers;
++    else if (params->tab_ids.as_integer) ids.push_back(*params->tab_ids.as_integer);
++    if (ids.size() != 1) return RespondNow(Error("Shell tabs.move accepts one tab at a time."));
++    content::WebContents* c = nullptr;
++    if (!ExtensionTabUtil::GetTabById(ids[0], browser_context(), include_incognito_information(), &c))
++      return RespondNow(Error("No matching shell tab."));
++    auto* s = rearc::ExtensionSession(c);
++    if (!s) return RespondNow(Error("No matching shell tab."));
++    std::string error;
++    if (!rearc::RequestExtensionTabMove(this, s, params->move_properties.window_id, params->move_properties.index,
++          base::BindOnce([](scoped_refptr<TabsMoveFunction> self, content::WebContents* moved) {
++            self->Respond(moved ? self->WithArguments(CreateTabObjectHelper(moved, self->extension(), self->source_context_type(),
++                                                                            nullptr, -1).ToValue())
++                                : self->Error("Tab move cancelled."));
++          }, base::WrapRefCounted(this)), &error))
++      return RespondNow(Error(std::move(error)));
++    return RespondLater();
++  }
++#endif
+ 
+   int new_index = params->move_properties.index;
+   const auto& window_id = params->move_properties.window_id;
+diff --git a/chrome/browser/rearc_bridge/rearc_engine_abi.h b/chrome/browser/rearc_bridge/rearc_engine_abi.h
+index 886c8d4156..8d90532b84 100644
+--- a/chrome/browser/rearc_bridge/rearc_engine_abi.h
++++ b/chrome/browser/rearc_bridge/rearc_engine_abi.h
+@@ -42,7 +42,7 @@ enum {
+   REARC_SCRIPT_ERROR = 17,
+   REARC_TIMEOUT = 18
+ };
+-enum { REARC_ABI_VERSION = 1, REARC_ABI_MINOR_VERSION = 78, REARC_MAX_BLOB_BYTES = 16777216 };
++enum { REARC_ABI_VERSION = 1, REARC_ABI_MINOR_VERSION = 79, REARC_MAX_BLOB_BYTES = 16777216 };
+ 
+ // kind: 0 created, 1 updated, 2 closed, 3 navigation committed, 4 failed.
+ // ABI 1.25 adds kind 5 discarded, 6 discard cleared (also on state refresh).
+@@ -1401,6 +1401,17 @@ REARC_ENGINE_EXPORT ReArcStatus ReArcTabGetExtensionState(uint64_t tab_id, ReArc
+ // Creation uses ReArcTabCreate with about:blank; on reply the engine loads
+ // the validated extension URL (including its own options page). Activation must
+ // be reported before reply. No callback => API error, no Chromium window.
++// extension_tab_move (tab/114, ABI 1.79): kind 5, tabs.move of one mapped tab.
++// tab_id is the tab, window_id the logical window it is to end in (its own
++// for a reorder); ReArcExtensionTabRequestGetIndex gives its place there (-1
++// the end). The engine has already
++// refused a window of another profile or off-the-record state (a container is
++// another profile; a private window only for an extension allowed in
++// Incognito) and a window the extension may not see. The host decides: it
++// moves the tab (ReArcTabSetExtensionWindow first when the window changes)
++// and replies with tab_id, or replies 0 to decline (the call fails). A move
++// never selects, shows or focuses anything; the engine keeps the tab's
++// active state as the host reports it. One tab per call.
+ typedef struct ReArcExtensionTabRequest {
+   uint64_t request_id, profile_id, tab_id, opener_tab_id;
+   int32_t window_id;
+@@ -1412,6 +1423,10 @@ typedef struct ReArcExtensionTabRequest {
+ typedef void (*ReArcExtensionTabRequestCallback)(void*, const ReArcExtensionTabRequest*);
+ REARC_ENGINE_EXPORT void ReArcEngineSetExtensionTabRequestCallback(ReArcExtensionTabRequestCallback, void* context);
+ REARC_ENGINE_EXPORT ReArcStatus ReArcExtensionTabRequestRespond(uint64_t request_id, uint64_t tab_id);
++// ABI 1.79: the index of an open kind 5 (move) request: the tab's place among
++// the target window's tabs, -1 for the end. Another kind: invalid_argument.
++// No open request with that ID: not_found.
++REARC_ENGINE_EXPORT ReArcStatus ReArcExtensionTabRequestGetIndex(uint64_t request_id, int32_t* index);
+ // ABI 1.55, extension_background_tabs. As ReArcExtensionTabRequestRespond, but
+ // an active request may be answered with a tab that is not its window's active
+ // one: the host opened it in the background (an import's quiet install). The
+diff --git a/chrome/browser/rearc_bridge/rearc_engine_abi.mm b/chrome/browser/rearc_bridge/rearc_engine_abi.mm
+index eb64bfc1d4..3b60d53e0d 100644
+--- a/chrome/browser/rearc_bridge/rearc_engine_abi.mm
++++ b/chrome/browser/rearc_bridge/rearc_engine_abi.mm
+@@ -1000,6 +1000,7 @@ bool ReArcEngineHasFeature(const char* feature) {
+          std::string(feature) == "boost_styles_unmarked" ||
+          std::string(feature) == "debugger_sessions" ||
+          std::string(feature) == "extension_tab_size" ||
++         std::string(feature) == "extension_tab_move" ||
+          std::string(feature) == "extension_tab_groups" ||
+          std::string(feature) == "autofill_save_prompts" ||
+          std::string(feature) == "http_auth" ||
+diff --git a/chrome/browser/rearc_bridge/rearc_extension_windows.cc b/chrome/browser/rearc_bridge/rearc_extension_windows.cc
+index 2c6504b0ce..04f2fe7e2a 100644
+--- a/chrome/browser/rearc_bridge/rearc_extension_windows.cc
++++ b/chrome/browser/rearc_bridge/rearc_extension_windows.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ #include "chrome/browser/rearc_bridge/rearc_extension_windows.h"
+ #include <pthread.h>
++#include <algorithm>
+ #include <map>
+ #include <optional>
+ #include <set>
+@@ -31,6 +32,7 @@
+ #include "url/origin.h"
+ #include "url/url_constants.h"
+ #include "extensions/browser/event_router.h"
++#include "extensions/common/constants.h"
+ #include "extensions/browser/extension_function.h"
+ #include "extensions/browser/view_type_utils.h"
+ #include "extensions/common/mojom/view_type.mojom.h"
+@@ -61,6 +63,7 @@ struct Request {
+   std::string url, extension;
+   base::OnceCallback<void(content::WebContents*)> done;
+   std::unique_ptr<LinkNavigation> link;
++  int32_t index = -1;  // kind 5 (tabs.move): the place in the target window, -1 the end.
+ };
+ auto& Requests() { static base::NoDestructor<std::map<uint64_t, Request>> r; return *r; }
+ void Broadcast(content::BrowserContext* browser_context, extensions::events::HistogramValue histogram, const std::string& name, base::ListValue args) {
+@@ -290,6 +293,32 @@ base::ListValue QueryExtensionWindows(ExtensionFunction* f, int window, bool pop
+   }
+   return result;
+ }
++bool RequestExtensionTabMove(ExtensionFunction* f, TabSession* s, std::optional<int> window, int index,
++                             base::OnceCallback<void(content::WebContents*)> done, std::string* error) {
++  auto state = States().find(s->tab_id());
++  if (!host || state == States().end() || Requests().size() >= 64) { *error = "No matching shell tab."; return false; }
++  int target = window.value_or(state->second.window);
++  if (target == extension_misc::kCurrentWindowId) target = state->second.window;
++  if (target <= 0) { *error = "No matching shell window."; return false; }
++  // A window this function may not see (a private window without incognito access, another profile).
++  if (target != state->second.window && QueryExtensionWindows(f, target, false).empty()) { *error = "No matching shell window."; return false; }
++  // Never across profiles or off-the-record states: a container is another profile.
++  for (const auto& [other, st] : States()) {
++    if (st.window != target || other == s->tab_id()) continue;
++    auto* o = TabRegistry::Get().FindSession(other);
++    if (o && o->profile_id() != s->profile_id()) { *error = "Tabs can only be moved between windows of the same profile."; return false; }
++  }
++  uint64_t id = next_id++;
++  Request r;
++  r.event = {id, s->profile_id(), s->tab_id(), 0, target, 5, 0, false, nullptr, nullptr};
++  r.index = index < 0 ? -1 : index;
++  r.extension = f->extension() ? f->extension()->id() : "";
++  r.done = std::move(done);
++  Requests().emplace(id, std::move(r));
++  Publish(id, Requests().at(id));
++  base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(FROM_HERE, base::BindOnce(&Cancel, id), base::Seconds(30));
++  return true;
++}
+ void RequestExtensionTab(Profile* p, const std::string& extension, const GURL& requested, bool active, uint64_t opener, int window, uint32_t kind, uint64_t tab, base::OnceCallback<void(content::WebContents*)> done) {
+   uint64_t profile = BridgeProfileId(p);
+   // The host's new tab is its blank tab; chrome://newtab is not admitted.
+@@ -555,7 +584,8 @@ ReArcStatus RespondCreation(uint64_t id, uint64_t tab, bool link, bool backgroun
+     if (s->profile_id() != e.profile_id) return REARC_INVALID_ARGUMENT;
+     if ((e.tab_id && e.tab_id != tab) || (e.window_id > 0 && e.window_id != state->second.window) || (e.active && !background && !state->second.active)) return REARC_INVALID_STATE;
+   }
+-  if (tab && (link || it->second.event.kind != 3)) {
++  const bool move = !link && it->second.event.kind == 5;
++  if (tab && !move && (link || it->second.event.kind != 3)) {
+     // The host's about:blank creation may still have a queued initial load.
+     // Retire it before starting the retained navigation, or it can win later.
+     if (auto status = ReArcTabStop(tab)) return status;
+@@ -578,7 +608,31 @@ ReArcStatus RespondCreation(uint64_t id, uint64_t tab, bool link, bool backgroun
+     return handle ? REARC_OK : REARC_INVALID_STATE;
+   }
+   auto done = std::move(it->second.done);
+-  if (tab && it->second.event.kind != 3) {
++  if (tab && move) {
++    // tab/114: its place among its window's tabs (the extension's index; the order the bridge reports).
++    auto* s = rearc::TabRegistry::Get().FindSession(tab);
++    const int window = rearc::States().at(tab).window;
++    std::vector<std::pair<std::pair<int32_t, uint64_t>, rearc::TabSession*>> others;
++    int from = 0;
++    for (const auto& [other, st] : rearc::States()) {
++      if (st.window != window) continue;
++      auto* o = rearc::TabRegistry::Get().FindSession(other);
++      if (o) others.push_back({{o->order_index(), other}, o});
++    }
++    std::sort(others.begin(), others.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
++    for (size_t i = 0; i < others.size(); ++i) if (others[i].second == s) from = static_cast<int>(i);
++    std::erase_if(others, [s](const auto& o) { return o.second == s; });
++    const int want = it->second.index;
++    const size_t to = want < 0 || static_cast<size_t>(want) > others.size() ? others.size() : static_cast<size_t>(want);
++    others.insert(others.begin() + to, {{0, tab}, s});
++    for (size_t i = 0; i < others.size(); ++i) others[i].second->SetOrderIndex(static_cast<int32_t>(i * 2));
++    if (from != static_cast<int>(to)) {
++      base::DictValue info; info.Set("windowId", window); info.Set("fromIndex", from); info.Set("toIndex", static_cast<int>(to));
++      base::ListValue args; args.Append(extensions::ExtensionTabUtil::GetTabId(s->web_contents())); args.Append(std::move(info));
++      rearc::Broadcast(s->web_contents()->GetBrowserContext(), extensions::events::TABS_ON_MOVED, extensions::api::tabs::OnMoved::kEventName, std::move(args));
++    }
++  }
++  if (tab && !move && it->second.event.kind != 3) {
+     auto* s = rearc::TabRegistry::Get().FindSession(tab);
+     content::NavigationController::LoadURLParams params(GURL(it->second.url));
+     params.is_renderer_initiated = true;
+@@ -599,6 +653,14 @@ ReArcStatus RespondCreation(uint64_t id, uint64_t tab, bool link, bool backgroun
+ ReArcStatus ReArcExtensionTabRequestRespond(uint64_t id, uint64_t tab) {
+   return RespondCreation(id,tab,false);
+ }
++ReArcStatus ReArcExtensionTabRequestGetIndex(uint64_t id, int32_t* index) {
++  CHECK(pthread_main_np());
++  auto it = rearc::Requests().find(id);
++  if (it == rearc::Requests().end() || it->second.link) return REARC_NOT_FOUND;
++  if (it->second.event.kind != 5 || !index) return REARC_INVALID_ARGUMENT;
++  *index = it->second.index;
++  return REARC_OK;
++}
+ ReArcStatus ReArcExtensionTabRequestRespondInBackground(uint64_t id, uint64_t tab) {
+   return RespondCreation(id,tab,false,true);
+ }
+diff --git a/chrome/browser/rearc_bridge/rearc_extension_windows.h b/chrome/browser/rearc_bridge/rearc_extension_windows.h
+index c0e1fb73d2..7edb42d33f 100644
+--- a/chrome/browser/rearc_bridge/rearc_extension_windows.h
++++ b/chrome/browser/rearc_bridge/rearc_extension_windows.h
+@@ -20,6 +20,11 @@ class ExtensionFunction;
+ namespace rearc {
+ class TabSession;
+ TabSession* ExtensionSession(content::WebContents*);
++// tab/114: tabs.move of one mapped tab, asked of the host (request kind 5). False with `error`
++// when the engine refuses it before asking (another profile or off-the-record state, a window
++// the function may not see); `done` gets the tab, or nullptr when the host declines.
++bool RequestExtensionTabMove(ExtensionFunction* f, TabSession* s, std::optional<int> window, int index,
++                             base::OnceCallback<void(content::WebContents*)> done, std::string* error);
+ void DecorateExtensionTab(content::WebContents*, extensions::api::tabs::Tab&);
+ // The active tab of the window an extension function calls current
+ // (tabs.query's currentWindow, windows.getCurrent, a tabs.update with no tab):

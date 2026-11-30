@@ -1,0 +1,434 @@
+From: ReArc Authors
+Subject: [PATCH] P-TAB-001 debugger sessions told to the host, with Stop (security DB-01, ABI 1.78, bridge 0.93.0)
+
+Security finding DB-01 (medium, 2026-11-30): nothing showed when an extension
+attached chrome.debugger to a tab. Chrome warns "<extension> started
+debugging this browser" with Cancel, from
+ExtensionDevToolsClientHost::CreateWarningInfobar(), into a Chromium browser
+window's infobar container; Darni's tabs are in no such window, so the warning
+went nowhere. Ruling: security/PRE-debugger-sessions-and-extension-tabs.md.
+
+Now. ExtensionDevToolsClientHost tells the host of every session
+(rearc_debugger_sessions.cc), in embedded mode:
+- Attach() posts the attach after the client is attached and before attach()
+  answers the extension, whatever the extension's install location and with
+  or without --silent-debugger-extension-api. Posted on the main queue, it
+  reaches the host before the extension's first command.
+- The destructor posts the detach, for every end: the extension's detach or
+  unload, the target closing, Stop.
+- The target maps to its bridge tab: its own WebContents for a page or frame,
+  else the nearest parent agent host that has one (a worker of the page); 0
+  for a target that belongs to no tab (a shared worker, another extension's
+  worker).
+- ReArcDebuggerStop runs the client host's own Cancel path
+  (WarningUiDestroyed): onDetach "canceled_by_user", pending commands fail,
+  detach reason 1. It ends that session only.
+- ReArcDebuggerGetSessions lists open sessions for a host that starts late.
+Who may attach is unchanged (Chromium refuses an off-the-record tab to an
+extension not allowed in Incognito).
+
+ABI 1.78, feature debugger_sessions, bridge 0.93.0. Nothing persisted.
+
+Tested: run_c_abi.py debugger_sessions (c_abi_debugger_sessions_host.mm), off
+screen, on the release engine: two extensions on one tab, the attach event
+before the first command, Stop, a reattach, {targetId} of another space's tab,
+a shared worker (tab 0), an off-the-record tab out of reach, the silent switch,
+Stop of an unknown session.
+
+Touches: debugger_api.cc, rearc_debugger_sessions.{h,cc} (new),
+rearc_engine_abi.{h,mm}, rearc_engine_entry_mac.mm, chrome/browser/BUILD.gn,
+framework.exports, framework.order.
+
+First applied: 2026-11-30 onto Chromium 159.0.8154.34, after tab/111. Built in
+out/ReArc-codecs-arm64: overlay 865aab763f.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+diff --git a/chrome/app/framework.exports b/chrome/app/framework.exports
+index c550f1e92a..49158c9094 100644
+--- a/chrome/app/framework.exports
++++ b/chrome/app/framework.exports
+@@ -73,6 +73,9 @@ _ReArcTabGetSidePanel
+ _ReArcTabOpenSidePanel
+ _ReArcSidePanelSetShown
+ _ReArcEngineSetSidePanelCallback
++_ReArcEngineSetDebuggerCallback
++_ReArcDebuggerStop
++_ReArcDebuggerGetSessions
+ _ReArcEngineSetDownloadHistoryCallback
+ _ReArcDownloadSetHistoryPolicy
+ _ReArcDownloadLoadHistory
+diff --git a/chrome/app/framework.order b/chrome/app/framework.order
+index a199aae8e0..a31d844502 100644
+--- a/chrome/app/framework.order
++++ b/chrome/app/framework.order
+@@ -82,6 +82,9 @@ _ReArcTabGetSidePanel
+ _ReArcTabOpenSidePanel
+ _ReArcSidePanelSetShown
+ _ReArcEngineSetSidePanelCallback
++_ReArcEngineSetDebuggerCallback
++_ReArcDebuggerStop
++_ReArcDebuggerGetSessions
+ _ReArcEngineSetDownloadHistoryCallback
+ _ReArcDownloadSetHistoryPolicy
+ _ReArcDownloadLoadHistory
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+index 74c1bb7a6d..bcb57427a7 100644
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1802,6 +1802,8 @@ source_set("core") {
+       "rearc_bridge/rearc_extension_actions.h",
+       "rearc_bridge/rearc_extension_side_panels.cc",
+       "rearc_bridge/rearc_extension_side_panels.h",
++      "rearc_bridge/rearc_debugger_sessions.cc",
++      "rearc_bridge/rearc_debugger_sessions.h",
+       "rearc_bridge/rearc_autofill_popup.cc",
+       "rearc_bridge/rearc_autofill_popup.h",
+       "rearc_bridge/rearc_password_leak_abi.cc",
+diff --git a/chrome/browser/extensions/api/debugger/debugger_api.cc b/chrome/browser/extensions/api/debugger/debugger_api.cc
+index 206fc6d9e2..925e52ad2c 100644
+--- a/chrome/browser/extensions/api/debugger/debugger_api.cc
++++ b/chrome/browser/extensions/api/debugger/debugger_api.cc
+@@ -74,6 +74,8 @@
+ #else
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/extensions/api/debugger/extension_dev_tools_infobar_delegate.h"
++#include "chrome/browser/rearc_bridge/engine_mode.h"
++#include "chrome/browser/rearc_bridge/rearc_debugger_sessions.h"
+ #include "chrome/browser/infobars/browser_infobar_manager.h"
+ #include "chrome/browser/infobars/infobar_features.h"
+ #include "chrome/browser/infobars/infobar_spec.h"
+@@ -668,6 +670,9 @@ class ExtensionDevToolsClientHost : public content::DevToolsAgentHostClient,
+   api::debugger::DetachReason detach_reason_ =
+       api::debugger::DetachReason::kTargetClosed;
+ 
++  // tab/112 (DB-01): this session as the host knows it; 0 outside embedded mode.
++  uint64_t rearc_session_id_ = 0;
++
+   // A service worker keepalive used to keep the associated worker alive while
+   // this client is attached. Only used if `extension_service_worker_id_` has a
+   // value.
+@@ -725,6 +730,19 @@ bool ExtensionDevToolsClientHost::Attach() {
+           ::switches::kSilentDebuggerExtensionAPI) ||
+       Manifest::IsPolicyLocation(extension_->location());
+ 
++#if !BUILDFLAG(IS_ANDROID)
++  // tab/112 (DB-01): Darni's tabs have no infobar, so the host is told of
++  // every session, warning suppressed or not (a policy install or
++  // --silent-debugger-extension-api), before attach() answers the extension.
++  // Stop is the warning's own Cancel. The entry ends in the destructor.
++  if (::rearc::IsEngineEmbeddedMode()) {
++    rearc_session_id_ = ::rearc::DebuggerSessionAttached(
++        profile_, agent_host_.get(), extension_->id(), extension_->name(),
++        base::BindOnce(&ExtensionDevToolsClientHost::WarningUiDestroyed,
++                       base::Unretained(this)));
++  }
++#endif
++
+   if (!suppress_warning) {
+ #if BUILDFLAG(IS_ANDROID)
+     CreateWarningMessage();
+@@ -788,6 +806,14 @@ void ExtensionDevToolsClientHost::CreateWarningInfobar() {
+ ExtensionDevToolsClientHost::~ExtensionDevToolsClientHost() {
+   GetAttachedClientHosts().erase(this);
+ 
++#if !BUILDFLAG(IS_ANDROID)
++  if (rearc_session_id_) {
++    ::rearc::DebuggerSessionDetached(
++        rearc_session_id_,
++        detach_reason_ == api::debugger::DetachReason::kCanceledByUser ? 1 : 0);
++  }
++#endif
++
+ #if !BUILDFLAG(IS_ANDROID)
+   if (infobars::IsInfoBarMigrated(
+           infobars::InfoBarDelegate::EXTENSION_DEV_TOOLS_INFOBAR_DELEGATE)) {
+diff --git a/chrome/browser/rearc_bridge/rearc_debugger_sessions.cc b/chrome/browser/rearc_bridge/rearc_debugger_sessions.cc
+new file mode 100644
+index 0000000000..f4795ab8ca
+--- /dev/null
++++ b/chrome/browser/rearc_bridge/rearc_debugger_sessions.cc
+@@ -0,0 +1,156 @@
++// Copyright 2026 The ReArc Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/rearc_bridge/rearc_debugger_sessions.h"
++
++#include <pthread.h>
++
++#include <map>
++#include <utility>
++
++#include "base/check.h"
++#include "base/no_destructor.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/rearc_bridge/rearc_abi_internal.h"
++#include "chrome/browser/rearc_bridge/rearc_engine_abi.h"
++#include "chrome/browser/rearc_bridge/rearc_profile_registry.h"
++#include "chrome/browser/rearc_bridge/tab_registry.h"
++#include "chrome/browser/rearc_bridge/tab_session.h"
++#include "content/public/browser/devtools_agent_host.h"
++#include "content/public/browser/web_contents.h"
++
++namespace rearc {
++namespace {
++
++struct Session {
++  uint64_t profile_id = 0;
++  uint64_t tab_id = 0;
++  std::string extension_id;
++  std::string extension_name;
++  base::OnceClosure stop;
++};
++
++std::map<uint64_t, Session>& Sessions() {
++  static base::NoDestructor<std::map<uint64_t, Session>> sessions;
++  return *sessions;
++}
++
++uint64_t next_id = 1;
++ReArcDebuggerCallback host = nullptr;
++void* host_context = nullptr;
++uint64_t epoch = 0;
++
++// The bridge tab a target belongs to: its own WebContents for a page or a
++// frame, else the nearest parent that has one (a worker of the page). 0 for a
++// target that belongs to no mapped tab.
++uint64_t TabOf(content::DevToolsAgentHost* agent) {
++  scoped_refptr<content::DevToolsAgentHost> current(agent);
++  for (int depth = 0; current && depth < 8; ++depth) {
++    if (content::WebContents* contents = current->GetWebContents()) {
++      for (uint64_t id : TabRegistry::Get().SessionIds()) {
++        TabSession* session = TabRegistry::Get().FindSession(id);
++        if (session && session->web_contents() == contents) {
++          return session->tab_id();
++        }
++      }
++      return 0;
++    }
++    const std::string parent = current->GetParentId();
++    if (parent.empty()) {
++      return 0;
++    }
++    current = content::DevToolsAgentHost::GetForId(parent);
++  }
++  return 0;
++}
++
++void Post(uint32_t kind, uint64_t session_id, const Session& s, uint32_t reason) {
++  if (!host) {
++    return;
++  }
++  ReArcDebuggerEvent event{session_id, s.tab_id, s.profile_id, kind, reason,
++                           nullptr, nullptr};
++  ABIPost(base::BindOnce(
++      [](uint64_t expected, ReArcDebuggerEvent e, std::string id,
++         std::string name) {
++        if (!host || expected != epoch) {
++          return;
++        }
++        e.extension_id = id.c_str();
++        e.extension_name = name.c_str();
++        host(host_context, &e);
++      },
++      epoch, event, s.extension_id, s.extension_name));
++}
++
++}  // namespace
++
++uint64_t DebuggerSessionAttached(Profile* profile,
++                                 content::DevToolsAgentHost* agent_host,
++                                 const std::string& extension_id,
++                                 const std::string& extension_name,
++                                 base::OnceClosure stop) {
++  CHECK(pthread_main_np());
++  const uint64_t id = next_id++;
++  Session session;
++  session.profile_id = profile ? BridgeProfileId(profile) : 0;
++  session.tab_id = agent_host ? TabOf(agent_host) : 0;
++  session.extension_id = extension_id;
++  session.extension_name = extension_name;
++  session.stop = std::move(stop);
++  // Posted now, on this thread's queue: it reaches the host before anything
++  // the extension does after attach() answers (security, DB-01 PRE §1).
++  Post(0, id, session, 0);
++  Sessions().emplace(id, std::move(session));
++  return id;
++}
++
++void DebuggerSessionDetached(uint64_t session_id, uint32_t reason) {
++  CHECK(pthread_main_np());
++  auto it = Sessions().find(session_id);
++  if (it == Sessions().end()) {
++    return;
++  }
++  Session session = std::move(it->second);
++  Sessions().erase(it);
++  Post(1, session_id, session, reason);
++}
++
++}  // namespace rearc
++
++void ReArcEngineSetDebuggerCallback(ReArcDebuggerCallback callback,
++                                    void* context) {
++  CHECK(pthread_main_np());
++  ++rearc::epoch;
++  rearc::host = callback;
++  rearc::host_context = context;
++}
++
++ReArcStatus ReArcDebuggerStop(uint64_t session_id) {
++  CHECK(pthread_main_np());
++  auto it = rearc::Sessions().find(session_id);
++  if (it == rearc::Sessions().end() || !it->second.stop) {
++    return REARC_OK;
++  }
++  // Taken out first: the stop deletes the client host, whose destructor
++  // reports the detach and erases the entry.
++  base::OnceClosure stop = std::move(it->second.stop);
++  std::move(stop).Run();
++  return REARC_OK;
++}
++
++ReArcStatus ReArcDebuggerGetSessions(ReArcDebuggerCallback each,
++                                     void* context) {
++  CHECK(pthread_main_np());
++  if (!each) {
++    return REARC_INVALID_ARGUMENT;
++  }
++  for (const auto& [id, s] : rearc::Sessions()) {
++    ReArcDebuggerEvent event{id,      s.tab_id, s.profile_id,
++                             0,       0,        s.extension_id.c_str(),
++                             s.extension_name.c_str()};
++    each(context, &event);
++  }
++  return REARC_OK;
++}
+diff --git a/chrome/browser/rearc_bridge/rearc_debugger_sessions.h b/chrome/browser/rearc_bridge/rearc_debugger_sessions.h
+new file mode 100644
+index 0000000000..50f2f9cdea
+--- /dev/null
++++ b/chrome/browser/rearc_bridge/rearc_debugger_sessions.h
+@@ -0,0 +1,37 @@
++// Copyright 2026 The ReArc Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_REARC_BRIDGE_REARC_DEBUGGER_SESSIONS_H_
++#define CHROME_BROWSER_REARC_BRIDGE_REARC_DEBUGGER_SESSIONS_H_
++
++#include <cstdint>
++#include <string>
++
++#include "base/functional/callback.h"
++
++class Profile;
++namespace content {
++class DevToolsAgentHost;
++}
++
++namespace rearc {
++
++// tab/112, debugger_sessions (DB-01): chrome.debugger sessions told to the
++// host. Called by ExtensionDevToolsClientHost (debugger_api.cc) in embedded
++// mode: Attach() after the client is attached and before attach() answers the
++// extension; the destructor for every end. `stop` is the client host's own
++// Cancel path (WarningUiDestroyed); it runs at most once, from
++// ReArcDebuggerStop. Returns the session's ID (never 0).
++uint64_t DebuggerSessionAttached(Profile* profile,
++                                 content::DevToolsAgentHost* agent_host,
++                                 const std::string& extension_id,
++                                 const std::string& extension_name,
++                                 base::OnceClosure stop);
++// reason: 0 ended by the extension (detach, unload), the target or the
++// engine; 1 stopped by the host (canceled_by_user).
++void DebuggerSessionDetached(uint64_t session_id, uint32_t reason);
++
++}  // namespace rearc
++
++#endif  // CHROME_BROWSER_REARC_BRIDGE_REARC_DEBUGGER_SESSIONS_H_
+diff --git a/chrome/browser/rearc_bridge/rearc_engine_abi.h b/chrome/browser/rearc_bridge/rearc_engine_abi.h
+index 4f519732d7..1d71d6efba 100644
+--- a/chrome/browser/rearc_bridge/rearc_engine_abi.h
++++ b/chrome/browser/rearc_bridge/rearc_engine_abi.h
+@@ -42,7 +42,7 @@ enum {
+   REARC_SCRIPT_ERROR = 17,
+   REARC_TIMEOUT = 18
+ };
+-enum { REARC_ABI_VERSION = 1, REARC_ABI_MINOR_VERSION = 77, REARC_MAX_BLOB_BYTES = 16777216 };
++enum { REARC_ABI_VERSION = 1, REARC_ABI_MINOR_VERSION = 78, REARC_MAX_BLOB_BYTES = 16777216 };
+ 
+ // kind: 0 created, 1 updated, 2 closed, 3 navigation committed, 4 failed.
+ // ABI 1.25 adds kind 5 discarded, 6 discard cleared (also on state refresh).
+@@ -2292,6 +2292,45 @@ REARC_ENGINE_EXPORT ReArcStatus ReArcDisplayCaptureRespond(uint64_t request_id,
+ // afterwards.
+ REARC_ENGINE_EXPORT ReArcStatus ReArcTabStopDisplayCapture(uint64_t tab_id);
+ 
++// Debugger sessions (debugger_sessions, ABI 1.78, tab/112, bridge 0.93.0;
++// security DB-01). Every chrome.debugger session an extension opens, told to
++// the host from attach to detach, whatever the target and whatever the
++// extension's install location; --silent-debugger-extension-api does not hide
++// it. Chrome's own warning ("<extension> started debugging this browser",
++// Cancel) goes to an infobar Darni's tabs do not have.
++// kind: 0 attached, 1 detached. An attach is posted before attach() answers
++// the extension, so it reaches the host before the extension's first command.
++// session_id: unique for the run, never 0. tab_id: the bridge tab of the
++// target (a page, a frame of it, or a worker whose parent chain reaches it);
++// 0 for a target that belongs to no tab (another extension's worker, a
++// browser-wide target): the host says that one at the app level.
++// detach_reason: 0 ended by the extension (detach, unload), the target or the
++// engine; 1 stopped by ReArcDebuggerStop (the extension saw canceled_by_user).
++// Posted on main; extension_id and extension_name borrowed for the callback.
++// Who may attach is Chromium's rule, unchanged: an extension not allowed in
++// Incognito is refused on an off-the-record tab.
++typedef struct ReArcDebuggerEvent {
++  uint64_t session_id, tab_id, profile_id;
++  uint32_t kind, detach_reason;
++  const char* extension_id;
++  const char* extension_name;
++} ReArcDebuggerEvent;
++typedef void (*ReArcDebuggerCallback)(void* context,
++                                      const ReArcDebuggerEvent* event);
++REARC_ENGINE_EXPORT void ReArcEngineSetDebuggerCallback(
++    ReArcDebuggerCallback callback, void* context);
++// Ends one session as Chrome's Cancel does: the extension gets onDetach with
++// "canceled_by_user" and its pending commands fail; the detach event follows
++// (reason 1). A session that has ended, or an unknown ID: OK, nothing done.
++// Stop ends this session only; the extension may attach again, which is a new
++// session and a new attach event.
++REARC_ENGINE_EXPORT ReArcStatus ReArcDebuggerStop(uint64_t session_id);
++// Calls `each` synchronously, once per open session (kind 0), for a host that
++// starts or sets its callback while sessions are open. No sessions: OK, no
++// call. A null `each`: invalid_argument.
++REARC_ENGINE_EXPORT ReArcStatus ReArcDebuggerGetSessions(
++    ReArcDebuggerCallback each, void* context);
++
+ #ifdef __cplusplus
+ }  // extern "C"
+ #endif
+diff --git a/chrome/browser/rearc_bridge/rearc_engine_abi.mm b/chrome/browser/rearc_bridge/rearc_engine_abi.mm
+index 8dace087e0..15a893bdce 100644
+--- a/chrome/browser/rearc_bridge/rearc_engine_abi.mm
++++ b/chrome/browser/rearc_bridge/rearc_engine_abi.mm
+@@ -998,6 +998,7 @@ bool ReArcEngineHasFeature(const char* feature) {
+          std::string(feature) == "extension_windows" ||
+          std::string(feature) == "extension_current_window_incognito" ||
+          std::string(feature) == "boost_styles_unmarked" ||
++         std::string(feature) == "debugger_sessions" ||
+          std::string(feature) == "extension_tab_groups" ||
+          std::string(feature) == "autofill_save_prompts" ||
+          std::string(feature) == "http_auth" ||
+diff --git a/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm b/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm
+index e58e0a00e2..cf71e3e3c4 100644
+--- a/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm
++++ b/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm
+@@ -45,7 +45,7 @@ bool HandleTerminateCancel() override {
+ 
+ const char* ReArcEngineBridgeVersion(void) {
+   CHECK([NSThread isMainThread]);
+-  return "0.92.0";
++  return "0.93.0";
+ }
+ 
+ void ReArcEngineSetLifecycleCallbacks(
