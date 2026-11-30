@@ -42,7 +42,9 @@ const photoRequests = {};
 const beacons = {};
 let failures = 0;
 function check(ok, what) {
-  console.log(`${ok ? "PASS" : "FAIL"} ${what}`);
+  // A check's text can quote what a page answered: one line each, no control characters.
+  const line = String(what).replace(/[\u0000-\u001f\u007f\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+  console.log(`${ok ? "PASS" : "FAIL"} ${line}`);
   if (!ok) failures += 1;
 }
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
