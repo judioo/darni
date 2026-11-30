@@ -87,6 +87,21 @@ int main() {
            std::string("--enable-features=ReArcIPv6ReachabilityProbe"));
   CHECK_EQ(removed.size(), size_t(2));
   CHECK_EQ(removed[1], std::string("ReArcIPv6ReachabilityProbe<Study"));
+  // Chromium trims ASCII whitespace around each entry (base::TRIM_WHITESPACE): so does the strip
+  // (security MERGE-tab-117-engine.md).
+  removed.clear();
+  CHECK_EQ(rearc::WithoutIPv6ProbeFeature("--disable-features=\nReArcIPv6ReachabilityProbe", &removed),
+           std::string("--disable-features="));
+  CHECK_EQ(rearc::WithoutIPv6ProbeFeature("--disable-features=A,ReArcIPv6ReachabilityProbe\r", &removed),
+           std::string("--disable-features=A"));
+  CHECK_EQ(rearc::WithoutIPv6ProbeFeature("--disable-features=\v\fReArcIPv6ReachabilityProbe\t ,B", &removed),
+           std::string("--disable-features=B"));
+  CHECK_EQ(removed.size(), size_t(3));
+  // A leading '*' makes the entry "use the default" in Chromium (RegisterOverride), which cannot
+  // turn the probe off: it is left as it is, a different name.
+  CHECK_EQ(rearc::WithoutIPv6ProbeFeature("--disable-features=*ReArcIPv6ReachabilityProbe", &removed),
+           std::string("--disable-features=*ReArcIPv6ReachabilityProbe"));
+  CHECK_EQ(removed.size(), size_t(3));
   // Only the kept test switch turns it off: it joins the last --disable-features, or a new one.
   std::vector<std::string> args = {"--disable-features=A", "-disable-features=B"};
   rearc::DisableIPv6Probe(args);
