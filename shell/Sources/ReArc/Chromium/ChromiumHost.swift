@@ -962,8 +962,10 @@ final class ChromiumShell: NSObject, BrowserWindowPresenting, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
-        guard let window = notification.object as? NSWindow,
-              let entry = windows[ObjectIdentifier(window)] else { return }
+        guard let window = notification.object as? NSWindow else { return }
+        // Every window of the shell, one that never showed a page included: no host attaches in it from here.
+        runtime.noteWindowClosed(window)
+        guard let entry = windows[ObjectIdentifier(window)] else { return }
         if case .littleArc = entry.role, !terminating { MainActor.assumeIsolated { littleArcFrames.remember(window) } }
         if case .browser(let windowID) = entry.role, !terminating {
             MainActor.assumeIsolated {

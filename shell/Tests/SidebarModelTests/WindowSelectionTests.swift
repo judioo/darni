@@ -256,4 +256,96 @@ struct WindowSelectionTests {
         #expect(store.selectedItemID == nil)
         #expect(changes == [[tab.id, nil]])
     }
+
+    // MARK: A window that has closed (2026-12-01, the release self-test of build 1611)
+
+    /// A new window that never showed a page closes, and the first window is
+    /// key again. The closed window's view is still there for a moment: it
+    /// shows nothing. It used to show the key window's tab, as any unknown
+    /// window does, and so took that tab's page from the window on screen.
+    @Test func aClosedWindowShowsNothing() {
+        let (store, a, b, meet, _) = twoWindows()
+        let space = store.activeSpaceID
+        store.windowBecameKey(b)
+        #expect(store.selectedItemID(in: b) == nil)
+        store.unregisterWindow(b)
+        store.windowBecameKey(a)
+        #expect(store.selectedItemID(in: a) == meet.id, "the first window has its tab back")
+        #expect(store.selectedItemID(in: b) == nil, "the closed window does not show the key window's tab")
+        #expect(store.selectedTab(in: b) == nil)
+        #expect(!store.isSelected(meet.id, inSpace: space, in: b))
+        #expect(store.selection(among: [meet.id], inSpace: space, in: b) == nil)
+        #expect(!store.showBlank(in: b), "it shows nothing already")
+        #expect(store.showBlank(inWindowsShowing: meet.id) == [a], "and is not among the windows showing the tab")
+    }
+
+    /// The self-test's order: two new windows, one opened from the other,
+    /// both closed, the first window key again, then another new window.
+    @Test func twoClosedWindowsAndANewOneLeaveTheFirstWindowsTab() {
+        let (store, a, b, meet, _) = twoWindows()
+        let c = SidebarWindowID(), d = SidebarWindowID()
+        store.windowBecameKey(b)
+        store.registerWindow(c)
+        store.windowBecameKey(c)
+        store.unregisterWindow(c)
+        store.unregisterWindow(b)
+        store.windowBecameKey(a)
+        for closed in [b, c] {
+            #expect(store.selectedItemID(in: closed) == nil)
+        }
+        store.registerWindow(d)
+        store.windowBecameKey(d)
+        #expect(store.selectedItemID(in: d) == nil, "a new window starts with nothing selected")
+        #expect(store.selectedItemID(in: a) == meet.id, "the first window keeps its tab behind it")
+        for closed in [b, c] {
+            #expect(store.selectedItemID(in: closed) == nil)
+        }
+        #expect(store.closedWindows == [b, c])
+    }
+
+    /// The key window closed and no other took over yet (the app is not
+    /// active, or AppKit has not said which): the closed one shows nothing.
+    @Test func theClosedKeyWindowShowsNothingBeforeAnotherTakesOver() {
+        let (store, a, b, meet, mail) = twoWindows()
+        store.windowBecameKey(b)
+        store.selectTab(mail.id)
+        store.unregisterWindow(b)
+        #expect(store.keyWindowID == nil)
+        #expect(store.selectedItemID(in: b) == nil, "not the tab it showed when it closed")
+        store.windowBecameKey(a)
+        #expect(store.selectedItemID(in: a) == meet.id)
+        #expect(store.selectedItemID(in: b) == nil)
+    }
+
+    @Test func aLateKeyReportFromAClosedWindowChangesNothing() {
+        let (store, a, b, meet, _) = twoWindows()
+        store.windowBecameKey(b)
+        store.unregisterWindow(b)
+        store.windowBecameKey(a)
+        store.windowBecameKey(b)
+        #expect(store.keyWindowID == a)
+        #expect(store.selectedItemID == meet.id)
+        #expect(store.focusedSpaceByWindow[b] == nil, "it is not registered again by the report")
+    }
+
+    @Test func aWindowRegisteredAgainIsOpen() {
+        let (store, a, b, meet, mail) = twoWindows()
+        store.unregisterWindow(b)
+        store.registerWindow(b)
+        #expect(store.closedWindows.isEmpty)
+        store.windowBecameKey(b)
+        store.selectTab(mail.id)
+        store.windowBecameKey(a)
+        #expect(store.selectedItemID(in: b) == mail.id)
+        #expect(store.selectedItemID(in: a) == meet.id)
+    }
+
+    /// The rule a closed window is the exception to: a window the store was
+    /// never told of (a new window's first frame, a store with one window)
+    /// shows the key window's tab.
+    @Test func aWindowNeverRegisteredShowsTheKeyWindowsTab() {
+        let (store, _, _, meet, _) = twoWindows()
+        #expect(store.selectedItemID(in: SidebarWindowID()) == meet.id)
+        #expect(store.selectedItemID(in: nil) == meet.id)
+    }
 }
