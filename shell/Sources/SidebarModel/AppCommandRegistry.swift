@@ -97,6 +97,9 @@ public enum AppCommandAction: Equatable, Hashable {
     case renameTab
     case duplicateTab
     case archiveTab
+    /// The selected Today tab's "Keep from Auto-Archive", and its way back.
+    case keepFromAutoArchive
+    case allowAutoArchive
     case viewArchive
     case resetTabToOriginalURL
     case resetPinnedTabsInSpace
@@ -302,6 +305,10 @@ public struct AppCommand: Equatable, Identifiable {
         case .addToFavorites, .archiveTab:
             guard let id = store.selectedTabID, store.splitContaining(tabID: id) == nil else { return false }
             return store.kind(of: id) == .pinned || store.kind(of: id) == .today
+        case .keepFromAutoArchive, .allowAutoArchive:
+            // One of the two at a time, as Pin Tab and Unpin Tab.
+            guard let id = store.selectedTabID, let choice = store.autoArchiveKeepChoice(for: [id]) else { return false }
+            return choice.keeps == (action == .keepFromAutoArchive)
         case .removeFromFavorites:
             return store.selectedTabID.flatMap { store.kind(of: $0) } == .favorite
         case .resetTabToOriginalURL, .updatePinnedURL:
@@ -1020,6 +1027,20 @@ public enum AppCommandRegistry {
             keywords: ["archive", "exit", "unload", "close"],
             minQueryLength: 2,
             action: .archiveTab
+        ),
+        AppCommand(
+            id: "keep-from-auto-archive",
+            title: "Keep from Auto-Archive",
+            keywords: ["keep", "archive", "auto", "never", "stay", "tab"],
+            minQueryLength: 2,
+            action: .keepFromAutoArchive
+        ),
+        AppCommand(
+            id: "allow-auto-archive",
+            title: "Allow Auto-Archive",
+            keywords: ["allow", "archive", "auto", "keep", "tab"],
+            minQueryLength: 2,
+            action: .allowAutoArchive
         ),
         AppCommand(
             id: "reset-tab",

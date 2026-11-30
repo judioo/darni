@@ -2018,7 +2018,7 @@ final class BrowserViewModel {
     func prepareForQuit() {
         autoArchiveTimer?.invalidate()
         onePasswordConnectionTimer?.invalidate()
-        store.autoArchiveIdleLittleArcWindows(threshold: littleArcArchiveAfter.interval, keeping: Set([keyLittleArcID].compactMap { $0 }))
+        store.autoArchiveIdleLittleArcWindows(after: littleArcArchiveAfter, keeping: Set([keyLittleArcID].compactMap { $0 }))
         boostLiveDebounceWorkItem?.cancel()
         for (_, draft) in boostEditorDraftByTab {
             _ = store.updateBoostStyleCSS(packageID: draft.packageID, css: draft.draftCSS)
@@ -2661,6 +2661,13 @@ final class BrowserViewModel {
             guard let id = store.selectedTabID, store.archiveTab(id) != nil else { return "Cannot archive this tab" }
             releaseEngine(for: id)
             loadSelectedIfNeeded()
+        case .keepFromAutoArchive, .allowAutoArchive:
+            // The selected tab, not a sidebar selection: the row names one tab.
+            guard let id = store.selectedTabID, let choice = store.autoArchiveKeepChoice(for: [id]),
+                  choice.keeps == (action == .keepFromAutoArchive) else {
+                return action == .keepFromAutoArchive ? "Only a Today tab can be kept from Auto-Archive" : "This tab is not kept from Auto-Archive"
+            }
+            store.setKeptFromAutoArchive(choice.keeps, for: choice.tabIDs)
         case .viewArchive:
             isArchivePresented = true
         case .resetTabToOriginalURL:

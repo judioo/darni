@@ -267,7 +267,7 @@ final class Wave35SettingsTests: XCTestCase {
         let now = start.addingTimeInterval(13 * 3600)
         XCTAssertEqual(store.autoArchiveIdleLittleArcWindows(referenceDate: now), [], "24 hours by default")
         let archived = store.autoArchiveIdleLittleArcWindows(
-            referenceDate: now, threshold: AutoArchiveThreshold.twelveHours.interval, keeping: [key.id])
+            referenceDate: now, after: .twelveHours, keeping: [key.id])
         XCTAssertEqual(archived, [old.id], "the key window stays, the recent one is not idle yet")
         XCTAssertEqual(store.littleArcArchivedWindows.last?.reason, .auto)
         XCTAssertNotNil(store.littleArcWindow(withID: recent.id))

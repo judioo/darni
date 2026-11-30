@@ -509,7 +509,7 @@ struct ProfilesSettingsPane: View {
         ProfileSearchEngineGroup(model: model, profile: profile)
         SettingsGroup {
             SettingsLabeledRow(label: "Archive tabs after",
-                               info: "Today tabs you haven't opened in this long move to the Archive. Pinned tabs and Favorites stay. Each profile has its own setting.") {
+                               info: AutoArchiveThreshold.settingsInfo) {
                 SettingsPopUp(label: "Archive tabs after", selection: Binding(
                     get: { model.store.autoArchiveThreshold(for: profile.id) },
                     set: { model.store.setAutoArchiveThreshold($0, for: profile.id) }

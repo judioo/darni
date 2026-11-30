@@ -155,7 +155,8 @@ extension SidebarStore {
     /// Undo Clear: puts archived tabs back at the top of Today in their order.
     @discardableResult
     public func restoreClearedTabs(_ ids: [Tab.ID]) -> [Tab] {
-        let restored = ids.reversed().compactMap { restoreArchivedTab($0) }
+        // An undo: each tab as it was, its "Keep from Auto-Archive" mark too.
+        let restored = ids.reversed().compactMap { restoreArchivedTab($0, keepingAutoArchiveMark: true) }
         return restored.reversed()
     }
 }
