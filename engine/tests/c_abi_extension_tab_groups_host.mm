@@ -310,7 +310,21 @@ static void step1() {
           assert(at(3).event.kind == 1 && at(3).title == "Agent" && at(3).event.color == 8 && !at(3).event.collapsed &&
                  at(3).extension_id == one_id);
           puts("GRP 2: tabGroups.update: updated, with the title and Chromium's colour index (orange 8) PASS");
-          step3();
+          // A title far over the host's bound (3000 two-byte characters, 6000 bytes): the event
+          // carries at most 1024 bytes, cut on a character boundary (security MERGE-tab-116-engine.md).
+          call(one_id, [NSString stringWithFormat:@"{op:'update',groupId:%d,props:{title:'\u00e9'.repeat(3000)}}", G], [](NSDictionary* l) {
+            assert([l[@"ok"] boolValue]);
+            after([] { return seen.size() >= 5; }, [] {
+              const std::string& title = at(4).title;
+              assert(at(4).event.kind == 1 && title.size() == 1024 && title.size() % 2 == 0);
+              assert([[NSString alloc] initWithBytes:title.data() length:title.size() encoding:NSUTF8StringEncoding] != nil);
+              puts("GRP 2: a long title reaches the host cut to 1024 bytes on a character boundary PASS");
+              call(one_id, [NSString stringWithFormat:@"{op:'update',groupId:%d,props:{title:'Agent'}}", G], [](NSDictionary* back) {
+                assert([back[@"ok"] boolValue]);
+                after([] { return seen.size() >= 6; }, [] { step3(); });
+              });
+            });
+          });
         });
       });
     });

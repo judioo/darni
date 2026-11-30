@@ -115,14 +115,39 @@ final class ExtensionTabGroupMirrorTests: XCTestCase {
         store.setTabGroupColor(.blue, for: group.id)
         let row = try XCTUnwrap(store.tabGroupReference(ofGroup: group.id))
         store.setTabGroupExpanded(row.id, false)
-        store.removeTabFromGroup(b.id)
-        _ = store.moveItem(c.id, to: .tabGroup(group.id), index: 1)
+        store.personsGroupEdit {
+            store.removeTabFromGroup(b.id)
+            _ = store.moveItem(c.id, to: .tabGroup(group.id), index: 1)
+        }
         XCTAssertEqual(sent, [
             .setProperties(group: 1, title: nil, color: 1, collapsed: -1),
             .setProperties(group: 1, title: nil, color: -1, collapsed: 1),
             .setTab(b.id, group: -1),
             .setTab(c.id, group: 1),
         ])
+    }
+
+    /// security MERGE-tab-116-engine.md: ReArcTabSetGroup only on the person's own drag or menu choice.
+    func testATabMovedByAnythingButThePersonIsNotToldToTheEngine() throws {
+        let a = todayTab("a"), b = todayTab("b")
+        event(.created)
+        event(.tabJoined, tab: a.id)
+        let group = try darni()
+        _ = store.moveItem(b.id, to: .tabGroup(group.id), index: 1)
+        store.removeTabFromGroup(a.id)
+        XCTAssertEqual(sent, [])
+        XCTAssertEqual(Set(try darni().tabs.map(\.id)), [b.id], "shown, not told")
+    }
+
+    func testAnEventWhoseExtensionIDIsNotOneIsDropped() throws {
+        let a = todayTab("a")
+        event(.created, extensionID: "../../evil")
+        event(.tabJoined, tab: a.id, extensionID: "../../evil")
+        event(.created, 2, extensionID: String(repeating: "z", count: 32))
+        event(.tabJoined, 2, tab: a.id, extensionID: String(repeating: "z", count: 32))
+        XCTAssertNil(mirror.darniGroup(for: 1))
+        XCTAssertNil(mirror.darniGroup(for: 2))
+        XCTAssertNil(store.tabGroupID(holding: a.id))
     }
 
     func testHandoverAndUngroupEndTheExtensionsReach() throws {
@@ -169,11 +194,13 @@ final class ExtensionTabGroupMirrorTests: XCTestCase {
             event(.updated, title: "t\(n)")
         }
         XCTAssertEqual(toasts.count, 1)
-        XCTAssertEqual(try darni().name, "t\(ExtensionEventRate.limit - 2)", "events past the budget are dropped")
+        // created and the join count too: 28 updates fit in the 30.
+        XCTAssertEqual(try darni().name, "t\(ExtensionEventRate.limit - 3)", "events past the budget are dropped")
         // Another extension has its own budget.
         let b = todayTab("b")
-        event(.created, 2, extensionID: "b".padding(toLength: 32, withPad: "b", startingAt: 0))
-        event(.tabJoined, 2, tab: b.id)
+        let other = String(repeating: "b", count: 32)
+        event(.created, 2, extensionID: other)
+        event(.tabJoined, 2, tab: b.id, extensionID: other)
         XCTAssertNotNil(mirror.darniGroup(for: 2))
         clock += ExtensionEventRate.window + 1
         event(.updated, title: "later")

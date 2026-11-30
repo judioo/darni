@@ -114,6 +114,17 @@ public final class SidebarStore {
     /// tab/116: after every mutation (ExtensionTabGroupMirror compares the extensions' groups with
     /// what it last saw, so the person's edits go back to the engine).
     @ObservationIgnored public var onExtensionGroupsMayHaveChanged: (() -> Void)?
+    /// tab/116: true inside `personsGroupEdit`, the person's own drag or menu choice. Only then
+    /// does a tab moving into or out of an extension's group go back to the engine
+    /// (ReArcTabSetGroup gives the group's creator control of the tab; security
+    /// MERGE-tab-116-engine.md).
+    @ObservationIgnored public private(set) var isPersonsGroupEdit = false
+    public func personsGroupEdit<T>(_ body: () throws -> T) rethrows -> T {
+        let was = isPersonsGroupEdit
+        isPersonsGroupEdit = true
+        defer { isPersonsGroupEdit = was }
+        return try body()
+    }
     public private(set) var closedTabStack = ClosedTabStack()
     public internal(set) var commandBarUsageBumps: [String: Int] = [:]
     public internal(set) var littleArcWindows: [LittleArcWindow] = []

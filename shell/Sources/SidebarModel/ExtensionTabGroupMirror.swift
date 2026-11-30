@@ -9,8 +9,13 @@ import Foundation
 /// - Its title is cleaned (`ExtensionTabGroupText.title`), its colour is one of Chromium's nine
 ///   mapped by index (anything else grey). Once the person renames the group, the extension's later
 ///   titles are not shown (its call still succeeds in the engine).
-/// - Created and updated count against a budget per extension (30 in 10 s, one toast per burst);
-///   past it the event is dropped.
+/// - Created, updated and a tab joining count against a budget per extension (30 in 10 s, one
+///   toast per burst), checked before the sidebar changes; past it the event is dropped. A tab
+///   leaving and a group's end are never dropped: they only take away.
+/// - Every string from the engine is untrusted: the title is cleaned and capped before it is
+///   shown, and an event whose extension ID is not one is dropped.
+/// - Only the person's own drag or menu choice (`SidebarStore.personsGroupEdit`) moves a tab into
+///   or out of an extension's group for the engine.
 /// - Nothing an extension does selects a tab, switches space or brings a window forward. Closing
 ///   is not applied while the group holds the selected tab of the space on screen, so an extension
 ///   cannot blank the person's page.
@@ -87,18 +92,18 @@ public final class ExtensionTabGroupMirror {
     public func darniGroup(for group: Int32) -> TabGroup.ID? { mapped[group] }
 
     public func handle(_ event: Event) {
+        // Untrusted: an ID that is not an extension's (32 letters a to p) is dropped.
+        guard ExtensionTabGroupText.isExtensionID(event.extensionID) else { return }
         switch event.kind {
-        case .created, .updated:
+        case .created, .updated, .tabJoined:
             let admitted = rate.admit(event.extensionID, at: now())
             if admitted.firstRefusal { toast(event.extensionID) }
             guard admitted.allowed else { return }
-            if event.kind == .created {
-                pending[event.group] = event
-            } else {
-                apply { self.update(event) }
+            switch event.kind {
+            case .created: pending[event.group] = event
+            case .updated: apply { self.update(event) }
+            default: apply { self.join(event) }
             }
-        case .tabJoined:
-            apply { self.join(event) }
         case .tabLeft:
             apply { self.leave(event) }
         case .removed:
@@ -227,11 +232,15 @@ public final class ExtensionTabGroupMirror {
             if before.expanded != now.expanded {
                 send(.setProperties(group: group, title: nil, color: -1, collapsed: now.expanded ? 0 : 1))
             }
-            for tab in before.tabs.subtracting(now.tabs) where store.spaceContaining(tabID: tab) != nil {
-                send(.setTab(tab, group: -1))
-            }
-            for tab in now.tabs.subtracting(before.tabs) {
-                send(.setTab(tab, group: group))
+            // Only the person's own drag or menu choice moves a tab in or out for the engine;
+            // anything else is shown here and not told (security MERGE-tab-116-engine.md).
+            if store.isPersonsGroupEdit {
+                for tab in before.tabs.subtracting(now.tabs) where store.spaceContaining(tabID: tab) != nil {
+                    send(.setTab(tab, group: -1))
+                }
+                for tab in now.tabs.subtracting(before.tabs) {
+                    send(.setTab(tab, group: group))
+                }
             }
             shown[group] = now
         }

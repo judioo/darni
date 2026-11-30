@@ -28,6 +28,11 @@ public enum ExtensionTabGroupText {
         return Int(chromiumIndex) < all.count ? all[Int(chromiumIndex)] : .grey
     }
 
+    /// A Chromium extension ID: 32 letters a to p.
+    public static func isExtensionID(_ id: String) -> Bool {
+        id.utf8.count == 32 && id.utf8.allSatisfy { (UInt8(ascii: "a")...UInt8(ascii: "p")).contains($0) }
+    }
+
     public static func chromiumIndex(_ color: TabGroupColor) -> UInt32 {
         UInt32(TabGroupColor.allCases.firstIndex(of: color) ?? 0)
     }
