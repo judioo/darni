@@ -207,7 +207,7 @@ static void openai_checks(NSDictionary* r) {
   assert(page && [page[@"state"] isEqualToString:@"hidden"] && [page[@"changes"] isKindOfClass:NSNumber.class] &&
          [page[@"changes"] intValue] == 0 &&
          [page[@"w"] intValue] == 400 && [page[@"h"] intValue] == 300);
-  assert([value(r, @"cdpScreenshot") intValue] > 100);
+  assert([value(r, @"cdpScreenshot")[@"bytes"] intValue] > 100);
   puts("AGENT tab/113: the unselected session tab has its window's size (400 x 300), stays hidden with no visibilitychange, and CDP screenshots it PASS");
   // The host's own never-shown tab: no extension asked for it, so this path leaves it unsized.
   evaluate(hidden_tab, "innerWidth + 'x' + innerHeight", [r](std::string json) {

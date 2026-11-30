@@ -653,7 +653,7 @@ def write_agent_compat_openai_extension(root):
         "run(tab,panel);});"
         "async function run(tab,panel){"
         "const r={};"
-        "const step=async(name,f)=>{try{r[name]={ok:true,value:await within(f())};}catch(e){r[name]={ok:false,error:String(e&&e.message||e)};}};"
+        "const step=async(name,f,ms)=>{try{r[name]={ok:true,value:await within(f(),ms)};}catch(e){r[name]={ok:false,error:String(e&&e.message||e)};}};"
         "const origin=new URL(tab.url).origin;"
         "r.clicked={id:tab.id,windowId:tab.windowId};r.sidePanelOpen=await panel;"
         "const events={};"
@@ -696,7 +696,7 @@ def write_agent_compat_openai_extension(root):
         "if(r.debuggerAttach.ok){"
         "await step('cdpDOMSnapshot',async()=>(await cdp(t,'DOMSnapshot.captureSnapshot',{computedStyles:[]})).documents.length);"
         "await step('cdpAXTree',async()=>(await cdp(t,'Accessibility.getFullAXTree')).nodes.length);"
-        "await step('cdpScreenshot',async()=>(await cdp(t,'Page.captureScreenshot',{format:'png'})).data.length);"
+        "await step('cdpScreenshot',async()=>{const t0=Date.now();const n=(await cdp(t,'Page.captureScreenshot',{format:'png'},15000)).data.length;return {bytes:n,ms:Date.now()-t0};},20000);"
         "await step('cdpMouseMove',async()=>{await cdp(t,'Input.dispatchMouseEvent',{type:'mouseMoved',x:10,y:10});return 'ok';});"
         "await step('cdpInsertText',async()=>{await cdp(t,'Input.insertText',{text:''});return 'ok';});"
         "await step('cdpAutoAttachFlat',async()=>{await cdp(t,'Target.setAutoAttach',{autoAttach:true,waitForDebuggerOnStart:false,flatten:true});return 'ok';});"
@@ -869,6 +869,160 @@ NO_OUTSIDE_NETWORK = [
     "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost",
 ]
 
+# Chromium's IPv6 reachability probe (HostResolverManager::StartIPv6ReachabilityCheck) connect()s a
+# UDP socket to [2001:4860:4860::8888]:443 before every host lookup, whatever the resolver rules.
+# It sends nothing, but when the Mac has an IPv6 route the attempt leaves it, and a firewall such as
+# Little Snitch asks about the newly built engine (2026-11-30 21:23; nobody may answer for the
+# owner). Two guards (security PRE-tab-117-no-ipv6-probe.md):
+# - before each kind, no IPv6 route to that address (`route -n get -inet6`): the attempt fails
+#   inside the Mac (-109), as in every passing run. With a route the kind is not started;
+# - tab/117's test switch turns the probe off on an engine that has it (kept only after
+#   ReArcEngineAllowTestSwitches), and then the audit is strict: any outside destination fails.
+IPV6_PROBE_ADDRESS = "2001:4860:4860::8888"
+NO_IPV6_PROBE_SWITCH = "--rearc-test-no-ipv6-probe"
+
+
+# no_ipv6_probe phases 2 and 3: a --disable-features naming the probe's feature, which the bridge
+# removes from every launch (only the test switch turns the probe off), so the probe must still run.
+# Every phase asks for the test switches: a launch without them has no resolver rules, and Chromium
+# fetches clients2.google.com/time as it starts (seen 2026-11-30 21:54, the one time it was tried),
+# so such a launch is never made.
+NO_IPV6_PROBE_FEATURE_ARGS = {
+    0: [], 1: [],
+    2: ["--disable-features=ReArcIPv6ReachabilityProbe"],
+    3: ["-disable-features=ReArcIPv6ReachabilityProbe<ReArcStudy"],
+}
+
+
+def probe_attempts(path):
+    """The net errors of the reachability probe's UDP connects to the probe address (0 = connected)."""
+    log = json.loads(path.read_text(errors="replace"))
+    names = {v: k for k, v in log["constants"]["logEventTypes"].items()}
+    connects = [e for e in log["events"] if names.get(e["type"]) == "UDP_CONNECT"]
+    sockets = {e["source"]["id"] for e in connects if IPV6_PROBE_ADDRESS in e.get("params", {}).get("address", "")}
+    # The connect's end event (phase 2) carries net_error when it failed.
+    results = [e.get("params", {}).get("net_error", 0) for e in connects
+               if e["source"]["id"] in sockets and e.get("phase") == 2]
+    return sockets, results
+
+
+def check_no_ipv6_probe(phase, text, netlog):
+    """Security PRE-tab-117 condition 6: with the switch no probe and no outside socket; without it
+    the probe still runs (a -109 failure counts); a --disable-features naming the feature, in either
+    switch form and with a trial suffix, changes nothing."""
+    sockets, results = probe_attempts(netlog)
+    dropped = f"ReArc engine: ignoring launch switch {NO_IPV6_PROBE_SWITCH}" in text
+    if phase == 0:
+        assert not sockets and not dropped, (sockets, dropped)
+        print("With the allow and the switch: no probe socket, and no outside socket at all (strict audit) PASS", flush=True)
+        return
+    assert sockets, f"phase {phase}: no probe socket in {netlog}"
+    assert not dropped, "the test switch was dropped although the host asked for test switches"
+    if phase == 1:
+        print(f"Without the switch the probe still runs: {len(sockets)} socket(s), results {sorted(set(results))} PASS", flush=True)
+    else:
+        assert "ReArc engine: ignoring disabled feature ReArcIPv6ReachabilityProbe" in text, "not removed"
+        form = "--disable-features" if phase == 2 else "-disable-features with a trial suffix"
+        print(f"{form} naming the feature loses it, and the probe runs (results {sorted(set(results))}) PASS", flush=True)
+
+
+class LsofSample:
+    """Security PRE-tab-117 condition 5, once per engine out dir with the full kind set
+    (REARC_LSOF_SAMPLE=1): every 2 s, the internet sockets of every process run from this run's
+    clone folder (`lsof -i -n -P`). The net log misses lookups through the system resolver and
+    sockets outside the network service; this does not. Any socket to an address that is not
+    loopback fails the run. A socket with no peer (a listener) is recorded and named; mDNS
+    (port 5353) would be the only one allowed by name, and is reported if it appears."""
+
+    def __init__(self, workspace):
+        self.workspace, self.lines, self.samples, self.kind = str(workspace), {}, 0, ""
+        self.stopping = threading.Event()
+        self.thread = threading.Thread(target=self.run, daemon=True)
+
+    def run(self):
+        while not self.stopping.wait(2):
+            pids = subprocess.run(["pgrep", "-f", self.workspace], capture_output=True, text=True).stdout.split()
+            if not pids:
+                continue
+            out = subprocess.run(["lsof", "-i", "-n", "-P", "-a", "-p", ",".join(pids)], capture_output=True, text=True).stdout
+            self.samples += 1
+            for line in out.splitlines()[1:]:
+                fields = line.split()
+                if len(fields) >= 9:
+                    # command, type, protocol, name ("a->b (STATE)"): pids and fds vary.
+                    key = " ".join([fields[0], fields[4], fields[7], " ".join(fields[8:])])
+                    self.lines.setdefault(key, set()).add(self.kind)
+
+    @staticmethod
+    def loopback(endpoint):
+        host = endpoint.rsplit(":", 1)[0]
+        return host.startswith("127.") or host in ("[::1]", "localhost")
+
+    def report(self, out, kinds):
+        outside, listeners = [], []
+        for key, seen in sorted(self.lines.items()):
+            name = key.split(" ", 3)[3]
+            if "->" in name:
+                local, peer = name.split(" ")[0].split("->")
+                if not self.loopback(peer):
+                    outside.append((key, sorted(seen)))
+            elif not self.loopback(name.split(" ")[0]):
+                listeners.append((key, sorted(seen)))
+        binary = next((out / "Chromium.app/Contents/Frameworks").glob("Chromium Framework.framework/Versions/*/Chromium Framework"))
+        stat = binary.stat()
+        record = ENGINE / "lsof-sample.log"
+        with record.open("w") as f:
+            f.write(f"engine {out} framework size {stat.st_size} modified {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(stat.st_mtime))}\n")
+            f.write(f"kinds {len(kinds)}: {' '.join(kinds)}\nsamples {self.samples} (every 2 s, lsof -i -n -P)\n")
+            for key, seen in sorted(self.lines.items()):
+                f.write(f"socket {key} | kinds {' '.join(seen)}\n")
+            for key, seen in listeners:
+                f.write(f"{'mDNS (named exception)' if ':5353' in key else 'NOT LOOPBACK, NO PEER'} {key} | kinds {' '.join(seen)}\n")
+            for key, seen in outside:
+                f.write(f"OUTSIDE {key} | kinds {' '.join(seen)}\n")
+            verdict = "PASS" if not outside and all(":5353" in k for k, _ in listeners) else "FAIL"
+            f.write(f"NO SOCKET EXCEPT LOOPBACK {verdict}\n")
+        print(f"lsof sample: {self.samples} samples, {len(self.lines)} distinct sockets, {len(outside)} outside, "
+              f"{len(listeners)} non-loopback listeners ({record}) {verdict}", flush=True)
+        assert verdict == "PASS", f"lsof sample: {outside} {listeners}; {record}"
+
+
+def engine_names(out, text):
+    """True when the engine's framework holds `text` (read from the binary, not run)."""
+    for binary in (out / "Chromium.app/Contents/Frameworks").glob("Chromium Framework.framework/Versions/*/Chromium Framework"):
+        with binary.open("rb") as f:
+            tail = b""
+            while chunk := f.read(1 << 24):
+                if text.encode() in tail + chunk:
+                    return True
+                tail = chunk[-64:]
+    return False
+
+
+def knows_no_ipv6_probe(out):
+    """True when the engine has tab/117's switch."""
+    return engine_names(out, NO_IPV6_PROBE_SWITCH[2:])
+
+
+# Security INCIDENT-2026-11-30-test-launch-egress.md, required 2: with this set, an engine with
+# tab/117 refuses to start, before anything runs, when it would drop a test switch the runner
+# passed (a host without ReArcEngineAllowTestSwitches): no launch without resolver rules.
+REQUIRE_TEST_SWITCHES_ENV = "REARC_TEST_REQUIRE_TEST_SWITCHES"
+REFUSED_LINE = "ReArc engine: refusing to start: test switch(es) dropped"
+
+
+def ipv6_probe_route():
+    """The route the Mac has to the probe address, or None: checked before each kind and phase.
+    `route` exits 0 with or without a route, so only its output counts: "not in table" is no route,
+    anything else (a route, an error, no output) stops the run, as in
+    shell/scripts/check-aim-eligibility-egress.sh (t3/no-aim-eligibility)."""
+    result = subprocess.run(["route", "-n", "get", "-inet6", IPV6_PROBE_ADDRESS], capture_output=True, text=True)
+    answer = result.stdout + result.stderr
+    if "not in table" in answer:
+        return None
+    interface = next((line.split(":", 1)[1].strip() for line in result.stdout.splitlines() if "interface:" in line), None)
+    return f"interface {interface}" if interface else f"no clear answer from route: {answer.strip()[:120] or 'nothing'}"
+
 
 # Screen sharing (c_abi_display_capture_host.mm): one page for both sides. As the shared tab it
 # counts what a share may not change (visibilitychange) and what it may (its size, its frames);
@@ -937,7 +1091,9 @@ DARK_PAGES = {
 
 def quiet_local_state(user_data_dir):
     """Secure DNS (automatic mode) dials its resolver's IP literal (e.g. Google
-    Public DNS), which resolver rules cannot map; tests start with it off."""
+    Public DNS), which resolver rules cannot map; every scratch profile is seeded
+    with it off before its first start (as ChromiumLaunchArguments and
+    check-aim-eligibility-egress.sh do). Called before every launch."""
     state = Path(user_data_dir) / "Local State"
     if not state.exists():
         state.parent.mkdir(parents=True, exist_ok=True)
@@ -1000,7 +1156,7 @@ def ignored_test_switches(text):
     # hosts pass and do without on a release engine); only the test set (ClassifyLaunchSwitch's
     # kTest) means the host forgot to ask.
     test_set = {"--load-extension", "--disable-extensions-except", "--host-resolver-rules",
-                "--ignore-certificate-errors-spki-list"}
+                "--ignore-certificate-errors-spki-list", NO_IPV6_PROBE_SWITCH}
     return sorted(set(re.findall(r"ReArc engine: ignoring launch switch (\S+)", text)) & test_set)
 
 
@@ -1059,7 +1215,7 @@ def wait_for_netlog(path, seconds=10):
     return False
 
 
-def outside_connects(path):
+def outside_connects(path, strict=False):
     """Non-loopback peers a net log shows traffic to (should be none): any TCP
     connect attempt, and UDP sockets that sent bytes. A bare UDP connect()
     sends nothing; HostResolver's IPv6 reachability probe makes one."""
@@ -1089,7 +1245,9 @@ def outside_connects(path):
             sent.add(source)
             if "address" in params:
                 peers.setdefault(source, set()).add(params["address"])
-    return sorted({a for source, addresses in peers.items() if source in tcp or source in sent
+    # strict (an engine with tab/117's switch): any attempt counts, a UDP connect that sent nothing
+    # or failed included, since no test may make one at all.
+    return sorted({a for source, addresses in peers.items() if strict or source in tcp or source in sent
                    for a in addresses if outside(a)})
 
 
@@ -1260,6 +1418,11 @@ function arm(ms) {
 
 def main():
     build_gate()
+    strict_audit = knows_no_ipv6_probe(OUT)
+    if drops_test_switches(OUT) and not engine_names(OUT, REQUIRE_TEST_SWITCHES_ENV):
+        print(f"{OUT} has no {REQUIRE_TEST_SWITCHES_ENV} refusal (before tab/117): a host is refused only by its "
+              "source (refuse_offline_unsafe_host)", flush=True)
+    route_skips = []
     workspace = Path(tempfile.mkdtemp(prefix="rearc-c-abi-"))
     app = workspace / "Chromium.app"
     # Keep physical helper bundles/Info.plists. A symlinked Frameworks directory
@@ -1271,8 +1434,26 @@ def main():
     server = ThreadingHTTPServer(("127.0.0.1", 0), Fixture)
     worker = threading.Thread(target=server.serve_forever, daemon=True)
     worker.start()
+    lsof = LsofSample(workspace) if os.environ.get("REARC_LSOF_SAMPLE") == "1" else None
+    ran_kinds = []
+    if lsof:
+        lsof.thread.start()
     try:
-        for kind in (sys.argv[1:] or ("launch", "devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "history", "danger", "discard", "passwords", "context", "permissions", "files", "dialogs", "helpers", "find", "downloads", "webui", "migration", "shutdown", "shutdown_veto", "fast_quit", "core", "services", "urls", "eval", "scheme_return", "profiles", "containers", "identity", "zoom", "messages", "branding", "theme", "display_capture", "dark_mode", "freeze", "freeze_now", "local_passkeys", "native_messaging", "safe_browsing_state", "old_downloads", "initial_preferences", "external_extensions", "otr_actions", "otr_visibility", "boost_markers", "debugger_sessions", "agent_compat")):
+        for kind in (sys.argv[1:] or ("launch", "devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "history", "danger", "discard", "passwords", "context", "permissions", "files", "dialogs", "helpers", "find", "downloads", "webui", "migration", "shutdown", "shutdown_veto", "fast_quit", "core", "services", "urls", "eval", "scheme_return", "profiles", "containers", "identity", "zoom", "messages", "branding", "theme", "display_capture", "dark_mode", "freeze", "freeze_now", "local_passkeys", "native_messaging", "safe_browsing_state", "old_downloads", "initial_preferences", "external_extensions", "otr_actions", "otr_visibility", "boost_markers", "debugger_sessions", "agent_compat", "no_ipv6_probe")):
+            if lsof:
+                lsof.kind = kind
+            ran_kinds.append(kind)
+            # Security (PRE-tab-117): no IPv6 route to the probe address, or the kind is not started.
+            route = ipv6_probe_route()
+            if route:
+                print(f"{kind}: NOT STARTED: the Mac has an IPv6 route to {IPV6_PROBE_ADDRESS} ({route}); Chromium's "
+                      "IPv6 reachability probe would leave the Mac. Rerun when `route -n get -inet6 "
+                      f"{IPV6_PROBE_ADDRESS}` says \"not in table\".", flush=True)
+                route_skips.append(kind)
+                continue
+            if kind == "no_ipv6_probe" and not strict_audit:
+                print(f"{kind}: skipped: {OUT} has no {NO_IPV6_PROBE_SWITCH} (tab/117)", flush=True)
+                continue
             source = ENGINE / f"tests/c_abi_{kind}_host.mm"
             refuse_offline_unsafe_host(kind, source.read_text(errors="replace"), OUT)
             subprocess.run([
@@ -1282,7 +1463,7 @@ def main():
             ], check=True)
             build_gate()
             profile = workspace / f"profile-{kind}"
-            env = dict(os.environ, REARC_TEST_PORT=str(server.server_port))
+            env = dict(os.environ, REARC_TEST_PORT=str(server.server_port), **{REQUIRE_TEST_SWITCHES_ENV: "1"})
             if kind in ("files", "context", "drops"):
                 files = (workspace / f"files-{kind}").resolve()
                 (files / "folder/sub").mkdir(parents=True, exist_ok=True)
@@ -1373,8 +1554,13 @@ def main():
                     (folder / f"{name}.json").write_text(json.dumps({
                         "name": name, "description": "Darni engine test, never launched", "path": "/usr/bin/false",
                         "type": "stdio", "allowed_origins": ["chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/"]}))
-            phases = range(4) if kind == "devtools" else range(3) if kind == "shutdown" else range(2) if kind in ("fast_quit", "discard", "profiles", "containers", "zoom", "migration", "leak", "old_downloads") else range(1)
+            phases = range(4) if kind == "no_ipv6_probe" else range(4) if kind == "devtools" else range(3) if kind == "shutdown" else range(2) if kind in ("fast_quit", "discard", "profiles", "containers", "zoom", "migration", "leak", "old_downloads") else range(1)
             for phase in phases:
+                # The route guard again before each later phase: a route can appear mid-kind.
+                if phase and (route := ipv6_probe_route()):
+                    print(f"{kind} phase={phase}: NOT STARTED: the Mac has an IPv6 route to {IPV6_PROBE_ADDRESS} ({route})", flush=True)
+                    route_skips.append(f"{kind}:{phase}")
+                    break
                 if kind == "devtools":
                     env["REARC_DEVTOOLS_MODE"] = str(phase)
                 if kind == "discard":
@@ -1390,7 +1576,7 @@ def main():
                     seed_old_downloads(profile / "Default/History", workspace / "old-downloads")
                 if kind == "migration" and phase:
                     (profile / "alias").symlink_to("Default", target_is_directory=True)
-                suffix = "-disabled" if kind == "discard" and phase else f"-mode{phase}" if kind in ("shutdown", "devtools") else '-reopen' if phase else ''
+                suffix = "-disabled" if kind == "discard" and phase else f"-mode{phase}" if kind in ("shutdown", "devtools", "no_ipv6_probe") else '-reopen' if phase else ''
                 log = ENGINE / f"runtime-abi-{kind}{suffix}.log"
                 netlog = workspace / f"netlog-{kind}{suffix}.json"
                 quiet_local_state(profile)
@@ -1404,6 +1590,8 @@ def main():
                         # assertions report what the profile lost.
                         "--noerrdialogs",
                         *NO_OUTSIDE_NETWORK,
+                        *([NO_IPV6_PROBE_SWITCH] if strict_audit and (kind != "no_ipv6_probe" or phase == 0) else []),
+                        *(NO_IPV6_PROBE_FEATURE_ARGS[phase] if kind == "no_ipv6_probe" else []),
                         *(["--process-per-site", *(["--disable-features=WebContentsDiscard"] if phase else [])] if kind == "discard" else []),
                         *(["--safebrowsing-manual-download-blacklist=" + hashlib.sha256(b"a" * 65536).hexdigest()] if kind == "danger" else []),
                         *(["--remote-debugging-port=0", "--enable-logging=stderr", "--vmodule=close_controller=1,rearc_keep_alive=1,keep_alive_registry=1,devtools_ui_bindings=1"] if kind in ("display_capture", "devtools", "webui", "helpers", "permissions", "passwords", "fullscreen", "pip", "extensions", "autofill", "leak", "save", "interstitials") else []),
@@ -1451,6 +1639,9 @@ def main():
                         *(["--load-extension=" + env["REARC_EXTENSION_DIRS"], "--silent-debugger-extension-api"]
                           if kind == "debugger_sessions" else []),
                     ]), stdout=output, stderr=subprocess.STDOUT, env=env)
+                assert REFUSED_LINE not in log.read_text(errors="replace"), (
+                    f"{kind}: the engine refused to start: it would have dropped a test switch (the host did not "
+                    f"call ReArcEngineAllowTestSwitches first); nothing ran; {log}")
                 ignored = ignored_test_switches(log.read_text(errors="replace"))
                 assert not ignored, (f"{kind}: the engine ignored test switch(es) {ignored}; the host must call "
                                      f"ReArcEngineAllowTestSwitches, or it may reach the outside network; {log}")
@@ -1459,10 +1650,13 @@ def main():
                 if env.get("REARC_OTR_SKIP_SHUTDOWN") and not wait_for_netlog(netlog):
                     print(f"{kind}: the net log was not finished within 10 s; its whole events are audited", flush=True)
                 outside = audit_netlog(netlog, f"{kind}{suffix}")
-                connects = outside_connects(netlog)
+                # no_ipv6_probe phases 1 to 3 show the probe on purpose (checked below): the usual rule.
+                connects = outside_connects(netlog, strict=strict_audit and (kind != "no_ipv6_probe" or phase == 0))
                 if connects:
                     print(f"{kind}: outside connects {connects}; the sockets' events:", *outside_connect_details(netlog, connects), sep="\n  ")
                 assert netlog.exists() and not connects, (kind, connects, netlog)
+                if kind == "no_ipv6_probe":
+                    check_no_ipv6_probe(phase, log.read_text(errors="replace"), netlog)
                 if kind == "leak":
                     leak = "passwordsleakcheck" in (netlog.read_text(errors="replace") if netlog.exists() else "")
                     print(f"leak phase={phase} leak-check request attempted={leak}", flush=True)
@@ -1558,17 +1752,28 @@ def main():
                                 assert db.execute("SELECT count(*) FROM cookies WHERE name='private'").fetchone()[0] == 0, item
                 print("OTR disk marker and persisted private-cookie rows absent PASS", flush=True)
         wave = os.environ.get("REARC_WAVE_LABEL", "w18h")
-        audit_name = f"network-audit-{wave}.log" if not sys.argv[1:] else f"network-audit-{wave}-{'-'.join(sys.argv[1:])}.log"
+        kinds_label = "-".join(sys.argv[1:]) if len(sys.argv[1:]) <= 3 else f"{len(sys.argv[1:])}-kinds-{hashlib.sha256(' '.join(sys.argv[1:]).encode()).hexdigest()[:8]}"
+        audit_name = f"network-audit-{wave}.log" if not sys.argv[1:] else f"network-audit-{wave}-{kinds_label}.log"
         with (ENGINE / audit_name).open("w") as audit:
             for label, hosts in NETWORK_AUDIT:
                 audit.write(f"{label}: {' '.join(hosts) if hosts else 'loopback only'}\n")
-            audit.write(f"NO OUTSIDE CONNECT PASS: {len(NETWORK_AUDIT)} processes, every TCP/UDP connect to loopback\n")
+            audit.write(f"NO OUTSIDE CONNECT PASS: {len(NETWORK_AUDIT)} processes, every TCP/UDP connect to loopback"
+                        + (" (strict: tab/117's switch on, any attempt counted)" if strict_audit else
+                           f" (no IPv6 route to {IPV6_PROBE_ADDRESS} before each kind)") + "\n")
         print(f"Network audit: {sum(1 for _, h in NETWORK_AUDIT if h)} of {len(NETWORK_AUDIT)} processes looked up outside names, "
               f"none connected outside (engine/{audit_name})", flush=True)
+        if lsof:
+            lsof.stopping.set()
+            lsof.thread.join()
+            lsof.report(OUT, ran_kinds)
     finally:
+        if lsof:
+            lsof.stopping.set()
         server.shutdown()
         server.server_close()
     print(f"Native app and profiles retained at {workspace}", flush=True)
+    if route_skips:
+        raise SystemExit(f"NOT STARTED (IPv6 route to {IPV6_PROBE_ADDRESS}): {' '.join(route_skips)}")
 
 
 if __name__ == "__main__":
