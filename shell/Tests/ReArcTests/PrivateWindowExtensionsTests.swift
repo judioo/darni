@@ -280,6 +280,24 @@ final class PrivateWindowExtensionsTests: XCTestCase {
         XCTAssertNil(model.keyPrivateWindowID, "a closed window takes no keyboard")
     }
 
+    /// Security, MERGE-564830f4..a85f2835: from private window A to private window B,
+    /// `keyPrivateWindowID` still names A until B's view reports; AppKit's key window
+    /// (B's host) wins, so an agent's tab cannot land in A's session in between.
+    func testTheKeyPrivateWindowWinsOverAStaleReportedOne() {
+        let (model, a) = fixture()
+        let b = model.openPrivateWindow()
+        let hostA = NSWindow(contentRect: .zero, styleMask: .titled, backing: .buffered, defer: true)
+        let hostB = NSWindow(contentRect: .zero, styleMask: .titled, backing: .buffered, defer: true)
+        a.hostWindow = hostA
+        b.hostWindow = hostB
+        model.privateWindowBecameKey(a.id)
+        model.keyWindowProvider = { hostB }
+        XCTAssertEqual(model.extensionWindowFocus, .privateWindow(b.id), "the key window is B's host")
+        // A's own extension popup has the keyboard: the key window is no private host, so the reported ID stands.
+        model.keyWindowProvider = { nil }
+        XCTAssertEqual(model.extensionWindowFocus, .privateWindow(a.id))
+    }
+
     func testAnExtensionsTabRequestFromAPrivateSessionStaysInIt() {
         XCTAssertEqual(PrivateTabRequestRule.answer(for: .createTab), .openPrivateTab, "tabs.create opens a tab of the private window")
         XCTAssertEqual(PrivateTabRequestRule.answer(for: .activate), .activate)

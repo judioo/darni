@@ -335,8 +335,12 @@ extension BrowserViewModel {
     /// popup) or AppKit's key window is its host (`keyPrivateWindow`), so an
     /// agent's window never becomes a tab of the space behind it in between.
     var extensionWindowFocus: ExtensionWindowFocus {
-        if let id = keyPrivateWindowID, privateWindows[id] != nil { return .privateWindow(id) }
+        // AppKit's key window first: moving from private window A to B keeps
+        // `keyPrivateWindowID` on A until B's view reports, and an agent's tab must
+        // not land in A's session meanwhile. The ID then covers only what AppKit's key
+        // window cannot show: the private window's own extension popup has the keyboard.
         if let window = keyPrivateWindow { return .privateWindow(window.id) }
+        if let id = keyPrivateWindowID, privateWindows[id] != nil { return .privateWindow(id) }
         if let id = keyLittleArcID { return .littleArc(id) }
         return .space
     }
