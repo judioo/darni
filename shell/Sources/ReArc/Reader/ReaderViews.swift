@@ -69,8 +69,10 @@ private struct ReaderOverlayModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .overlay {
-                if let session = model.reader.session(for: tabID) {
-                    ReaderSurface(model: model, session: session)
+                // A reader whose page has not drawn yet is here too, unseen: a web view draws
+                // only in a window, and the reader is shown once its article is drawn.
+                if let session = model.reader.mounted(for: tabID) {
+                    ReaderSurface(model: model, session: session, isShown: model.reader.isShowing(tabID))
                         .id(session.id)
                 }
             }
@@ -80,9 +82,13 @@ private struct ReaderOverlayModifier: ViewModifier {
 }
 
 /// The open reader: the article's page, and Darni's own controls over its top corner.
-private struct ReaderSurface: View {
+/// Under the page is the reader's own background, so no frame of it is white or
+/// blank. Not `isShown`: it is in the card unseen while its page draws
+/// (`ReaderCenter.staged`), and takes no click and no keyboard.
+struct ReaderSurface: View {
     let model: BrowserViewModel
     let session: ReaderCenter.Session
+    var isShown = true
     @State private var showsSettings = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.addressBarOverlayInset) private var topInset
@@ -92,7 +98,7 @@ private struct ReaderSurface: View {
         let palette = ReaderPalette(theme: appearance.theme, isDark: colorScheme == .dark)
         ZStack(alignment: .topTrailing) {
             palette.background
-            ReaderPageView(page: session.page)
+            ReaderPageView(page: session.page, isShown: isShown)
             HStack(spacing: 2) {
                 ReaderChromeButton(symbol: "textformat.size", label: "Reader appearance", palette: palette) {
                     showsSettings.toggle()
@@ -115,6 +121,9 @@ private struct ReaderSurface: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Reader: \(session.article.title)")
+        .opacity(isShown ? 1 : 0)
+        .allowsHitTesting(isShown)
+        .accessibilityHidden(!isShown)
     }
 }
 

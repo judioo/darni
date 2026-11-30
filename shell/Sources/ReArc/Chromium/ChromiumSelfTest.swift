@@ -4845,6 +4845,12 @@ extension ChromiumSelfTest {
             model.toggleReader(tabID: tab.id)
             try await wait("the reader to open") { model.reader.isShowing(tab.id) }
             guard let article = model.reader.session(for: tab.id)?.article else { throw Failure(description: "reader: no article") }
+            // The reader is shown once its own page has drawn the article (`ReaderPage.whenDrawn`);
+            // until then it is in the card unseen. On screen its page counts as drawn by "frame":
+            // it reported the frame that drew the article. Logged, not checked: a self-test window
+            // that is covered or minimised gives "notInView", and the reader then shows at once.
+            log("reader: shown once its page was drawn (\(model.reader.session(for: tab.id)?.page.drawn.map { "\($0)" } ?? "not drawn"))")
+            try check(model.reader.session(for: tab.id)?.page.drawn != nil, "reader: it was shown before its page counted as drawn")
             try check(article.title == Fixture.articleTitle && article.byline == Fixture.articleByline && article.siteName == Fixture.articleSite,
                       "reader: title [\(article.title)] byline [\(article.byline ?? "none")] site [\(article.siteName)]")
             try check(article.imagesShown == 1 && article.imagesWithheld == 0,

@@ -187,6 +187,9 @@ struct CardToolbarInk {
 extension EnvironmentValues {
     /// The page colour the toolbar strip around a `CardToolbarButton` is drawn in.
     @Entry var pageToolbarTint: PageColor?
+    /// The ink of a strip that is not drawn on the space's gradient or the page's
+    /// colour but on a surface of its own (the Peek's card): its buttons take this.
+    @Entry var cardToolbarInk: CardToolbarInk?
 }
 
 extension Color {
@@ -223,9 +226,10 @@ struct CardToolbarButton: View {
     let action: () -> Void
     @Environment(\.themeChrome) private var chrome
     @Environment(\.pageToolbarTint) private var tint
+    @Environment(\.cardToolbarInk) private var surfaceInk
 
     var body: some View {
-        let ink = CardToolbarInk(chrome: chrome, tint: tint)
+        let ink = surfaceInk ?? CardToolbarInk(chrome: chrome, tint: tint)
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 13))

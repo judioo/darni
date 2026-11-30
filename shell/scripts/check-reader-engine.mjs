@@ -10,7 +10,11 @@
 // sanitise (ReaderEngineAnswerTests). On the lazy articles it does the
 // reader's lazy pictures step as ReaderCenter does and checks, by the server's
 // request log and the page's own MutationObserver, what was asked for, by
-// whom, and what the page could see of it.
+// whom, and what the page could see of it. On the photo pages (modelled on
+// three sites whose lead photos Readability leaves out) it checks that the
+// photos are put back, that a label for screen readers alone is not, that the
+// page saw nothing change, and that the lazy step asks for a put-back photo's
+// picture.
 //
 // usage: node check-reader-engine.mjs --chromium <binary> --fixtures <dir> --profile <dir> --out <dir>
 
@@ -34,6 +38,7 @@ const facts = JSON.parse(fixture("lazy.json").toString("utf8"));
 const lazyRequests = [];
 const lazyCount = (path) => lazyRequests.filter((r) => r.path === path).length;
 const pictureRequests = {};
+const photoRequests = {};
 const beacons = {};
 let failures = 0;
 function check(ok, what) {
@@ -75,6 +80,12 @@ const server = createServer((request, response) => {
     response.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
     return response.end(fixture(pages[url.pathname]));
   }
+  // The photo pages and their pictures (ReaderPhotoFixture), written under photos/ at their own paths.
+  if (/^\/reader\/photos?\/[A-Za-z0-9-]+(\.png)?$/.test(url.pathname) && existsSync(join(args.fixtures, "photos", url.pathname))) {
+    if (url.pathname.endsWith(".png")) photoRequests[url.pathname] = (photoRequests[url.pathname] ?? 0) + 1;
+    response.writeHead(200, { "Content-Type": url.pathname.endsWith(".png") ? "image/png" : "text/html; charset=utf-8", "Cache-Control": "no-store" });
+    return response.end(fixture(join("photos", url.pathname)));
+  }
   response.writeHead(404, { "Content-Type": "text/plain" });
   response.end("not found");
 });
@@ -86,6 +97,8 @@ mkdirSync(args.out, { recursive: true });
 const browser = spawn(args.chromium, [
   "--headless=new", `--user-data-dir=${args.profile}`, "--no-first-run", "--no-default-browser-check", "--use-mock-keychain",
   "--remote-debugging-port=0", "--remote-allow-origins=*", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost",
+  // The photo pages are judged as laid out (a photo is large on the page): a window's size, as a tab has.
+  "--window-size=1280,900",
   "--disable-background-networking", "--disable-component-update", "--disable-sync", "about:blank",
 ], { stdio: "ignore", env: { ...process.env, BREAKPAD_DUMP_LOCATION: join(args.profile, "crashes") } });
 let exitCode = 1;
@@ -288,6 +301,66 @@ try {
   check(facts.many.slice(0, facts.cap).every((path) => lazyCount(path) === 1) && facts.many.slice(facts.cap).every((path) => lazyCount(path) === 0)
         && lazyRequests.length === facts.cap, `the first ${facts.cap}, once each, and none of the rest (${lazyRequests.length} requests)`);
   writeFileSync(join(args.out, "lazy-many.json"), JSON.stringify({ url: base + "/reader/lazy-many", answer: await isolated(extraction) }));
+
+  // The article's photos Readability leaves out, and text for screen readers alone (ReaderScripts.reading).
+  // Each page is first read by Readability alone, as the reader read it before: the control.
+  const images = (node, into = []) => {
+    if (node && typeof node === "object") { if (node.t === "img") into.push(node); (node.c ?? []).forEach((c) => images(c, into)); }
+    return into;
+  };
+  const flat = (node) => typeof node === "string" ? node : node && typeof node === "object" ? (node.c ?? []).map(flat).join(" ") : "";
+  const control = fixture("readability-alone.js").toString("utf8");
+  const watch = `window.photoSeen = []; new MutationObserver(function (records) { records.forEach(function (r) { window.photoSeen.push(r.type + ":" + (r.attributeName || r.target.nodeName)); }); })
+    .observe(document, {attributes: true, childList: true, characterData: true, subtree: true}); true`;
+  async function photoPage(name, lead) {
+    await load(`/reader/photos/${name}`);
+    for (let i = 0; lead && i < 50 && !(await page(`Array.prototype.some.call(document.images, function (i) { return i.complete && i.naturalWidth > 1 && i.currentSrc.indexOf(${JSON.stringify(lead)}) >= 0; })`)); i++) await sleep(100);
+    const alone = JSON.parse(await isolated(control));
+    const html = await page("document.documentElement.outerHTML");
+    await page(watch);
+    const asked = JSON.stringify(photoRequests);
+    const text = await isolated(extraction);
+    const read = JSON.parse(text);
+    check(read.ok === true, `${name}: the article is extracted`);
+    check(await page("document.documentElement.outerHTML") === html && await page("JSON.stringify(window.photoSeen)") === "[]" && JSON.stringify(photoRequests) === asked,
+          `${name}: the page's document is unchanged, its observer saw nothing, and nothing was asked for`);
+    writeFileSync(join(args.out, `photo-${name}.json`), JSON.stringify({ url: `${base}/reader/photos/${name}`, answer: text }));
+    return { alone, read, shown: images(read.content).filter((i) => read.loaded.includes(i.cs)).map((i) => new URL(i.cs).pathname) };
+  }
+  const lead = await photoPage("lead-beside", "/reader/photo/lead-");
+  check(!lead.alone.pictures.some((p) => p.includes("/reader/photo/lead-")), `lead-beside: Readability alone leaves the lead photo out (the control): ${JSON.stringify(lead.alone.pictures)}`);
+  check(lead.shown.length === 2 && lead.shown[0].startsWith("/reader/photo/lead-") && lead.shown[1].startsWith("/reader/photo/stream-"),
+        `lead-beside: the lead photo is put back, first: ${JSON.stringify(lead.shown)}`);
+  const wide = await photoPage("wide-figures", "/reader/photo/inset-");
+  check(!wide.alone.pictures.some((p) => p.includes("/reader/photo/wide-")) && wide.alone.text.includes("Press enter or click"),
+        `wide-figures: Readability alone leaves the wide photos out and keeps the zoom control's label (the control): ${JSON.stringify(wide.alone.pictures)}`);
+  check(JSON.stringify(wide.shown.filter((p) => !p.includes("avatar")).map((p) => p.split("/").pop().split("-").slice(0, 2).join("-")))
+        === JSON.stringify(["wide-first", "wide-second", "inset-700x880.png"]), `wide-figures: the wide photos are put back in their places: ${JSON.stringify(wide.shown)}`);
+  check(images(wide.read.content).some((i) => (i.a?.src ?? "").includes("/reader/photo/wide-lazy-") && !i.cs) && !photoRequests["/reader/photo/wide-lazy-1000x760.png"],
+        "wide-figures: the photo the page had not loaded is in the article without a shown address, and was not asked for");
+  check(!flat(wide.read.content).includes("Press enter") && !flat(wide.read.content).includes("full size"), "wide-figures: the zoom control's label for screen readers is not in the article");
+  // The person's opening: the put-back photo's lazy picture is asked for with the article's, by the tab.
+  const wideLazy = await askForLazyPictures();
+  await sleep(400);
+  check(wideLazy.asked === 1 && wideLazy.waiting === 0 && photoRequests["/reader/photo/wide-lazy-1000x760.png"] === 1,
+        `wide-figures: the lazy step asks for the put-back photo's picture, once: ${JSON.stringify(wideLazy)}`);
+  const wideAfter = await isolated(extraction);
+  check(images(JSON.parse(wideAfter).content).some((i) => (i.cs ?? "").includes("/reader/photo/wide-lazy-")), "wide-figures: it is then one the page showed");
+  writeFileSync(join(args.out, "photo-wide-figures-after.json"), JSON.stringify({ url: `${base}/reader/photos/wide-figures`, answer: wideAfter }));
+  const banner = await photoPage("banner-class", "/reader/photo/cover-1280");
+  check(!banner.alone.pictures.some((p) => p.includes("/reader/photo/cover-")), `banner-class: Readability alone leaves the photo out (the control): ${JSON.stringify(banner.alone.pictures)}`);
+  check(banner.shown.some((p) => p.startsWith("/reader/photo/cover-1280")) && !photoRequests["/reader/photo/cover-full-2048x1365.png"],
+        `banner-class: the photo is put back, and the file it links to is not asked for: ${JSON.stringify(banner.shown)}`);
+  const others = await photoPage("not-the-articles", "/reader/photo/not-after-");
+  check(images(others.read.content).length === 0, `not-the-articles: no picture that is not the article's is put back: ${JSON.stringify(images(others.read.content).map((i) => i.a?.src))}`);
+  const declared = await photoPage("declared-lead", "/reader/photo/hero-");
+  check(declared.alone.pictures.length === 0 && declared.shown.length === 1 && declared.shown[0].startsWith("/reader/photo/hero-"),
+        `declared-lead: the lead the page names in og:image is put back: ${JSON.stringify(declared.shown)}`);
+  const labels = await photoPage("screen-reader-text", null);
+  const labelText = flat(labels.read.content);
+  check(["clipped-rect", "clipped-path", "one-pixel", "far-left", "far-above"].every((l) => labels.alone.text.includes(l) && !labelText.includes(l))
+        && labelText.includes("seen-by-everyone") && labelText.includes("folded-away-text"),
+        "screen-reader-text: every label kept for screen readers alone is left out, and text the page shows or folds away stays");
 
   socket.close();
   exitCode = failures === 0 ? 0 : 1;
