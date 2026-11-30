@@ -218,6 +218,14 @@ class Fixture(BaseHTTPRequestHandler):
         elif self.path == "/ext":
             body = b"<!doctype html><title>ext</title><p>extension fixture page"
             mime = "text/html"
+        elif self.path.startswith("/pwt1/private"):
+            # The private window's page (c_abi_otr_visibility_host.mm): its URL and title must
+            # reach no extension that is not allowed in Incognito.
+            body = b"<!doctype html><title>PWT1 private page title</title><p>private"
+            mime = "text/html"
+        elif self.path.startswith("/pwt1/home"):
+            body = b"<!doctype html><title>PWT1 home</title><p>home"
+            mime = "text/html"
         elif self.path.startswith("/search?"):
             body = b"<!doctype html><title>ReArc search</title><p>results"
             mime = "text/html"
@@ -385,6 +393,51 @@ def write_extensions(root):
     os.environ["REARC_DROP_CRX_ID"] = pack_crx3(drop, crx, root / "dropped.pem")
     os.environ["REARC_DROP_CRX"] = str(crx)
     return [cs, act, click]
+
+
+def write_watcher_extensions(root):
+    """Two copies of one local unpacked MV3 "watcher" for c_abi_otr_visibility_host.mm (security
+    PW-T1): the tabs permission, a log of the tab events it receives, and on a click on its action
+    what tabs.query, windows.getAll, windows.getLastFocused and tabs.get(<probe>) give it, written
+    into the clicked tab. The host allows the first in Incognito and leaves the second as it is."""
+    out = []
+    for folder, name, key in (("watcher-allowed", "ReArc PW-T1 watcher, allowed in Incognito", "pwt1Allowed"),
+                              ("watcher-blind", "ReArc PW-T1 watcher, not allowed in Incognito", "pwt1Blind")):
+        directory = root / folder
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "manifest.json").write_text(json.dumps({
+            "name": name, "version": "1.0", "manifest_version": 3,
+            "background": {"service_worker": "bg.js"},
+            "permissions": ["tabs", "activeTab", "scripting", "storage"],
+            "action": {"default_title": name},
+        }))
+        # The log is kept in storage.session: a service worker that was stopped in between loses nothing.
+        (directory / "bg.js").write_text(
+            "const KEY=" + json.dumps(key) + ";"
+            "let chain=Promise.resolve();"
+            "function note(e){chain=chain.then(async()=>{const {events=[]}=await chrome.storage.session.get('events');"
+            "events.push(e);await chrome.storage.session.set({events});});}"
+            "chrome.tabs.onCreated.addListener(t=>note({type:'created',id:t.id,url:t.url||t.pendingUrl||'',title:t.title||'',incognito:!!t.incognito}));"
+            "chrome.tabs.onUpdated.addListener((id,change,t)=>note({type:'updated',id,url:t.url||'',title:t.title||'',incognito:!!t.incognito}));"
+            "chrome.tabs.onActivated.addListener(i=>note({type:'activated',id:i.tabId,windowId:i.windowId}));"
+            "chrome.action.onClicked.addListener(async tab=>{"
+            "await chain;"
+            "const probe=Number(new URL(tab.url).searchParams.get('probe'))||-1;"
+            "const brief=t=>({id:t.id,url:t.url||'',title:t.title||'',incognito:!!t.incognito,windowId:t.windowId,active:!!t.active});"
+            "const tabs=(await chrome.tabs.query({})).map(brief);"
+            "const windows=(await chrome.windows.getAll({populate:true})).map(w=>({id:w.id,incognito:!!w.incognito,focused:!!w.focused,tabs:(w.tabs||[]).map(brief)}));"
+            "let get;try{const t=await chrome.tabs.get(probe);get={ok:true,...brief(t)};}catch(e){get={ok:false,error:String(e&&e.message||e)};}"
+            "let lastFocused;try{const w=await chrome.windows.getLastFocused();lastFocused={id:w.id,incognito:!!w.incognito,focused:!!w.focused};}"
+            "catch(e){lastFocused={error:String(e&&e.message||e)};}"
+            "const activeCurrent=(await chrome.tabs.query({active:true,currentWindow:true})).map(brief);"
+            "const activeLastFocused=(await chrome.tabs.query({active:true,lastFocusedWindow:true})).map(brief);"
+            "const allowed=await chrome.extension.isAllowedIncognitoAccess();"
+            "const {events=[]}=await chrome.storage.session.get('events');"
+            "const report=JSON.stringify({allowed,clicked:brief(tab),tabs,windows,get,lastFocused,activeCurrent,activeLastFocused,events});"
+            "await chrome.scripting.executeScript({target:{tabId:tab.id},func:(k,r)=>{document.documentElement.dataset[k]=r;},args:[KEY,report]});"
+            "});")
+        out.append(directory)
+    return out
 
 
 def pack_crx3(source, out, key):
@@ -783,7 +836,7 @@ def main():
     worker = threading.Thread(target=server.serve_forever, daemon=True)
     worker.start()
     try:
-        for kind in (sys.argv[1:] or ("launch", "devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "history", "danger", "discard", "passwords", "context", "permissions", "files", "dialogs", "helpers", "find", "downloads", "webui", "migration", "shutdown", "shutdown_veto", "fast_quit", "core", "services", "urls", "eval", "scheme_return", "profiles", "containers", "identity", "zoom", "messages", "branding", "theme", "display_capture", "dark_mode", "freeze", "freeze_now", "local_passkeys", "otr_actions")):
+        for kind in (sys.argv[1:] or ("launch", "devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "history", "danger", "discard", "passwords", "context", "permissions", "files", "dialogs", "helpers", "find", "downloads", "webui", "migration", "shutdown", "shutdown_veto", "fast_quit", "core", "services", "urls", "eval", "scheme_return", "profiles", "containers", "identity", "zoom", "messages", "branding", "theme", "display_capture", "dark_mode", "freeze", "freeze_now", "local_passkeys", "otr_actions", "otr_visibility")):
             source = ENGINE / f"tests/c_abi_{kind}_host.mm"
             refuse_offline_unsafe_host(kind, source.read_text(errors="replace"), OUT)
             subprocess.run([
@@ -822,6 +875,12 @@ def main():
                     # A release engine with --load-extension ends ReArcEngineShutdown in Chromium's
                     # teardown watchdog (exit code 2), whatever the host did before it.
                     env["REARC_OTR_SKIP_SHUTDOWN"] = "1"
+            if kind == "otr_visibility":
+                # What extensions see of a private window (security PW-T1): two watchers.
+                fixtures = write_watcher_extensions((workspace / f"{kind}-fixtures").resolve())
+                env["REARC_EXTENSION_DIRS"] = ",".join(str(f) for f in fixtures)
+                if drops_test_switches(OUT):
+                    env["REARC_OTR_SKIP_SHUTDOWN"] = "1"
             if kind in ("downloads", "danger", "extensions", "freeze"):
                 downloads = (workspace / f"downloads-{kind}").resolve()
                 downloads.mkdir(exist_ok=True)
@@ -847,14 +906,14 @@ def main():
                 quiet_local_state(profile)
                 with log.open("wb") as output:
                     result = subprocess.run(merge_disabled_features([
-                        "timeout", "-k", "5", "300" if kind in ("freeze", "freeze_now") else "120" if kind in ("devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "helpers", "webui", "urls", "profiles", "migration", "dialogs", "files", "permissions", "context", "passwords", "display_capture", "dark_mode", "otr_actions") else "45", str(executable),
+                        "timeout", "-k", "5", "300" if kind in ("freeze", "freeze_now") else "120" if kind in ("devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "helpers", "webui", "urls", "profiles", "migration", "dialogs", "files", "permissions", "context", "passwords", "display_capture", "dark_mode", "otr_actions", "otr_visibility") else "45", str(executable),
                         f"--user-data-dir={profile}", "--use-mock-keychain", f"--log-net-log={netlog}",
                         "--enable-logging=stderr",  # so an ignored test switch shows in the log (below)
                         *NO_OUTSIDE_NETWORK,
                         *(["--process-per-site", *(["--disable-features=WebContentsDiscard"] if phase else [])] if kind == "discard" else []),
                         *(["--safebrowsing-manual-download-blacklist=" + hashlib.sha256(b"a" * 65536).hexdigest()] if kind == "danger" else []),
                         *(["--remote-debugging-port=0", "--enable-logging=stderr", "--vmodule=close_controller=1,rearc_keep_alive=1,keep_alive_registry=1,devtools_ui_bindings=1"] if kind in ("display_capture", "devtools", "webui", "helpers", "permissions", "passwords", "fullscreen", "pip", "extensions", "autofill", "leak", "save", "interstitials") else []),
-                        *(["--disable-backgrounding-occluded-windows"] if kind in ("freeze", "freeze_now", "display_capture", "dark_mode", "theme", "devtools", "helpers", "permissions", "passwords", "fullscreen", "pip", "pip_embedded", "perf", "extensions", "otr_actions", "autofill", "leak", "save", "interstitials") else []),
+                        *(["--disable-backgrounding-occluded-windows"] if kind in ("freeze", "freeze_now", "display_capture", "dark_mode", "theme", "devtools", "helpers", "permissions", "passwords", "fullscreen", "pip", "pip_embedded", "perf", "extensions", "otr_actions", "otr_visibility", "autofill", "leak", "save", "interstitials") else []),
                         *(["--use-fake-device-for-media-stream"] if kind == "permissions" else []),
                         # Chromium's own parameters: a tab hidden a second ago may be frozen (a release
                         # keeps five minutes). The sound of the page that must not be frozen goes to a
@@ -881,6 +940,7 @@ def main():
                         *(["--load-extension=" + env["REARC_EXTENSION_DIRS"],
                            f"--apps-gallery-url=http://localhost:{server.server_port}/",
                            f"--apps-gallery-update-url=http://localhost:{server.server_port}/webstore/extension.crx"] if kind in ("extensions", "otr_actions") else []),
+                        *(["--load-extension=" + env["REARC_EXTENSION_DIRS"]] if kind == "otr_visibility" else []),
                     ]), stdout=output, stderr=subprocess.STDOUT, env=env)
                 ignored = ignored_test_switches(log.read_text(errors="replace"))
                 assert not ignored, (f"{kind}: the engine ignored test switch(es) {ignored}; the host must call "
