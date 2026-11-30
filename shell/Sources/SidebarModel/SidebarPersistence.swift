@@ -306,7 +306,8 @@ public final class SidebarFilePersistence: SidebarPersisting {
 
     private func writeNow() {
         guard autosaveEnabled, let store else { return }
-        let snapshot = ModelSignposts.measure(ModelSignposts.persistence, "SidebarSnapshot") { captureSnapshot(from: store) }
+        // tab/116: an extension's group is never written as a group.
+        let snapshot = ModelSignposts.measure(ModelSignposts.persistence, "SidebarSnapshot") { captureSnapshot(from: store).withoutExtensionGroups() }
         ModelSignposts.measure(ModelSignposts.persistence, "SidebarEncodeWrite") {
             guard let data = try? encoder.encode(snapshot) else { return }
             let directory = fileURL.deletingLastPathComponent()
@@ -356,7 +357,7 @@ public enum SidebarBackup {
     /// (put it in place of sidebar.json, with ReArc quit, to go back to it).
     @discardableResult
     public static func write(_ snapshot: SidebarSnapshot, besides fileURL: URL, reason: String, now: Date = Date()) throws -> URL {
-        try save(snapshot, named: "sidebar-\(reason)", besides: fileURL, now: now)
+        try save(snapshot.withoutExtensionGroups(), named: "sidebar-\(reason)", besides: fileURL, now: now)
     }
 
     /// `Backups/icloud-profile-before-delete-<time>.json`: iCloud's records

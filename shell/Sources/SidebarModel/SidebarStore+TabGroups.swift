@@ -219,14 +219,17 @@ extension SidebarStore {
         name: String = "",
         color: TabGroupColor? = nil,
         in spaceID: Space.ID? = nil,
-        containing tabIDs: [Tab.ID] = []
+        containing tabIDs: [Tab.ID] = [],
+        extensionOwnerID: String? = nil
     ) -> TabGroupReference? {
         let spaceID = spaceID ?? tabIDs.first.flatMap { spaceContaining(tabID: $0) } ?? activeSpaceID
         guard let space = listedSpace(withID: spaceID) else { return nil }
         let group = TabGroup(
             profileID: space.profileID,
             name: name.trimmingCharacters(in: .whitespacesAndNewlines),
-            color: color ?? TabGroupColor.next(after: tabGroupsByID.values.filter { $0.profileID == space.profileID }.map(\.color))
+            color: color ?? TabGroupColor.next(after: tabGroupsByID.values.filter { $0.profileID == space.profileID }.map(\.color)),
+            // tab/116: an extension's group is marked from the start, never unmarked even for a moment.
+            extensionOwnerID: extensionOwnerID
         )
         var section = ItemContainerKind.SpaceSection.unpinned
         var index = 0

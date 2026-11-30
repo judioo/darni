@@ -43,3 +43,43 @@ public enum ExtensionTabGroupText {
             + "Share it into another space or pin it to make it yours."
     }
 }
+
+extension SidebarSnapshot {
+    /// What goes to disk (sidebar.json and its backups): an extension's group is not saved as a
+    /// group (security MERGE-tab-116-shell-glue.md). Its tabs are written as plain Today tabs at the
+    /// group's place, with no group and no mark; the group lives in memory for the session, as it
+    /// does in the engine. So an older build, which does not know the mark, never reads such a group
+    /// as the person's and syncs it, and no marked group is left over after a relaunch. A
+    /// handed-over group has no mark and is saved as any group.
+    public func withoutExtensionGroups() -> SidebarSnapshot {
+        let marked = tabGroups.groups.filter { $0.extensionOwnerID != nil }.map(\.id)
+        guard !marked.isEmpty else { return self }
+        let copy = SidebarStore(spaces: spaces)
+        copy.applySnapshot(self)
+        for id in marked {
+            if copy.tabGroup(withID: id)?.tabs.isEmpty ?? true {
+                copy.deleteTabGroup(id)
+            } else {
+                copy.ungroupTabGroup(id)
+            }
+        }
+        var saved = copy.makeSnapshot()
+        // The copy's own bookkeeping is not this store's: the journal and the selection stay as they were.
+        saved.lastFlushedSequence = lastFlushedSequence
+        // Nothing on disk names the group or its row, the journal tail included (a build that
+        // replays the tail uploads what it names). Entries about its tabs stay: Today tabs.
+        let gone = Set(marked).union(tabGroups.references.filter { marked.contains($0.groupID) }.map(\.id))
+        saved.journalPersistedTail = journalPersistedTail.filter { entry in
+            switch entry.mutation {
+            case .insertItem(let id, _, _, _), .upsertItem(let id), .moveItem(let id, _, _, _),
+                 .placeItemInFolder(let id, _, _), .deleteItem(let id):
+                return !gone.contains(id)
+            default:
+                return true
+            }
+        }
+        saved.selectedItemID = selectedItemID
+        saved.selectionBySpace = selectionBySpace
+        return saved
+    }
+}

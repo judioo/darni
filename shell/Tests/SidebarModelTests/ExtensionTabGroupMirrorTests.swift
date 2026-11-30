@@ -207,6 +207,65 @@ final class ExtensionTabGroupMirrorTests: XCTestCase {
         XCTAssertEqual(try darni().name, "later")
     }
 
+    /// security MERGE-tab-116-shell-glue.md (condition): if a tab opened from a group's tab ever joins
+    /// that group, it must not apply to an extension's group. Today nothing puts it there, and nothing
+    /// outside the person's own act tells the engine.
+    func testATabOpenedFromAnExtensionGroupsTabNeitherJoinsNorIsTold() throws {
+        let a = todayTab("a")
+        event(.created)
+        event(.tabJoined, tab: a.id)
+        let group = try darni()
+        // A link the page opens: a Today tab of the space.
+        let opened = store.addTab(kind: .today, title: "opened", url: URL(string: "https://example.com/opened")!, in: store.activeSpaceID)
+        XCTAssertNil(store.tabGroupID(holding: opened.id))
+        // Even placed into the group by something that is not the person: shown, never told.
+        let child = try XCTUnwrap(store.addTab(toGroup: group.id, title: "child", url: URL(string: "https://example.com/child")!))
+        XCTAssertEqual(store.tabGroupID(holding: child.id), group.id)
+        XCTAssertEqual(sent, [], "no ReArcTabSetGroup without the person's act")
+    }
+
+    /// security MERGE-tab-116-shell-glue.md must-fix: an extension's group is never written as a group.
+    func testTheSavedFileHasNoExtensionGroupAndNoMarkButKeepsItsTabsAsTodayTabs() throws {
+        let a = todayTab("a"), b = todayTab("b")
+        event(.created, title: "Agent")
+        event(.tabJoined, tab: a.id)
+        event(.tabJoined, tab: b.id)
+        let group = try darni()
+        // A handed-over group, for contrast, is saved as any group.
+        let mine = todayTab("mine")
+        let kept = try XCTUnwrap(store.createTabGroup(name: "Mine", containing: [mine.id]))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("tab116-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("sidebar.json")
+        let persistence = SidebarFilePersistence(fileURL: file)
+        persistence.start(autoSave: store)
+        persistence.flush()
+        persistence.stop()
+        let text = try String(contentsOf: file, encoding: .utf8)
+        XCTAssertFalse(text.contains("extensionOwnerID"), "no mark on disk")
+        XCTAssertFalse(text.contains(group.id.uuidString), "no extension group on disk")
+        XCTAssertTrue(text.contains(kept.groupID.uuidString), "the person's group is saved")
+
+        let saved = try JSONDecoder().decode(SidebarSnapshot.self, from: Data(contentsOf: file))
+        XCTAssertEqual(saved.tabGroups.groups.map(\.id), [kept.groupID])
+        for tab in [a, b] {
+            XCTAssertEqual(saved.tabsByID[tab.id]?.kind, .today, "its tabs are Today tabs")
+        }
+        let unpinned = try XCTUnwrap(saved.spaceContainers[store.activeSpaceID]?.unpinned.childIDs)
+        XCTAssertTrue(unpinned.contains(a.id) && unpinned.contains(b.id), "at the group's place in the space")
+
+        // Read back, as this build or an older one does: no extension group, the tabs are plain tabs.
+        let reread = SidebarStore(spaces: saved.spaces)
+        reread.applySnapshot(saved)
+        XCTAssertNil(reread.tabGroup(withID: group.id))
+        XCTAssertNil(reread.tabGroupID(holding: a.id))
+        XCTAssertNotNil(reread.tab(withID: b.id))
+        XCTAssertNil(SidebarSyncProjection.extract(saved)[SyncRecordKind.tabGroup.recordName(for: group.id)])
+
+        // In memory, for the session, the group is still there.
+        XCTAssertEqual(store.tabGroup(withID: group.id)?.extensionOwnerID, agent)
+    }
+
     func testAMarkedGroupMakesNoSyncRecord() throws {
         let a = todayTab("a")
         event(.created)

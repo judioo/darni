@@ -9,9 +9,9 @@ import Foundation
 /// - Its title is cleaned (`ExtensionTabGroupText.title`), its colour is one of Chromium's nine
 ///   mapped by index (anything else grey). Once the person renames the group, the extension's later
 ///   titles are not shown (its call still succeeds in the engine).
-/// - Created, updated and a tab joining count against a budget per extension (30 in 10 s, one
-///   toast per burst), checked before the sidebar changes; past it the event is dropped. A tab
-///   leaving and a group's end are never dropped: they only take away.
+/// - Created, updated, a tab joining and a tab leaving count against a budget per extension (30 in
+///   10 s, one toast per burst), checked before the sidebar changes; past it the event is dropped.
+///   A group's end is never dropped: it gives the rows back.
 /// - Every string from the engine is untrusted: the title is cleaned and capped before it is
 ///   shown, and an event whose extension ID is not one is dropped.
 /// - Only the person's own drag or menu choice (`SidebarStore.personsGroupEdit`) moves a tab into
@@ -95,17 +95,16 @@ public final class ExtensionTabGroupMirror {
         // Untrusted: an ID that is not an extension's (32 letters a to p) is dropped.
         guard ExtensionTabGroupText.isExtensionID(event.extensionID) else { return }
         switch event.kind {
-        case .created, .updated, .tabJoined:
+        case .created, .updated, .tabJoined, .tabLeft:
             let admitted = rate.admit(event.extensionID, at: now())
             if admitted.firstRefusal { toast(event.extensionID) }
             guard admitted.allowed else { return }
             switch event.kind {
             case .created: pending[event.group] = event
             case .updated: apply { self.update(event) }
-            default: apply { self.join(event) }
+            case .tabJoined: apply { self.join(event) }
+            default: apply { self.leave(event) }
             }
-        case .tabLeft:
-            apply { self.leave(event) }
         case .removed:
             apply { self.remove(event.group) }
         }
@@ -143,11 +142,8 @@ public final class ExtensionTabGroupMirror {
         let selected = store.selectedItemID
         guard let reference = store.createTabGroup(name: ExtensionTabGroupText.title(created.title),
                                                    color: ExtensionTabGroupText.color(chromiumIndex: created.color),
-                                                   in: space, containing: [tabID]),
-              var group = store.tabGroup(withID: reference.groupID) else { return }
-        group.extensionOwnerID = created.extensionID
-        store.writeTabGroup(group)
-        mapped[event.group] = group.id
+                                                   in: space, containing: [tabID], extensionOwnerID: created.extensionID) else { return }
+        mapped[event.group] = reference.groupID
         if created.collapsed { setCollapsed(event.group, true) }
         // No focus: the extension never changes the person's selection.
         if store.selectedItemID != selected, let selected { store.selectedItemID = selected }
