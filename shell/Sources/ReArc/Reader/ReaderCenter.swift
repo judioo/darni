@@ -38,6 +38,10 @@ final class ReaderCenter {
     }
 
     private(set) var sessions: [UUID: Session] = [:]
+    /// Readers made whose page has not drawn yet: in the tab's card, unseen
+    /// (`ReaderOverlayModifier`), so the page can draw before the reader is
+    /// shown. To everything else the reader is still opening.
+    private(set) var staged: [UUID: Session] = [:]
     /// The last answer for each tab, with the address it was given for.
     private var answers: [UUID: (url: URL, state: Availability)] = [:]
     /// Tabs whose article is being extracted now.
@@ -49,7 +53,7 @@ final class ReaderCenter {
         didSet {
             guard appearance != oldValue else { return }
             store.save(appearance, replacing: oldValue)
-            for session in sessions.values { session.page.applyAppearance(appearance) }
+            for session in Array(sessions.values) + Array(staged.values) { session.page.applyAppearance(appearance) }
         }
     }
 
@@ -112,6 +116,11 @@ final class ReaderCenter {
 
     func session(for tabID: UUID) -> Session? { sessions[tabID] }
     func isShowing(_ tabID: UUID) -> Bool { sessions[tabID] != nil }
+    /// The reader in the tab's card: the one shown, or the one waiting unseen for its page to draw.
+    func mounted(for tabID: UUID) -> Session? { sessions[tabID] ?? staged[tabID] }
+
+    /// Waits until a reader's page has drawn its article (`ReaderPage.whenDrawn`); a test puts its own wait here.
+    @ObservationIgnored var pageDrawn: @MainActor (ReaderPage) async -> Void = { await $0.whenDrawn() }
 
     /// The toolbar's colour over a page: the reader theme's while a reader
     /// shows there, else the page's own (NIGHT-1125 bug 6: the strip kept the
@@ -133,6 +142,11 @@ final class ReaderCenter {
     /// `currentURL` gives the address the page shows now. Reading the article
     /// takes a moment (with pictures to wait for, up to three seconds more): a
     /// page that went somewhere else meanwhile, or whose tab was closed, gets no reader.
+    ///
+    /// The reader is shown once its own page has drawn the article, not before:
+    /// until then it is in the tab's card unseen (`staged`), the tab's page stays
+    /// in view, and the reader is still opening (the button pulses). So it opens
+    /// straight to its text, never to an empty page.
     @MainActor
     @discardableResult
     func open(tabID: UUID, url: URL, engine: any ReaderScriptEvaluating, images: ReaderImageMode,
@@ -168,7 +182,18 @@ final class ReaderCenter {
             throw OpenError.failed
         }
         answers[tabID] = (url, .article)
-        return show(article, tabID: tabID, onLink: onLink)
+        let session = makeSession(article, tabID: tabID, onLink: onLink)
+        staged[tabID] = session
+        await pageDrawn(session.page)
+        guard staged[tabID]?.id == session.id, stillWanted() else {
+            if staged[tabID]?.id == session.id { staged[tabID] = nil }
+            discard(session)
+            throw OpenError.abandoned
+        }
+        // Shown before it leaves `staged`, in one turn: the card keeps the same reader, now seen.
+        sessions[tabID] = session
+        staged[tabID] = nil
+        return session
     }
 
     /// What the last opening asked a page for, and how it ended (tests and the self-test).
@@ -208,22 +233,31 @@ final class ReaderCenter {
         }
     }
 
-    /// Opens a reader on an article already made (tests, and `open`).
+    /// Shows a reader on an article already made, at once (tests).
     @discardableResult
     func show(_ article: ReaderArticle, tabID: UUID, onLink: @escaping (URL, Bool) -> Void) -> Session {
+        let session = makeSession(article, tabID: tabID, onLink: onLink)
+        sessions[tabID] = session
+        return session
+    }
+
+    /// A reader on `article`, its page loading.
+    private func makeSession(_ article: ReaderArticle, tabID: UUID, onLink: @escaping (URL, Bool) -> Void) -> Session {
         let page = ReaderPage()
         page.onLink = onLink
         page.show(article, appearance: appearance)
-        let session = Session(tabID: tabID, article: article, page: page)
-        sessions[tabID] = session
-        return session
+        return Session(tabID: tabID, article: article, page: page)
+    }
+
+    private func discard(_ session: Session) {
+        session.page.onLink = nil
+        session.page.webView.stopLoading()
     }
 
     /// Leaves the reader. The page underneath was never changed, so it is as it was left.
     func close(tabID: UUID) {
         guard let session = sessions.removeValue(forKey: tabID) else { return }
-        session.page.onLink = nil
-        session.page.webView.stopLoading()
+        discard(session)
     }
 
     /// The tab shows another address now: its reader, made from the old one, closes.
@@ -235,6 +269,7 @@ final class ReaderCenter {
     /// A tab is gone: its reader and its answer go with it, and so does a reader still being made.
     func forget(tabID: UUID) {
         close(tabID: tabID)
+        if let waiting = staged.removeValue(forKey: tabID) { discard(waiting) }
         answers[tabID] = nil
         opening.remove(tabID)
     }
