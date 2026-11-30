@@ -6556,16 +6556,48 @@ enum SelfTestExtensionFixture {
         {"name":"\(popupName)","version":"1.0","manifest_version":3,"background":{"service_worker":"bg.js"},
          "action":{"default_title":"\(popupTitle)","default_popup":"popup.html","default_icon":{"16":"icon16.png","32":"icon32.png"}}}
         """)
+        // Its service worker also says what it is given as its current window, when its popup asks
+        // (engine tab/110, `privateWindowCurrentWindowChecks`).
         file(popup, "bg.js", """
         const badge = () => { chrome.action.setBadgeText({text: '7'}); chrome.action.setBadgeBackgroundColor({color: '#ff0000'}); };
         chrome.runtime.onInstalled.addListener(badge); chrome.runtime.onStartup.addListener(badge); badge();
+        async function current() {
+          const tabs = (await chrome.tabs.query({active: true, currentWindow: true})).map((t) => ({id: t.id, windowId: t.windowId, incognito: !!t.incognito}));
+          let win;
+          try { const w = await chrome.windows.getCurrent(); win = {id: w.id, incognito: !!w.incognito, focused: !!w.focused}; }
+          catch (e) { win = {error: String((e && e.message) || e)}; }
+          return {tabs, window: win};
+        }
+        chrome.runtime.onMessage.addListener((message, sender, send) => {
+          if (!message || !message.current) return false;
+          current().then(send, (e) => send({error: String((e && e.message) || e)}));
+          return true;
+        });
         """)
         // 320x180 of content; it reports its view type and closes itself (window.close()).
         file(popup, "popup.html", """
         <!doctype html><title>popup</title><body style="margin:0"><div style="width:\(Int(popupSize.width))px;height:\(Int(popupSize.height))px;background:#2a6">popup</div>
         <script src="popup.js"></script>
         """)
-        file(popup, "popup.js", "document.title = 'popup:' + chrome.extension.getViews({type: 'popup'}).length; setTimeout(() => window.close(), 3000);")
+        // After its title it says what it is given as its current window (`ExtensionCurrentWindowReport`),
+        // but only where a private window is in play: it sees an off-the-record tab, or its own window is
+        // not the focused one. In a browser window that has the keyboard its title stays "popup:1".
+        file(popup, "popup.js", """
+        document.title = 'popup:' + chrome.extension.getViews({type: 'popup'}).length;
+        setTimeout(() => window.close(), 3000);
+        (async () => {
+          const tabs = (await chrome.tabs.query({active: true, currentWindow: true})).map((t) => ({id: t.id, windowId: t.windowId, incognito: !!t.incognito}));
+          let win;
+          try { const w = await chrome.windows.getCurrent(); win = {id: w.id, incognito: !!w.incognito, focused: !!w.focused}; }
+          catch (e) { win = {error: String((e && e.message) || e)}; }
+          const incognitoTabs = (await chrome.tabs.query({})).filter((t) => t.incognito).length;
+          if (incognitoTabs === 0 && win.focused) return;
+          let worker;
+          try { worker = await chrome.runtime.sendMessage({current: true}); }
+          catch (e) { worker = {error: String((e && e.message) || e)}; }
+          document.title = document.title + ' ' + JSON.stringify({popup: {tabs, window: win}, worker, incognitoTabs});
+        })();
+        """)
         for size in [16, 32] { try? png(size).write(to: popup.appendingPathComponent("icon\(size).png")) }
         file(click, "manifest.json", """
         {"name":"\(clickName)","version":"1.0","manifest_version":3,"background":{"service_worker":"bg.js"},"action":{"default_title":"\(clickName)"}}
@@ -6713,6 +6745,8 @@ extension ChromiumSelfTest {
         // After the other extension checks: it loads the popup fixture again (Allow in Incognito does).
         model.selectTab(tab.id)
         try await privateWindowExtensionChecks(model: model, store: store, shell: shell, tab: tab, engine: engine, base: base)
+        // An extension's current window in a private window: only on an engine with tab/110.
+        try await privateWindowCurrentWindowChecks(model: model, store: store, shell: shell, tab: tab, engine: engine, base: base)
         try await autofillChecks(model: model, store: store, tab: tab, engine: engine, base: base, window: window)
         try await httpAuthChecks(model: model, tab: tab, engine: engine, base: base)
         try await linkOpenChecks(model: model, store: store, tab: tab, engine: engine, base: base, window: window)
@@ -7089,7 +7123,10 @@ extension ChromiumSelfTest {
         }
         let popupTab = popupEngine.tabID
         let panelSize = host.popups.window?.frame.size
-        try check(popupEngine.pageTitle == "popup:1", "popup title \(popupEngine.pageTitle ?? "-") (getViews popup count)")
+        // "popup:1", and after it what the popup says of its current window when a private or a
+        // Little Darni window has the keyboard (`ExtensionCurrentWindowReport`).
+        try check(popupEngine.pageTitle == "popup:1" || popupEngine.pageTitle?.hasPrefix(ExtensionCurrentWindowReport.titlePrefix) == true,
+                  "popup title \(popupEngine.pageTitle ?? "-") (getViews popup count)")
         try check(panelSize == SelfTestExtensionFixture.popupSize, "popup panel size \(String(describing: panelSize))")
         try check(controller.openPopupExtensionID == popupAction.id, "the toolbar does not show the open popup")
         try check(store.displayTabs().count == tabsBefore, "the popup became a sidebar tab")
@@ -7492,6 +7529,156 @@ extension ChromiumSelfTest {
         let key = privateEngine.profileKey
         if let privateNSWindow = window.hostWindow { shell.closeWindow(privateNSWindow) }
         try await wait("the extension checks' private session closed", timeout: 20) {
+            model.privateWindows[window.id] == nil && runtime.engineProfileID(for: key) == nil
+        }
+    }
+
+    // MARK: A private window as an extension's current window (engine tab/110)
+
+    /// Security's condition for the 159 release candidate. With a private
+    /// window that has the keyboard, an extension allowed in Incognito is
+    /// given that window as its current one (engine tab/110, feature
+    /// `extension_current_window_incognito`); before it the engine gave the
+    /// browser window and its tab (found by the PW-T1 host test). The popup
+    /// fixture of `privateWindowExtensionChecks` says what it is given in its
+    /// title (`ExtensionCurrentWindowReport`).
+    ///
+    /// 1. Not allowed in Incognito: its popup, opened on the browser window's
+    ///    tab while the private window is focused, and its service worker get
+    ///    neither the private tab nor its window, and no off-the-record tab.
+    /// 2. Allowed: a popup opened on the private tab gets the private window
+    ///    as current, with the private tab as its active tab
+    ///    (`tabs.query({active:true,currentWindow:true})`,
+    ///    `windows.getCurrent()`), and so does its service worker.
+    ///
+    /// Runs only on an engine that reports the feature: on any other it logs
+    /// "SKIP (engine without tab/110)" and passes
+    /// (`ChromiumCapabilities.currentWindowSelfTestSkip`).
+    @MainActor
+    private func privateWindowCurrentWindowChecks(model: BrowserViewModel, store: SidebarStore, shell: ChromiumShell, tab: Tab,
+                                                  engine: ChromiumEngine, base: String) async throws {
+        if let skip = runtime.capabilities.currentWindowSelfTestSkip {
+            log(skip)
+            return
+        }
+        guard runtime.capabilities.extensionActions, let host = shell.extensionHost else {
+            throw Failure(description: "current window: the engine reports tab/110 and no extension actions")
+        }
+        let controller = model.extensions
+        func ask(_ engine: ChromiumEngine) async -> [ExtensionActionItem] {
+            controller.refresh(engine, scale: 2)
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            return controller.actions(for: engine)
+        }
+        func fixture(in actions: [ExtensionActionItem]) -> ExtensionActionItem? { actions.first { $0.name == SelfTestExtensionFixture.popupName } }
+        var normal: ExtensionActionItem?
+        try await waitAsync("the popup fixture's action in the browser window's tab", timeout: 20) {
+            normal = fixture(in: await ask(engine))
+            return normal != nil
+        }
+        guard let normal else { return }
+
+        let window = model.openPrivateWindow(url: URL(string: "\(base)/a")!)
+        guard let privateEngine = window.engine as? ChromiumEngine else { throw Failure(description: "private window engine is not Chromium") }
+        try await wait("the private window for the current window checks", timeout: 20) {
+            privateEngine.attachmentID != nil && privateEngine.pageTitle == Self.titleA && !privateEngine.isLoading && window.hostWindow != nil
+        }
+
+        /// The private window has the keyboard, and the engine is told so. What the engine holds for its tab.
+        func focusPrivateWindow() async throws -> ReArcExtensionTabState {
+            window.hostWindow?.makeKeyAndOrderFront(nil)
+            let isKey = await eventually(timeout: 2) { model.extensionWindowFocus == .privateWindow(window.id) }
+            if !isKey {
+                // The app is not active, so no window is key: said as the window's own view says it.
+                model.privateWindowBecameKey(window.id)
+            }
+            host.reconcileWindows()
+            let (status, state) = runtime.extensionState(tab: privateEngine.tabID)
+            let browser = runtime.extensionState(tab: engine.tabID).1
+            try check(status == .rearcOK && state.window_id > 0 && state.active && state.focused && !browser.focused
+                      && browser.window_id != state.window_id,
+                      "current window: the private window is not the extensions' focused window (\(status.rearcName): window "
+                      + "\(state.window_id) active \(state.active) focused \(state.focused); browser window \(browser.window_id) focused \(browser.focused))")
+            return state
+        }
+        /// Clicks the fixture's action on `page` and reads what its popup says of its current window.
+        /// The popup closes itself 3 s after its script ran, so its title is read while it is up.
+        func popupReport(on page: ChromiumEngine, _ label: String) async throws -> ExtensionCurrentWindowReport {
+            var lastTitle: String?
+            for _ in 1...2 {
+                try await waitAsync("no popup left open") { host.popups.engine == nil }
+                controller.run(normal.id, for: page, anchor: nil)
+                var report: ExtensionCurrentWindowReport?
+                _ = await eventually(timeout: 12) {
+                    let title = host.popups.engine?.pageTitle
+                    if let title { lastTitle = title }
+                    report = ExtensionCurrentWindowReport(popupTitle: title) ?? report
+                    return report != nil
+                }
+                let owner = host.popups.ownerTabID
+                host.popups.dismiss()
+                if let report {
+                    try check(owner == nil || owner == page.tabID, "\(label): the popup was for tab \(owner ?? 0), not \(page.tabID)")
+                    return report
+                }
+            }
+            throw Failure(description: "current window, \(label): the fixture's popup said nothing of its current window (title '\(lastTitle ?? "-")')")
+        }
+        func describe(_ view: ExtensionCurrentWindowReport.View) -> String {
+            let tabs = (view.tabs ?? []).map { "tab \($0.id) in window \($0.windowId)\($0.incognito ? " (incognito)" : "")" }.joined(separator: ", ")
+            let current = view.window.map { $0.error ?? "window \($0.id ?? 0)\($0.incognito == true ? " (incognito)" : "")" } ?? "-"
+            return "active tab of the current window: [\(tabs)]; windows.getCurrent(): \(current)\(view.error.map { "; \($0)" } ?? "")"
+        }
+
+        // 1. Not allowed in Incognito: clicked on the browser window's tab while the private window is focused.
+        var state = try await focusPrivateWindow()
+        try await waitAsync("the private tab's action list", timeout: 20) {
+            _ = await ask(privateEngine)
+            return controller.actionsByEngine[ObjectIdentifier(privateEngine)] != nil
+        }
+        try check(fixture(in: controller.actions(for: privateEngine)) == nil, "current window: the fixture is allowed in Incognito before the step allowed it")
+        let blind = try await popupReport(on: engine, "not allowed in Incognito")
+        try check(blind.incognitoTabs == 0, "an extension not allowed in Incognito sees \(blind.incognitoTabs) off-the-record tab(s)")
+        try check(blind.popup.namesNothingPrivate(tab: state.tab_id, window: state.window_id),
+                  "a popup of an extension not allowed in Incognito is given the private window: \(describe(blind.popup))")
+        try check(blind.worker.error == nil && blind.worker.namesNothingPrivate(tab: state.tab_id, window: state.window_id),
+                  "the service worker of an extension not allowed in Incognito is given the private window: \(describe(blind.worker))")
+        log("PASS current window, not allowed in Incognito: with private window \(state.window_id) focused, the popup has "
+            + "\(describe(blind.popup)); its service worker \(describe(blind.worker)); 0 off-the-record tabs")
+
+        // 2. Allowed, as a person allows it (`privateWindowExtensionChecks`).
+        (NSApp as NSObject).accessibilitySetValue(true, forAttribute: NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface"))
+        defer { (NSApp as NSObject).accessibilitySetValue(false, forAttribute: NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")) }
+        model.openPageInNewTab(URL(string: "chrome://extensions/")!, title: "Extensions")
+        guard let pageTab = store.selectedTab, pageTab.url.scheme == "chrome",
+              let page = model.engineHost.engine(forTabID: pageTab.id, profileID: model.profileID(for: pageTab)) as? ChromiumEngine else {
+            throw Failure(description: "chrome://extensions did not open in a tab")
+        }
+        try await wait("chrome://extensions attached and loaded", timeout: 20) { page.attachmentID != nil && !page.isLoading }
+        try await setPageToggle(named: "Developer mode", on: true, in: page)
+        page.load(URL(string: "chrome://extensions/?id=\(normal.id)")!)
+        try await setPageToggle(named: "Allow in Incognito", on: true, in: page)
+        try await waitAsync("the allowed fixture's action in the private tab", timeout: 30) { fixture(in: await ask(privateEngine)) != nil }
+
+        state = try await focusPrivateWindow()
+        let seen = try await popupReport(on: privateEngine, "allowed in Incognito")
+        try check(seen.popup.isExactly(tab: state.tab_id, window: state.window_id),
+                  "a popup opened on private tab \(state.tab_id) of window \(state.window_id) is not given them as current: \(describe(seen.popup))")
+        try check(seen.worker.isExactly(tab: state.tab_id, window: state.window_id),
+                  "the service worker of an extension allowed in Incognito is not given the focused private window "
+                  + "(tab \(state.tab_id), window \(state.window_id)): \(describe(seen.worker))")
+        try check(seen.incognitoTabs >= 1, "an extension allowed in Incognito sees no off-the-record tab")
+        log("PASS current window, allowed in Incognito: the popup on the private tab has \(describe(seen.popup)); "
+            + "its service worker \(describe(seen.worker))")
+
+        // As it was found.
+        try await setPageToggle(named: "Allow in Incognito", on: false, in: page)
+        try await waitAsync("the fixture's action gone from the private tab", timeout: 30) { fixture(in: await ask(privateEngine)) == nil }
+        model.deleteTab(pageTab.id)
+        model.selectTab(tab.id)
+        let key = privateEngine.profileKey
+        if let privateNSWindow = window.hostWindow { shell.closeWindow(privateNSWindow) }
+        try await wait("the current window checks' private session closed", timeout: 20) {
             model.privateWindows[window.id] == nil && runtime.engineProfileID(for: key) == nil
         }
     }
