@@ -4,9 +4,9 @@ import XCTest
 @testable import ReArc
 @testable import SidebarModel
 
-/// A process list the test sets, in place of the engine's.
+/// A process list the test sets, in place of the engine's (also `TaskManagerStackMenuTests`).
 @MainActor
-private final class FakeTaskManagerSource: TaskManagerSource {
+final class FakeTaskManagerSource: TaskManagerSource {
     var processes: [TaskManagerProcess] = []
     var directory = TaskManagerDirectory()
     private(set) var samples = 0

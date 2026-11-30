@@ -6,6 +6,8 @@ import SwiftUI
 /// 10 s over the last 10 minutes, coloured by the stack's CPU share. Asleep
 /// cells are hatched and unloaded ones outlined, so a cold row is visibly
 /// tab sleep's doing. "Spotted" under it: up to three scripted observations.
+/// A row takes the clicks a tile of the Memory map does: a click inspects, a
+/// double-click shows the tab, a right-click has the List's row menu.
 struct TaskManagerHeatGridView: View {
     let controller: TaskManagerController
     @Environment(\.taskManagerInk) private var ink
@@ -61,6 +63,7 @@ struct TaskManagerHeatGridView: View {
         let shares = cells.compactMap { $0?.state == .awake ? $0?.cpuPercent : nil }
         let average = shares.isEmpty ? "–" : String(format: "%.1f %% avg", shares.reduce(0, +) / Double(shares.count))
         let focused = controller.focusedKey == stack.historyKey
+        let hint = TaskManagerStackMenu.doubleClickHelp(stack, controller: controller)
         return HStack(spacing: 8) {
             TaskManagerStackIcon(controller: controller, icon: stack.icon, dimmed: stack.sleep?.state == .unloaded)
             Text(stack.title)
@@ -80,11 +83,14 @@ struct TaskManagerHeatGridView: View {
         .padding(.horizontal, 4)
         .background(focused ? ink.accent.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
         .contentShape(Rectangle())
-        .onTapGesture { controller.focus(stack) }
+        .taskManagerStackClicks(stack, controller: controller)
+        .help(hint ?? "")
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(TaskManagerAccessibility.heatRow(name: stack.title, cells: cells, timeline: timeline))
+        .accessibilityHint(hint ?? "")
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { controller.focus(stack) }
+        .taskManagerShowTabAction(stack, controller: controller)
     }
 }
 

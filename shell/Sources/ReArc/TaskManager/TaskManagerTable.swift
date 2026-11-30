@@ -265,28 +265,12 @@ final class TaskManagerTableController: NSObject, NSTableViewDataSource, NSTable
         controller.showTab(of: row)
     }
 
-    private func fillRowMenu(_ menu: NSMenu) {
-        guard let table = tableView, rows.indices.contains(table.clickedRow) else { return }
-        let row = rows[table.clickedRow]
-        let show = ClosureMenuItem(row.isUnloaded ? "Show and Load Tab" : "Show Tab") { [weak self] in self?.controller.showTab(of: row) }
-        show.isEnabled = controller.canShowTab(of: row)
-        menu.addItem(show)
-        // Tab sleep from here: the inspector's Tab controls card shows what it changed.
-        if let stack = controller.stacks.first(where: { $0.id == row.stackID }), stack.kind == .tab {
-            let sleep = ClosureMenuItem("Sleep Tab") { [weak self] in
-                self?.controller.focus(stack)
-                self?.controller.sleep(stack)
-            }
-            sleep.isEnabled = controller.canSleep(stack)
-            if sleep.isEnabled { sleep.toolTip = TabSleepUnavailable.sleepHelp }
-            let unload = ClosureMenuItem("Unload Tab") { [weak self] in
-                self?.controller.focus(stack)
-                self?.controller.unload(stack)
-            }
-            unload.isEnabled = controller.canUnload(stack)
-            menu.addItem(sleep)
-            menu.addItem(unload)
-        }
+    /// A row's menu: the stack's own (`TaskManagerStackMenu`, the same in the
+    /// Heat grid and the Memory map), then the table's Expand All and Collapse All.
+    func fillRowMenu(_ menu: NSMenu, row index: Int) {
+        guard rows.indices.contains(index) else { return }
+        let target = TaskManagerMenuTarget(row: rows[index], controller: controller)
+        for item in TaskManagerStackMenu.items(for: target, controller: controller) { menu.addItem(item) }
         menu.addItem(.separator())
         let ids = controller.stacks.filter(\.hasChildren).map(\.id)
         let expand = ClosureMenuItem("Expand All") { [weak self] in self?.controller.expanded.formUnion(ids) }
@@ -317,7 +301,7 @@ final class TaskManagerTableController: NSObject, NSTableViewDataSource, NSTable
         // Never rebuild a menu that is on screen: its items would shift under the pointer.
         guard !isMenuOpen else { return }
         menu.removeAllItems()
-        if menu === tableView?.menu { return fillRowMenu(menu) }
+        if let table = tableView, menu === table.menu { return fillRowMenu(menu, row: table.clickedRow) }
         for column in TaskManagerColumn.allCases {
             let item = ClosureMenuItem(column.title) { [weak self] in self?.controller.columns.toggle(column) }
             item.state = controller.columns.isVisible(column) ? .on : .off

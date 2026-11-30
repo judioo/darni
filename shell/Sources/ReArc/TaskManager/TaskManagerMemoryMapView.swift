@@ -6,7 +6,8 @@ import SwiftUI
 /// the stacks shown, area for footprint, the tab's favicon colour for the
 /// fill, each tab divided by process (page, frames). A dashed "ghost" tile is
 /// the memory an unload gave back, as measured (`TaskManagerHistory`). A click
-/// selects the stack and opens the inspector.
+/// selects the stack and opens the inspector; a double-click shows the tab
+/// (a ghost's tab loads again) and a right-click has the List's row menu.
 struct TaskManagerMemoryMapView: View {
     let controller: TaskManagerController
     @Environment(\.taskManagerInk) private var ink
@@ -84,11 +85,12 @@ struct TaskManagerMapTile: View {
     var body: some View {
         let stack = entry.stack
         let focused = controller.focusedKey == stack.historyKey
+        let hint = TaskManagerStackMenu.doubleClickHelp(stack, controller: controller)
         Group {
             if let freed = entry.freed {
                 ghost(freed)
             } else {
-                filled(stack)
+                filled(stack, hint: hint)
             }
         }
         .padding(1.5)
@@ -98,12 +100,19 @@ struct TaskManagerMapTile: View {
             }
         }
         .contentShape(Rectangle())
-        .onTapGesture { controller.focus(stack) }
-        .help(help(stack))
+        .taskManagerStackClicks(stack, controller: controller)
+        .help(Self.tooltip(help(stack), hint: hint))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityLabel(stack))
+        .accessibilityHint(hint ?? "")
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { controller.focus(stack) }
+        .taskManagerShowTabAction(stack, controller: controller)
+    }
+
+    /// "News, ≈ 310 MB, 3 processes" and under it, for a tab that can be shown, "Double-click to show the tab".
+    static func tooltip(_ text: String, hint: String?) -> String {
+        hint.map { "\(text)\n\($0)" } ?? text
     }
 
     private func help(_ stack: TaskManagerStack) -> String {
@@ -122,7 +131,7 @@ struct TaskManagerMapTile: View {
         return help(stack) + ": " + stack.members.map(Self.memberName).joined(separator: ", ")
     }
 
-    private func filled(_ stack: TaskManagerStack) -> some View {
+    private func filled(_ stack: TaskManagerStack, hint: String?) -> some View {
         let fill = TaskManagerTileColor.color(for: stack, controller: controller, ink: ink)
         let textColor = TaskManagerTileColor.text(on: fill)
         let label = size.width > 70 && size.height > 34
@@ -153,7 +162,7 @@ struct TaskManagerMapTile: View {
                     .frame(width: part.rect.width, height: part.rect.height)
                     .contentShape(Rectangle())
                     .offset(x: part.rect.minX, y: part.rect.minY)
-                    .help("\(stack.name.isEmpty ? stack.title : stack.name): \(part.name)")
+                    .help(Self.tooltip("\(stack.name.isEmpty ? stack.title : stack.name): \(part.name)", hint: hint))
             }
             if label {
                 VStack(alignment: .leading, spacing: 1) {

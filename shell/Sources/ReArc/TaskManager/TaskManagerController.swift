@@ -468,14 +468,20 @@ final class TaskManagerController {
     // MARK: Show Tab
 
     /// A tab's row, or a row of a process under it, whose tab can be brought forward.
-    @MainActor func canShowTab(of row: TaskManagerRow) -> Bool {
-        row.tab.map(source.canShowTab) ?? false
-    }
+    @MainActor func canShowTab(of row: TaskManagerRow) -> Bool { canShowTab(row.tab) }
 
     /// Double-click or Show Tab: the row's tab, in its window and space. An
     /// unloaded tab loads as it is shown.
-    @MainActor func showTab(of row: TaskManagerRow) {
-        guard let tab = row.tab, source.canShowTab(tab) else { return }
+    @MainActor func showTab(of row: TaskManagerRow) { showTab(row.tab) }
+
+    /// The same for a row of the heat grid and a tile of the memory map,
+    /// which have the stack's tab and no row: Show Tab's one way to the shell.
+    @MainActor func canShowTab(_ tab: TaskManagerTabRef?) -> Bool {
+        tab.map(source.canShowTab) ?? false
+    }
+
+    @MainActor func showTab(_ tab: TaskManagerTabRef?) {
+        guard let tab, source.canShowTab(tab) else { return }
         source.showTab(tab)
     }
 
@@ -518,6 +524,24 @@ final class TaskManagerController {
                 self.endSelection(of: chosen, confirm: confirm)
             }
         }
+    }
+
+    /// Whether End task would end anything for `keys` (a row's or a tile's
+    /// menu), by the plan the button uses for the selection.
+    func canEnd(_ keys: Set<TaskManagerSelectionKey>) -> Bool {
+        !targets(of: TaskManagerEndPlan(selection: keys, stacks: stacks)).isEmpty
+    }
+
+    /// End task from a row's or a tile's menu: what it is for becomes the
+    /// selection, so the window shows what ends, then the button's own path
+    /// with its question. `stackID` is the stack the inspector then shows.
+    func endTask(selecting keys: Set<TaskManagerSelectionKey>, stackID: String?) {
+        guard endQuestion == nil else { return }
+        if selection != keys {
+            selection = keys
+            selectionChanged(toStack: stackID)
+        }
+        endTask()
     }
 
     /// The window's End task button: a question waits in `endQuestion` for Darni's sheet.
