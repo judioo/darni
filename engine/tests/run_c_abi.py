@@ -400,8 +400,15 @@ def write_extensions(root):
 def write_watcher_extensions(root):
     """Two copies of one local unpacked MV3 "watcher" for c_abi_otr_visibility_host.mm (security
     PW-T1): the tabs permission, a log of the tab events it receives, and on a click on its action
-    what tabs.query, windows.getAll, windows.getLastFocused and tabs.get(<probe>) give it, written
-    into the clicked tab. The host allows the first in Incognito and leaves the second as it is."""
+    what tabs.query, windows.getAll, windows.getCurrent, windows.getLastFocused and
+    tabs.get(<probe>) give its service worker, written into the clicked tab. The host allows the
+    first in Incognito and leaves the second as it is.
+
+    A click in an off-the-record tab, or in one whose address has "popup" in its query, also
+    gives that tab a popup (action.setPopup for the tab), so
+    the next click there opens popup.html: it writes what windows.getCurrent,
+    windows.getLastFocused and tabs.query's currentWindow and lastFocusedWindow give a popup into
+    the tab it was opened on (engine tab/110: a popup's current window is its tab's window)."""
     out = []
     for folder, name, key in (("watcher-allowed", "ReArc PW-T1 watcher, allowed in Incognito", "pwt1Allowed"),
                               ("watcher-blind", "ReArc PW-T1 watcher, not allowed in Incognito", "pwt1Blind")):
@@ -429,15 +436,39 @@ def write_watcher_extensions(root):
             "const tabs=(await chrome.tabs.query({})).map(brief);"
             "const windows=(await chrome.windows.getAll({populate:true})).map(w=>({id:w.id,incognito:!!w.incognito,focused:!!w.focused,tabs:(w.tabs||[]).map(brief)}));"
             "let get;try{const t=await chrome.tabs.get(probe);get={ok:true,...brief(t)};}catch(e){get={ok:false,error:String(e&&e.message||e)};}"
-            "let lastFocused;try{const w=await chrome.windows.getLastFocused();lastFocused={id:w.id,incognito:!!w.incognito,focused:!!w.focused};}"
-            "catch(e){lastFocused={error:String(e&&e.message||e)};}"
+            "const win=async p=>{try{const w=await p;return {id:w.id,incognito:!!w.incognito,focused:!!w.focused};}"
+            "catch(e){return {error:String(e&&e.message||e)};}};"
+            "const lastFocused=await win(chrome.windows.getLastFocused());"
+            "const current=await win(chrome.windows.getCurrent());"
             "const activeCurrent=(await chrome.tabs.query({active:true,currentWindow:true})).map(brief);"
             "const activeLastFocused=(await chrome.tabs.query({active:true,lastFocusedWindow:true})).map(brief);"
             "const allowed=await chrome.extension.isAllowedIncognitoAccess();"
             "const {events=[]}=await chrome.storage.session.get('events');"
-            "const report=JSON.stringify({allowed,clicked:brief(tab),tabs,windows,get,lastFocused,activeCurrent,activeLastFocused,events});"
+            "const report=JSON.stringify({allowed,clicked:brief(tab),tabs,windows,get,lastFocused,current,activeCurrent,activeLastFocused,events});"
+            # Before the report is written: the host clicks again as soon as it has read it.
+            "if(tab.incognito||new URL(tab.url).searchParams.has('popup')){await chrome.storage.session.set({popupFor:tab.id});"
+            "await chrome.action.setPopup({tabId:tab.id,popup:'popup.html'});}"
             "await chrome.scripting.executeScript({target:{tabId:tab.id},func:(k,r)=>{document.documentElement.dataset[k]=r;},args:[KEY,report]});"
             "});")
+        (directory / "popup.html").write_text(
+            "<!doctype html><title>PWT1 popup</title><body style='margin:0'><div style='width:200px;height:100px'>popup</div>"
+            "<script src='popup.js'></script>")
+        # The tab to write into is the one the service worker noted, not anything the popup asks
+        # the engine for: the report must arrive whatever "current window" resolves to.
+        (directory / "popup.js").write_text(
+            "const KEY=" + json.dumps(key + "Popup") + ";"
+            "(async()=>{"
+            "const brief=t=>({id:t.id,url:t.url||'',title:t.title||'',incognito:!!t.incognito,windowId:t.windowId,active:!!t.active});"
+            "const win=async p=>{try{const w=await p;return {id:w.id,incognito:!!w.incognito,focused:!!w.focused};}"
+            "catch(e){return {error:String(e&&e.message||e)};}};"
+            "const current=await win(chrome.windows.getCurrent());"
+            "const lastFocused=await win(chrome.windows.getLastFocused());"
+            "const activeCurrent=(await chrome.tabs.query({active:true,currentWindow:true})).map(brief);"
+            "const activeLastFocused=(await chrome.tabs.query({active:true,lastFocusedWindow:true})).map(brief);"
+            "const {popupFor}=await chrome.storage.session.get('popupFor');"
+            "const report=JSON.stringify({from:'popup',current,lastFocused,activeCurrent,activeLastFocused});"
+            "await chrome.scripting.executeScript({target:{tabId:popupFor},func:(k,r)=>{document.documentElement.dataset[k]=r;},args:[KEY,report]});"
+            "})();")
         out.append(directory)
     return out
 
@@ -735,6 +766,43 @@ def refuse_offline_unsafe_host(kind, source_text, out):
                          f"could reach the outside network. Not run. Use a debug engine or add the call.")
 
 
+def cut_netlog(text):
+    """The constants and the whole events of a net log that does not parse because its end is
+    missing; None when its first line is not the constants."""
+    lines = text.split("\n")
+    if not lines[0].startswith('{"constants":') or not lines[0].rstrip().endswith(","):
+        return None
+    try:
+        constants = json.loads(lines[0].rstrip()[len('{"constants":'):-1])
+    except ValueError:
+        return None
+    events = []
+    for line in lines[1:]:
+        line = line.strip().rstrip(",")
+        if line.endswith("]") and not line.endswith("[]"):
+            line = line[:-1]  # the last event carries the list's end
+        if not line.startswith("{"):
+            continue
+        try:
+            events.append(json.loads(line))
+        except ValueError:
+            pass  # the event the cut went through
+    return {"constants": constants, "events": events} if isinstance(constants, dict) and "logEventTypes" in constants else None
+
+
+def wait_for_netlog(path, seconds=10):
+    """After a host that left without an engine shutdown: gives the network service up to
+    `seconds` to finish its net log (it ends the file when the browser process is gone)."""
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        try:
+            json.loads(path.read_text(errors="replace"))
+            return True
+        except (OSError, ValueError):
+            time.sleep(0.25)
+    return False
+
+
 def outside_connects(path):
     """Non-loopback peers a net log shows traffic to (should be none): any TCP
     connect attempt, and UDP sockets that sent bytes. A bare UDP connect()
@@ -746,7 +814,13 @@ def outside_connects(path):
     try:
         log = json.loads(text)
     except ValueError:
-        return sorted({a for a in re.findall(r'"params":\{"address":"([^"]+)"', text) if outside(a)} or {"<unparsable net log>"})
+        # A log that was cut short: the host left without an engine shutdown (a release engine
+        # with --load-extension, REARC_OTR_SKIP_SHUTDOWN) and the network service was still
+        # writing. Its events are one a line: the same rule for those that are there. Seen
+        # 2026-11-30: the reachability probe's bare UDP connect failed a passing otr_visibility.
+        log = cut_netlog(text)
+        if not log:
+            return sorted({a for a in re.findall(r'"params":\{"address":"([^"]+)"', text) if outside(a)} or {"<unparsable net log>"})
     names = {v: k for k, v in log["constants"]["logEventTypes"].items()}
     peers, sent, tcp = {}, set(), set()
     for event in log["events"]:
@@ -1041,6 +1115,8 @@ def main():
                                      f"ReArcEngineAllowTestSwitches, or it may reach the outside network; {log}")
                 assert result.returncode == 0, f"{kind}: rc={result.returncode}; {log}"
                 print(f"{kind} phase={phase} PASS ({log})", flush=True)
+                if env.get("REARC_OTR_SKIP_SHUTDOWN") and not wait_for_netlog(netlog):
+                    print(f"{kind}: the net log was not finished within 10 s; its whole events are audited", flush=True)
                 outside = audit_netlog(netlog, f"{kind}{suffix}")
                 connects = outside_connects(netlog)
                 assert netlog.exists() and not connects, (kind, connects, netlog)

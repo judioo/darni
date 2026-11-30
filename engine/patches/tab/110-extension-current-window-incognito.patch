@@ -1,0 +1,434 @@
+From: ReArc Authors
+Subject: [PATCH] P-TAB-001 an extension's current window is the window it was asked from, a private window too (bridge 0.91.0)
+
+Found by the host test of security's PW-T1 (run_c_abi.py otr_visibility, on
+the 156 release engine, 2026-11-30). The shell reports a private window to
+the engine as an extension window of its own (ABI 1.36) and as the focused
+one while it has the keyboard. An extension allowed in Incognito, in
+spanning mode (1Password), was handed the private tab by action.onClicked
+and found it with tabs.query({active:true,lastFocusedWindow:true}). But
+tabs.query({active:true,currentWindow:true}), windows.getCurrent and
+windows.getLastFocused named the browser window and its tab. A password
+manager's popup that asks for the current window's tab was given the wrong
+page.
+
+Why. rearc::ActiveExtensionContents(Profile*) (tab/054,
+rearc_extension_windows.cc) chose "the current window" among the tabs whose
+browser context is the function's own profile. A spanning-mode extension's
+functions run in the original profile, also when its popup was opened on an
+off-the-record tab, so a window of off-the-record tabs could never be the
+current one. Every caller took it from there: tabs.query (currentWindow and
+windowId WINDOW_ID_CURRENT), windows.getCurrent, windows.getLastFocused,
+windows.get(WINDOW_ID_CURRENT), a tabs.update with no tab ID, tabs.group and
+tabGroups.query with the current window, sidePanel.open with it.
+
+What this patch does. The current window follows Chromium
+(ChromeExtensionFunctionDetails::GetCurrentWindowController), in
+rearc_extension_windows.cc:
+
+- VisibleTo(profile, incognito access, tab) is tab/054's Visible() with the
+  function taken apart: a tab of the caller's own profile, or, with incognito
+  access (ExtensionFunction::include_incognito_information: a spanning-mode
+  extension allowed in Incognito), of an off-the-record profile of it. It is
+  the one test behind every window chosen below, the same one tabs.query({})
+  and windows.getAll already apply. Nothing becomes visible that was not.
+- SenderWindow: the logical window a call was made from, as the window
+  controllers of Chromium's dispatcher delegates give it: the window of the
+  tab an action popup was opened on (rearc::ExtensionPopupOwnerTab, new, from
+  tab/051's Popup), a shown side panel's window
+  (rearc::ExtensionSidePanelWindow, new, from tab/066's Panel), the window of
+  an extension page's own tab. None for a service worker or a background
+  page.
+- LastFocusedWindow: the focused window when the caller may see it. Else, as
+  before, a window of the caller's own profile (the bridge keeps no focus
+  order). Else, with incognito access, any window it may see.
+- CurrentWindow(function): the sender's window when the function may see it,
+  else the last focused one.
+- ActiveExtensionContents(ExtensionFunction*) replaces the Profile* form, so
+  no caller can ask without saying who asks. The side panel's request has no
+  function: ActiveExtensionContents(Profile*, include_incognito), with the
+  flag sidePanel.open already carries.
+- windows.getLastFocused asks rearc::LastFocusedExtensionWindow: as in
+  Chromium it does not look at where the call came from.
+- Feature "extension_current_window_incognito", bridge 0.91.0.
+
+What changes for whom.
+
+- An extension allowed in Incognito, a private window focused: the private
+  window is the current and the last focused window, for its popup and for
+  its service worker. (A container space's tabs are off-the-record to the
+  engine in the same way: the same holds there.)
+- An extension not allowed in Incognito: nothing. The focused private window
+  is not visible to it, so it gets a window of its own profile as before.
+- Any extension, no private window: a popup's current window is the window
+  of the tab it was opened on, and an extension page's its own tab's, also
+  when another logical window (another space, a Little Darni window) has
+  taken the focus since. Before, it was the focused one. A service worker's
+  is the focused window, as before.
+- With incognito access and no window of the own profile that has an active
+  tab: a window of an off-the-record profile is answered where "no window"
+  was.
+
+Not changed: tabs.query's lastFocusedWindow still means the window that is
+focused now (tab/054). For an extension that may not see the focused window
+it matches no tab, where Chromium would name its own last active window.
+
+State. Nothing is persisted.
+
+No signature or struct changes; ABI 1.77 stays.
+
+Tests: engine/tests/c_abi_otr_visibility_host.mm (run_c_abi.py
+otr_visibility), off-screen, on the release engine. Two copies of one
+"watcher" extension, one allowed in Incognito, a browser window (1) and a
+private window (2). With the private window focused the allowed one's
+service worker, clicked in the browser window's tab and in the private tab,
+and its popup opened on the private tab, get the private tab from
+tabs.query({active:true,currentWindow:true}) and window 2 from
+windows.getCurrent and windows.getLastFocused. With the browser window
+focused the popup on the private tab still has window 2 as its current
+window and window 1 as the last focused one, and the service worker has
+window 1 for both. The watcher that is not allowed keeps every assertion of
+PW-T1 and gets window 1 and its tab as the current ones. In a third window
+of the browser's profile, behind the focused one, its popup's current window
+is the third window and its service worker's the focused one, with nothing
+off-the-record in either answer.
+
+Type-checked with the tree's clang from a scratch view (the flags of
+out/ReArc-codecs-arm64, Chromium's plugins, -fsyntax-only), then built in
+out/ReArc-codecs-arm64 on 2026-11-30: overlay 469d1576c2.
+
+Touches: rearc_extension_windows.{h,cc}, rearc_extension_actions.{h,cc},
+rearc_extension_side_panels.{h,cc}, rearc_engine_abi.{h,mm},
+rearc_engine_entry_mac.mm; and two lines tab/054 wrote in
+chrome/browser/extensions/api/tabs/tabs_api.cc (TabsUpdateFunction::
+ComputeDefaultTabId) and windows_api.cc (WindowsGetLastFocusedFunction::Run).
+
+First applied: 2026-11-30 onto Chromium 159.0.8154.34 (4deb883708), after
+tab/109.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+
+diff --git a/chrome/browser/extensions/api/tabs/tabs_api.cc b/chrome/browser/extensions/api/tabs/tabs_api.cc
+index 0e81f566ff..626133918b 100644
+--- a/chrome/browser/extensions/api/tabs/tabs_api.cc
++++ b/chrome/browser/extensions/api/tabs/tabs_api.cc
+@@ -1603,7 +1603,7 @@ bool TabsUpdateFunction::ComputeDefaultTabId(int& tab_id,
+                                              std::string& error) {
+ #if BUILDFLAG(IS_MAC)
+   if (rearc::IsEngineEmbeddedMode()) {
+-    contents = rearc::ActiveExtensionContents(Profile::FromBrowserContext(browser_context()));
++    contents = rearc::ActiveExtensionContents(this);
+     if (!contents) { error = ExtensionTabUtil::kNoCurrentWindowError; return false; }
+     tab_id = ExtensionTabUtil::GetTabId(contents); return true;
+   }
+diff --git a/chrome/browser/extensions/api/tabs/windows_api.cc b/chrome/browser/extensions/api/tabs/windows_api.cc
+index d3fd13a4bd..543192d335 100644
+--- a/chrome/browser/extensions/api/tabs/windows_api.cc
++++ b/chrome/browser/extensions/api/tabs/windows_api.cc
+@@ -485,7 +485,7 @@ ExtensionFunction::ResponseAction WindowsGetLastFocusedFunction::Run() {
+ #if BUILDFLAG(IS_MAC)
+   if (rearc::IsEngineEmbeddedMode()) {
+     ApiParameterExtractor<windows::GetLastFocused::Params> extractor(params);
+-    auto values = rearc::QueryExtensionWindows(this, -2, extractor.populate_tabs());
++    auto values = rearc::QueryExtensionWindows(this, rearc::LastFocusedExtensionWindow(this), extractor.populate_tabs());
+     auto filter = extractor.type_filters();
+     if (filter && !(filter & WindowController::GetFilterFromWindowTypes({windows::WindowType::kNormal}))) values.clear();
+     if (values.empty()) return RespondNow(Error("No matching shell window."));
+diff --git a/chrome/browser/rearc_bridge/rearc_engine_abi.h b/chrome/browser/rearc_bridge/rearc_engine_abi.h
+index 75ca2bf609..871587317d 100644
+--- a/chrome/browser/rearc_bridge/rearc_engine_abi.h
++++ b/chrome/browser/rearc_bridge/rearc_engine_abi.h
+@@ -1359,6 +1359,17 @@ typedef struct ReArcExtensionTabState {
+   bool active;
+   bool focused;
+ } ReArcExtensionTabState;
++// extension_current_window_incognito (tab/110, bridge 0.91.0; no signature
++// change): what an extension function calls the current window follows
++// Chromium. It is the window the call was made from (the tab an action popup
++// was opened on, a shown side panel's window, an extension page's own tab),
++// else the focused window, when the function may see that window; a window of
++// off-the-record tabs (a private window) is seen only with incognito access (a
++// spanning-mode extension allowed in Incognito). Else it is a window of the
++// function's own profile. Before, it was always taken from the function's own
++// profile, so an allowed extension asked from a focused private window got the
++// browser window's tab. windows.getLastFocused answers the same without the
++// "made from" step.
+ REARC_ENGINE_EXPORT ReArcStatus ReArcTabSetExtensionWindow(uint64_t tab_id, int32_t window_id, bool active, bool focused);
+ REARC_ENGINE_EXPORT ReArcStatus ReArcTabGetExtensionState(uint64_t tab_id, ReArcExtensionTabState* state);
+ // Extension tab groups (extension_tab_groups, ABI 1.50): tabs.group/ungroup,
+diff --git a/chrome/browser/rearc_bridge/rearc_engine_abi.mm b/chrome/browser/rearc_bridge/rearc_engine_abi.mm
+index c1248f8cf8..7f74b53057 100644
+--- a/chrome/browser/rearc_bridge/rearc_engine_abi.mm
++++ b/chrome/browser/rearc_bridge/rearc_engine_abi.mm
+@@ -996,6 +996,7 @@ bool ReArcEngineHasFeature(const char* feature) {
+          std::string(feature) == "autofill_suggestions" ||
+          std::string(feature) == "password_leak_detection" ||
+          std::string(feature) == "extension_windows" ||
++         std::string(feature) == "extension_current_window_incognito" ||
+          std::string(feature) == "extension_tab_groups" ||
+          std::string(feature) == "autofill_save_prompts" ||
+          std::string(feature) == "http_auth" ||
+diff --git a/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm b/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm
+index 63459d9d23..3c4ff1fd62 100644
+--- a/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm
++++ b/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm
+@@ -45,7 +45,7 @@ bool HandleTerminateCancel() override {
+ 
+ const char* ReArcEngineBridgeVersion(void) {
+   CHECK([NSThread isMainThread]);
+-  return "0.90.0";
++  return "0.91.0";
+ }
+ 
+ void ReArcEngineSetLifecycleCallbacks(
+diff --git a/chrome/browser/rearc_bridge/rearc_extension_actions.cc b/chrome/browser/rearc_bridge/rearc_extension_actions.cc
+index 4801c51eee..b5fd49ded2 100644
+--- a/chrome/browser/rearc_bridge/rearc_extension_actions.cc
++++ b/chrome/browser/rearc_bridge/rearc_extension_actions.cc
+@@ -327,6 +327,12 @@ void OnExtensionPopupResized(content::WebContents* contents,
+        popup->extension_id(), session->tab_id(), size.width(), size.height());
+ }
+ 
++uint64_t ExtensionPopupOwnerTab(content::WebContents* contents) {
++  CHECK(pthread_main_np());
++  Popup* popup = contents ? Popup::FromWebContents(contents) : nullptr;
++  return popup ? popup->owner_tab_id() : 0;
++}
++
+ }  // namespace rearc
+ 
+ void ReArcEngineSetExtensionActionCallback(ReArcExtensionActionCallback cb,
+diff --git a/chrome/browser/rearc_bridge/rearc_extension_actions.h b/chrome/browser/rearc_bridge/rearc_extension_actions.h
+index 01bf271a83..fb2cc9d6c7 100644
+--- a/chrome/browser/rearc_bridge/rearc_extension_actions.h
++++ b/chrome/browser/rearc_bridge/rearc_extension_actions.h
+@@ -4,6 +4,8 @@
+ #ifndef CHROME_BROWSER_REARC_BRIDGE_REARC_EXTENSION_ACTIONS_H_
+ #define CHROME_BROWSER_REARC_BRIDGE_REARC_EXTENSION_ACTIONS_H_
+ 
++#include <cstdint>
++
+ class Profile;
+ 
+ namespace content {
+@@ -25,6 +27,9 @@ void DetachExtensionActions(Profile* profile);
+ // From the registry tab delegate: a popup's renderer auto-resized.
+ void OnExtensionPopupResized(content::WebContents* contents,
+                              const gfx::Size& size);
++// The registry tab an action popup was opened on (the tab its action was run
++// for); 0 when `contents` is not a hosted popup. The tab may have closed.
++uint64_t ExtensionPopupOwnerTab(content::WebContents* contents);
+ 
+ }  // namespace rearc
+ 
+diff --git a/chrome/browser/rearc_bridge/rearc_extension_side_panels.cc b/chrome/browser/rearc_bridge/rearc_extension_side_panels.cc
+index 9ec1d1ccf1..3e1f870243 100644
+--- a/chrome/browser/rearc_bridge/rearc_extension_side_panels.cc
++++ b/chrome/browser/rearc_bridge/rearc_extension_side_panels.cc
+@@ -347,7 +347,8 @@ base::expected<bool, std::string> RequestHostSidePanel(
+   int32_t window = *window_id;
+   if (window == extension_misc::kCurrentWindowId) {
+     // The focused logical window, as tabs.query's currentWindow resolves it.
+-    TabSession* current = SessionOf(ActiveExtensionContents(profile));
++    TabSession* current =
++        SessionOf(ActiveExtensionContents(profile, include_incognito));
+     window = current ? LogicalWindow(current->tab_id()) : 0;
+   }
+   bool found = false;
+@@ -371,6 +372,12 @@ base::expected<bool, std::string> RequestHostSidePanel(
+   return true;
+ }
+ 
++int ExtensionSidePanelWindow(content::WebContents* contents) {
++  CHECK(pthread_main_np());
++  Panel* panel = contents ? Panel::FromWebContents(contents) : nullptr;
++  return panel && panel->shown ? panel->window_id : 0;
++}
++
+ }  // namespace rearc
+ 
+ void ReArcEngineSetSidePanelCallback(ReArcSidePanelCallback cb, void* ctx) {
+diff --git a/chrome/browser/rearc_bridge/rearc_extension_side_panels.h b/chrome/browser/rearc_bridge/rearc_extension_side_panels.h
+index 08e0b431d8..30ee30f9ed 100644
+--- a/chrome/browser/rearc_bridge/rearc_extension_side_panels.h
++++ b/chrome/browser/rearc_bridge/rearc_extension_side_panels.h
+@@ -11,6 +11,7 @@
+ 
+ namespace content {
+ class BrowserContext;
++class WebContents;
+ }
+ namespace extensions {
+ class Extension;
+@@ -30,6 +31,10 @@ base::expected<bool, std::string> RequestHostSidePanel(
+     bool include_incognito,
+     bool open);
+ 
++// The logical window of a hosted side panel that is shown (the window of the
++// tab the host showed it for); 0 when `contents` is not one.
++int ExtensionSidePanelWindow(content::WebContents* contents);
++
+ }  // namespace rearc
+ 
+ #endif  // CHROME_BROWSER_REARC_BRIDGE_REARC_EXTENSION_SIDE_PANELS_H_
+diff --git a/chrome/browser/rearc_bridge/rearc_extension_windows.cc b/chrome/browser/rearc_bridge/rearc_extension_windows.cc
+index 0ae93e0056..719a39e465 100644
+--- a/chrome/browser/rearc_bridge/rearc_extension_windows.cc
++++ b/chrome/browser/rearc_bridge/rearc_extension_windows.cc
+@@ -16,6 +16,8 @@
+ #include "chrome/browser/extensions/extension_tab_util.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/rearc_bridge/rearc_abi_internal.h"
++#include "chrome/browser/rearc_bridge/rearc_extension_actions.h"
++#include "chrome/browser/rearc_bridge/rearc_extension_side_panels.h"
+ #include "chrome/browser/rearc_bridge/rearc_profile_registry.h"
+ #include "chrome/browser/rearc_bridge/tab_registry.h"
+ #include "content/public/browser/web_contents.h"
+@@ -131,11 +133,62 @@ bool Open(TabSession* s) {
+   return s && s->close_state() == TabSession::CloseState::kOpen &&
+     extensions::GetViewType(s->web_contents()) == extensions::mojom::ViewType::kTabContents;
+ }
+-bool Visible(ExtensionFunction* f, TabSession* s) {
+-  auto* p = Profile::FromBrowserContext(f->browser_context());
++// A tab of the caller's own profile, or, for a caller with incognito access
++// (a spanning-mode extension allowed in Incognito), of an off-the-record
++// profile of it. Every answer about tabs and windows goes through this.
++bool VisibleTo(Profile* p, bool incognito, TabSession* s) {
+   auto* candidate = Profile::FromBrowserContext(s->web_contents()->GetBrowserContext());
+   return Open(s) && States().contains(s->tab_id()) &&
+-    p->IsSameOrParent(candidate) && (p == candidate || f->include_incognito_information());
++    p->IsSameOrParent(candidate) && (p == candidate || incognito);
++}
++bool Visible(ExtensionFunction* f, TabSession* s) {
++  return VisibleTo(Profile::FromBrowserContext(f->browser_context()), f->include_incognito_information(), s);
++}
++// The active tab of a logical window the caller may see; null for a window it
++// may not see (a window holds one profile's tabs), or one with no active tab.
++content::WebContents* ActiveTab(int window, Profile* p, bool incognito) {
++  if (window <= 0) return nullptr;
++  for (const auto& [id, state] : States()) {
++    auto* s = TabRegistry::Get().FindSession(id);
++    if (state.window == window && state.active && s && VisibleTo(p, incognito, s)) return s->web_contents();
++  }
++  return nullptr;
++}
++// windows.getLastFocused for this caller: the focused window when the caller
++// may see it. Else a window of its own profile (the bridge keeps no focus
++// order), else, with incognito access, any window it may see. 0: none.
++int LastFocusedWindow(Profile* p, bool incognito) {
++  if (ActiveTab(focused_window, p, incognito)) return focused_window;
++  int own = 0, other = 0;
++  for (const auto& [id, state] : States()) {
++    auto* s = TabRegistry::Get().FindSession(id);
++    if (!state.active || !s || !VisibleTo(p, incognito, s)) continue;
++    (s->web_contents()->GetBrowserContext() == p ? own : other) = state.window;
++  }
++  return own ? own : other;
++}
++// The logical window a call was made from, as the window controllers of
++// Chromium's dispatcher delegates give it (SidePanelHelper, ExtensionViewHost,
++// TabHelper): a shown side panel's window, the window of the tab an action
++// popup was opened on, the window of the extension page's own tab. 0 for a
++// service worker or a background page.
++int SenderWindow(content::WebContents* sender) {
++  if (!sender) return 0;
++  if (int window = ExtensionSidePanelWindow(sender)) return window;
++  uint64_t tab = ExtensionPopupOwnerTab(sender);
++  if (!tab) { if (auto* s = ExtensionSession(sender)) tab = s->tab_id(); }
++  auto it = States().find(tab);
++  return it == States().end() ? 0 : it->second.window;
++}
++// The "current window" of an extension function, after
++// ChromeExtensionFunctionDetails::GetCurrentWindowController: the window the
++// call was made from, else the last focused one; never one the caller may not
++// see. 0: none.
++int CurrentWindow(ExtensionFunction* f) {
++  auto* p = Profile::FromBrowserContext(f->browser_context());
++  const bool incognito = f->include_incognito_information();
++  const int window = SenderWindow(f->GetSenderWebContents());
++  return ActiveTab(window, p, incognito) ? window : LastFocusedWindow(p, incognito);
+ }
+ void Publish(uint64_t id, const Request& r) {
+   if (r.link) {
+@@ -184,21 +237,18 @@ void DecorateExtensionTab(content::WebContents* c, extensions::api::tabs::Tab& t
+         std::pair(other->order_index(), id) < std::pair(s->order_index(), s->tab_id())) ++tab.index;
+   }
+ }
+-content::WebContents* ActiveExtensionContents(Profile* p) {
+-  content::WebContents* fallback = nullptr;
+-  for (auto [id, state] : States()) {
+-    auto* s = TabRegistry::Get().FindSession(id);
+-    if (Open(s) && s->web_contents()->GetBrowserContext() == p && state.active) {
+-      fallback = s->web_contents(); if (state.window == focused_window) return fallback;
+-    }
+-  }
+-  return fallback;
++content::WebContents* ActiveExtensionContents(ExtensionFunction* f) {
++  return ActiveTab(CurrentWindow(f), Profile::FromBrowserContext(f->browser_context()), f->include_incognito_information());
++}
++content::WebContents* ActiveExtensionContents(Profile* p, bool include_incognito) {
++  return ActiveTab(LastFocusedWindow(p, include_incognito), p, include_incognito);
++}
++int LastFocusedExtensionWindow(ExtensionFunction* f) {
++  return LastFocusedWindow(Profile::FromBrowserContext(f->browser_context()), f->include_incognito_information());
+ }
+ base::ListValue QueryExtensionTabs(ExtensionFunction* f, const extensions::api::tabs::Query::Params::QueryInfo& q, const extensions::URLPatternSet& patterns) {
+   base::ListValue result;
+-  auto* current = ActiveExtensionContents(Profile::FromBrowserContext(f->browser_context()));
+-  int current_window = 0;
+-  if (auto* s = ExtensionSession(current)) current_window = States().at(s->tab_id()).window;
++  const int current_window = CurrentWindow(f);
+   auto matches = [](const std::optional<bool>& wanted, bool value) { return !wanted || *wanted == value; };
+   for (auto id : TabRegistry::Get().SessionIds()) {
+     auto* s = TabRegistry::Get().FindSession(id); if (!Visible(f,s)) continue;
+@@ -222,10 +272,7 @@ base::ListValue QueryExtensionTabs(ExtensionFunction* f, const extensions::api::
+ }
+ base::ListValue QueryExtensionWindows(ExtensionFunction* f, int window, bool populate) {
+   base::ListValue result; std::set<int> seen;
+-  if (window == -2) {
+-    auto* c = ActiveExtensionContents(Profile::FromBrowserContext(f->browser_context()));
+-    auto* s = ExtensionSession(c); window = s ? States().at(s->tab_id()).window : 0;
+-  }
++  if (window == -2) window = CurrentWindow(f);
+   for (auto id : TabRegistry::Get().SessionIds()) {
+     auto* s = TabRegistry::Get().FindSession(id); if (!Visible(f,s)) continue;
+     int w = States().at(id).window;
+@@ -316,10 +363,6 @@ bool VisibleGroup(ExtensionFunction* f, int id) {
+   }
+   return false;
+ }
+-int CurrentWindow(ExtensionFunction* f) {
+-  auto* s = ExtensionSession(ActiveExtensionContents(Profile::FromBrowserContext(f->browser_context())));
+-  return s ? States().at(s->tab_id()).window : 0;
+-}
+ std::string GroupNotFound(int id) { return "No group with id: " + base::NumberToString(id) + "."; }
+ }  // namespace
+ int GroupExtensionTabs(ExtensionFunction* f, const std::vector<int>& ids, std::optional<int> group_id, std::optional<int> window_id, std::string* error) {
+diff --git a/chrome/browser/rearc_bridge/rearc_extension_windows.h b/chrome/browser/rearc_bridge/rearc_extension_windows.h
+index b70bfc85de..c0e1fb73d2 100644
+--- a/chrome/browser/rearc_bridge/rearc_extension_windows.h
++++ b/chrome/browser/rearc_bridge/rearc_extension_windows.h
+@@ -21,7 +21,22 @@ namespace rearc {
+ class TabSession;
+ TabSession* ExtensionSession(content::WebContents*);
+ void DecorateExtensionTab(content::WebContents*, extensions::api::tabs::Tab&);
+-content::WebContents* ActiveExtensionContents(Profile*);
++// The active tab of the window an extension function calls current
++// (tabs.query's currentWindow, windows.getCurrent, a tabs.update with no tab):
++// the window the call was made from (the tab an action popup was opened on, a
++// shown side panel's window, the extension page's own tab), else the last
++// focused window. A window is never one the function may not see: a tab of an
++// off-the-record profile counts only for a function with incognito access
++// (include_incognito_information: a spanning-mode extension allowed in
++// Incognito). Null: none.
++content::WebContents* ActiveExtensionContents(ExtensionFunction*);
++// The same for a caller with no function and no sender (sidePanel.open with
++// the current window): the last focused window that caller may see.
++content::WebContents* ActiveExtensionContents(Profile*, bool include_incognito);
++// windows.getLastFocused: the focused logical window when the function may
++// see it, else a window of its own profile, else, with incognito access, any
++// it may see. 0: none.
++int LastFocusedExtensionWindow(ExtensionFunction*);
+ base::ListValue QueryExtensionTabs(ExtensionFunction*, const extensions::api::tabs::Query::Params::QueryInfo&, const extensions::URLPatternSet&);
+ base::ListValue QueryExtensionWindows(ExtensionFunction*, int window_id, bool populate);
+ void RequestExtensionTab(Profile*, const std::string& extension_id, const GURL&, bool active, uint64_t opener, int window_id, uint32_t kind, uint64_t tab_id, base::OnceCallback<void(content::WebContents*)>);

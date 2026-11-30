@@ -18,7 +18,8 @@
 // --load-extension: both have the tabs permission, log every tabs.onCreated,
 // onUpdated and onActivated they receive, and on a click on their action
 // write what tabs.query({}), windows.getAll({populate:true}),
-// windows.getLastFocused() and tabs.get(<the private tab's id>) give them
+// windows.getCurrent(), windows.getLastFocused() and tabs.get(<the private
+// tab's id>) give them
 // into the clicked (normal) tab, where the host reads it. One is then allowed
 // in Incognito (its switch on chrome://extensions, pressed through the page's
 // accessibility tree as in the otr_actions host); the other is not.
@@ -31,19 +32,31 @@
 //
 // Not allowed: no off-the-record tab, no window 2, the private URL and title
 // nowhere in what it was given; tabs.get of the private tab fails; no event
-// for either private tab; no window of its own is focused.
+// for either private tab; no window of its own is focused. Its current window
+// is the browser window, with the browser window's tab.
 // Allowed: the private tab with its URL and title, window 2 as an incognito,
 // focused window holding it; tabs.get succeeds; onUpdated with the URL and
 // onActivated for the private tabs.
 //
-// Then the allowed watcher is clicked in the private tab itself, as from a
-// private window's toolbar: the clicked tab is the private one, and
-// tabs.query({active:true,lastFocusedWindow:true}) gives it. What
-// {currentWindow:true}, windows.getCurrent and windows.getLastFocused give is
-// printed and not asserted: the engine takes a spanning-mode extension's
-// "current window" from the extension's own (original) profile
-// (ActiveExtensionContents, tab/054), so they name the browser window's tab
-// while the private window is focused. That is the engine's to change.
+// The current window (engine tab/110, feature
+// extension_current_window_incognito; before it the engine took it from the
+// extension's own, original profile, so an allowed extension asked from a
+// focused private window was given the browser window's tab):
+// - The private window focused. The allowed watcher's service worker, clicked
+//   in the normal tab and then in the private tab itself, as from the private
+//   window's toolbar: tabs.query({active:true,currentWindow:true}) and
+//   {lastFocusedWindow:true} give the private tab, windows.getCurrent and
+//   windows.getLastFocused the private window.
+// - Its popup, opened on the private tab: the same.
+// - The keyboard goes to the browser window. The popup, opened on the private
+//   tab again: its current window is still the private window (a popup's
+//   window is its tab's) and the last focused one is the browser window. The
+//   service worker, which has no window: the browser window for both.
+// - Outside private windows: a third window of the browser's own profile,
+//   not focused, as a Little Darni window or another space is to the engine.
+//   The watcher that is not allowed in Incognito, clicked there: its service
+//   worker's current window is the focused browser window; its popup's is the
+//   third window, with that window's tab. Nothing off-the-record in either.
 //
 // Last, a private page's own window.close(): the tab closes with reason 1
 // (page), which the shell takes as the row's end.
@@ -53,14 +66,14 @@
 // engine REARC_OTR_SKIP_SHUTDOWN=1 leaves without ReArcEngineShutdown (see
 // c_abi_otr_actions_host.mm).
 
-static uint64_t profile, tab, ext_tab, otr_profile, private_tab, other_private_tab;
+static uint64_t profile, tab, ext_tab, otr_profile, private_tab, other_private_tab, third_tab;
 static NSWindow* window;
 static ReArcAttachment lease{}, private_lease{};
 static std::string base, allowed_id, blind_id;
 static bool stopped;
 static std::map<uint64_t, bool> loaded;
 static std::map<uint64_t, uint32_t> closed_reason;
-static const int kNormalWindow = 1, kPrivateWindow = 2;
+static const int kNormalWindow = 1, kPrivateWindow = 2, kThirdWindow = 3;
 
 static std::string field(const std::string& json, const std::string& key) {
   auto at = json.find("\"" + key + "\":\"");
@@ -264,7 +277,8 @@ static void finish() {
 
 static NSString* const kPrivatePath = @"/pwt1/private";
 static NSString* const kPrivateTitle = @"PWT1 private page title";
-static int32_t private_ext_id, other_ext_id;
+static int32_t private_ext_id, other_ext_id, normal_ext_id, third_ext_id;
+static uint64_t popup_tab;
 
 // A page's own window.close() in a private tab: the engine closes the tab and says the page did it.
 static ReArcAttachment other_lease{};
@@ -288,6 +302,23 @@ static void window_close_stage() {
   });
 }
 
+// A window as the watchers report one: {id, incognito, focused}, or {error}.
+static NSString* window_text(NSDictionary* w) {
+  return w[@"error"] ? [NSString stringWithFormat:@"none (%@)", w[@"error"]]
+      : [NSString stringWithFormat:@"window %@ incognito=%d focused=%d", w[@"id"], [w[@"incognito"] boolValue], [w[@"focused"] boolValue]];
+}
+static bool is_window(NSDictionary* w, int id, bool incognito, bool focused) {
+  return [w isKindOfClass:NSDictionary.class] && !w[@"error"] && [w[@"id"] intValue] == id &&
+         [w[@"incognito"] boolValue] == incognito && [w[@"focused"] boolValue] == focused;
+}
+static bool is_only_tab(NSArray* tabs, int id) {
+  return [tabs isKindOfClass:NSArray.class] && tabs.count == 1 && [tabs[0][@"id"] intValue] == id;
+}
+static const char* tabs_text(NSArray* tabs) {
+  if (!tabs.count) return "nothing";
+  return [NSString stringWithFormat:@"%lu tab(s), the first tab %@ %@", (unsigned long)tabs.count, tabs[0][@"id"], tabs[0][@"url"]].UTF8String;
+}
+
 static int count(NSArray* list, BOOL (^test)(NSDictionary*)) {
   int n = 0;
   for (NSDictionary* item in list) if (test(item)) ++n;
@@ -307,6 +338,7 @@ static void check_report(NSString* raw, bool allowed) {
   NSArray* events = r[@"events"];
   NSDictionary* get = r[@"get"];
   NSDictionary* focused = r[@"lastFocused"];
+  NSDictionary* current = r[@"current"];
   const int incognito_tabs = count(tabs, ^BOOL(NSDictionary* t) { return [t[@"incognito"] boolValue]; });
   const int private_tabs = count(tabs, ^BOOL(NSDictionary* t) { return is_private_id(t); });
   const int incognito_windows = count(windows, ^BOOL(NSDictionary* w) { return [w[@"incognito"] boolValue]; });
@@ -332,6 +364,7 @@ static void check_report(NSString* raw, bool allowed) {
   printf("VIS   events for the private tabs: %d onUpdated, %d onActivated, %d onCreated (of %lu events in all)\n", updated, activated, created,
          (unsigned long)events.count);
   printf("VIS   windows.getLastFocused(): %s\n", focus.UTF8String);
+  printf("VIS   windows.getCurrent(): %s\n", window_text(current).UTF8String);
   NSArray* active_current = r[@"activeCurrent"];
   NSArray* active_last = r[@"activeLastFocused"];
   const int current_private = count(active_current, ^BOOL(NSDictionary* t) { return is_private_id(t); });
@@ -357,7 +390,12 @@ static void check_report(NSString* raw, bool allowed) {
     assert(activated >= 1);
     // The private window is the focused one: the active tab of the last focused window is the private tab.
     assert(active_last.count == 1 && last_private == 1 && [active_last[0][@"id"] intValue] == private_ext_id);
+    // tab/110: and it is this extension's current window, for its service worker (which has no window of its own) too.
+    assert(is_only_tab(active_current, private_ext_id) && [active_current[0][@"url"] containsString:kPrivatePath]);
+    assert(is_window(focused, kPrivateWindow, true, true));
+    assert(is_window(current, kPrivateWindow, true, true));
     puts("VIS an extension allowed in Incognito sees the private window: its tabs, URL and title, tabs.get, onUpdated and onActivated, and its tab as the last focused window's PASS");
+    puts("VIS the focused private window is the allowed extension's current and last focused window: currentWindow, windows.getCurrent, windows.getLastFocused PASS");
   } else {
     assert(![r[@"allowed"] boolValue]);
     assert(private_tabs == 0 && incognito_tabs == 0);
@@ -369,6 +407,10 @@ static void check_report(NSString* raw, bool allowed) {
     assert(current_private == 0 && last_private == 0);
     // Its own window is not the focused one while the private window has the keyboard, and nothing says which is.
     assert(focused[@"error"] || (![focused[@"incognito"] boolValue] && ![focused[@"focused"] boolValue]));
+    // Its current window is the browser window, with the browser window's tab, whatever has the keyboard.
+    assert(is_only_tab(active_current, normal_ext_id) && ![active_current[0][@"incognito"] boolValue]);
+    assert(is_window(current, kNormalWindow, false, false));
+    assert(focused[@"error"] || [focused[@"id"] intValue] == kNormalWindow);
     puts("VIS an extension not allowed in Incognito gets no private tab, window, URL or title, tabs.get fails, and no tab event reaches it PASS");
   }
 }
@@ -392,6 +434,123 @@ static void click(uint64_t on, const std::string& id) {
   uint64_t popup = 9;
   assert(ReArcTabRunExtensionAction(on, id.c_str(), &result, &popup) == REARC_OK && result == 0 && popup == 0);
 }
+static NSDictionary* parse(NSString* raw) {
+  NSDictionary* r = [NSJSONSerialization JSONObjectWithData:[raw dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+  assert([r isKindOfClass:NSDictionary.class]);
+  return r;
+}
+static void forget_report(uint64_t from, std::string key, std::function<void()> then) {
+  const std::string source = "(delete document.documentElement.dataset." + key + ", 'forgotten')";
+  evaluate(from, source.c_str(), [then](std::string) { then(); });
+}
+// A watcher's popup, opened on a tab as from that window's toolbar (its service worker gave the
+// tab a popup when it was clicked there). It is not shown: its page runs in a registry tab the
+// host never attaches, and the host closes it once it has reported into the tab.
+static void run_popup(uint64_t on, const std::string& id, std::string key, std::function<void(NSDictionary*)> then) {
+  forget_report(on, key, [on, id, key, then] {
+    uint32_t result = 9;
+    popup_tab = 0;
+    const ReArcStatus status = ReArcTabRunExtensionAction(on, id.c_str(), &result, &popup_tab);
+    printf("VIS action of %s run in tab %llu: status %d result %u popup tab %llu\n", id.c_str(), on, status, result, popup_tab);
+    assert(status == REARC_OK && result == 1 && popup_tab && popup_tab != on);
+    read_report(on, key, [then](NSString* raw) {
+      NSDictionary* r = parse(raw);
+      assert([r[@"from"] isEqual:@"popup"]);
+      static std::function<void()> closed;
+      closed = [then, r] { then(r); };
+      assert(ReArcTabClose(popup_tab, true, [](void*, ReArcStatus s, bool) {
+        assert(s == REARC_OK);
+        auto done = std::move(closed);
+        done();
+      }, nullptr) == REARC_OK);
+    });
+  });
+}
+static void print_current(const char* who, NSDictionary* r) {
+  printf("VIS %s:\n", who);
+  printf("VIS   windows.getCurrent(): %s\n", window_text(r[@"current"]).UTF8String);
+  printf("VIS   windows.getLastFocused(): %s\n", window_text(r[@"lastFocused"]).UTF8String);
+  printf("VIS   tabs.query({active:true,currentWindow:true}): %s\n", tabs_text(r[@"activeCurrent"]));
+  printf("VIS   tabs.query({active:true,lastFocusedWindow:true}): %s\n", tabs_text(r[@"activeLastFocused"]));
+}
+static void set_window(uint64_t id, int window_id, bool active, bool focused);
+static bool none_incognito(NSDictionary* r) {
+  for (NSString* key in @[@"current", @"lastFocused"]) if ([r[key][@"incognito"] boolValue]) return false;
+  for (NSString* key in @[@"activeCurrent", @"activeLastFocused"])
+    for (NSDictionary* t in r[key]) if ([t[@"incognito"] boolValue] || is_private_id(t)) return false;
+  return true;
+}
+// Outside private windows: a third window of the browser's own profile, behind the focused
+// browser window, as a Little Darni window or another space is to the engine. The watcher that
+// is not allowed in Incognito is clicked there.
+static void third_window_stage() {
+  assert(ReArcTabCreate(profile, 1, (base + "/pwt1/home?popup").c_str(), &third_tab) == REARC_OK);
+  set_window(third_tab, kThirdWindow, true, false);
+  after([] { return loaded[third_tab]; }, [] {
+    ReArcExtensionTabState third{};
+    assert(ReArcTabGetExtensionState(third_tab, &third) == REARC_OK && third.window_id == kThirdWindow && third.active && !third.focused);
+    third_ext_id = third.tab_id;
+    click(third_tab, blind_id);
+    read_report(third_tab, "pwt1Blind", [](NSString* raw) {
+      NSDictionary* r = parse(raw);
+      print_current("extension not allowed in Incognito, service worker, clicked in a third window behind the browser window", r);
+      assert([r[@"clicked"][@"id"] intValue] == third_ext_id);
+      // No window of its own: the focused one, as before tab/110.
+      assert(is_window(r[@"current"], kNormalWindow, false, true) && is_window(r[@"lastFocused"], kNormalWindow, false, true));
+      assert(is_only_tab(r[@"activeCurrent"], normal_ext_id) && is_only_tab(r[@"activeLastFocused"], normal_ext_id));
+      assert(none_incognito(r) && ![raw containsString:kPrivatePath] && ![raw containsString:kPrivateTitle]);
+      run_popup(third_tab, blind_id, "pwt1BlindPopup", [](NSDictionary* r) {
+        print_current("extension not allowed in Incognito, popup on the third window's tab", r);
+        // A popup's current window is its tab's window; the last focused one is where the keyboard is.
+        assert(is_window(r[@"current"], kThirdWindow, false, false) && is_only_tab(r[@"activeCurrent"], third_ext_id));
+        assert(is_window(r[@"lastFocused"], kNormalWindow, false, true) && is_only_tab(r[@"activeLastFocused"], normal_ext_id));
+        assert(none_incognito(r));
+        puts("VIS in a third window of the browser's profile a popup's current window is its tab's window and a service worker's the focused one; nothing off-the-record for an extension not allowed in Incognito PASS");
+        window_close_stage();
+      });
+    });
+  });
+}
+// The keyboard in the browser window, the private window open behind it.
+static void behind_stage() {
+  set_window(tab, kNormalWindow, true, true);
+  set_window(private_tab, kPrivateWindow, true, false);
+  set_window(other_private_tab, kPrivateWindow, false, false);
+  ReArcExtensionTabState normal{}, state{};
+  assert(ReArcTabGetExtensionState(tab, &normal) == REARC_OK && ReArcTabGetExtensionState(private_tab, &state) == REARC_OK);
+  assert(normal.focused && normal.active && !state.focused && state.active && state.window_id == kPrivateWindow);
+  run_popup(private_tab, allowed_id, "pwt1AllowedPopup", [](NSDictionary* r) {
+    print_current("allowed extension's popup on the private tab, the browser window focused", r);
+    // A popup's current window is its tab's window, as in Chrome; the last focused one is where the keyboard is.
+    assert(is_window(r[@"current"], kPrivateWindow, true, false));
+    assert(is_only_tab(r[@"activeCurrent"], private_ext_id));
+    assert(is_window(r[@"lastFocused"], kNormalWindow, false, true));
+    assert(is_only_tab(r[@"activeLastFocused"], normal_ext_id));
+    puts("VIS a popup opened on the private tab keeps the private window as its current window while the browser window is focused PASS");
+    forget_report(tab, "pwt1Allowed", [] {
+      click(tab, allowed_id);
+      read_report(tab, "pwt1Allowed", [](NSString* raw) {
+        NSDictionary* r = parse(raw);
+        print_current("allowed extension's service worker, the browser window focused", r);
+        // No window of its own: the focused one, which is the browser window now. Not the private window for good.
+        assert(is_window(r[@"current"], kNormalWindow, false, true) && is_window(r[@"lastFocused"], kNormalWindow, false, true));
+        assert(is_only_tab(r[@"activeCurrent"], normal_ext_id) && is_only_tab(r[@"activeLastFocused"], normal_ext_id));
+        puts("VIS the allowed extension's service worker follows the focus back to the browser window PASS");
+        third_window_stage();
+      });
+    });
+  });
+}
+static void popup_stage() {
+  run_popup(private_tab, allowed_id, "pwt1AllowedPopup", [](NSDictionary* r) {
+    print_current("allowed extension's popup on the private tab, the private window focused", r);
+    assert(is_window(r[@"current"], kPrivateWindow, true, true) && is_window(r[@"lastFocused"], kPrivateWindow, true, true));
+    assert(is_only_tab(r[@"activeCurrent"], private_ext_id) && [r[@"activeCurrent"][0][@"url"] containsString:kPrivatePath]);
+    assert(is_only_tab(r[@"activeLastFocused"], private_ext_id));
+    puts("VIS a popup opened on the private tab has the private window as its current and last focused window, and its tab as the active one PASS");
+    behind_stage();
+  });
+}
 // The allowed watcher clicked in the private tab, as from the private window's toolbar.
 static void private_click_stage() {
   uint32_t result = 9;
@@ -399,23 +558,21 @@ static void private_click_stage() {
   assert(ReArcTabRunExtensionAction(private_tab, blind_id.c_str(), &result, &popup) == REARC_NOT_FOUND);
   click(private_tab, allowed_id);
   read_report(private_tab, "pwt1Allowed", [](NSString* raw) {
-    NSDictionary* r = [NSJSONSerialization JSONObjectWithData:[raw dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+    NSDictionary* r = parse(raw);
     NSDictionary* clicked = r[@"clicked"];
     NSArray* current = r[@"activeCurrent"];
     NSArray* last = r[@"activeLastFocused"];
-    NSDictionary* focused = r[@"lastFocused"];
     printf("VIS allowed extension clicked in the private tab: onClicked tab %d incognito=%d url %s\n", [clicked[@"id"] intValue],
            [clicked[@"incognito"] boolValue], [clicked[@"url"] UTF8String]);
-    printf("VIS   tabs.query({active:true,lastFocusedWindow:true}): %s\n", last.count ? [[last[0][@"url"] description] UTF8String] : "nothing");
-    printf("VIS   tabs.query({active:true,currentWindow:true}): %s\n", current.count ? [[current[0][@"url"] description] UTF8String] : "nothing");
-    printf("VIS   windows.getLastFocused(): incognito=%d focused=%d\n", [focused[@"incognito"] boolValue], [focused[@"focused"] boolValue]);
+    print_current("allowed extension's service worker, clicked in the private tab, the private window focused", r);
     assert([clicked[@"id"] intValue] == private_ext_id && [clicked[@"incognito"] boolValue] && [clicked[@"url"] containsString:kPrivatePath]);
     assert(last.count == 1 && [last[0][@"id"] intValue] == private_ext_id);
-    const bool current_is_private = current.count == 1 && [current[0][@"id"] intValue] == private_ext_id;
-    printf("VIS   the engine's \"current window\" for this extension is %s\n",
-           current_is_private ? "the private window" : "NOT the private window (a window of the extension's own profile: tab/054 ActiveExtensionContents)");
     puts("VIS a click in the private tab hands the extension the private tab, and the last focused window's active tab is it PASS");
-    window_close_stage();
+    // tab/110: before it these three named the browser window and its tab.
+    assert(is_only_tab(current, private_ext_id) && [current[0][@"url"] containsString:kPrivatePath]);
+    assert(is_window(r[@"current"], kPrivateWindow, true, true) && is_window(r[@"lastFocused"], kPrivateWindow, true, true));
+    puts("VIS clicked in the private tab, the allowed extension's current window is the private window and its active tab the private tab PASS");
+    popup_stage();
   });
 }
 static void report_stage() {
@@ -452,6 +609,9 @@ static void events_stage() {
         assert(state.window_id == kPrivateWindow && state.active && state.focused && other.window_id == kPrivateWindow && !other.active);
         private_ext_id = state.tab_id;
         other_ext_id = other.tab_id;
+        ReArcExtensionTabState normal{};
+        assert(ReArcTabGetExtensionState(tab, &normal) == REARC_OK && normal.window_id == kNormalWindow && normal.active && !normal.focused);
+        normal_ext_id = normal.tab_id;
         // The watchers read the private tab's id from the clicked tab's address.
         loaded[tab] = false;
         assert(ReArcTabNavigate(tab, (base + "/pwt1/home?probe=" + std::to_string(private_ext_id)).c_str(), 0) == REARC_OK);
@@ -505,6 +665,11 @@ static void ready(void*, uint64_t p) {
   profile = p;
   assert(ReArcEngineABIMinorVersion() >= 36 && ReArcEngineHasFeature("extension_actions") &&
          ReArcEngineHasFeature("extension_windows") && ReArcEngineHasFeature("profile_off_the_record"));
+  // The current-window checks need engine tab/110 (bridge 0.91.0). An engine without it gives an
+  // allowed extension the browser window's tab from a focused private window.
+  if (!ReArcEngineHasFeature("extension_current_window_incognito"))
+    puts("VIS this engine has no extension_current_window_incognito (tab/110): the current-window checks cannot pass on it");
+  assert(ReArcEngineHasFeature("extension_current_window_incognito"));
   // Borderless: AppKit keeps a titled window on a screen.
   window = [[NSWindow alloc] initWithContentRect:NSMakeRect(-20000, -20000, 400, 300)
                                        styleMask:NSWindowStyleMaskBorderless

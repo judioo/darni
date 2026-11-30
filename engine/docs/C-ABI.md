@@ -3661,3 +3661,38 @@ user data folder and does not exist; the profile holds nothing of the planted ex
 `EngineDiagnosticsTests`, and the self-test step "external extensions folder".
 Built on 2026-11-29 in `out/ReArc-codecs-arm64` (overlay 42149a632d); the host and the import
 check pass on that release engine. The self-test step has not run yet (screen).
+
+## An extension's current window (bridge 0.91.0, no ABI change)
+
+Feature `extension_current_window_incognito`, engine patch
+`tab/110-extension-current-window-incognito`. First engine: Chromium 159.0.8154.34. Found by
+security's PW-T1 host test.
+
+The host reports logical windows with `ReArcTabSetExtensionWindow` (ABI 1.36): spaces, Little
+Darni windows, private windows. What an extension function calls the current window
+(`tabs.query`'s `currentWindow` and `WINDOW_ID_CURRENT`, `windows.getCurrent`, a `tabs.update`
+with no tab, `tabs.group`, `tabGroups.query`, `sidePanel.open`) is chosen as Chromium chooses it:
+
+1. The window the call was made from: the window of the tab an action popup was opened on, a
+   shown side panel's window, the window of an extension page's own tab. A service worker has
+   none.
+2. Else the focused window.
+3. Else a window of the function's own profile; else, with incognito access, any window it may
+   see.
+
+A window counts in each step only when the function may see it: its tabs are of the function's
+own profile, or of an off-the-record profile of it and the function has incognito access (an
+extension allowed in Incognito, in spanning mode). `windows.getLastFocused` starts at step 2.
+
+Before this patch the engine chose among the tabs of the function's own profile only, so an
+extension allowed in Incognito that was asked from a focused private window was given the
+browser window and its tab.
+
+Nothing changes for the host: no function, no struct, no event. A host that wants to know asks
+`ReArcEngineHasFeature("extension_current_window_incognito")`.
+
+Tests: `engine/tests/c_abi_otr_visibility_host.mm` (`run_c_abi.py otr_visibility`), off-screen:
+a service worker and a popup of an extension allowed in Incognito with the private window
+focused and behind the browser window, an extension that is not allowed, and a third window of
+the browser's profile. Built on 2026-11-30 in `out/ReArc-codecs-arm64` (overlay 469d1576c2); the
+host passes on that release engine.
