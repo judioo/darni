@@ -1,0 +1,433 @@
+From: ReArc Authors
+Subject: [PATCH] P-TAB-001 a boost's CSS leaves no name of the engine and no boost ID in the page (bridge 0.92.0)
+
+Security finding FP-01 (low, 2026-11-30; found by the shell self-test's
+reader step, whose page saw data-rearc-abi-plan change on <html>).
+
+Before. Each boost of a tab's script plan (ReArcTabSetScripts) runs in an
+isolated world of its own, and its script made the boost's <style> element
+there. Worlds share no objects, so they met in the DOM, which the page shares:
+- <html data-rearc-abi-plan='["rearc-boost-<id>", ...]'>, the plan's boost
+  IDs, written by RefreshStyles after every install, on every same-document
+  navigation and on ReArcTabRefreshStyles, "[]" for a plan with no CSS. The
+  shell gives most tabs a plan (its Automatic Peek entry), so most pages had
+  the attribute;
+- <style id="rearc-boost-<id>" data-rearc-abi data-rearc-order="<n>"> for
+  each boost with CSS in scope.
+A page could tell the browser by them, read boost IDs that are the same on
+every site a boost covers, and take a boost off by writing the attribute
+itself, or change the order with a forged <style data-rearc-abi>.
+
+Now. One script in the host's isolated world (rearc.host.<token>, where link
+Peek already is) applies the CSS of every boost in the plan: StylesSource.
+- It holds the plan (for each boost with CSS: ID, scope rules, CSS text, in
+  plan order) and a Map from boost ID to the element it made, on that world's
+  global. An element has no attribute and no ID. Nothing is read back from the
+  DOM.
+- apply() removes the elements of boosts that left the plan or the document's
+  scope, makes the missing ones, sets the text where it differs and places the
+  elements in plan order: in front of the first element, in document order, of
+  a later boost, else at the end of <head>. The placing rule is the one the
+  per-boost scripts had. A refresh that changes nothing writes nothing (before,
+  it rewrote the attribute and each element's text).
+- It runs when the script is evaluated, at DOMContentLoaded and at pageshow, as
+  before.
+- Registration: Page.addScriptToEvaluateOnNewDocument in the host world,
+  removed and made again by every ReArcTabSetScripts, before the boosts' own
+  scripts. Blink runs a new document's registrations in identifier order
+  whatever their worlds (InspectorInjectedScriptManager::InjectScripts), so
+  the styles script's DOMContentLoaded listener stands in front of every
+  boost's: a boost's CSS is in the page before its script runs, as it was. No
+  registration is made for a plan without CSS.
+- RefreshStyles is one evaluation of that script in the current document's
+  host world (before: one in the host world and one in each boost's world).
+- A boost's own script (ScriptSource) keeps its world, its scope test, its
+  once-per-document run and its message binding. The CSS code left it.
+
+What a page still sees: a <style> element with the boost's CSS, added at the
+end of <head>. That is the feature (accepted in FP-01).
+
+What a page can still do: remove, move or rewrite such an element. The next
+apply() puts it back as it was. It can no longer change which boosts apply.
+
+Not changed:
+- world names, the isolated worlds' globals, the link Peek and message
+  bindings, listeners: none of them is visible to the page;
+- an install that fails part-way: the styles registration then already has
+  the new plan while fewer boost scripts are registered, until the host's
+  next install (before: a prefix of the plan);
+- the back-forward cache: the bridge's tabs do not use it
+  (WebContentsDelegate::IsBackForwardCacheSupported is not overridden), so
+  Back makes a new document, which gets the current plan. The host test
+  asserts it (pageshow not persisted). If it is ever turned on, a restored
+  page would come back with the plan it left with, and RefreshStyles must
+  then run on Page.frameNavigated of type BackForwardCacheRestore.
+
+State. Nothing is persisted.
+
+- Feature "boost_styles_unmarked", bridge 0.92.0.
+- No signature or struct changes; ABI 1.77 stays.
+
+Tests: engine/tests/c_abi_boost_markers_host.mm (run_c_abi.py boost_markers),
+off-screen, on the release engine. A plan as the shell sends it (two boosts
+with CSS, one for a sub-path, one with a script, the Automatic Peek entry;
+link Peek on). The page's own world searches every element, the document's
+HTML, the window's property names and the record of a MutationObserver that
+runs from its first script, for the engine's names and the boost IDs: after
+install and load, history.pushState in and out of the sub-path, a refresh, a
+plan change, a reload, Back, an empty plan. Also: order and its swap (the same
+elements, moved), one boost removed (its element only), CSS changed in place,
+an element the page removed is put back, a refresh that changes nothing
+records nothing, the CSS is there when the page's own DOMContentLoaded
+listener runs and when the boost's script runs, a boost turned off is not
+applied after Back, a pageshow the page fires brings nothing back, and a page
+that forges the old attribute and two old-style elements changes no boost.
+With REARC_BOOST_MARKERS_REPORT=1 on the engine before this patch (overlay
+469d1576c2) the same run lists 47 findings. The services kind's page found
+the removal through the old names; it counts <style> elements now (that kind
+needs the screen).
+
+Type-checked with the tree's clang from a scratch view (the flags of
+out/ReArc-codecs-arm64, Chromium's plugins, -fsyntax-only), then built in
+out/ReArc-codecs-arm64 on 2026-11-30: overlay 2430621339.
+
+Touches: rearc_services_abi.cc, rearc_engine_abi.{h,mm},
+rearc_engine_entry_mac.mm.
+
+First applied: 2026-11-30 onto Chromium 159.0.8154.34 (4deb883708), after
+tab/110.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+
+diff --git a/chrome/browser/rearc_bridge/rearc_engine_abi.h b/chrome/browser/rearc_bridge/rearc_engine_abi.h
+index 871587317d..4f519732d7 100644
+--- a/chrome/browser/rearc_bridge/rearc_engine_abi.h
++++ b/chrome/browser/rearc_bridge/rearc_engine_abi.h
+@@ -826,6 +826,15 @@ typedef struct ReArcScriptScope {
+ // Replacement removes orphan CSS; never undoes JS effects or reruns an ID.
+ // Completion OK means future-document registrations are acknowledged. Navigate
+ // AFTER completion for document-start guarantees; current CSS is best effort.
++// boost_styles_unmarked (tab/111, bridge 0.92.0, security FP-01; no signature
++// change): an entry's CSS is in the page as a <style> element with no
++// attribute and no ID, and a plan writes nothing else into the page. One
++// script in the host's isolated world holds the plan and the elements it
++// made; nothing is read back from the DOM, so a page can neither name the
++// engine by them nor change which entries apply. A refresh that changes
++// nothing writes nothing. (Before: "rearc-boost-<id>" IDs and data-rearc-abi,
++// data-rearc-order on the elements, and the plan's IDs in data-rearc-abi-plan
++// on <html>, on every tab with a plan.)
+ typedef struct ReArcScript {
+   const char* id;
+   const ReArcScriptScope* scopes;
+diff --git a/chrome/browser/rearc_bridge/rearc_engine_abi.mm b/chrome/browser/rearc_bridge/rearc_engine_abi.mm
+index 7f74b53057..8dace087e0 100644
+--- a/chrome/browser/rearc_bridge/rearc_engine_abi.mm
++++ b/chrome/browser/rearc_bridge/rearc_engine_abi.mm
+@@ -997,6 +997,7 @@ bool ReArcEngineHasFeature(const char* feature) {
+          std::string(feature) == "password_leak_detection" ||
+          std::string(feature) == "extension_windows" ||
+          std::string(feature) == "extension_current_window_incognito" ||
++         std::string(feature) == "boost_styles_unmarked" ||
+          std::string(feature) == "extension_tab_groups" ||
+          std::string(feature) == "autofill_save_prompts" ||
+          std::string(feature) == "http_auth" ||
+diff --git a/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm b/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm
+index 3c4ff1fd62..e58e0a00e2 100644
+--- a/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm
++++ b/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm
+@@ -45,7 +45,7 @@ bool HandleTerminateCancel() override {
+ 
+ const char* ReArcEngineBridgeVersion(void) {
+   CHECK([NSThread isMainThread]);
+-  return "0.91.0";
++  return "0.92.0";
+ }
+ 
+ void ReArcEngineSetLifecycleCallbacks(
+diff --git a/chrome/browser/rearc_bridge/rearc_services_abi.cc b/chrome/browser/rearc_bridge/rearc_services_abi.cc
+index 31212278ef..642690ca8b 100644
+--- a/chrome/browser/rearc_bridge/rearc_services_abi.cc
++++ b/chrome/browser/rearc_bridge/rearc_services_abi.cc
+@@ -152,9 +152,6 @@ ServicesSink& Sink() {
+ void Complete(ReArcCompletion callback, void* context, ReArcStatus status) {
+   ABIPost(base::BindOnce(callback, context, status, status == REARC_CANCELLED));
+ }
+-std::string Quote(const std::string& value) {
+-  return base::WriteJson(base::Value(value)).value();
+-}
+ 
+ std::string MessageBootstrap() {
+   return R"JS((()=>{
+@@ -183,9 +180,16 @@ struct Script {
+   size_t order;
+ };
+ 
+-// Returns a self-contained isolated-world script. Host scope is checked for
+-// each document; a pathname prefix matches only at a path-segment boundary.
+-std::string ScriptSource(const Script& s, bool css_only) {
++// The scope test each script makes for its document; a pathname prefix matches
++// only at a path-segment boundary.
++const char kInScopeJS[] =
++    "function inScope(rules){const l=location;const "
++    "scheme=l.protocol==='http:'?1:"
++    "l.protocol==='https:'?2:0;return !!scheme&&rules.some(r=>"
++    "(r.schemes&scheme)&&(l.hostname===r.host||r.subdomains&&"
++    "l.hostname.endsWith('.'+r.host))&&(!r.path||l.pathname===r.path||"
++    "l.pathname.startsWith(r.path.endsWith('/')?r.path:r.path+'/')));}";
++base::ListValue ScopeRules(const Script& s) {
+   base::ListValue rules;
+   for (const auto& scope : s.scopes) {
+     rules.Append(base::DictValue()
+@@ -194,57 +198,21 @@ std::string ScriptSource(const Script& s, bool css_only) {
+                      .Set("subdomains", scope.subdomains)
+                      .Set("schemes", static_cast<int>(scope.schemes)));
+   }
++  return rules;
++}
++
++// Returns a self-contained isolated-world script: a boost's own source, for
++// the boost's world. Host scope is checked for each document. The boost's CSS
++// is not here (bridge 0.92.0): see StylesSource.
++std::string ScriptSource(const Script& s) {
+   std::string body =
+       "(()=>{if(window!==window.top)return;const rules=" +
+-      base::WriteJson(rules).value() +
+-      ";function eligible(){const l=location;const "
+-      "scheme=l.protocol==='http:'?1:"
+-      "l.protocol==='https:'?2:0;return !!scheme&&rules.some(r=>"
+-      "(r.schemes&scheme)&&(l.hostname===r.host||r.subdomains&&"
+-      "l.hostname.endsWith('.'+r.host))&&(!r.path||l.pathname===r.path||"
+-      "l.pathname.startsWith(r.path.endsWith('/')?r.path:r.path+'/')));}"
+-      "const id='rearc-boost-'+" +
+-      Quote(s.id) +
+-      ";function css(){let "
+-      "n=document.getElementById(id);if(!eligible()){if(n)n.remove();return;}"
+-      "const text=" +
+-      Quote(s.css) +
+-      ";if(!text){if(n)n.remove();return;}"
+-      "if(!document.documentElement)return;const "
+-      "allowed=document.documentElement."
+-      "getAttribute('data-rearc-abi-plan');if(allowed&&!JSON.parse(allowed)."
+-      "includes(id))"
+-      "{if(n)n.remove();return;}if(!n){n=document.createElement('style');n.id="
+-      "id;"
+-      "n.setAttribute('data-rearc-abi','');}n.textContent=text;const order=" +
+-      std::to_string(s.order) +
+-      ";n.setAttribute('data-rearc-order',String(order));"
+-      "const "
+-      "next=Array.from(document.querySelectorAll('style[data-rearc-abi]'))."
+-      "find("
+-      "x=>x!==n&&Number(x.getAttribute('data-rearc-order'))>order);"
+-      "if(next)next.before(n);else(document.head||document.documentElement)."
+-      "appendChild(n);}";
+-  const std::string listener =
+-      "if(!globalThis.__rearcCSSListener){window.addEventListener('pageshow',()"
+-      "=>"
+-      "{if(globalThis.__rearcApplyCSS)globalThis.__rearcApplyCSS();});"
+-      "globalThis.__rearcCSSListener=true;}globalThis.__rearcApplyCSS=css;";
+-  if (css_only) {
+-    return body + listener + "css();})();";
+-  }
+-  body +=
+-      "if(!globalThis.__rearcCSSListener){window.addEventListener('pageshow',()"
+-      "=>"
+-      "{if(globalThis.__rearcApplyCSS)globalThis.__rearcApplyCSS();});"
+-      "globalThis.__rearcCSSListener=true;}globalThis.__rearcApplyCSS=css;"
+-      "function run(){css();if(!eligible()||globalThis.__rearcRan)return;"
++      base::WriteJson(ScopeRules(s)).value() + ";" + kInScopeJS +
++      "function run(){if(!inScope(rules)||globalThis.__rearcRan)return;"
+       "globalThis.__rearcRan=true;try{\n" +
+       MessageBootstrap() + s.source + "\n}catch(e){console.error('[ReArc Boost]',e);}}";
+   if (s.run_at == 0) {
+-    body +=
+-        "run();if(!document.documentElement)"
+-        "document.addEventListener('DOMContentLoaded',css,{once:true});";
++    body += "run();";
+   } else {
+     body +=
+         "if(document.readyState==='loading')"
+@@ -253,6 +221,72 @@ std::string ScriptSource(const Script& s, bool css_only) {
+   }
+   return body + "})();";
+ }
++
++// Bridge 0.92.0 (tab/111, security FP-01): the CSS of every boost in a plan,
++// applied by one script in the host's isolated world. That world alone makes
++// the <style> elements and keeps them, in a Map from boost ID to element next
++// to the plan, on its own global. An element gets no attribute and no ID, and
++// nothing is read back from the DOM: the page sees a <style> with the boost's
++// CSS and no name of ours, and cannot say which boosts are current or in what
++// order. (Before, each boost's world made its own element, and the worlds,
++// which share no objects, met in the DOM: "rearc-boost-<id>" IDs,
++// data-rearc-abi and data-rearc-order on the elements, and the plan's IDs in
++// data-rearc-abi-plan on <html>.)
++//
++// apply() removes the elements of boosts that left the plan or the document's
++// scope, then walks the plan in order: an element is placed in front of the
++// first element, in document order, of a later boost, else at the end of
++// <head>. That is the rule the per-boost scripts had. It writes only what
++// differs, so a refresh that changes nothing writes nothing. It runs when the
++// script is evaluated (a new document, RefreshStyles), at DOMContentLoaded and
++// at pageshow.
++std::string StylesSource(const std::vector<Script>& scripts) {
++  base::ListValue plan;
++  for (const auto& s : scripts) {
++    if (s.css.empty()) {
++      continue;
++    }
++    plan.Append(base::DictValue()
++                    .Set("k", s.id)
++                    .Set("rules", ScopeRules(s))
++                    .Set("css", s.css));
++  }
++  return "(()=>{if(window!==window.top)return;const plan=" +
++         base::WriteJson(plan).value() + ";" + kInScopeJS + R"JS(
++    let S=globalThis.__rearcStyles;
++    if(!S){
++      if(!plan.length)return;
++      S=globalThis.__rearcStyles={nodes:new Map(),plan:[],apply(){}};
++      window.addEventListener('pageshow',()=>S.apply());
++      document.addEventListener('DOMContentLoaded',()=>S.apply(),{once:true});
++    }
++    S.plan=plan;
++    S.apply=()=>{
++      const live=S.plan.filter(e=>inScope(e.rules));
++      for(const [k,n] of S.nodes){
++        if(!live.some(e=>e.k===k)){n.remove();S.nodes.delete(k);}
++      }
++      const root=document.documentElement;if(!root)return;
++      const here=n=>n&&n.isConnected&&n.ownerDocument===document;
++      live.forEach((e,i)=>{
++        let n=S.nodes.get(e.k);
++        if(!n){n=document.createElement('style');S.nodes.set(e.k,n);}
++        if(n.textContent!==e.css)n.textContent=e.css;
++        let next=null;
++        for(const later of live.slice(i+1)){
++          const x=S.nodes.get(later.k);
++          if(here(x)&&(!next||(next.compareDocumentPosition(x)&2)))next=x;
++        }
++        if(next){if(n.nextSibling!==next)next.before(n);}
++        else{
++          const parent=document.head||root;
++          if(n.parentNode!==parent||n.nextSibling)parent.appendChild(n);
++        }
++      });
++    };
++    S.apply();
++  })();)JS";
++}
+ std::string PeekSource(bool enabled) {
+   return std::string(
+              "(()=>{if(window!==window.top)return;"
+@@ -577,19 +611,10 @@ class PageServices : public content::DevToolsAgentHostClient,
+     if (!host_ && scripts_.empty()) {
+       return;
+     }
+-    std::string cleanup = "(()=>{const ids=new Set([";
+-    for (const auto& s : scripts_) {
+-      cleanup += Quote("rearc-boost-" + s.id) + ",";
+-    }
+-    cleanup +=
+-        "]);if(document.documentElement)document.documentElement.setAttribute("
+-        "'data-rearc-abi-plan',JSON.stringify(Array.from(ids)));"
+-        "document.querySelectorAll('style[data-rearc-abi]').forEach(n=>"
+-        "{if(!ids.has(n.id))n.remove();});})();";
+-    Evaluate(HostWorld(), cleanup);
+-    for (const auto& s : scripts_) {
+-      Evaluate(BoostWorld(s.id), ScriptSource(s, true));
+-    }
++    // One evaluation in the host world replaces the plan there and applies
++    // it: the elements of boosts that left are removed, the rest are made,
++    // rewritten or moved only where they differ.
++    Evaluate(HostWorld(), StylesSource(scripts_));
+   }
+   void SetPeek(bool enabled, ReArcCompletion completion, void* context) {
+     if (!host_ && !enabled) {
+@@ -864,7 +889,7 @@ class PageServices : public content::DevToolsAgentHostClient,
+   void RemoveNextScript() {
+     if (script_ids_.empty()) {
+       scripts_.clear();
+-      AddNextScript();
++      RemoveStylesScript();
+       return;
+     }
+     Send("Page.removeScriptToEvaluateOnNewDocument",
+@@ -884,6 +909,60 @@ class PageServices : public content::DevToolsAgentHostClient,
+              },
+              weak_factory_.GetWeakPtr()));
+   }
++  // Bridge 0.92.0: the plan's CSS has one registration of its own, in the host
++  // world. It is replaced with the plan and made before the boosts' own
++  // scripts: Blink runs the registrations of a new document in identifier
++  // order, whatever their worlds, so the styles script's DOMContentLoaded
++  // listener stands in front of every boost's and a boost's CSS is in the
++  // page before its script runs, as it was when one script did both.
++  void RemoveStylesScript() {
++    if (styles_script_id_.empty()) {
++      AddStylesScript();
++      return;
++    }
++    Send("Page.removeScriptToEvaluateOnNewDocument",
++         base::DictValue().Set("identifier", styles_script_id_),
++         base::BindOnce(
++             [](base::WeakPtr<PageServices> self, ReArcStatus status,
++                base::DictValue) {
++               if (!self) {
++                 return;
++               }
++               if (status) {
++                 self->FinishInstall(status);
++                 return;
++               }
++               self->styles_script_id_.clear();
++               self->AddStylesScript();
++             },
++             weak_factory_.GetWeakPtr()));
++  }
++  void AddStylesScript() {
++    if (std::none_of(desired_scripts_.begin(), desired_scripts_.end(),
++                     [](const Script& s) { return !s.css.empty(); })) {
++      AddNextScript();
++      return;
++    }
++    Send("Page.addScriptToEvaluateOnNewDocument",
++         base::DictValue()
++             .Set("source", StylesSource(desired_scripts_))
++             .Set("worldName", HostWorld()),
++         base::BindOnce(
++             [](base::WeakPtr<PageServices> self, ReArcStatus status,
++                base::DictValue result) {
++               if (!self) {
++                 return;
++               }
++               const auto* id = result.FindString("identifier");
++               if (status || !id) {
++                 self->FinishInstall(status ? status : REARC_INTERNAL);
++                 return;
++               }
++               self->styles_script_id_ = *id;
++               self->AddNextScript();
++             },
++             weak_factory_.GetWeakPtr()));
++  }
+   void AddNextScript() {
+     if (scripts_.size() == desired_scripts_.size()) {
+       RefreshStyles();
+@@ -905,7 +984,7 @@ class PageServices : public content::DevToolsAgentHostClient,
+     const auto& s = desired_scripts_[scripts_.size()];
+     Send("Page.addScriptToEvaluateOnNewDocument",
+          base::DictValue()
+-             .Set("source", ScriptSource(s, false))
++             .Set("source", ScriptSource(s))
+              .Set("worldName", BoostWorld(s.id)),
+          base::BindOnce(
+              [](base::WeakPtr<PageServices> self, ReArcStatus status,
+@@ -1171,7 +1250,7 @@ class PageServices : public content::DevToolsAgentHostClient,
+        peek_enabled_ = false;
+   int next_message_ = 1;
+   uint64_t document_epoch_ = 0, snapshot_epoch_ = 0;
+-  std::string main_frame_, peek_script_id_;
++  std::string main_frame_, peek_script_id_, styles_script_id_;
+   std::map<int, std::string> contexts_;
+   std::map<int, std::pair<std::string, std::string>> message_contexts_;
+   base::TimeTicks message_window_;
