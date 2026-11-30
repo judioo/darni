@@ -323,6 +323,10 @@ final class BrowserViewModel {
     /// that the user has not brought forward yet, oldest first
     /// (`extensionWindowNotice`).
     var extensionWindowsBehind: [ExtensionWindowBehind] = []
+    /// Extensions' chrome.debugger sessions (DB-01): the page strip, the row and space marks.
+    var debuggerSessions = DebuggerSessions()
+    /// Ends one session through the engine (Chrome's Cancel); the detach event then removes it.
+    @ObservationIgnored var stopDebuggerSession: (UInt64) -> Void = { _ in }
     /// The Dock icon has bounced for them since the user was last at Darni.
     @ObservationIgnored var extensionWindowAttentionRequested = false
     /// Whether Darni is the active app, and the Dock icon's single bounce

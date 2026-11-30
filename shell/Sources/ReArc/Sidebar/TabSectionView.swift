@@ -107,6 +107,7 @@ struct SidebarEntryRow: View, Equatable {
                 isDropTarget: isDropInto,
                 isUnloaded: model.isTabUnloaded(tab.id),
                 isInPictureInPicture: model.isPictureInPicture(tab.id),
+                debuggerHelp: DebuggerSessionText.rowHelp(model.controllingSessions(onTab: tab.id)),
                 activity: model.tabActivity(tab.id),
                 onSelect: click(tab.id) { model.selectTab(tab.id) },
                 onClose: { model.closeTabFromRow(tab.id) },

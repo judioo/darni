@@ -523,6 +523,12 @@ struct BrowserView: View {
         .overlay(alignment: .top) {
             ExtensionWindowNoticeLayer(model: model, window: windowID, toolbarHeight: showsCardToolbar ? CardToolbarView.height : 0)
         }
+        // DB-01: an extension's debugger controls a page shown here: an edge and a strip with Stop.
+        .overlay(alignment: .top) {
+            DebuggerMarkerLayer(model: model, tabIDs: Array(model.visibleTabIDs(in: windowID)),
+                                toolbarHeight: showsCardToolbar ? CardToolbarView.height : 0,
+                                topOffset: model.extensionWindowNotice(in: windowID) == nil ? 0 : ShellToastView.height + 6)
+        }
         // The whole card, its toolbar strip too, as in Arc.
         .overlay {
             PeekBackdropWash(isShown: model.showsPeek(in: windowID) && !model.isPeekPageFullscreen) {

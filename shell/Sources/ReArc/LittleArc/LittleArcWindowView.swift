@@ -72,6 +72,10 @@ struct LittleArcWindowView: View {
         }
         .frame(minWidth: Self.minimumSize.width, minHeight: Self.minimumSize.height)
         .overlay(alignment: .topLeading) { LittleArcProbeMarker(windowID: windowID) }
+        // DB-01: the extension's debugger controls this window's page.
+        .overlay(alignment: .top) {
+            DebuggerMarkerLayer(model: model, tabIDs: [windowID], toolbarHeight: Self.toolbarHeight, cornerRadius: 0)
+        }
         .overlay { spacePicker }
         .coordinateSpace(name: LittleArcLayout.space)
         // Why a row of Open in did nothing, on this window and under its toolbar.
