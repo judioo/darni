@@ -194,6 +194,31 @@ final class ReaderPhotoTests: XCTestCase {
         for caption in Fixture.wideCaptions { XCTAssertTrue(reader.body.contains(caption), "\(caption) in \(reader.body)") }
     }
 
+    /// The person's own opening of the reader asks the page for the article's lazy pictures
+    /// (`ReaderScripts.lazyPicturesSource`): a photo that is put back is the article's, so its
+    /// lazy picture is asked for with the rest, by the tab, and then shown.
+    func testOpeningTheReaderAsksThePageForAPutBackPhotosLazyPicture() async throws {
+        let engine = try await engine(showing: Fixture.wideFiguresPath,
+                                      loaded: [Fixture.firstWidePicture, Fixture.secondWidePicture, Fixture.insetPicture, Fixture.avatarPicture])
+        XCTAssertEqual(server.requests(for: Fixture.lazyWidePicture).count, 0, "the page had already asked for its lazy picture; the fixture does not test the reader")
+        let center = ReaderCenter(defaults: defaults)
+        let session = try await center.open(tabID: tabID, url: server.url(Fixture.wideFiguresPath), engine: engine, images: .loadedByPage,
+                                            askingForLazyPictures: true) { _, _ in }
+        XCTAssertEqual(center.lastLazyPictureLoad.asked, 1)
+        XCTAssertEqual(center.lastLazyPictureLoad.leftWaiting, 0, "the picture arrived before the reader stopped waiting")
+        let first = try XCTUnwrap(server.requests(for: Fixture.lazyWidePicture).first, "the lazy picture was not asked for")
+        XCTAssertEqual(first.headers["referer"].flatMap(URL.init(string:))?.host, "127.0.0.1", "the request is the tab's own: \(first.headers)")
+        let body = ReaderHTML.fragment(for: session.article.body)
+        assertInOrder([String(Fixture.text[3].prefix(40)), image(Fixture.lazyWidePicture, alt: "Bags of flour"),
+                       "<figcaption>\(Fixture.wideCaptions[3])</figcaption>", String(Fixture.text[4].prefix(40))], in: body)
+        XCTAssertEqual(session.article.imagesWithheld, 0, body)
+        XCTAssertNil(ReaderHTML.imageNote(for: session.article))
+        // The page is as it was: `loading` is what the page wrote, and nothing of Darni's is in it.
+        let page = try await engine.webView.evaluateJavaScript("document.documentElement.outerHTML") as? String ?? ""
+        XCTAssertFalse(page.contains("darni"), "something of Darni's is in the page")
+        XCTAssertFalse(page.contains("loading=\"eager\" role=\"presentation\" src=\"\(Fixture.lazyWidePicture)\""), "the lazy picture's loading attribute was left changed")
+    }
+
     // MARK: A figure whose class name looks like a banner's
 
     /// NASA's image articles: the photo is in `figure.hds-cover-wrapper`, and "cover-wrap" is in

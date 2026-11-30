@@ -519,11 +519,11 @@ enum ReaderScripts {
     ///   other attribute is read into a URL (never `data-src` and the like), no
     ///   URL is made here, nothing scrolls, and nothing is added to the page.
     ///   A page that watches its attributes can see the two changes.
-    /// - Only images inside the article, as Readability finds it. Readability
-    ///   reads a copy; a copy's `<img>` is tied to the page's by a mark on the
-    ///   copy alone (as `markShown` ties a shown URL), named with a number only
-    ///   this run knows. A mark can only name one of the page's own images, which
-    ///   must still pass the checks above.
+    /// - Only images inside the article, as the reader reads it (`reading`):
+    ///   Readability's own reading of a copy, with the article's photos it left
+    ///   out put back. A copy's `<img>` is tied to the page's by a mark on the
+    ///   copy alone, named with a number only this run knows. A mark can only
+    ///   name one of the page's own images, which must still pass the checks above.
     /// - At most `maxLazyPictures`, in the article's order.
     ///
     /// The request is the page's own: it leaves from the tab, in the tab's
@@ -537,12 +537,12 @@ enum ReaderScripts {
         (function () {
         var module;
         function answer(asked) { return JSON.stringify({asked: asked}); }
+        \(walker)
+        \(reading)
         try {
           // A list an earlier opening left (its last look never came) is not this opening's.
           delete globalThis.\(lazyPicturesName);
           if (location.protocol !== "http:" && location.protocol !== "https:") return answer(0);
-          var byTag = Document.prototype.getElementsByTagName, inElement = Element.prototype.getElementsByTagName;
-          var attribute = Element.prototype.getAttribute, setAttribute = Element.prototype.setAttribute;
           var complete = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "complete").get;
           function written(image, name) {
             var value = attribute.call(image, name);
@@ -557,27 +557,22 @@ enum ReaderScripts {
             var src = written(image, "src");
             return src !== "" && !/^(data|blob|about|javascript):/i.test(src);
           }
-          var images = Array.prototype.slice.call(byTag.call(document, "img")), waiting = [];
-          for (var i = 0; i < images.length; i++) { if (waits(images[i])) waiting.push(i); }
-          if (!waiting.length) return answer(0);
-          if (typeof crypto !== "object" || !crypto || typeof crypto.getRandomValues !== "function") return answer(0);
-          var mark = \(randomMark("data-darni-waits-"));
-          var copy = document.cloneNode(true), copies = byTag.call(copy, "img");
-          if (copies.length !== images.length) return answer(0);
-          for (var w = 0; w < waiting.length; w++) setAttribute.call(copies[waiting[w]], mark, String(waiting[w]));
-          var article = (function () {
+          var images = byTag.call(document, "img"), any = false;
+          for (var i = 0; i < images.length && !any; i++) any = waits(images[i]);
+          if (!any || !nodeMark) return answer(0);
+          var found = read(function (copy) {
             \(readability)
             return new Readability(copy, {
               maxElemsToParse: \(maxElements),
               serializer: function (element) { return element; }
             }).parse();
-          })();
-          if (!article || !article.content || typeof article.content !== "object") return answer(0);
-          var kept = inElement.call(article.content, "img"), asked = [];
+          });
+          if (!found) return answer(0);
+          var kept = inElement.call(found.article.content, "img"), asked = [];
           for (var k = 0; k < kept.length && asked.length < \(maxLazyPictures); k++) {
-            var place = attribute.call(kept[k], mark);
-            if (typeof place !== "string" || !/^[0-9]{1,7}$/.test(place)) continue;
-            var image = images[Number(place)];
+            var place = placeOf(kept[k]);
+            if (place < 0) continue;
+            var image = found.lives[place];
             if (!image || asked.indexOf(image) >= 0 || !waits(image)) continue;
             var was = attribute.call(image, "loading");
             // Eager starts the request the page had asked for; then the attribute is as the page wrote it.

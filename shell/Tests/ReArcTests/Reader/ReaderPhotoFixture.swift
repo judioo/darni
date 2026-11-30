@@ -171,12 +171,12 @@ enum ReaderPhotoFixture {
         let more = moreText.map { "<p class=\"pw-post-body-paragraph\">\($0)</p>" }.joined()
         let top = """
         <h1 class="pw-post-title">\(title)</h1><h2 class="pw-subtitle-paragraph">A mill that keeps the sea's hours</h2>
-        <div class="am j md"><a href="/@review"><div class="e dk"><img alt="\(site)" class="e bs" src="\(avatarPicture)" width="32" height="32" loading="lazy"></div></a><span>\(site)</span> <span>10 min read</span></div>
+        <div class="am j md"><a href="/@review"><div class="e dk"><img alt="\(site)" class="e bs" src="\(avatarPicture)" width="32" height="32"></div></a><span>\(site)</span> <span>10 min read</span></div>
         """
         return """
         \(head(".fa { max-width: 680px; margin: 0 auto; } .pa { max-width: 1000px; margin: 0 auto; } figure { margin: 40px 0; }"))</head>
         <body><div id="root"><div class="a b c">
-        <div class="i j k"><div class="e"><button class="cf dx"><div class="e dk"><img alt="Unknown user" class="e bs" src="\(avatarPicture)" width="32" height="32" loading="lazy"></div></button></div></div>
+        <div class="i j k"><div class="e"><button class="cf dx"><div class="e dk"><img alt="Unknown user" class="e bs" src="\(avatarPicture)" width="32" height="32"></div></button></div></div>
         <article><div class="l"><div class="l"><section><div><div class="iq jt ju">
         \(column(top))
         \(wide(zoomFigure(firstWidePicture, width: 1000, height: 650, alt: "The pond gates", caption: wideCaptions[0])))
