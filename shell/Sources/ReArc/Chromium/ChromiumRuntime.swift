@@ -1419,6 +1419,15 @@ final class ChromiumRuntime {
 
     func isClosed(_ window: NSWindow) -> Bool { closedWindows.contains(window) }
 
+    /// The shell's word that `window` has closed. A window that never showed a
+    /// page was never registered, so the observer above was never set for it
+    /// and it did not count as closed: a host made in it afterwards (its view
+    /// lives a moment longer than the window) registered the closed window
+    /// with the engine and took its tab's lease from the window on screen.
+    func noteWindowClosed(_ window: NSWindow) {
+        closedWindows.add(window)
+    }
+
     func registerLease(_ attachmentID: UInt64, host: ChromiumHostView) {
         leaseHosts[attachmentID] = WeakRef(host)
     }

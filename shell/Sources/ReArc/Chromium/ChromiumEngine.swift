@@ -1086,6 +1086,23 @@ final class ChromiumEngine: WebEngine, NavigationCommitReporting, FirstPaintRepo
         DispatchQueue.main.async { next.reconcile() }
     }
 
+    /// The holder is out of its window, or its window has closed
+    /// (`ChromiumHostView.reconcile`). It may come back, so it stays a
+    /// display host; it holds nothing meanwhile. Another host still showing
+    /// the tab takes the lease, unless one has it by then (this host back in
+    /// a window, for one).
+    func hostLeftItsWindow(_ oldHost: ChromiumHostView) {
+        guard host === oldHost else { return }
+        PageScrollSettleWatcher.shared.unwatch(oldHost)
+        host = nil
+        attachmentID = nil
+        guard let next = preferredDisplayHost(), next !== oldHost else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.host == nil else { return }
+            next.reconcile()
+        }
+    }
+
     /// The showing host that should hold the lease: the key window's, else the newest.
     private func preferredDisplayHost() -> ChromiumHostView? {
         let candidates = displayHosts.compactMap(\.value).filter { $0.canAttach }

@@ -1095,6 +1095,24 @@ final class ChromiumSelfTest {
         try check(leases == 1, "\(label): tab \(engine.tabID) holds \(leases) live attachments")
     }
 
+    /// A browser window that never showed a page has closed. Its view lives a
+    /// moment longer than the window, so the check comes some turns later
+    /// (`settle`; false: the caller's next step is in the same turn, and what
+    /// it does there is checked after it): `engine`'s page is still in
+    /// `window` on the lease it had, never detached into the closed window
+    /// and back, and the engine was told of no window that has closed.
+    @MainActor
+    private func checkPageStayed(_ engine: ChromiumEngine, in window: NSWindow, lease: UInt64, registeredWindows: Int,
+                                 after label: String, settle: Bool = true) async throws {
+        if settle { try await Task.sleep(nanoseconds: 500_000_000) }
+        try check(engine.leaseHolder?.window === window && engine.attachmentID == lease,
+                  "\(label): tab \(engine.tabID)'s page left its window (lease \(lease) -> \(String(describing: engine.attachmentID)), "
+                  + "holder \(engine.leaseHolder == nil ? "none" : engine.leaseHolder?.window == nil ? "a host in no window" : engine.leaseHolder?.window === window ? "its window" : "another window"))")
+        try checkOneLease(engine, label)
+        try check(runtime.registeredWindowCount == registeredWindows,
+                  "\(label): \(runtime.registeredWindowCount) windows registered with the engine, \(registeredWindows) before (a closed window was registered)")
+    }
+
     /// A new Little Darni window opens where the last one was left, on that
     /// screen (owner, 2026-11-23: it always opened in the same place). One
     /// opened while another sits there steps off it. The self-test's shell
@@ -1333,26 +1351,48 @@ final class ChromiumSelfTest {
                 + "mapping persisted in \(mapURL?.lastPathComponent ?? "-")")
         }
 
+        let leaseBefore = engineA.attachmentID ?? 0
+        let windowsBefore = runtime.registeredWindowCount
         try await newBrowserWindowSizeChecks(shell: shell, browserWindow: first)
+        // That step's two windows closed without ever showing a page, and the next window
+        // opens in this same turn. In build 1611 the closed windows, whose views were still
+        // there, took tab A's page as it opened, and the first window was left without it:
+        // checked below once the second window is up, on the lease the page has here.
+        try await checkPageStayed(engineA, in: first, lease: leaseBefore, registeredWindows: windowsBefore,
+                                  after: "the New Window size step", settle: false)
 
         // A second browser window on the same space starts with nothing selected (each window
         // keeps its own tab, SidebarStore+Windows, c8ec449b): tab A stays in the first window
         // while the second is open and after it closes.
-        let leaseBefore = engineA.attachmentID ?? 0
         guard let second = shell.openBrowserWindow() else { throw Failure(description: "New Window opened nothing") }
         try await wait("second browser window open") { shell.browserWindowCount == 2 && second.isVisible }
         try await Task.sleep(nanoseconds: 500_000_000)
         try check(engineA.leaseHolder?.window === first && engineA.attachmentID != nil,
                   "opening a second window took tab A from the first (holder \(String(describing: engineA.leaseHolder?.window)))")
         try checkOneLease(engineA, "two browser windows")
+        try await checkPageStayed(engineA, in: first, lease: leaseBefore, registeredWindows: windowsBefore,
+                                  after: "two new windows closed and a second window opened in the same turn", settle: false)
         shell.closeWindow(second)
         try await wait("tab A still in the first browser window after closing the second") {
             shell.browserWindowCount == 1 && engineA.leaseHolder?.window === first && engineA.attachmentID != nil
         }
         try checkOneLease(engineA, "after closing window 2")
         try check(shell.browserWindowCount == 1 && first.isVisible && NSApp.isRunning, "closing window 2 changed the app")
-        log("PASS New Window: starts with nothing selected; tab A stays in window 1 (lease \(leaseBefore) -> "
-            + "\(engineA.attachmentID ?? 0)); one live attachment throughout; app still running")
+        try await checkPageStayed(engineA, in: first, lease: leaseBefore, registeredWindows: windowsBefore, after: "window 2 closed")
+        // As a person closes one: its close button, from the run loop and not from this
+        // test's own job. The closed window's view is still there for a moment, and it
+        // showed the key window's tab: it took tab A's page from the first window and the
+        // first window took it back (every build since each window got its own tab).
+        guard let third = shell.openBrowserWindow() else { throw Failure(description: "New Window opened nothing") }
+        try await wait("a new window for its close button") { shell.browserWindowCount == 2 && third.isVisible }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        Timer.scheduledTimer(withTimeInterval: 0.05, repeats: false) { _ in MainActor.assumeIsolated { third.performClose(nil) } }
+        try await wait("the new window closed by its close button") { shell.browserWindowCount == 1 }
+        try await checkPageStayed(engineA, in: first, lease: leaseBefore, registeredWindows: windowsBefore,
+                                  after: "a new window closed by its close button")
+        log("PASS New Window: starts with nothing selected; tab A stays in window 1 on lease \(leaseBefore) while new windows open "
+            + "and close (closed from here, by the close button, and two closed with the next opened in the same turn); "
+            + "no closed window registered with the engine (\(windowsBefore)); one live attachment throughout; app still running")
 
         // Split view: both panes attach at once, each its own tab and lease.
         // With the page focused: its host's detach used to hide the first

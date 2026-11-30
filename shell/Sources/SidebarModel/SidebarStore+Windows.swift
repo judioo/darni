@@ -27,18 +27,28 @@ public struct WindowSelection: Hashable, Sendable {
 /// window leaves the other on the same space with nothing selected (owner,
 /// 2026-11-17: navigation in one window moved the other, and a call's video
 /// had two homes).
+///
+/// A window that has closed shows nothing. Its view outlives it by a moment,
+/// and as an unknown window it would show the key window's tab: the closed
+/// window then took that tab's page from the window on screen (2026-12-01,
+/// the release self-test of build 1611: closing a new window that never
+/// showed a page left the first window's page with no holder).
 extension SidebarStore {
 
     /// A new window starts on the key window's space.
     public func registerWindow(_ window: SidebarWindowID, spaceID: Space.ID? = nil) {
         let space = spaceID.flatMap { listedSpace(withID: $0)?.id } ?? activeSpaceID
         focusedSpaceByWindow[window] = space
+        closedWindows.remove(window)
         if keyWindowID == nil { keyWindowID = window }
     }
 
+    /// The window closed. From here it shows nothing (`closedWindows`), until
+    /// it is registered again.
     public func unregisterWindow(_ window: SidebarWindowID) {
         focusedSpaceByWindow[window] = nil
         selectionByWindow[window] = nil
+        closedWindows.insert(window)
         if keyWindowID == window { keyWindowID = nil }
     }
 
@@ -47,7 +57,9 @@ extension SidebarStore {
     /// The window's own selection comes back with it; the window it takes
     /// over from keeps what it showed. A window with no selection of its own
     /// (a new one) on the space another window shows starts with nothing selected.
+    /// A late report from a window that has closed changes nothing.
     public func windowBecameKey(_ window: SidebarWindowID) {
+        guard !closedWindows.contains(window) else { return }
         let target = focusedSpaceByWindow[window].flatMap { listedSpace(withID: $0)?.id } ?? activeSpaceID
         let previous = keyWindowID
         guard previous != window else {
@@ -73,8 +85,10 @@ extension SidebarStore {
 
     /// The item `window` shows: the key window's is `selectedItemID`. Another
     /// window's is its own, while it is still in its space; failing that, its
-    /// space's remembered one unless the key window already shows it.
+    /// space's remembered one unless the key window already shows it. A
+    /// closed window shows nothing.
     public func selectedItemID(in window: SidebarWindowID?) -> UUID? {
+        if let window, closedWindows.contains(window) { return nil }
         guard let window, isOtherWindow(window) else { return selectedItemID(inSpace: focusedSpaceID(in: window)) }
         let spaceID = focusedSpaceID(in: window)
         if let own = ownSelection(of: window, in: spaceID) { return own }
@@ -93,6 +107,7 @@ extension SidebarStore {
     /// Whether `id` is the selected row in `window`'s sidebar for `spaceID`.
     /// The key window's rows observe their own row only (`isSelected(_:inSpace:)`).
     public func isSelected(_ id: UUID, inSpace spaceID: Space.ID, in window: SidebarWindowID?) -> Bool {
+        if let window, closedWindows.contains(window) { return false }
         guard let window, isOtherWindow(window) else { return isSelected(id, inSpace: spaceID) }
         return selectedItemID(in: window) == id
     }
@@ -101,6 +116,7 @@ extension SidebarStore {
     /// `candidates` (a collapsed folder's or section's rows): its own for a
     /// window that is not key, as `isSelected(_:inSpace:in:)` has it.
     public func selection(among candidates: [UUID], inSpace spaceID: Space.ID, in window: SidebarWindowID?) -> UUID? {
+        if let window, closedWindows.contains(window) { return nil }
         guard let window, isOtherWindow(window) else { return selection(among: candidates, inSpace: spaceID) }
         guard let selected = selectedItemID(in: window), candidates.contains(selected) else { return nil }
         return selected

@@ -249,4 +249,30 @@ final class SidebarPerWindowShellTests: XCTestCase {
         model.toggleSidebar(in: left)
         XCTAssertFalse(model.beginInlineRename(.tab(tab.id)), "hidden in the key window: no row to type into")
     }
+
+    /// File › New Window, then that window closed before it showed a page:
+    /// what `BrowserView` reads for the closed window, whose view is still
+    /// there for a moment, is no tab. It read the key window's tab, and its
+    /// page host took that page from the first window (build 1611's self-test).
+    func testAClosedWindowShowsNoTab() {
+        var tab: Tab!
+        let model = makeModel { store in
+            tab = store.addTab(kind: .today, title: "Page", url: URL(string: "https://p.test")!)
+        }
+        let first = openWindow(model)
+        model.windowBecameKey(first)
+        model.selectTab(tab.id)
+        let second = openWindow(model)
+        model.windowBecameKey(second)
+        XCTAssertNil(model.selectedTab(in: second), "a new window starts with nothing selected")
+        XCTAssertEqual(model.selectedTab(in: first)?.id, tab.id)
+
+        model.forgetBrowserWindow(second)
+        model.windowBecameKey(first)
+        XCTAssertEqual(model.selectedTab(in: first)?.id, tab.id)
+        XCTAssertNil(model.selectedItemID(in: second), "the closed window does not show the key window's tab")
+        XCTAssertNil(model.selectedTab(in: second))
+        XCTAssertNil(model.activeSplit(in: second))
+        XCTAssertNil(model.focusedEngine(in: second))
+    }
 }

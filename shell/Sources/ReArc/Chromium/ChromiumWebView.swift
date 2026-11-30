@@ -170,6 +170,11 @@ final class ChromiumHostView: NSView {
     func reconcile() {
         guard canAttach, let window else {
             releaseLease(detach: true)
+            // Out of its window, or in one that has closed, this host holds nothing: a host
+            // that still shows the tab takes the lease. The engine used to keep a host with no
+            // window as the tab's holder until SwiftUI dismantled it, which is not certain for
+            // a view whose window's content was removed.
+            if !dismantled { engine.hostLeftItsWindow(self) }
             updatePlaceholder()
             return
         }
