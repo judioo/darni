@@ -82,6 +82,20 @@ struct SidebarToolbarView: View {
     }
 
     private func navButton(_ symbol: String, help: String, enabled: Bool, action: @escaping () -> Void) -> some View {
+        SidebarNavButton(symbol: symbol, help: help, enabled: enabled, action: action)
+    }
+}
+
+/// Back, Forward, Reload and Stop at the top of a sidebar: a browser window's
+/// (`SidebarToolbarView`) and a private window's (`PrivateSidebarView`).
+struct SidebarNavButton: View {
+    let symbol: String
+    let help: String
+    let enabled: Bool
+    let action: () -> Void
+    @Environment(\.themeChrome) private var chrome
+
+    var body: some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 13))

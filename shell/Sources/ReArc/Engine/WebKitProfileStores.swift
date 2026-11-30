@@ -49,16 +49,19 @@ enum WebKitProfileStores {
     static func store(for context: EngineProfileContext, privateSession: UUID? = nil) -> WKWebsiteDataStore {
         if context.isEphemeral {
             guard let privateSession else { return .nonPersistent() }
-            if let store = privateSessions.object(forKey: privateSession as NSUUID) { return store }
-            let store = WKWebsiteDataStore.nonPersistent()
-            privateSessions.setObject(store, forKey: privateSession as NSUUID)
-            return store
+            return shared(in: privateSessions, for: privateSession)
         }
         let id = context.websiteDataStoreIdentifier
         if keepsProfilesOnDisk { return WKWebsiteDataStore(forIdentifier: id) }
-        if let store = inMemory.object(forKey: id as NSUUID) { return store }
+        return shared(in: inMemory, for: id)
+    }
+
+    /// The in-memory store `table` holds for `key`, made when it has none: a
+    /// profile's in a test process, a private session's.
+    private static func shared(in table: NSMapTable<NSUUID, WKWebsiteDataStore>, for key: UUID) -> WKWebsiteDataStore {
+        if let store = table.object(forKey: key as NSUUID) { return store }
         let store = WKWebsiteDataStore.nonPersistent()
-        inMemory.setObject(store, forKey: id as NSUUID)
+        table.setObject(store, forKey: key as NSUUID)
         return store
     }
 
