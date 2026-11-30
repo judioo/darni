@@ -56,7 +56,7 @@ final class LoopbackFixtureServer {
         <!doctype html><html><head><title>boost-pending</title><script>
         function check(n) {
           var css = getComputedStyle(document.body).backgroundColor;
-          var js = document.documentElement.dataset.rearcBoost;
+          var js = document.documentElement.dataset.boostRan;
           var world = typeof rearcBoostSecret === 'undefined' ? 'isolated' : 'leaked';
           if (js === 'js' && css === 'rgb(1, 2, 3)') { document.title = 'boost-ok:' + js + ':' + css + ':' + world; return; }
           if (n > 200) { document.title = 'boost-fail:' + js + ':' + css + ':' + world; return; }
