@@ -1333,6 +1333,8 @@ final class ChromiumSelfTest {
                 + "mapping persisted in \(mapURL?.lastPathComponent ?? "-")")
         }
 
+        try await newBrowserWindowSizeChecks(shell: shell, browserWindow: first)
+
         // A second browser window on the same space starts with nothing selected (each window
         // keeps its own tab, SidebarStore+Windows, c8ec449b): tab A stays in the first window
         // while the second is open and after it closes.
@@ -7155,6 +7157,56 @@ extension ChromiumSelfTest {
         model.deleteTab(created.id)
         model.selectTab(tab.id)
         controller.togglePin(popupAction.id)
+    }
+
+    // MARK: File › New Window opens at the browser window's size (owner, 2026-11-30)
+
+    /// ⌘N on a large browser window gives a window of the same size, on the
+    /// same screen, stepped off it (`NewWindowPlacement`). It was made
+    /// 1280x820 whatever the browser window was, about half of a window that
+    /// filled the screen. A second ⌘N, from the new window, steps on from it.
+    /// The browser window gets its frame back afterwards.
+    @MainActor
+    private func newBrowserWindowSizeChecks(shell: ChromiumShell, browserWindow: NSWindow) async throws {
+        guard !browserWindow.styleMask.contains(.fullScreen) else {
+            log("NOTE New Window size: the browser window is in full screen; its new window's size is not exercised here")
+            return
+        }
+        guard let screen = browserWindow.screen?.visibleFrame else { throw Failure(description: "New Window size: the browser window is on no screen") }
+        let before = browserWindow.frame
+        let count = shell.browserWindowCount
+        // Large, and not the size a new window used to get.
+        let large = screen.insetBy(dx: 40, dy: 30)
+        browserWindow.setFrame(large, display: true)
+        browserWindow.makeKeyAndOrderFront(nil)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        let source = browserWindow.frame
+        try check(source.size != ChromiumShell.defaultBrowserWindowSize, "New Window size: the screen is too small to tell (\(source.size))")
+        func close(_ window: NSWindow) { shell.closeWindow(window) }
+        guard let second = shell.openBrowserWindow() else { throw Failure(description: "New Window opened nothing") }
+        try await wait("the new browser window", timeout: 10) { shell.browserWindowCount == count + 1 && second.isVisible }
+        let expected = NewWindowPlacement.cascaded(source, within: screen)
+        let near: (NSRect, NSRect) -> Bool = { abs($0.minX - $1.minX) < 2 && abs($0.minY - $1.minY) < 2 }
+        guard second.frame.size == source.size, second.screen == browserWindow.screen, near(second.frame, expected) else {
+            let got = second.frame
+            close(second)
+            browserWindow.setFrame(before, display: true)
+            throw Failure(description: "New Window on a \(Int(source.width))x\(Int(source.height)) browser window opened at \(got), expected \(expected)")
+        }
+        // From the new window, which is key now if the app is active: one more step.
+        let secondFrame = second.frame
+        let third = shell.openBrowserWindow()
+        try await wait("a third browser window", timeout: 10) { shell.browserWindowCount == count + 2 && third?.isVisible == true }
+        let thirdFrame = third?.frame ?? .zero
+        third.map(close)
+        close(second)
+        try await wait("the new browser windows closed", timeout: 10) { shell.browserWindowCount == count }
+        browserWindow.setFrame(before, display: true)
+        browserWindow.makeKeyAndOrderFront(nil)
+        try check(thirdFrame.size == source.size, "a New Window from the new window opened at \(thirdFrame)")
+        log("PASS New Window size: on a \(Int(source.width))x\(Int(source.height)) browser window it opened \(Int(secondFrame.width))x\(Int(secondFrame.height)) "
+            + "at \(Int(secondFrame.minX)),\(Int(secondFrame.minY)) (the browser window at \(Int(source.minX)),\(Int(source.minY))), on its screen; "
+            + "the next one \(Int(thirdFrame.width))x\(Int(thirdFrame.height)) at \(Int(thirdFrame.minX)),\(Int(thirdFrame.minY))")
     }
 
     // MARK: A private window is a browser window of its own (owner, 2026-11-30)

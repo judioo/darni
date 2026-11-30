@@ -602,8 +602,13 @@ final class ChromiumShell: NSObject, BrowserWindowPresenting, NSWindowDelegate {
 
     // MARK: Windows
 
+    /// A browser window made with no placement of its own (the first one with nothing saved).
+    static let defaultBrowserWindowSize = NSSize(width: 1280, height: 820)
+
     /// A browser window. The first one with none open goes where the saved
-    /// session's key window was (or the last closed one); New Window cascades.
+    /// session's key window was (or the last closed one); a new one beside
+    /// others takes the frame of the browser window it is opened from, stepped
+    /// (`BrowserWindowOpening`, `NewWindowPlacement`).
     /// `saved` places it explicitly, with its ReArc space and macOS desktop;
     /// `below` orders it in behind that window instead of making it key.
     @MainActor
@@ -624,14 +629,25 @@ final class ChromiumShell: NSObject, BrowserWindowPresenting, NSWindowDelegate {
         // SwiftUI update measured the whole tree for its minimum size, the
         // Library's rows included (~40 ms per update at 39,413 downloads).
         hosting.sizingOptions = []
-        let window = makeWindow(size: NSSize(width: 1280, height: 820), title: "Darni", content: hosting)
+        let window = makeWindow(size: Self.defaultBrowserWindowSize, title: "Darni", content: hosting)
         window.contentMinSize = BrowserView.minimumSize
-        if let saved {
+        // A restored window and the first one are placed as before. Any other new window
+        // (File › New Window, the Dock menu, Open Link in New Window) takes the frame of the
+        // browser window it is opened from: it was made 1280x820 beside a window of any size.
+        let opening = BrowserWindowOpening.resolve(
+            hasSavedPlacement: saved != nil, isFirst: first,
+            source: NewWindowPlacement.sourceWindow(key: NSApp.keyWindow, ordered: NSApp.orderedWindows, browserWindows: self.browserWindows)
+                .map(NewWindowPlacement.source),
+            mainScreen: NSScreen.main?.visibleFrame)
+        switch opening {
+        case .restored:
             // Placed before the first order-in: the early window goes up where it was, with no jump.
-            window.applySavedPlacement(saved)
-        } else if first {
+            if let saved { window.applySavedPlacement(saved) }
+        case .first:
             window.center()
-        } else {
+        case .beside(let placement):
+            NewWindowPlacement.apply(placement, to: window)
+        case .cascade:
             cascade(window, offset: 0)
         }
         track(window, .browser(windowID))
@@ -643,6 +659,8 @@ final class ChromiumShell: NSObject, BrowserWindowPresenting, NSWindowDelegate {
         if let saved { window.traceRestoredOrder(saved, below: below) }
         sessionRecorderIfNeeded()?.observe(window)
         if saved?.isFullScreen == true { restoreFullScreen(window) }
+        // Opened from a browser window in macOS full screen: full screen too.
+        if case .beside(let placement) = opening, placement.entersFullScreen { restoreFullScreen(window) }
         if first {
             PerfSignposts.launchEvent("WindowOrderedFront")
             // Commit the cached chrome before services create any page engines.
@@ -694,7 +712,7 @@ final class ChromiumShell: NSObject, BrowserWindowPresenting, NSWindowDelegate {
                 window.titleVisibility = .visible
             }
             if let placement {
-                PrivateWindowPlacement.apply(placement, to: window)
+                NewWindowPlacement.apply(placement, to: window)
             } else {
                 cascade(window, offset: 30)
             }
