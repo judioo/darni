@@ -5049,11 +5049,22 @@ extension ChromiumSelfTest {
             model.openReaderLink(plain, fromTab: tab.id, inNewTab: false)
             try await wait("the reader's link to load in the tab") { engine.currentURL?.path == Fixture.plainPath && engine.pageTitle == "About" && !engine.isLoading }
             try check(!model.reader.isShowing(tab.id), "reader: it stayed open over another page")
-            model.detectReaderArticle(for: tab, engine: engine)
-            try await wait("the page that is no article to be judged", timeout: 10) {
+            // The address field's own look, which asks again while nothing is learned: one look
+            // can land while the engine reports one more load event after the commit (12-01, on
+            // 156), and then it only notes the page as reloading.
+            // Bound: the look's first ask plus its one "no" retry (`lookRetry`, 2 s) and the first pause
+            // (`ReaderScripts.lookAgainAfter`, 4 s) fit well inside 15 s; a look that never settles fails.
+            let judging = Date()
+            let look = Task { @MainActor in await model.keepLookingForReaderArticle(forPage: tab.id, engine: engine) }
+            defer { look.cancel() }
+            try await wait("the page that is no article to be judged", timeout: 15) {
                 model.reader.availability(for: tab.id, url: engine.currentURL) == .notArticle
             }
-            try check(model.readerButtonState(for: tab, engine: engine) == .hidden, "reader: the button shows on a page that is no article")
+            let judged = Date().timeIntervalSince(judging)
+            // What a person sees: the address field's reader button.
+            try check(model.readerButtonState(for: tab, engine: engine) == .hidden,
+                      "reader: the button shows on a page that is no article (judged in \(String(format: "%.2f", judged)) s)")
+            log(String(format: "reader: the page that is no article was judged in %.2f s; the address field shows no reader button", judged))
             log("PASS reader: a link loads in the tab and closes the reader; javascript:, chrome:, file: and data: addresses do nothing; no button on a page that is no article")
 
             // The hostile article. First the control: in the page itself its payloads run.
