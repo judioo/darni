@@ -32,7 +32,7 @@ NAME = r"[A-Z][A-Za-z0-9]+"
 def shell_names(text):
     """{name: [where]} from the Swift source: the *FeatureNames arrays and the self-test's switches."""
     found = {}
-    for match in re.finditer(r"static let (\w*[Ff]eatureNames)\s*=\s*\[(.*?)\]", text, re.S):
+    for match in re.finditer(r"static let (\w*[Ff]eatureNames)(?::\s*\[String\])?\s*=\s*\[(.*?)\]", text, re.S):
         for name in re.findall(r'"(%s)"' % NAME, match.group(2)):
             found.setdefault(name, []).append(match.group(1))
     # Literals joined into a switch outside those arrays (the self-test's).

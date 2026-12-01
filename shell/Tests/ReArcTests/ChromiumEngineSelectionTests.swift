@@ -263,9 +263,11 @@ final class ReleaseLaunchSecurityTests: XCTestCase {
     /// launch passes both, after whatever argv says.
     func testPersistedProfileFeaturesReachTheEngineInEveryLaunch() {
         let feature = ChromiumLaunchArguments.enabledEngineFeatures
-        // AimEnabled and AimUrlNavigationFetchEnabled: no AI Mode eligibility request (12-01, security).
+        // Then the engine's AI features (security NA-01; testEveryLaunchTurnsOffTheEnginesAIFeatures
+        // checks that list), AimEnabled and AimUrlNavigationFetchEnabled among them.
         let shipped = "--disable-features=SafeBrowsingLocalListsUseSBv5,LazyBrowserInterfaceBroker,PreemptiveSodaDownload,"
-            + "AimEnabled,AimUrlNavigationFetchEnabled,RemoveOldDownloadsFromHistory,TriggerNetworkDataMigration"
+            + "RemoveOldDownloadsFromHistory,TriggerNetworkDataMigration,"
+            + ChromiumLaunchArguments.noAIEngineFeatureNames.joined(separator: ",")
         XCTAssertTrue(feature.contains("PrepopulatedEnginesMigration") && feature.contains("ApplySearchEngineTypeMigration"))
         XCTAssertEqual(ChromiumLaunchArguments.disabledEngineFeatures, shipped)
         XCTAssertEqual(ChromiumLaunchArguments.disabledEngineFeatures(isShipped: true), shipped)
@@ -309,6 +311,41 @@ final class ReleaseLaunchSecurityTests: XCTestCase {
         for gone in ["ReduceAcceptLanguage", "ReduceAcceptLanguageHTTP"] {
             XCTAssertFalse(ChromiumLaunchArguments.enabledEngineFeatures.contains(gone))
             XCTAssertFalse(ChromiumLaunchArguments.selfTestFreezeSwitch.contains(gone))
+        }
+    }
+
+    /// Security NA-01 (security/NA-01-no-ai-engine-features.md): Darni ships no AI, so the engine's
+    /// AI features are in the last `--disable-features` of every launch (Chromium keeps the last
+    /// one): the shipped one, a release verification launch and a development one, the bench and
+    /// the self-test (whose own `--disable-features` replaces the launch's), whatever argv carried.
+    /// None is turned on anywhere, and `OptimizationHints` stays on.
+    func testEveryLaunchTurnsOffTheEnginesAIFeatures() throws {
+        let names = ChromiumLaunchArguments.noAIEngineFeatureNames
+        XCTAssertEqual(names.count, 45, "security's list has 45 names")
+        XCTAssertEqual(Set(names).count, names.count, "a name is listed twice")
+        let off = ChromiumLaunchArguments.disabledEngineFeatureNames
+        XCTAssertEqual(Set(off).count, off.count, "a name is turned off twice")
+        XCTAssertFalse(off.contains("OptimizationHints"))
+        for isShipped in [true, false] {
+            XCTAssertTrue(Set(names).isSubset(of: ChromiumLaunchArguments.disabledEngineFeatureNames(isShipped: isShipped)))
+        }
+        let on = ChromiumLaunchArguments.persistedProfileFeatureNames + ChromiumLaunchArguments.enabledEngineFeatureNames
+        XCTAssertTrue(Set(names).isDisjoint(with: on), "an AI feature is turned on")
+        for argv in [["ReArc"], ["ReArc", "--disable-features=Other"], ["ReArc", "--disable-features=Glic,AIPromptAPI"]] {
+            for (isRelease, isShipped) in [(false, false), (true, false), (true, true)] {
+                let launch = ChromiumLaunchArguments.engineArguments(argv, defaultUserDataDir: { "/data" },
+                                                                     keychain: .system, isRelease: isRelease, isShipped: isShipped)
+                for arguments in [launch, ChromiumLaunchArguments.benchArguments(launch), ChromiumLaunchArguments.selfTestArguments(launch)] {
+                    let last = try XCTUnwrap(arguments.last { $0.hasPrefix("--disable-features=") })
+                    let features = Set(last.dropFirst("--disable-features=".count).split(separator: ",").map { String($0.split(separator: "<")[0]) })
+                    let missing = names.filter { !features.contains($0) }
+                    XCTAssertEqual(missing, [], "argv \(argv), release \(isRelease), shipped \(isShipped)")
+                    if let enabled = arguments.last(where: { $0.hasPrefix("--enable-features=") }) {
+                        let turnedOn = Set(enabled.dropFirst("--enable-features=".count).split(separator: ",").map { String($0.split(separator: "<")[0]) })
+                        XCTAssertTrue(turnedOn.isDisjoint(with: names), "argv \(argv), release \(isRelease): \(enabled)")
+                    }
+                }
+            }
         }
     }
 

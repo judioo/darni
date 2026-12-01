@@ -7,8 +7,8 @@
 #                 --enable-features and --disable-features of ChromiumLaunchArguments.swift (read
 #                 from the source, so the check follows the list), for --seconds. Its net log
 #                 must hold no such request.
-#   2. "control": the same launch with AimEnabled and AimUrlNavigationFetchEnabled taken out of
-#                 --disable-features. Its net log must show the request made and failed at the
+#   2. "control": the same launch with the AI Mode features (AimEnabled, AimUrlNavigationFetchEnabled
+#                 and the four NA-01 added) taken out of --disable-features. Its net log must show the request made and failed at the
 #                 name lookup. Without this the first result would prove nothing.
 #
 # Every name lookup fails: both launches carry --host-resolver-rules="MAP * ~NOTFOUND", which

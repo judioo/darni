@@ -82,9 +82,47 @@ enum ChromiumLaunchArguments {
     ///   asks, and no navigation throttle is added. The answer an earlier build stored in a
     ///   profile (`aim_eligibility_service.aim_eligibility_response`) stays and is never read;
     ///   an older build asks again, as it always did.
-    static let disabledEngineFeatureNames = ["SafeBrowsingLocalListsUseSBv5", "LazyBrowserInterfaceBroker", "PreemptiveSodaDownload",
-                                             "AimEnabled", "AimUrlNavigationFetchEnabled",
-                                             "RemoveOldDownloadsFromHistory", "TriggerNetworkDataMigration"]
+    /// - The engine's AI features, `noAIEngineFeatureNames` (security NA-01).
+    static let disabledEngineFeatureNames: [String] = ["SafeBrowsingLocalListsUseSBv5", "LazyBrowserInterfaceBroker", "PreemptiveSodaDownload",
+                                                       "RemoveOldDownloadsFromHistory", "TriggerNetworkDataMigration"]
+        + noAIEngineFeatureNames
+    /// Darni ships no AI, so every launch, shipped or not, turns off the engine's AI features:
+    /// the list and the ruling are security's, `security/NA-01-no-ai-engine-features.md`
+    /// (the 159.0.8154.34 tree read 2026-12-01). In short:
+    /// - the built-in AI web APIs (Prompt, Summarizer, Writer, Rewriter, Proofreader, Embeddings,
+    ///   Translator, Language Detector). Translator would make the engine download its models at
+    ///   a page's request, whatever the on-device AI setting;
+    /// - model execution, its logging and the on-device model's background download and metrics;
+    ///   the passage embedder, page classification and annotated page content;
+    /// - the omnibox's on-device providers (Darni doesn't use Chromium's omnibox) and the
+    ///   permission prediction models;
+    /// - Gemini in Chrome (`Glic*`, `PdfGlicSummarize`), Compose, contextual tasks and cueing,
+    ///   Indigo, Lens, the New Tab page's composebox and wallpaper search;
+    /// - AI Mode: `AimEnabled` and `AimUrlNavigationFetchEnabled` above, and its server
+    ///   eligibility requests and third-party entry point;
+    /// - Safe Browsing's scam detection by a server model and by image embeddings. Darni's Safe
+    ///   Browsing is the downloaded lists, which this leaves as they are.
+    /// Several of these are on in the testing config Darni applies; `--disable-features` wins
+    /// over it. `OptimizationHints` stays on: off, it takes the optimization guide's model
+    /// services away, the client-side phishing model's plumbing among them. Nothing here writes
+    /// to a profile, and an older build turns them back on as before. A name the tree doesn't
+    /// define is ignored by Chromium without a word, so `engine/scripts/check_disabled_features_exist.py`
+    /// checks every name against the pinned tree (at every pin, and in release.sh).
+    static let noAIEngineFeatureNames: [String] = [
+        "AIPromptAPI", "AIPromptAPIMultimodalInput", "AISummarizationAPI", "AIWriterAPI", "AIRewriterAPI",
+        "AIProofreadingAPI", "AIEmbeddingsAPI", "TranslationAPI", "LanguageDetectionAPI",
+        "OptimizationGuideModelExecution", "ModelQualityLogging", "OnDeviceModelBackgroundDownload",
+        "LogOnDeviceMetricsOnStartup", "PrivateAi", "PassageEmbedder", "OnDeviceCategoryClassifier",
+        "AnnotatedPageContentExtraction", "OmniboxOnDeviceTailModel",
+        "OmniboxOnDeviceHeadProviderNonIncognito", "OmniboxOnDeviceHeadProviderIncognito",
+        "PermissionOnDeviceGeolocationPredictions", "PermissionOnDeviceNotificationPredictions", "PermissionsAIv4",
+        "Glic", "GlicActor", "GlicActorUi", "Compose", "ContextualTasks", "ContextualTasksContext", "ContextualCueingV2",
+        "Indigo", "IndigoComponent", "LensOverlay",
+        "AimEnabled", "AimUrlNavigationFetchEnabled", "AimServerEligibilityEnabled",
+        "AimServerRequestOnStartupEnabled", "AimServerRequestOnIdentityChangeEnabled", "Aim3pEntrypoint",
+        "NtpComposebox", "CustomizeChromeWallpaperSearchButton", "NtpWallpaperSearchButton", "PdfGlicSummarize",
+        "ClientSideDetectionServerModelForScamDetectionDesktop", "ClientSideDetectionImageEmbeddingMatch",
+    ]
     /// What a shipped bundle passes: `disabledEngineFeatures(isShipped: true)`.
     static let disabledEngineFeatures = disabledEngineFeatures(isShipped: true)
     /// Engine features only a bundle that is not shipped turns off (development bundles, and the

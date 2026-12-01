@@ -20,7 +20,10 @@ import json
 import re
 import sys
 
-AIM_FEATURES = ["AimEnabled", "AimUrlNavigationFetchEnabled"]
+# Every AI Mode feature Darni turns off (security NA-01 added the server eligibility requests and the
+# third-party entry point): the control launch turns none of them off, so it shows the request.
+AIM_FEATURES = ["AimEnabled", "AimUrlNavigationFetchEnabled", "AimServerEligibilityEnabled",
+                "AimServerRequestOnStartupEnabled", "AimServerRequestOnIdentityChangeEnabled", "Aim3pEntrypoint"]
 AIM_PATH = "/async/folae"
 AIM_ANNOTATION = "aim_eligibility_fetch"
 # Names for the annotations a start is known to make; others print as their number.
@@ -36,7 +39,7 @@ def annotation_hash(name):
 
 
 def swift_list(source, name):
-    match = re.search(r"static let %s\s*=\s*\[(.*?)\]" % re.escape(name), source, re.S)
+    match = re.search(r"static let %s(?::\s*\[String\])?\s*=\s*\[(.*?)\]" % re.escape(name), source, re.S)
     if not match:
         sys.exit("check-aim-eligibility-egress: no %s in the launch arguments source" % name)
     return re.findall(r'"([^"]+)"', match.group(1))
@@ -47,7 +50,8 @@ def print_features(kind, path):
     if kind == "enabled":
         names = swift_list(source, "persistedProfileFeatureNames") + swift_list(source, "enabledEngineFeatureNames")
     else:
-        names = swift_list(source, "disabledEngineFeatureNames")
+        # The off list is its own names plus the engine's AI features (security NA-01).
+        names = swift_list(source, "disabledEngineFeatureNames") + swift_list(source, "noAIEngineFeatureNames")
         if kind == "disabled-control":
             names = [name for name in names if name not in AIM_FEATURES]
     print(",".join(names))

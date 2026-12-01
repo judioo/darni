@@ -119,6 +119,11 @@ if [[ $DMG == 1 ]]; then
   pin_gate=()
   [[ $ALLOW_OUTDATED_ENGINE == 0 ]] || pin_gate+=(--allow-outdated-engine)
   python3 "$REPO/engine/scripts/check-release-pin.py" ${pin_gate[@]+"${pin_gate[@]}"}
+  # Every feature the shell turns off must exist in this engine's tree: Chromium ignores an
+  # unknown name in --disable-features, so a renamed AI feature would quietly come back on
+  # (security NA-01). The tree is the one the out dir was built from.
+  python3 -I "$REPO/engine/scripts/check_disabled_features_exist.py" --src "$OUT/../.." \
+    || die "a feature the shell turns off is not defined in the engine's tree (security NA-01); fix the list in ChromiumLaunchArguments.swift"
   # Safe Browsing needs a real Google API key in the engine (RELEASE.md, "Safe Browsing key").
   key_gate=()
   [[ $ALLOW_NO_SAFE_BROWSING == 0 ]] || key_gate+=(--allow-no-safe-browsing)
