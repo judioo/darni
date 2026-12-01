@@ -69,7 +69,11 @@ final class ChromiumSelfTest {
                 self.failures.append(String(describing: error))
                 self.log("FAIL \(error)")
             }
-            if let problem = defaultsWatch.finish() {
+            // AppKit's own panel frames back as the run found them, before the watch's last look
+            // (security's narrow exception: only `NSWindow Frame NS…` keys back at their start value).
+            let putBack = self.appKitFrames.restore()
+            if !putBack.isEmpty { self.log("NOTE put back AppKit window frames the run changed: \(putBack)") }
+            if let problem = defaultsWatch.finish(excusing: putBack) {
                 self.failures.append(problem)
                 self.log("FAIL settings: \(problem)")
             } else {

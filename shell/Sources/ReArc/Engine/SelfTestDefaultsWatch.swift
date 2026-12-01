@@ -45,15 +45,30 @@ final class SelfTestDefaultsWatch {
         changedKeys.formUnion(Self.differing(start, now))
     }
 
+    /// The one exception (security MERGE-f413122d..301e28d4-selftest-settings, option 1, until the
+    /// verify bundle ID merges): AppKit saves frames for its own panels (the spell checker's
+    /// substitutions panel) when it validates the Edit menu, under names Darni doesn't choose. Only
+    /// keys that are exactly `NSWindow Frame NS…` may be excused, and only once they are back to
+    /// their exact value at the start (or absent, if they were). Darni's own frame names never are.
+    static let excusablePrefix = "NSWindow Frame NS"
+    /// The AppKit panel keys excused at the end of the run, by name.
+    private(set) var excusedKeys: [String] = []
+
     /// Nil when the watched domain was never changed; else why the run fails. Looks once more at
-    /// the end, so a change no notification reported is caught too.
-    func finish() -> String? {
+    /// the end, so a change no notification reported is caught too. `excusing` names the keys put
+    /// back before this call (`AppKitWindowFrames.restore()`); of those, only AppKit's own panel
+    /// keys that now equal their start value are excused.
+    func finish(excusing putBack: [String] = []) -> String? {
         if let observer { NotificationCenter.default.removeObserver(observer) }
         observer = nil
         let now = watched.persistentDomain(forName: domain) ?? [:]
         lock.lock()
         defer { lock.unlock() }
         changedKeys.formUnion(Self.differing(start, now))
+        for key in putBack where key.hasPrefix(Self.excusablePrefix) && changedKeys.contains(key) && Self.same(start[key], now[key]) {
+            changedKeys.remove(key)
+            excusedKeys.append(key)
+        }
         guard !changedKeys.isEmpty else { return nil }
         return "the self-test wrote the person's \(domain): \(changedKeys.sorted().joined(separator: ", ")) "
             + "(every setting a step changes belongs in a scratch domain)"
@@ -63,6 +78,16 @@ final class SelfTestDefaultsWatch {
     var summary: String {
         "\(domain): \(watchedWrites) write(s) seen, \(changedKeys.isEmpty ? "no key changed" : "\(changedKeys.count) key(s) changed"); "
             + "\(otherWrites) write(s) to other stores (scratch domains)"
+            + (excusedKeys.isEmpty ? "" : "; AppKit panel frames put back to their start value and excused: \(excusedKeys.joined(separator: ", "))")
+    }
+
+    /// Both absent, or both present and equal.
+    static func same(_ a: Any?, _ b: Any?) -> Bool {
+        switch (a, b) {
+        case (nil, nil): return true
+        case let (x?, y?): return (x as AnyObject).isEqual(y)
+        default: return false
+        }
     }
 
     static func differing(_ a: [String: Any], _ b: [String: Any]) -> Set<String> {
