@@ -146,9 +146,16 @@ static void page_timing(void*, const ReArcPageTimingEvent* e) {
   if (step == 0 && kinds.count(0) && kinds.count(2) && kinds.count(3) && kinds.count(4) && kinds.count(5)) {
     puts("PERF page timing: response start, FCP, DCL, load and LCP for one navigation PASS");
     step = 1;
-    // Hidden, then shown: Chromium measures the switch from the lease's show.
+    // Hidden, then shown: Chromium measures the switch from the lease's show. The bridge marks the
+    // view occluded when its window is not visible on screen, and an occluded view presents no
+    // frame, so the window's state is logged with the show (2026-12-01: no presentation came).
     assert(ReArcViewSetVisible(tab, lease.attachment_id, false) == 0);
-    after(0.5, [] { assert(ReArcViewSetVisible(tab, lease.attachment_id, true) == 0); });
+    after(0.5, [] {
+      printf("PERF show: app active %d, window key %d, on screen %d, occlusion visible %d, frame %s\n", NSApp.active,
+             window.keyWindow, window.screen != nil, (window.occlusionState & NSWindowOcclusionStateVisible) != 0,
+             NSStringFromRect(window.frame).UTF8String);
+      assert(ReArcViewSetVisible(tab, lease.attachment_id, true) == 0);
+    });
   }
 }
 static void ready(void*, uint64_t p) {
@@ -161,6 +168,8 @@ static void ready(void*, uint64_t p) {
   assert(ReArcTabCreate(p, 1, (base + "/perf").c_str(), &tab) == 0);
   assert(ReArcViewAttach(tab, 1, 400, 300, window.backingScaleFactor, &lease) == 0);
   [window.contentView addSubview:(__bridge NSView*)lease.native_view];
+  // In the middle of the screen, not at its corner under the Dock.
+  [window center];
   [window makeKeyAndOrderFront:nil];
   assert(ReArcViewSetVisible(tab, lease.attachment_id, true) == 0);
   after(30, [] { printf("PERF timeout at step %d\n", step); assert(false); });
