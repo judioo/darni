@@ -8,7 +8,7 @@ import XCTest
 private typealias Tab = SidebarModel.Tab
 
 /// A Peek's engine that reports its page's first paint when the test says, as Chromium's does.
-private final class PaintingEngine: WebEngine, FirstPaintReporting {
+final class PaintingEngine: WebEngine, FirstPaintReporting {
     var currentURL: URL?
     var pageTitle: String?
     var isLoading = true
@@ -42,7 +42,9 @@ private final class PaintingEngine: WebEngine, FirstPaintReporting {
     func pauseAllMedia() {}
     func setPictureInPicture(_ active: Bool) {}
     func setZoomFactor(_ factor: Double) {}
-    func makeView() -> AnyView { AnyView(EmptyView()) }
+    /// The page's view; a test that draws the Peek gives it one.
+    var view = AnyView(EmptyView())
+    func makeView() -> AnyView { view }
     func installBoosts(_ entries: [BoostRuntimeEntry]) {}
     func refreshBoostsOnPage() {}
     func captureSnapshot(scope: CaptureScope) async throws -> Data { Data() }

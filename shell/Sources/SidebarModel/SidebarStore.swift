@@ -151,6 +151,10 @@ public final class SidebarStore {
     /// What each other window shows, and on which space; the key window's is
     /// `selectedItemID` (SidebarStore+Windows). Not persisted.
     public internal(set) var selectionByWindow: [SidebarWindowID: WindowSelection] = [:]
+    /// Windows that have closed (`unregisterWindow`). A closed window's view
+    /// lives a moment longer than its window: it shows nothing, never the key
+    /// window's tab (SidebarStore+Windows). Not persisted.
+    public internal(set) var closedWindows: Set<SidebarWindowID> = []
     public var autoPiPPolicy = AutoPiPPolicyState()
     /// Clock for last-active stamps and archive times (tests inject a fixed date).
     @ObservationIgnored public var now: () -> Date = { Date() }
@@ -1265,6 +1269,8 @@ public final class SidebarStore {
             customIcon: tab.customIcon
         )
         copy.customTitleIsAutomatic = tab.customTitleIsAutomatic
+        // Reopen Closed Tab is an undo: the tab's "Keep from Auto-Archive" mark comes back with it.
+        copy.isKeptFromAutoArchive = tab.isKeptFromAutoArchive
         return copy
     }
 

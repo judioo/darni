@@ -27,6 +27,10 @@ final class ExtensionsController {
     private(set) var windowsAsTabs: ExtensionWindowsAsTabs
     /// The extension whose popup is open (its button stays highlighted).
     var openPopupExtensionID: String?
+    /// The page the open popup was opened for. Its button is highlighted in
+    /// that page's toolbar only: a private window and a browser window show
+    /// the same pins. Nil: the backend does not say (every toolbar shows it).
+    var openPopupEngine: ObjectIdentifier?
     /// Each window's extension side panel (`isOpen` for a button highlight).
     let sidePanels = ExtensionSidePanelController()
     @ObservationIgnored weak var backend: ExtensionToolbarBackend?
@@ -95,8 +99,19 @@ final class ExtensionsController {
         backend?.runAction(extensionID, for: engine, anchor: anchor)
     }
 
-    func isActionHighlighted(_ extensionID: String, in window: SidebarWindowID?) -> Bool {
-        openPopupExtensionID == extensionID || sidePanels.isOpen(extensionID, in: window)
+    /// `engine`: the page of the toolbar that asks.
+    func isActionHighlighted(_ extensionID: String, for engine: (any WebEngine)? = nil, in window: SidebarWindowID?) -> Bool {
+        if openPopupExtensionID == extensionID {
+            guard let owner = openPopupEngine, let engine else { return true }
+            if owner == ObjectIdentifier(engine) { return true }
+        }
+        return sidePanels.isOpen(extensionID, in: window)
+    }
+
+    /// The backend's popup opened or closed (`engine`: the page it is for).
+    func setOpenPopup(_ extensionID: String?, for engine: AnyObject?) {
+        openPopupExtensionID = extensionID
+        openPopupEngine = extensionID == nil ? nil : engine.map { ObjectIdentifier($0) }
     }
 
     func togglePin(_ extensionID: String) {

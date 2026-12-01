@@ -191,6 +191,57 @@ final class ReaderSanitiserTests: XCTestCase {
         XCTAssertEqual(forged.imagesShown, 0)
     }
 
+    /// A picture in a <figure> is one of the article's: when it has no web address to show (a
+    /// loader's placeholder, nothing at all), the reader says a picture is not shown. Anywhere
+    /// else such an image is as likely a spacer, and is not counted.
+    func testAFiguresPictureWithNoWebAddressIsCountedAndASpacerIsNot() {
+        let placeholder = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
+        for attributes in [["src": placeholder, "data-src": "/img/later.jpg"], ["alt": "no address"], ["src": "blob:https://news.example/1"]] {
+            let figure = sanitise(readerElement("figure", [:], [
+                readerElement("div", [:], [readerElement("picture", [:], [readerElement("img", attributes)])]),
+                readerElement("figcaption", [:], ["The lamp"]),
+            ]))
+            XCTAssertEqual(ReaderHTML.fragment(for: figure.nodes), "<figure><figcaption>The lamp</figcaption></figure>", "\(attributes)")
+            XCTAssertEqual(figure.imagesWithheld, 1, "\(attributes)")
+            XCTAssertEqual(figure.imagesShown, 0)
+
+            let spacer = sanitise(readerElement("p", [:], ["text", readerElement("img", attributes)]))
+            XCTAssertEqual(ReaderHTML.fragment(for: spacer.nodes), "<p>text</p>")
+            XCTAssertEqual(spacer.imagesWithheld, 0, "\(attributes)")
+        }
+        let article = ReaderArticle(sourceURL: base, title: "T", siteName: "S", body: [], imagesWithheld: 1)
+        XCTAssertEqual(ReaderHTML.imageNote(for: article), "1 picture is not shown: the page had not loaded it.")
+    }
+
+    // MARK: What the page keeps from sight
+
+    /// The label of a zoom button, a decorative double: `aria-hidden="true"` or `hidden` is not
+    /// the article's text, wherever it comes from (a photo put back did not pass through
+    /// Readability, which has the same rule).
+    func testWhatThePageKeepsFromSightIsNotReaderText() {
+        let raw = readerElement("figure", [:], [
+            readerElement("span", ["aria-hidden": "true"], ["Zoom in"]),
+            readerElement("div", ["aria-hidden": " TRUE "], [readerElement("p", [:], ["Open the picture in full size"])]),
+            readerElement("p", ["hidden": ""], ["A hidden paragraph"]),
+            readerElement("div", ["hidden": "until-found"], ["Found only by a search"]),
+            readerElement("img", ["src": picture, "alt": "The lamp"]),
+            readerElement("img", ["src": picture, "alt": "A double", "aria-hidden": "true"]),
+            readerElement("figcaption", [:], ["The lamp ", readerElement("span", ["aria-hidden": "false"], ["in winter"])]),
+        ])
+        let output = sanitise(raw)
+        XCTAssertEqual(ReaderHTML.fragment(for: output.nodes),
+                       "<figure><p><img src=\"\(picture)\" alt=\"The lamp\" referrerpolicy=\"no-referrer\" decoding=\"async\"></p>"
+                           + "<figcaption>The lamp in winter</figcaption></figure>")
+        XCTAssertEqual(output.imagesShown, 1)
+        XCTAssertEqual(output.imagesWithheld, 0, "a picture kept from sight is not one the reader held back")
+    }
+
+    /// Readability keeps one thing that is `aria-hidden`: a "fallback-image". So does the sanitiser.
+    func testAFallbackImageKeptFromScreenReadersStays() {
+        let raw = readerElement("div", ["aria-hidden": "true", "class": "lazy fallback-image"], [readerElement("img", ["src": picture, "alt": "The lamp"])])
+        XCTAssertEqual(sanitise(raw).imagesShown, 1)
+    }
+
     func testAnImageURLThatIsNotAWebAddressIsNeverShownEvenIfListedAsLoaded() {
         for src in ["javascript:alert(1)", "data:image/svg+xml,<svg onload=alert(1)>", "blob:https://news.example/1", "file:///x.png", "chrome://theme/x"] {
             let output = sanitise(readerElement("img", ["src": src]), images: .loadedByPage([src]))

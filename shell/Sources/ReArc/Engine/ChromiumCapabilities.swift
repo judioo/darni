@@ -91,6 +91,7 @@ struct ChromiumCapabilities: Equatable {
     /// tab/115: Turn Off on the debugger strip (`ReArcProfileDisableExtension`; nothing turns one on).
     static let extensionDisableFeature = "extension_disable"
     static let extensionTabGroupsHostFeature = "extension_tab_groups_host"
+    static let extensionCurrentWindowIncognitoFeature = "extension_current_window_incognito"
 
     /// ABI minor version that introduced each adopted feature (C-ABI.md).
     static let introducedIn: [String: UInt32] = [
@@ -171,6 +172,9 @@ struct ChromiumCapabilities: Equatable {
         extensionTabMoveFeature: 79,
         extensionDisableFeature: 80,
         extensionTabGroupsHostFeature: 81,
+        // Bridge 0.91.0 (engine patch tab/110, first in Chromium 159): a behaviour of the 1.36
+        // extension windows, no new minor. Only the feature's name says an engine has it.
+        extensionCurrentWindowIncognitoFeature: 36,
     ]
 
     /// nil when the engine does not export `ReArcEngineABIMinorVersion`.
@@ -291,6 +295,12 @@ struct ChromiumCapabilities: Equatable {
     var mediaCapture: Bool
     /// The profile's default-search choices and `ReArcSearchSetDefaultEngine` (Settings).
     var searchEngines: Bool
+    /// An extension allowed in Incognito is given a focused private window as its current
+    /// window (`tabs.query({currentWindow})`, `windows.getCurrent`; engine tab/110). No Swift
+    /// call: the shell reports its windows as before. Requires `extensionWindows` and
+    /// `profileOffTheRecord`. The self-test's step for it runs only with it
+    /// (`currentWindowSelfTestSkip`).
+    var extensionCurrentWindowIncognito: Bool
     /// chrome.sidePanel panels as hosted tabs beside the page (`ReArcTabOpenSidePanel`,
     /// `ReArcEngineSetSidePanelCallback`); requires `extensionActions` (toolbar clicks).
     var extensionSidePanels: Bool
@@ -426,6 +436,8 @@ struct ChromiumCapabilities: Equatable {
         mediaCapture = adopted(Self.mediaCaptureFeature)
         searchEngines = adopted(Self.searchEnginesFeature)
         extensionSidePanels = extensionActions && adopted(Self.extensionSidePanelsFeature)
+        extensionCurrentWindowIncognito = extensionWindows && profileOffTheRecord
+            && adopted(Self.extensionCurrentWindowIncognitoFeature)
         downloadHistory = downloads && adopted(Self.downloadHistoryFeature)
         downloadEventBatches = downloads && adopted(Self.downloadEventBatchesFeature)
         extensionTabGroups = extensionWindows && adopted(Self.extensionTabGroupsFeature)
@@ -530,6 +542,7 @@ struct ChromiumCapabilities: Equatable {
             (Self.mediaCaptureFeature, mediaCapture),
             (Self.searchEnginesFeature, searchEngines),
             (Self.extensionSidePanelsFeature, extensionSidePanels),
+            (Self.extensionCurrentWindowIncognitoFeature, extensionCurrentWindowIncognito),
             (Self.downloadHistoryFeature, downloadHistory),
             (Self.downloadEventBatchesFeature, downloadEventBatches),
             (Self.extensionTabGroupsFeature, extensionTabGroups),
@@ -553,5 +566,17 @@ struct ChromiumCapabilities: Equatable {
             (Self.extensionBackgroundTabsFeature, extensionBackgroundTabs),
         ]
         return "ABI minor \(minor): " + flags.map { "\($0.0)=\($0.1 ? 1 : 0)" }.joined(separator: " ")
+    }
+}
+
+extension ChromiumCapabilities {
+    /// The self-test's step for an extension's current window in a private
+    /// window (security's condition for the 159 release candidate) runs only
+    /// on an engine with tab/110. On any other (156, which ships until the
+    /// pin moves) it logs this line and passes: nil means run the step.
+    var currentWindowSelfTestSkip: String? {
+        guard !extensionCurrentWindowIncognito else { return nil }
+        return "SKIP (engine without tab/110) private window as an extension's current window: the engine does not report "
+            + "\(Self.extensionCurrentWindowIncognitoFeature); an extension allowed in Incognito is given the browser window there"
     }
 }

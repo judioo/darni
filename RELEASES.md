@@ -24,6 +24,54 @@ that adds the entry, so write it as the last commit before the release, with
 Merged since the last release and not yet in a build. The next release's entry takes these
 lines and this section starts empty again.
 
+## Darni 2026.1201.1615 — 2026-12-01
+
+**New**
+- Private windows are full browser windows. ⇧⌘N opens a private window at the size of the
+  window you came from (full screen if that one is), with its own sidebar of private tabs that
+  share one private session. Extensions you allowed in Incognito, such as 1Password, show in its
+  toolbar. Nothing from it is saved, synced or archived, and the session ends when the window
+  closes.
+- New windows (⌘N, Open Link in New Window) open at the size of the window you came from, not
+  small.
+- Auto-archive can be turned off: "Archive tabs after" has a Never choice. A single tab can be
+  kept out of auto-archive with Keep from Auto-Archive (right-click, the Tab menu or the command
+  bar); a small clock mark shows on its row. If you go back to an older build, kept tabs are
+  archived as usual and can be found in the Archive.
+- Task Manager: the memory map's menu can unload a tab and show it, as the list can. End Task
+  names how many tasks it ends.
+- Open New Windows as Tabs, per extension (right-click an extension in Site controls): windows
+  the extension opens become tabs in the space you are in, not small separate windows. This only
+  changes where the extension's windows open. It gives the extension no new access. Off by
+  default.
+- Other apps can find your spaces. Turn on Settings › Advanced › Allow other apps to control
+  Darni, and apps you allow in System Settings can list your spaces, switch to one and open a web
+  address in one, through AppleScript. They see space and profile names, never your tabs or
+  private windows, and an AI agent may send those names to its provider. Allowing Terminal lets
+  every script in it do this. Off by default.
+
+**Changed**
+- Unloading the tab on screen (Task Manager, the sidebar) leaves the window blank instead of
+  opening the next tab.
+- Darni no longer asks Google whether AI Mode is available for you when it starts.
+- Darni no longer carries Chromium's own AppleScript commands; only the three above remain.
+
+**Fixed**
+- Reader: an article's lead photo is no longer left out (seen on NASA, Medium and Hakai), and
+  text meant only for screen readers, such as "Press enter or click to view image in full size",
+  no longer shows. The reader opens straight to its content, without an empty frame.
+- Peek's card is dark when Darni's appearance is Dark, also in light-coloured spaces.
+- Closing a new, empty window no longer takes the page out of the window you were using, and
+  no longer leaves the engine holding on to the closed window.
+
+**Known issues**
+- In a private window, an extension's popup may act on the page in your main browser window
+  instead. Use the extension from the page itself (its button or right-click) until this is fixed.
+- Claude in Chrome works through Anthropic's servers with your Claude account, as it does in
+  Chrome; Darni's settings don't change what it can reach. An extension that uses the page
+  debugger shows no marker in Darni yet. For agent work, consider a separate profile or container
+  space without your sign-ins.
+
 ## Darni 2026.1130.1549 — 2026-11-30
 
 **New**

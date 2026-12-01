@@ -68,11 +68,12 @@ extension BrowserViewModel {
     /// Where `windows.create` by `extensionID` opens a tab instead of a Little
     /// Darni window (`ExtensionTabPlacement.resolve`'s `windowTabSpace`): the
     /// space on screen, when the extension's Open New Windows as Tabs is on and
-    /// a browser window has the keyboard. Nil while a Little Darni or a private
-    /// window has it: neither is a space, and a private window's pages are not
-    /// the profile's to add to.
+    /// a browser window has the keyboard (`extensionWindowFocus == .space`). Nil
+    /// while a Little Darni or a private window has it, including a private
+    /// window's own extension popup (`keyPrivateWindowID`): neither is a space,
+    /// and a private window's pages are not the profile's to add to.
     func extensionWindowTabSpace(for extensionID: String) -> Space.ID? {
-        guard extensions.windowsAsTabs.isOn(extensionID), keyLittleArcID == nil, keyPrivateWindow == nil else { return nil }
+        guard extensions.windowsAsTabs.isOn(extensionID), extensionWindowFocus == .space else { return nil }
         return store.activeSpaceID
     }
 
@@ -87,7 +88,7 @@ extension BrowserViewModel {
             extensionSpaceWindows.open(tab: tab, in: space)
         } else if let window, let named = extensionSpaceWindows.window(withID: window), named.space == space {
             extensionSpaceWindows.add(tab: tab, to: named.id)
-        } else if request.windowID == 0, space == store.activeSpaceID, keyLittleArcID == nil, keyPrivateWindow == nil,
+        } else if request.windowID == 0, space == store.activeSpaceID, extensionWindowFocus == .space,
                   let shown = store.selectedTab(inSpace: space)?.id, shown != tab,
                   let current = extensionSpaceWindows.window(containing: shown), current.space == space {
             extensionSpaceWindows.add(tab: tab, to: current.id)

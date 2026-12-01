@@ -413,6 +413,9 @@ enum ShellMenus {
                 },
                 ShellMenuItem("Duplicate Tab") { model.duplicateTab() },
                 ShellMenuItem("Archive Tab") { model.archiveTab() },
+                // Named for what it would do now; off when the tab is not a plain Today tab.
+                ShellMenuItem("Keep from Auto-Archive", liveTitle: { model.keepFromAutoArchiveChoice()?.title ?? "Keep from Auto-Archive" },
+                              isEnabled: { model.keepFromAutoArchiveChoice() != nil }) { model.toggleKeepFromAutoArchive() },
             ],
             [
                 ShellMenuItem("Reset Tab to Original URL") { model.resetTabToSavedURL() },

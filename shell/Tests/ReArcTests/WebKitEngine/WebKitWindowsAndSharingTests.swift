@@ -14,6 +14,7 @@ import XCTest
 final class WebKitWindowsAndSharingTests: XCTestCase {
     private var server: WebKitFixtureServer!
     private var dataStores: Set<UUID> = []
+    private var browsers: [BrowserViewModel] = []
     private var scratch: URL!
 
     override func setUp() async throws {
@@ -28,13 +29,19 @@ final class WebKitWindowsAndSharingTests: XCTestCase {
     override func tearDown() async throws {
         server.stop()
         server = nil
-        for id in dataStores { try? await WKWebsiteDataStore.remove(forIdentifier: id) }
+        // The pages go first: WebKit refuses to remove a store a page still uses.
+        for model in browsers {
+            for profile in model.store.profiles { model.engineHost.evictEngines(forProfileID: profile.id) }
+        }
+        browsers = []
+        // Never waited for without a limit: see `WebKitTestStores` for the stalls that caused.
+        await WebKitTestStores.remove(dataStores)
         dataStores = []
         try? FileManager.default.removeItem(at: scratch)
         WebKitProfileStores.keepsProfilesOnDisk = false
     }
 
-    private func wait(_ what: String, timeout: TimeInterval = 15, file: StaticString = #filePath, line: UInt = #line,
+    private func wait(_ what: String, timeout: TimeInterval = TestWait.limit, file: StaticString = #filePath, line: UInt = #line,
                       until done: () -> Bool) async throws {
         let deadline = Date().addingTimeInterval(timeout)
         while !done() {
@@ -57,6 +64,23 @@ final class WebKitWindowsAndSharingTests: XCTestCase {
         let second: Space.ID
     }
 
+    /// The page's answer to `script`. Limited, like every wait on WebKit here:
+    /// the answer comes from the page's process, and an `await` on it with no
+    /// limit holds the whole run when it does not come (`TestWait.answer`).
+    private func evaluate(_ script: String, in engine: WKEngine, file: StaticString = #filePath, line: UInt = #line) async throws -> Any? {
+        try await TestWait.answer("the page's answer to \(script)", file: file, line: line) {
+            try await engine.webView.evaluateJavaScript(script)
+        }
+    }
+
+    /// Every on-disk store WebKit has for the test runner. It lists a folder
+    /// that all runs on this Mac share, so it is limited too.
+    private func allDataStores(file: StaticString = #filePath, line: UInt = #line) async throws -> [UUID] {
+        try await TestWait.answer("WebKit's list of its data stores", file: file, line: line) {
+            await WKWebsiteDataStore.allDataStoreIdentifiers
+        }
+    }
+
     private func makeBrowser() throws -> Browser {
         let store = SidebarStore(spaces: [Space(name: "Engage", sortRank: "a")])
         let first = store.activeSpaceID
@@ -70,6 +94,7 @@ final class WebKitWindowsAndSharingTests: XCTestCase {
         model.tabUnloadDefaults = UserDefaults(suiteName: "rearc-webkit-windows-\(UUID().uuidString)")!
         model.externalLinkDefaults = UserDefaults(suiteName: "rearc-webkit-windows-links-\(UUID().uuidString)")!
         let browser = Browser(model: model, store: store, first: first, second: second)
+        browsers.append(model)
         store.registerWindow(browser.right, spaceID: first)
         store.registerWindow(browser.left, spaceID: second)
         store.windowBecameKey(browser.right)
@@ -155,8 +180,8 @@ final class WebKitWindowsAndSharingTests: XCTestCase {
         engine.load(server.url("/meet"))
         try await wait("the page") { engine.webView.title == "meet" && !engine.isLoading }
         // Only asked whether the call exists: calling it could put macOS's own picker on screen.
-        let offered = try await engine.webView.evaluateJavaScript(
-            "!!(navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === 'function')") as? Bool
+        let offered = try await evaluate(
+            "!!(navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === 'function')", in: engine) as? Bool
         XCTAssertEqual(offered, true, "WKWebView offers getDisplayMedia to pages, so meeting sites will try it")
         // Darni's sheet, the sharing bar and card, and Stop come from MediaCaptureProviding
         // (Chromium ABI 1.70). WKMediaCaptureType has camera and microphone only, so WebKit
@@ -224,8 +249,8 @@ final class WebKitWindowsAndSharingTests: XCTestCase {
     }
 
     private func pageLooksDark(_ engine: WKEngine) async throws -> (prefersDark: Bool, background: String) {
-        let prefers = try await engine.webView.evaluateJavaScript("matchMedia('(prefers-color-scheme: dark)').matches") as? Bool ?? false
-        let background = try await engine.webView.evaluateJavaScript("getComputedStyle(document.body).backgroundColor") as? String ?? ""
+        let prefers = try await evaluate("matchMedia('(prefers-color-scheme: dark)').matches", in: engine) as? Bool ?? false
+        let background = try await evaluate("getComputedStyle(document.body).backgroundColor", in: engine) as? String ?? ""
         return (prefers, background)
     }
 
@@ -252,7 +277,7 @@ final class WebKitWindowsAndSharingTests: XCTestCase {
     }
 
     private func isDarkNow(_ engine: WKEngine) async throws -> Bool {
-        try await engine.webView.evaluateJavaScript("matchMedia('(prefers-color-scheme: dark)').matches") as? Bool ?? false
+        try await evaluate("matchMedia('(prefers-color-scheme: dark)').matches", in: engine) as? Bool ?? false
     }
 
     // parity: pages.dark-mode
@@ -350,9 +375,9 @@ final class WebKitWindowsAndSharingTests: XCTestCase {
         b.model.tabLastShown[tab.id] = now.addingTimeInterval(-3600)
         let frozen = b.model.runAutoFreeze(now: now)
         XCTAssertEqual(b.model.runAutoUnload(now: now), [], "an hour unseen is not twelve: the page stays loaded")
-        let before = try await engine.webView.evaluateJavaScript("window.ticks") as? Int ?? 0
+        let before = try await evaluate("window.ticks", in: engine) as? Int ?? 0
         try await Task.sleep(nanoseconds: 400_000_000)
-        let after = try await engine.webView.evaluateJavaScript("window.ticks") as? Int ?? 0
+        let after = try await evaluate("window.ticks", in: engine) as? Int ?? 0
         XCTExpectFailure("tabs.freeze: WKEngine is not TabFreezing; WebKit's inactiveSchedulingPolicy is not used")
         XCTAssertEqual(frozen, [tab.id], "the tab is frozen")
         XCTAssertEqual(after, before, "a frozen page runs no timers")
@@ -367,7 +392,7 @@ final class WebKitWindowsAndSharingTests: XCTestCase {
         let engine = WKEngine(context: EngineProfileContext(profileID: UUID(), isEphemeral: true))
         engine.load(server.url("/a"))
         try await wait("page A") { engine.webView.title == "page A" && !engine.isLoading }
-        _ = try await engine.webView.evaluateJavaScript("document.getElementById('blank').click(); true")
+        _ = try await evaluate("document.getElementById('blank').click(); true", in: engine)
         try await Task.sleep(nanoseconds: 1_000_000_000)
         XCTExpectFailure("tabs.popups: WKEngine has no createWebViewWith, so a target=_blank link is dropped")
         XCTAssertEqual(server.requests(for: "/b").count, 1, "the new tab loads the linked page")
@@ -395,12 +420,12 @@ final class WebKitWindowsAndSharingTests: XCTestCase {
         let page = try webKitEngine(b.model, tab, profile: work.id)
         page.load(server.url("/set"))
         try await wait("the Work profile's cookie") { page.webView.title == "set" && !page.isLoading }
-        let before = await WKWebsiteDataStore.allDataStoreIdentifiers
+        let before = try await allDataStores()
         XCTAssertTrue(before.contains(work.id), "the Work profile has its own store")
 
         XCTAssertNil(b.model.deleteProfile(work.id, deletingSpaces: true))
         try await Task.sleep(nanoseconds: 500_000_000)
-        let after = await WKWebsiteDataStore.allDataStoreIdentifiers
+        let after = try await allDataStores()
         XCTExpectFailure("profiles.delete-data: nothing removes a deleted profile's WKWebsiteDataStore")
         XCTAssertFalse(after.contains(work.id), "the deleted profile's cookies and site data are gone")
     }

@@ -23,6 +23,7 @@ extension BrowserViewModel {
         // never lands in a bar that window does not show.
         closeCommandBar(openedOutside: window)
         keyLittleArcID = nil
+        keyPrivateWindowID = nil
         store.windowBecameKey(window)
         reconcileEngineOwnership()
         loadSelectedIfNeeded()

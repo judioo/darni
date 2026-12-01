@@ -28,6 +28,29 @@ final class ReaderPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     private var hasDocument = false
     private var appearance = ReaderAppearance()
 
+    /// How the page came to count as drawn (`whenDrawn`).
+    enum Drawn: Equatable {
+        /// Its document was laid out and a frame of it was made, in a window.
+        case frame
+        /// Its document loaded while nothing could draw it: the page was in no window, or in a
+        /// hidden view, or its window was not to be seen (closed, minimised, covered, off every screen).
+        case notInView
+        /// Its document loaded in a window, and no frame was reported in `drawnGrace`.
+        case grace
+        /// Its document had not loaded in `drawnLimit`.
+        case limit
+    }
+
+    /// Nil until the document Darni wrote has been drawn, or the wait for that is over.
+    private(set) var drawn: Drawn?
+    private var drawnWaiters: [() -> Void] = []
+    /// One per document: a wait that belongs to an earlier document ends nothing.
+    private var documentGeneration = 0
+    /// The longest wait for a frame once the document has loaded.
+    static let drawnGrace: TimeInterval = 0.25
+    /// The longest wait for the document to load at all; a test may shorten its own page's.
+    var drawnLimit: TimeInterval = 1
+
     /// The world the appearance attributes are set from. Content JavaScript
     /// stays off; this is the app's own call (`applyAppearance`).
     private static let appearanceWorld = WKContentWorld.world(name: "DarniReaderAppearance")
@@ -66,7 +89,75 @@ final class ReaderPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     /// Loads HTML as the reader's document (tests load hostile HTML straight in).
     func loadDocument(_ html: String) {
         hasDocument = false
+        drawn = nil
+        documentGeneration += 1
         documentNavigation = webView.loadHTMLString(html, baseURL: nil)
+        endDrawnWait(after: drawnLimit, as: .limit)
+    }
+
+    // MARK: Drawn
+
+    /// Returns once the document has been drawn, so the reader can be shown
+    /// with its article in it and never as an empty page (seen on build 1549:
+    /// the reader's first frame was its bare background, near white).
+    ///
+    /// A web view draws nothing until its web process has loaded the document,
+    /// laid it out and made a frame. So the reader's page is put in the window
+    /// unseen first (`ReaderCenter.staged`), and this waits for that frame: two
+    /// turns of the page's own animation clock after the document has loaded,
+    /// asked from the app's own content world (content JavaScript stays off).
+    /// The first turn comes before the frame that draws the document, the
+    /// second after it.
+    ///
+    /// The wait always ends: at once when nothing can draw the page now
+    /// (`canDraw`: a test's page in no window, a tab that is not on screen;
+    /// WebKit makes no frame then, so there is none to wait for), `drawnGrace`
+    /// after the document loaded if no frame is reported, and `drawnLimit`
+    /// after loading began if the document never loads. Then the reader shows
+    /// as it is, on its own background (`ReaderPalette`), never on white.
+    @MainActor
+    func whenDrawn() async {
+        guard drawn == nil else { return }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            drawnWaiters.append { continuation.resume() }
+        }
+    }
+
+    private func markDrawn(_ how: Drawn) {
+        guard drawn == nil else { return }
+        drawn = how
+        let waiters = drawnWaiters
+        drawnWaiters = []
+        for waiter in waiters { waiter() }
+    }
+
+    private func endDrawnWait(after delay: TimeInterval, as how: Drawn) {
+        let generation = documentGeneration
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, self.documentGeneration == generation else { return }
+            self.markDrawn(how)
+        }
+    }
+
+    /// Whether WebKit draws this page now: by its own rule for a view that is in view (in a
+    /// window that is on screen and not covered, in no hidden view). How see-through the view
+    /// is does not count, so the reader's page draws while it waits in the card unseen.
+    var canDraw: Bool {
+        guard let window = webView.window, window.isVisible, window.occlusionState.contains(.visible) else { return false }
+        return !webView.isHiddenOrHasHiddenAncestor
+    }
+
+    /// The document has loaded: wait for a frame of it.
+    private func awaitFirstFrame() {
+        guard drawn == nil else { return }
+        guard canDraw else { return markDrawn(.notInView) }
+        let generation = documentGeneration
+        let twoFrames = "await new Promise(function (done) { requestAnimationFrame(function () { requestAnimationFrame(done); }); }); return true;"
+        webView.callAsyncJavaScript(twoFrames, arguments: [:], in: nil, in: Self.appearanceWorld) { [weak self] result in
+            guard let self, self.documentGeneration == generation, case .success = result else { return }
+            self.markDrawn(.frame)
+        }
+        endDrawnWait(after: Self.drawnGrace, as: .grace)
     }
 
     /// A changed setting: the root element's attributes change in place, with
@@ -238,6 +329,7 @@ final class ReaderPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         guard navigation === documentNavigation else { return }
         hasDocument = true
         onLoad?()
+        awaitFirstFrame()
     }
 
     func webView(_ webView: WKWebView, didReceive challenge: URLAuthenticationChallenge,
@@ -392,10 +484,12 @@ final class ReaderWKWebView: WKWebView {
     }
 }
 
-/// The reader's page in SwiftUI. The page takes the keyboard when it appears, so the arrow
-/// keys, Space and ⌘C act on the article and not on the page underneath.
+/// The reader's page in SwiftUI. The page takes the keyboard when it is shown, so the arrow
+/// keys, Space and ⌘C act on the article and not on the page underneath. While it is in the
+/// window unseen, waiting for its first frame (`isShown` false), the keyboard stays where it is.
 struct ReaderPageView: NSViewRepresentable {
     let page: ReaderPage
+    var isShown = true
 
     final class Coordinator {
         var tookKeyboard = false
@@ -405,15 +499,17 @@ struct ReaderPageView: NSViewRepresentable {
 
     func makeNSView(context: Context) -> WKWebView {
         // Not in a window yet: try once it is.
-        DispatchQueue.main.async { [weak view = page.webView, coordinator = context.coordinator] in
-            guard let view else { return }
-            Self.takeKeyboard(view, coordinator)
+        if isShown {
+            DispatchQueue.main.async { [weak view = page.webView, coordinator = context.coordinator] in
+                guard let view else { return }
+                Self.takeKeyboard(view, coordinator)
+            }
         }
         return page.webView
     }
 
     func updateNSView(_ nsView: WKWebView, context: Context) {
-        Self.takeKeyboard(nsView, context.coordinator)
+        if isShown { Self.takeKeyboard(nsView, context.coordinator) }
     }
 
     /// Once, when the reader first shows in a key window: later the keyboard is wherever the person put it.

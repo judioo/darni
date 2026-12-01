@@ -263,8 +263,9 @@ final class ReleaseLaunchSecurityTests: XCTestCase {
     /// launch passes both, after whatever argv says.
     func testPersistedProfileFeaturesReachTheEngineInEveryLaunch() {
         let feature = ChromiumLaunchArguments.enabledEngineFeatures
+        // AimEnabled and AimUrlNavigationFetchEnabled: no AI Mode eligibility request (12-01, security).
         let shipped = "--disable-features=SafeBrowsingLocalListsUseSBv5,LazyBrowserInterfaceBroker,PreemptiveSodaDownload,"
-            + "RemoveOldDownloadsFromHistory,TriggerNetworkDataMigration"
+            + "AimEnabled,AimUrlNavigationFetchEnabled,RemoveOldDownloadsFromHistory,TriggerNetworkDataMigration"
         XCTAssertTrue(feature.contains("PrepopulatedEnginesMigration") && feature.contains("ApplySearchEngineTypeMigration"))
         XCTAssertEqual(ChromiumLaunchArguments.disabledEngineFeatures, shipped)
         XCTAssertEqual(ChromiumLaunchArguments.disabledEngineFeatures(isShipped: true), shipped)
@@ -497,6 +498,35 @@ final class ReleaseLaunchSecurityTests: XCTestCase {
                 XCTAssertFalse(arguments.contains { $0.hasPrefix("--enable-features=") && $0.contains("PreemptiveSodaDownload") })
             }
         }
+    }
+
+    /// Chromium 156 asks Google at every profile start whether the person may use AI Mode
+    /// (`AimEligibilityService`, `/async/folae`, with their google.com cookies), and again on a
+    /// visit to an AI Mode address. Darni ships no AI: every launch turns both features off in
+    /// the one `--disable-features` Chromium keeps, the self-test's own included (it replaces
+    /// the launch's). The engine side is `shell/scripts/check-aim-eligibility-egress.sh`.
+    func testNoLaunchAsksGoogleWhetherAIModeIsAvailable() throws {
+        let names = ["AimEnabled", "AimUrlNavigationFetchEnabled"]
+        XCTAssertTrue(Set(ChromiumLaunchArguments.disabledEngineFeatureNames).isSuperset(of: names))
+        for (isRelease, isShipped) in [(false, false), (true, false), (true, true)] {
+            // What argv carried does not count: a shipped launch drops it, and the launch's own list comes last.
+            let launch = ChromiumLaunchArguments.engineArguments(["ReArc", "--disable-features=Other", "--enable-features=AimEnabled"],
+                                                                 defaultUserDataDir: { "/data" }, keychain: .system,
+                                                                 isRelease: isRelease, isShipped: isShipped)
+            let selfTest = ChromiumLaunchArguments.selfTestArguments(launch, extensionDirs: ["/tmp/a"])
+            for (kind, arguments) in [("launch", launch), ("bench", ChromiumLaunchArguments.benchArguments(launch)),
+                                      ("self-test", ChromiumLaunchArguments.selfTestArguments(launch)), ("self-test with extensions", selfTest)] {
+                let last = try XCTUnwrap(arguments.last { $0.hasPrefix("--disable-features=") })
+                let features = Set(last.dropFirst("--disable-features=".count).split(separator: ",").map(String.init))
+                XCTAssertTrue(features.isSuperset(of: names), "\(kind), release \(isRelease), shipped \(isShipped): \(last)")
+                // Nothing turns either back on: Chromium lets --enable-features lose to --disable-features
+                // for the same name, but the last --enable-features must not name them at all.
+                let enabled = arguments.last { $0.hasPrefix("--enable-features=") } ?? ""
+                XCTAssertFalse(names.contains { enabled.contains($0) }, "\(kind), release \(isRelease), shipped \(isShipped): \(enabled)")
+            }
+        }
+        // The self-test's own switch is built apart from the launch's: it names both too.
+        XCTAssertTrue(names.allSatisfy { ChromiumLaunchArguments.selfTestAutofillFocusSwitch.contains($0) })
     }
 
     /// The self-test adds its own `--disable-features` after the launch's, which replaces it

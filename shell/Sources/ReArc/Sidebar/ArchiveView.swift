@@ -25,7 +25,9 @@ struct ArchiveView: View {
                         Button(threshold.title) { model.setAutoArchiveThreshold(threshold) }
                     }
                 }
-                .help("Today tabs in \(store.activeProfile.name) not selected for this long move here")
+                .help(store.autoArchiveThreshold() == .never
+                    ? "Today tabs in \(store.activeProfile.name) are never moved here by the clock"
+                    : "Today tabs in \(store.activeProfile.name) not selected for this long move here. Right-click a tab to keep it from Auto-Archive")
                 if model.engineHost.supportsTabFreezing {
                     Menu("Freeze Inactive Tabs: \(model.tabFreezeThreshold.title)") {
                         ForEach(TabFreezeThreshold.allCases, id: \.self) { threshold in

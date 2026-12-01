@@ -37,6 +37,24 @@ final class ReaderEngineAnswerTests: XCTestCase {
             "waitMS": Int(ReaderScripts.lazyPictureWait.components.seconds) * 1000,
         ]
         try JSONSerialization.data(withJSONObject: facts).write(to: directory.appendingPathComponent("lazy.json"))
+        // Readability alone, as the reader read a page before photos were put back: the engine check's control.
+        let readability = try ReaderScripts.vendored(ReaderScripts.readabilityFile, sha256: ReaderScripts.readabilitySHA256)
+        try Data("""
+            (function () { var module;
+            \(readability)
+            var article = new Readability(document.cloneNode(true), {serializer: function (e) { return e; }}).parse();
+            if (!article) return JSON.stringify({pictures: [], text: ""});
+            return JSON.stringify({pictures: Array.prototype.map.call(article.content.getElementsByTagName("img"), function (i) {
+              return i.getAttribute("src") || ""; }), text: article.content.textContent});
+            })()
+            """.utf8).write(to: directory.appendingPathComponent("readability-alone.js"))
+        // The photo pages (`ReaderPhotoFixture`), under their own paths: photos/<path>.
+        let photos = directory.appendingPathComponent("photos", isDirectory: true)
+        for path in ReaderPhotoFixture.pages + ReaderPhotoFixture.allPictures {
+            let file = photos.appendingPathComponent(String(path.dropFirst()))
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try XCTUnwrap(ReaderPhotoFixture.response(forPath: path)).body.write(to: file)
+        }
     }
 
     /// The far end of scripts/probe-reader-live.sh: for each live page it opened, what the reader
@@ -154,5 +172,53 @@ final class ReaderEngineAnswerTests: XCTestCase {
         let many = try ReaderExtraction.article(json: lazyMany.json, pageURL: lazyMany.url, images: .loadedByPage)
         XCTAssertEqual(many.imagesShown, ReaderScripts.maxLazyPictures)
         XCTAssertEqual(many.imagesWithheld, SelfTestReaderFixture.lazyManyCount - ReaderScripts.maxLazyPictures)
+
+        // The photo pages: Chromium's answers give the reader the photos Readability left out, in their places.
+        typealias Photos = ReaderPhotoFixture
+        func photos(_ name: String) throws -> (article: ReaderArticle, body: String) {
+            let found = try answer("photo-\(name).json")
+            let article = try ReaderExtraction.article(json: found.json, pageURL: found.url, images: .loadedByPage)
+            return (article, ReaderHTML.fragment(for: article.body))
+        }
+        func assertInOrder(_ parts: [String], in body: String, line: UInt = #line) {
+            var from = body.startIndex
+            for part in parts {
+                guard let range = body.range(of: part, range: from..<body.endIndex) else { return XCTFail("\"\(part)\" is missing or out of order in \(body)", line: line) }
+                from = range.upperBound
+            }
+        }
+        let lead = try photos("lead-beside")
+        XCTAssertTrue(lead.body.hasPrefix("<figure><img src=\"\(origin)\(Photos.leadPicture)\" alt=\"The mill from the sea wall\""), lead.body)
+        assertInOrder([Photos.leadPicture, Photos.leadCaption, String(Photos.text[0].prefix(40)), Photos.streamPicture], in: lead.body)
+        XCTAssertEqual(lead.article.imagesShown, 2)
+        XCTAssertEqual(lead.article.imagesWithheld, 0)
+        XCTAssertFalse(lead.body.contains(Photos.relatedPicture) || lead.body.contains(Photos.logoPicture), lead.body)
+
+        let wide = try photos("wide-figures")
+        assertInOrder([Photos.firstWidePicture, Photos.wideCaptions[0], String(Photos.text[0].prefix(40)), Photos.secondWidePicture, Photos.wideCaptions[1],
+                       String(Photos.text[1].prefix(40)), Photos.insetPicture, Photos.wideCaptions[2], String(Photos.text[3].prefix(40)),
+                       Photos.wideCaptions[3], String(Photos.text[4].prefix(40))], in: wide.body)
+        XCTAssertEqual(wide.article.imagesWithheld, 1, wide.body)
+        XCTAssertEqual(ReaderHTML.imageNote(for: wide.article), "1 picture is not shown: the page had not loaded it.")
+        XCTAssertFalse(wide.body.contains("Press enter") || wide.body.contains(Photos.lazyWidePicture) || wide.body.contains("data-darni"), wide.body)
+        // After the lazy step: the put-back photo's picture is shown too, and nothing is held back.
+        let wideAfter = try photos("wide-figures-after")
+        assertInOrder([String(Photos.text[3].prefix(40)), Photos.lazyWidePicture, Photos.wideCaptions[3], String(Photos.text[4].prefix(40))], in: wideAfter.body)
+        XCTAssertEqual(wideAfter.article.imagesWithheld, 0, wideAfter.body)
+
+        let banner = try photos("banner-class")
+        assertInOrder(["<a href=\"\(origin)\(Photos.coverFullPicture)\"", "<img src=\"\(origin)\(Photos.coverPicture)\"", String(Photos.text[0].prefix(40))], in: banner.body)
+        XCTAssertEqual(banner.article.imagesWithheld, 0)
+
+        let others = try photos("not-the-articles")
+        XCTAssertFalse(others.body.contains("<img"), others.body)
+        XCTAssertEqual(others.article.imagesWithheld, 0)
+
+        let declared = try photos("declared-lead")
+        XCTAssertTrue(declared.body.hasPrefix("<figure><img src=\"\(origin)\(Photos.heroPicture)\""), declared.body)
+
+        let labels = try photos("screen-reader-text")
+        for label in Photos.screenReaderLabels { XCTAssertFalse(labels.body.contains(label), "\(label) in \(labels.body)") }
+        for marker in Photos.seenMarkers { XCTAssertTrue(labels.body.contains(marker), "\(marker) in \(labels.body)") }
     }
 }

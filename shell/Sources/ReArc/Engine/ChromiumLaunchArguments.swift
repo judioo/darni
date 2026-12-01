@@ -71,7 +71,19 @@ enum ChromiumLaunchArguments {
     ///   release so far reads and writes them. An engine before 159 would still find moved
     ///   files (it looks for the move's marker), so turning this on later is possible; it is a
     ///   change to every profile's layout and wants its own decision and upgrade check first.
+    /// - `AimEnabled` and `AimUrlNavigationFetchEnabled`, both on by default in Chromium 156:
+    ///   with the first, Chromium asks Google whether the person may use Google's AI Mode
+    ///   (`https://www.google.com/async/folae`, traffic annotation `aim_eligibility_fetch`)
+    ///   at every profile start and on every change of the signed-in Google accounts, when the
+    ///   default search engine is Google, and sends the person's google.com cookies with it.
+    ///   The second asks again on a visit to an AI Mode address. Darni ships no AI and nothing
+    ///   in it reads the answer (security, 2026-11-30: a browser policy does not stop the
+    ///   request, the features do). Off, the service returns before it watches anything or
+    ///   asks, and no navigation throttle is added. The answer an earlier build stored in a
+    ///   profile (`aim_eligibility_service.aim_eligibility_response`) stays and is never read;
+    ///   an older build asks again, as it always did.
     static let disabledEngineFeatureNames = ["SafeBrowsingLocalListsUseSBv5", "LazyBrowserInterfaceBroker", "PreemptiveSodaDownload",
+                                             "AimEnabled", "AimUrlNavigationFetchEnabled",
                                              "RemoveOldDownloadsFromHistory", "TriggerNetworkDataMigration"]
     /// What a shipped bundle passes: `disabledEngineFeatures(isShipped: true)`.
     static let disabledEngineFeatures = disabledEngineFeatures(isShipped: true)

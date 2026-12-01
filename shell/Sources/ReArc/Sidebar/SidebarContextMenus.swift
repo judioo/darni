@@ -103,6 +103,11 @@ struct TabContextMenu: View {
             }
         }
         Divider()
+        // A plain Today tab only: nothing else is archived by the clock.
+        if let keep = store.autoArchiveKeepChoice(for: [tab.id]) {
+            Button(keep.title) { model.toggleKeepFromAutoArchive([tab.id]) }
+                .help(AutoArchiveKeepChoice.menuHelp)
+        }
         if isSpaceTab || inGroup {
             Button("Archive Tab") { model.archiveTab(tab.id) }
         }
@@ -295,6 +300,11 @@ struct SelectionContextMenu: View {
             MoveToProfileMenu(model: model, ids: ids, spaceID: spaceID)
         }
         Divider()
+        // The selection's plain Today tabs: N counts the ones it changes.
+        if let keep = store.autoArchiveKeepChoice(for: tabs) {
+            Button(keep.title) { model.toggleKeepFromAutoArchive(tabs) }
+                .help(AutoArchiveKeepChoice.menuHelp)
+        }
         if !tabs.isEmpty {
             Button(tabs.count == 1 ? "Archive Tab" : "Archive \(tabs.count) Tabs") { model.archiveTabs(tabs) }
         }

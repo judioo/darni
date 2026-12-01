@@ -176,11 +176,13 @@ extension SiteControlCenter {
     /// `order`: the pins when the panel opened. A tile pinned or unpinned
     /// while it is open stays under the pointer, so its badge changes in
     /// place and a second click undoes the first; it moves on the next opening.
-    public static func extensionTiles(_ actions: [ExtensionActionItem], pins: ExtensionPins, order: ExtensionPins? = nil) -> [ExtensionTile] {
+    /// `includesAdd` false: no + (a private window's grid, where nothing is installed).
+    public static func extensionTiles(_ actions: [ExtensionActionItem], pins: ExtensionPins, order: ExtensionPins? = nil,
+                                      includesAdd: Bool = true) -> [ExtensionTile] {
         let order = order ?? pins
         let first = order.pinned(actions)
         let rest = actions.filter { !order.isPinned($0.id) }
-        return (first + rest).map { .action($0, pinned: pins.isPinned($0.id)) } + [.add]
+        return (first + rest).map { .action($0, pinned: pins.isPinned($0.id)) } + (includesAdd ? [.add] : [])
     }
 
     /// What a Settings row's menu can do.

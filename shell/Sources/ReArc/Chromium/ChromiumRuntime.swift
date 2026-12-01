@@ -665,6 +665,10 @@ final class ChromiumRuntime {
     /// Every tab.closed, after the engine saw it.
     /// A tab closed, with the engine object that showed it (its tab ID is already 0).
     var onTabClosed: ((ChromiumTabEvent, ChromiumEngine) -> Void)?
+    /// A tab the engine closed while the shell still held its page, with the
+    /// reason (C-ABI.md: 1 the page's own `window.close()`, 2 the engine).
+    /// After the engine saw it: its tab is gone.
+    var onEngineClosedTab: ((ChromiumEngine, UInt32) -> Void)?
     /// "Manage…" in the suggestions: Chromium's settings page for the product.
     var onAutofillSettings: ((URL, ChromiumEngine?) -> Void)?
     /// ReArc > Check Passwords for Leaks; applied to each persistent profile as it opens.
@@ -1441,6 +1445,15 @@ final class ChromiumRuntime {
 
     func isClosed(_ window: NSWindow) -> Bool { closedWindows.contains(window) }
 
+    /// The shell's word that `window` has closed. A window that never showed a
+    /// page was never registered, so the observer above was never set for it
+    /// and it did not count as closed: a host made in it afterwards (its view
+    /// lives a moment longer than the window) registered the closed window
+    /// with the engine and took its tab's lease from the window on screen.
+    func noteWindowClosed(_ window: NSWindow) {
+        closedWindows.add(window)
+    }
+
     func registerLease(_ attachmentID: UInt64, host: ChromiumHostView) {
         leaseHosts[attachmentID] = WeakRef(host)
     }
@@ -1514,6 +1527,7 @@ final class ChromiumRuntime {
             engines[event.tabID] = nil
             if engineTabIDs[engine.shellID] == event.tabID { engineTabIDs[engine.shellID] = nil }
             onTabClosed?(event, engine)
+            if event.closedReason != 0 { onEngineClosedTab?(engine, event.closedReason) }
         }
     }
 

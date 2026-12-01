@@ -27,7 +27,9 @@ public struct SyncRecordBody: Equatable, Sendable {
 public enum SidebarSyncProjection {
     static let tabFields = ["title", "url", "customTitle", "customTitleAuto", "customIcon", "savedURL", "savedTitle"]
     /// Per-Mac tab state kept out of records: it changes on every visit.
-    static let localTabKeys: Set<String> = ["lastActiveAt", "isUnread", "faviconToken"]
+    /// "Keep from Auto-Archive" is per Mac too: it acts on Today tabs and the
+    /// archive, which no other Mac has.
+    static let localTabKeys: Set<String> = ["lastActiveAt", "isUnread", "faviconToken", Tab.CodingKeys.isKeptFromAutoArchive.rawValue]
 
     enum Parent: Hashable {
         case favorites(UUID)
@@ -885,6 +887,8 @@ public enum SidebarSyncProjection {
                     copy.lastActiveAt = existing.lastActiveAt
                     copy.isUnread = existing.isUnread
                 }
+                // This Mac's mark only: a record never sets it.
+                copy.isKeptFromAutoArchive = local.tabs[tab.id]?.isKeptFromAutoArchive ?? false
                 return copy
             }
             return .split(split)
@@ -911,6 +915,8 @@ public enum SidebarSyncProjection {
                 customIcon: icon(in: item.values)
             )
             if tab.customTitle != nil, case .bool(true)? = item.values["customTitleAuto"] { tab.customTitleIsAutomatic = true }
+            // This Mac's mark stays on a tab while it is pinned (it counts again once unpinned).
+            tab.isKeptFromAutoArchive = existing?.isKeptFromAutoArchive ?? false
             if isFavorite {
                 tab.savedURL = nil
                 tab.savedTitle = nil

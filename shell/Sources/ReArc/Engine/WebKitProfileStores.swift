@@ -3,8 +3,10 @@ import SidebarModel
 import WebKit
 
 /// The WebKit data store a profile's pages keep their data in: one for each
-/// profile, shared by all of the profile's pages. A private page has a store
-/// of its own (`EngineProfileContext.isEphemeral`).
+/// profile, shared by all of the profile's pages. A private page
+/// (`EngineProfileContext.isEphemeral`) is on its private session's store, in
+/// memory and shared by the session's pages only; one of no session has a
+/// store of its own.
 ///
 /// In the app a profile's store is on disk (`WKWebsiteDataStore(forIdentifier:)`).
 /// In a test process it is in memory, for two reasons:
@@ -39,14 +41,42 @@ enum WebKitProfileStores {
     /// page of its profile does.
     private static let inMemory = NSMapTable<NSUUID, WKWebsiteDataStore>.strongToWeakObjects()
 
-    static func store(for context: EngineProfileContext) -> WKWebsiteDataStore {
-        if context.isEphemeral { return .nonPersistent() }
+    /// The stores of the private sessions in use. A session's store lives as
+    /// long as a page of the session does: the last tab of its last window
+    /// takes its cookies and site data with it.
+    private static let privateSessions = NSMapTable<NSUUID, WKWebsiteDataStore>.strongToWeakObjects()
+
+    static func store(for context: EngineProfileContext, privateSession: UUID? = nil) -> WKWebsiteDataStore {
+        if context.isEphemeral {
+            guard let privateSession else { return .nonPersistent() }
+            return shared(in: privateSessions, for: privateSession)
+        }
         let id = context.websiteDataStoreIdentifier
         if keepsProfilesOnDisk { return WKWebsiteDataStore(forIdentifier: id) }
-        if let store = inMemory.object(forKey: id as NSUUID) { return store }
+        return shared(in: inMemory, for: id)
+    }
+
+    /// The in-memory store `table` holds for `key`, made when it has none: a
+    /// profile's in a test process, a private session's.
+    private static func shared(in table: NSMapTable<NSUUID, WKWebsiteDataStore>, for key: UUID) -> WKWebsiteDataStore {
+        if let store = table.object(forKey: key as NSUUID) { return store }
         let store = WKWebsiteDataStore.nonPersistent()
-        inMemory.setObject(store, forKey: id as NSUUID)
+        table.setObject(store, forKey: key as NSUUID)
         return store
+    }
+
+    /// The private session ended (its last window closed): its store is no
+    /// longer the session's, and what it held is removed now rather than
+    /// when the last reference to it goes.
+    static func endPrivateSession(_ session: UUID) {
+        guard let store = privateSessions.object(forKey: session as NSUUID) else { return }
+        privateSessions.removeObject(forKey: session as NSUUID)
+        store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {}
+    }
+
+    /// The session has a store in use.
+    static func hasPrivateSession(_ session: UUID) -> Bool {
+        privateSessions.object(forKey: session as NSUUID) != nil
     }
 
     /// A private page's store: in memory, and not a profile's.

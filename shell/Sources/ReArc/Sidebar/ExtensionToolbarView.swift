@@ -37,7 +37,7 @@ private struct ExtensionActionButton: View {
         Button { controller.run(action.id, for: engine, anchor: anchor) } label: {
             ExtensionIcon(action: action, size: 16)
                 .frame(width: 24, height: 22)
-                .background(controller.isActionHighlighted(action.id, in: window) ? Color.primary.opacity(0.12) : .clear,
+                .background(controller.isActionHighlighted(action.id, for: engine, in: window) ? Color.primary.opacity(0.12) : .clear,
                             in: RoundedRectangle(cornerRadius: 5))
                 .contentShape(Rectangle())
         }

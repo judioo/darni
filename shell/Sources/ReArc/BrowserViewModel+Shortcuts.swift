@@ -12,6 +12,8 @@ extension BrowserViewModel {
     /// ⌃⌘← / ⌃⌘→: back and forth through the tabs visited, in the order they
     /// were visited when the cycle began.
     func cycleTabHistory(forward: Bool) {
+        // A private window keeps no visit order: its neighbours in the list.
+        if let window = keyPrivateWindow { return window.selectTab(offset: forward ? 1 : -1) }
         guard let selected = store.selectedTabID else { return }
         if tabVisitCycle?.current != selected {
             tabVisitCycle = TabVisitCycle(order: store.recentTabSwitcherItems(limit: 50, onScreenOnly: true).map(\.id))

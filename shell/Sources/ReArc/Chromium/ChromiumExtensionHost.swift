@@ -44,7 +44,11 @@ final class ChromiumExtensionHost: ExtensionToolbarBackend {
         let capabilities = runtime.capabilities
         model.extensions.backend = self
         model.extensions.isAvailable = capabilities.extensionToolbar
-        popups.onChange = { [weak model, weak popups] in model?.extensions.openPopupExtensionID = popups?.extensionID }
+        popups.onChange = { [weak self, weak model, weak popups] in
+            // With the page the popup is for: its button lights up in that page's toolbar only.
+            let owner = popups?.ownerTabID.flatMap { self?.runtime.engine(forTab: $0) }
+            model?.extensions.setOpenPopup(popups?.extensionID, for: owner)
+        }
         if capabilities.extensionActions {
             runtime.onExtensionActionEvent = { [weak self] in self?.handleActionEvent($0) }
             runtime.onExtensionPopupCreated = { [weak self] in
@@ -119,6 +123,10 @@ final class ChromiumExtensionHost: ExtensionToolbarBackend {
         switch result {
         case .popup:
             popups.expect(popupTab: popup, owner: chromium, extensionID: extensionID, anchor: anchor)
+        case .sidePanel where model?.privateWindow(showing: chromium) != nil:
+            // A private window has no side panel pane. Said, not silent.
+            ChromiumLog.info("extension action \(extensionID): side panels are not shown in a private window")
+            NSSound.beep()
         case .sidePanel where runtime.capabilities.extensionSidePanels:
             sidePanels.toggle(extensionID, owner: chromium)
         case .sidePanel:
@@ -177,14 +185,16 @@ final class ChromiumExtensionHost: ExtensionToolbarBackend {
 
     // MARK: Logical windows (ABI 1.36)
 
-    /// Spaces are windows to extensions; so is each Little Arc window. The
-    /// key window's space is focused, unless a Little Arc window is key.
+    /// Spaces are windows to extensions; so is each Little Arc window and each
+    /// private window (whose tabs the engine shows only to extensions allowed
+    /// in Incognito). The key window's space is focused, unless a Little Arc
+    /// or a private window has the keyboard (`extensionWindowFocus`).
     @MainActor
     func logicalWindows() -> [ExtensionLogicalWindow] {
         guard let model else { return [] }
         let store = model.store
         let active = store.activeSpaceID
-        let littleArcKey = model.keyLittleArcID
+        let focus = model.extensionWindowFocus
         // Only tabs with an engine can be in a window. Imported spaces hold
         // thousands of tabs without one; looking each up every 2 s cost a
         // frame. Reading every engine also observes one being made.
@@ -202,14 +212,17 @@ final class ChromiumExtensionHost: ExtensionToolbarBackend {
             // The space's own window, then the windows extensions made as its tabs (Open New Windows as Tabs).
             windows += model.extensionSpaceWindows.logicalWindows(
                 space: space, tabs: tabs.map(\.id), selected: store.selectedTab(inSpace: space)?.id,
-                focused: space == active && littleArcKey == nil
+                focused: space == active && focus == .space
             ) { id in withEngines.contains(id) ? byID[id].flatMap(bridgeTab) : nil }
         }
         for record in store.littleArcLiveWindows {
             guard let engine = model.engineHost.existingLittleArcEngine(record.id, profileID: record.profileID) as? ChromiumEngine,
                   engine.tabID != 0 else { continue }
             windows.append(ExtensionLogicalWindow(key: record.id, tabs: [engine.tabID], activeTab: engine.tabID,
-                                                  focused: littleArcKey == record.id))
+                                                  focused: focus == .littleArc(record.id)))
+        }
+        windows += model.privateLogicalWindows { engine in
+            (engine as? ChromiumEngine).flatMap { $0.tabID != 0 ? $0.tabID : nil }
         }
         return windows
     }
@@ -250,9 +263,7 @@ final class ChromiumExtensionHost: ExtensionToolbarBackend {
     @MainActor
     private func littleArcTabClosed(_ event: ChromiumTabEvent, engine: ChromiumEngine) {
         guard event.closedReason != 0, engine.role == .littleArc, let model,
-              let record = model.store.littleArcLiveWindows.first(where: {
-                  model.engineHost.existingLittleArcEngine($0.id, profileID: $0.profileID) === engine
-              }) else { return }
+              let record = model.littleArcWindow(showing: engine) else { return }
         model.littleArcPageClosed(record.id)
     }
 
@@ -317,6 +328,35 @@ final class ChromiumExtensionHost: ExtensionToolbarBackend {
         guard let model else { return decline(request, "no browser model") }
         let store = model.store
         reconcileWindows()
+        // A request made for a private session stays in it (`PrivateTabRequestRule`): its new tab is a
+        // tab of the private window, never a sidebar tab or a Little Darni of the off-the-record profile.
+        if case .offTheRecord(let session, let parent)? = runtime.profileKey(forEngineProfile: request.profileID) {
+            switch PrivateTabRequestRule.answer(for: request.kind) {
+            case .decline(let reason):
+                return decline(request, reason)
+            case .activate:
+                break
+            case .openPrivateTab:
+                // The same cap as the extension's tabs and windows in the profile (FX-01).
+                if let refusal = model.extensionWindowRefusal(for: request, profile: parent) { return decline(request, refusal) }
+                guard let tabID = runtime.createBlankTab(profile: request.profileID, role: .privateWindow) else {
+                    return decline(request, "tab creation failed")
+                }
+                let pageID = UUID()
+                let engine = ChromiumEngine(runtime: runtime, adopting: ChromiumTabEvent.created(profileID: request.profileID, tabID: tabID, url: "about:blank"),
+                                            initialURL: URL(string: "about:blank")!, context: EngineProfileContext(profileID: parent, isEphemeral: true),
+                                            profileKey: .offTheRecord(session: session, parent: parent), shellID: pageID)
+                model.openPrivateTabFromPage(session: session, parentProfileID: parent, opener: runtime.engine(forTab: request.openerTabID),
+                                             engine: engine, pageID: pageID, select: request.active)
+                reconcileWindows()
+                if request.active {
+                    answerActive(request, tab: tabID)
+                } else {
+                    runtime.respondExtensionTabRequest(request.id, tab: tabID)
+                }
+                return
+            }
+        }
         // A positive window ID names a space, or a window an extension made as tabs of one.
         let windowKey = request.windowID > 0 ? reporter.key(forWindowID: request.windowID) : nil
         let windowSpace = windowKey.flatMap { store.listedSpace(withID: model.extensionSpaceWindows.window(withID: $0)?.space ?? $0)?.id }
@@ -340,13 +380,14 @@ final class ChromiumExtensionHost: ExtensionToolbarBackend {
             runtime.respondExtensionTabRequestInBackground(request.id, tab: tab)
         case .activate(let tab):
             guard let engine = runtime.engine(forTab: tab) else { return decline(request, "tab \(tab) is not open") }
-            if engine.role == .littleArc, let record = store.littleArcLiveWindows.first(where: {
-                model.engineHost.existingLittleArcEngine($0.id, profileID: $0.profileID) === engine
-            }) {
+            if engine.role == .littleArc, let record = model.littleArcWindow(showing: engine) {
                 // Its one tab is its active tab already; the window comes forward only for the user.
                 if case .follow = model.programMayShow(littleArc: record, source: .extensionRequest) {
                     model.requestLittleArcWindow(record.id)
                 }
+            } else if let privateWindow = model.privateWindow(showing: engine), let privateTab = privateWindow.tab(showing: engine) {
+                // A private tab is its window's active tab once selected there; the window stays where it is.
+                privateWindow.select(privateTab.id)
             } else {
                 guard let id = model.engineHost.tabID(showing: engine) else {
                     return decline(request, "tab \(tab) is not a sidebar tab")
@@ -451,18 +492,20 @@ final class ChromiumExtensionHost: ExtensionToolbarBackend {
         let space = sourceTab.flatMap(store.spaceContaining(tabID:)).flatMap { inProfile($0) ? $0 : nil }
             ?? ([active] + store.visibleSpaces.map(\.id)).first(where: inProfile)
         ChromiumLog.info("link open \(event.requestID): disposition \(event.disposition) -> \(placement)")
-        // A private window's link opens as another private window of the same session, as its
-        // popups do; the engine then navigates it with the page as initiator (F-06).
+        // A private window's link opens as a tab of that window, on its session; the engine
+        // then navigates it with the page as initiator (F-06). ⌘-click leaves it in the background.
         if case .offTheRecord(let session, let parent)? = runtime.profileKey(forEngineProfile: event.profileID) {
             if case .decline(let reason) = placement { return declineLink(event, reason) }
             guard let tabID = runtime.createBlankTab(profile: event.profileID, role: .privateWindow) else {
                 return declineLink(event, "tab creation failed")
             }
             let blank = URL(string: "about:blank")!
+            let pageID = UUID()
             let engine = ChromiumEngine(runtime: runtime, adopting: ChromiumTabEvent.created(profileID: event.profileID, tabID: tabID, url: "about:blank"),
                                         initialURL: blank, context: EngineProfileContext(profileID: parent, isEphemeral: true),
-                                        profileKey: .offTheRecord(session: session, parent: parent), shellID: UUID())
-            model.openPrivateWindow(session: session, parentProfileID: parent, engine: engine)
+                                        profileKey: .offTheRecord(session: session, parent: parent), shellID: pageID)
+            model.openPrivateTabFromPage(session: session, parentProfileID: parent, opener: source, engine: engine, pageID: pageID,
+                                         select: placement.isActive)
             reconcileWindows()
             runtime.respondLinkOpen(event.requestID, tab: tabID)
             return

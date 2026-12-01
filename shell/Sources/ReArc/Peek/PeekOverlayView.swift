@@ -226,16 +226,29 @@ struct PeekBackdropWash<Background: View>: View {
     }
 }
 
-/// The card's own surface: near-white in light, a dark grey in dark, by the
-/// same rule as the card toolbar's ink so its glyphs read on it.
+/// The card's own surface: near-white in light appearance, a dark grey in
+/// dark, as the rest of the window is (`ThemeChromeColors.isWindowDark`),
+/// whatever the space's own colour.
+///
+/// It was taken from the card toolbar's ink rule, which is dark only when
+/// the space's colour is dark too: that rule is for a strip drawn on the
+/// space's gradient. The Peek's card is opaque, so with Settings › Appearance ›
+/// Dark on a light-coloured space it stayed white, with the address in the
+/// dark appearance's white text on it. The glyphs of its address line take
+/// their ink from this surface (`toolbarInk`), not from the gradient's rule.
 struct PeekSurface {
     let isDark: Bool
 
     init(chrome: ThemeChromeColors) {
-        isDark = CardToolbarInk(chrome: chrome, tint: nil).isDark
+        isDark = chrome.isWindowDark
     }
 
-    var fill: Color { isDark ? Color(white: 0.14) : Color(white: 0.992) }
+    /// The card toolbar's measured greys for this surface.
+    var toolbarInk: CardToolbarInk { CardToolbarInk(isDark: isDark) }
+
+    static let darkFill = 0.14
+    static let lightFill = 0.992
+    var fill: Color { isDark ? Color(white: Self.darkFill) : Color(white: Self.lightFill) }
     var hairline: Color { isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.14) }
     var button: Color { isDark ? Color(white: 0.2) : .white }
 }
@@ -342,6 +355,7 @@ private struct PeekAddressLine: View {
         }
         .frame(height: PeekLayout.addressLineHeight)
         .frame(maxWidth: .infinity)
+        .environment(\.cardToolbarInk, surface.toolbarInk)
         .background(surface.fill)
         .contentShape(Rectangle())
         .contextMenu { PeekMoreMenu(model: model) }

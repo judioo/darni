@@ -169,7 +169,7 @@ public struct SidebarSnapshot: Equatable, Codable {
         case boostLibrariesByProfileID
         case easelRefsByID, capturesByID
         case topAppsContainersByProfileID, foldersByID, expandedFolderIDs
-        case archivedTabs, autoArchiveThresholdByProfile
+        case archivedTabs, autoArchiveThresholdByProfile, autoArchiveNeverProfileIDs
         case tabGroups
         case contentBlocking
         case favorites, contentBySpace
@@ -415,6 +415,9 @@ public struct SidebarSnapshot: Equatable, Codable {
                 [Profile.ID: AutoArchiveThreshold].self,
                 forKey: .autoArchiveThresholdByProfile
             ) ?? [:]
+            for id in ((try? c.decodeIfPresent([Profile.ID].self, forKey: .autoArchiveNeverProfileIDs)) ?? nil) ?? [] {
+                autoArchiveThresholdByProfile[id] = .never
+            }
             schemaVersion = SidebarSnapshot.schemaVersion
         } else {
             self = Self.applyV9ToV10Migration(self)
@@ -467,7 +470,12 @@ public struct SidebarSnapshot: Equatable, Codable {
         try c.encode(foldersByID, forKey: .foldersByID)
         try c.encode(expandedFolderIDs, forKey: .expandedFolderIDs)
         try c.encode(archivedTabs, forKey: .archivedTabs)
-        try c.encode(autoArchiveThresholdByProfile, forKey: .autoArchiveThresholdByProfile)
+        // "Never" has a key of its own: a build from before it fails the whole
+        // file on a threshold it does not know, and then sets the sidebar aside
+        // as damaged. Such a build reads these profiles as the default instead.
+        let never = autoArchiveThresholdByProfile.filter { $0.value == .never }.keys.sorted { $0.uuidString < $1.uuidString }
+        try c.encode(autoArchiveThresholdByProfile.filter { $0.value != .never }, forKey: .autoArchiveThresholdByProfile)
+        if !never.isEmpty { try c.encode(never, forKey: .autoArchiveNeverProfileIDs) }
     }
 
     /// Favorites were one global strip before schema 10; Arc keys `topApps`

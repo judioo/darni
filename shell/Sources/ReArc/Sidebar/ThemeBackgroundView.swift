@@ -199,6 +199,14 @@ struct ThemeChromeColors: Equatable {
         self.backdrop = backdrop
     }
 
+    /// A sidebar's colours on `theme` in a window of that appearance: the inks
+    /// fitted to the theme's own backdrop. A space's (`SpaceThemeColorCache`)
+    /// and a private window's (`PrivateWindowTheme`) are made this way.
+    static func sidebar(theme: SpaceTheme, dark: Bool) -> ThemeChromeColors {
+        let backdrop = SidebarBackdrop(theme: theme, dark: dark)
+        return ThemeChromeColors(theme: theme, dark: backdrop.prefersLightInk, windowDark: dark, backdrop: backdrop)
+    }
+
     static let fallback = ThemeChromeColors(theme: .arcDefault, dark: false)
     private static let fallbackDark = ThemeChromeColors(theme: .arcDefault, dark: true)
 
@@ -230,8 +238,7 @@ final class SpaceThemeColorCache {
         if let entry = entries[spaceID], entry.theme == theme,
            let colors = dark ? entry.dark : entry.light { return colors }
         var entry = entries[spaceID].flatMap { $0.theme == theme ? $0 : nil } ?? Entry(theme: theme)
-        let backdrop = SidebarBackdrop(theme: theme, dark: dark)
-        let colors = ThemeChromeColors(theme: theme, dark: backdrop.prefersLightInk, windowDark: dark, backdrop: backdrop)
+        let colors = ThemeChromeColors.sidebar(theme: theme, dark: dark)
         buildCount += 1
         if dark { entry.dark = colors } else { entry.light = colors }
         entries[spaceID] = entry

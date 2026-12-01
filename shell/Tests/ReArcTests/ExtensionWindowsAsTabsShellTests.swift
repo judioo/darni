@@ -331,13 +331,18 @@ final class ExtensionWindowsAsTabsShellTests: XCTestCase {
         let window = NSWindow(contentRect: .zero, styleMask: .titled, backing: .buffered, defer: true)
         privateWindow.hostWindow = window
         model.keyWindowProvider = { window }
+        // As the private window's view reports it taking the keyboard: extensions
+        // see it as the focused window (`extensionWindowFocus`) from then on.
+        model.privateWindowBecameKey(privateWindow.id)
         XCTAssertNil(model.extensionWindowTabSpace(for: Self.claude), "a private window is not a space of the profile")
         let tabs = model.store.displayTabs(in: model.store.activeSpaceID).count
         guard case .littleArc = host.request(.createWindow, by: Self.claude, profile: model.store.activeProfileID) else {
             return XCTFail("as before the switch")
         }
         XCTAssertEqual(model.store.displayTabs(in: model.store.activeSpaceID).count, tabs)
+        // A browser window takes the keyboard back (`windowBecameKey` clears the private window's).
         model.keyWindowProvider = { nil }
+        model.keyPrivateWindowID = nil
         XCTAssertEqual(model.extensionWindowTabSpace(for: Self.claude), model.store.activeSpaceID)
     }
 
