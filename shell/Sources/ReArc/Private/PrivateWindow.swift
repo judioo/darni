@@ -46,6 +46,12 @@ final class PrivateWindowModel: Identifiable {
     let parentProfileID: Profile.ID
     /// A window with a sidebar of tabs, or a popup with one page.
     let opening: PrivateWindowPlacement.Opening
+    /// The window's sidebar in what the shell keeps per window (⌘S: shown or
+    /// hidden, `SidebarVisibility`). It is no browser window: the sidebar's
+    /// store never hears of it.
+    var sidebarID: SidebarWindowID { SidebarWindowID(id) }
+    /// A popup shows one page under its own header: it has no sidebar to hide.
+    var hasSidebar: Bool { opening == .page }
     /// Never empty: closing the last tab closes the window.
     private(set) var tabs: [PrivateTab]
     private(set) var selectedTabID: PrivateTab.ID
@@ -57,6 +63,8 @@ final class PrivateWindowModel: Identifiable {
     var addressError: String?
     /// ⌘L and ⌘T: each change puts the keyboard in the address field, its text selected.
     var addressFocusRequest = 0
+    /// The last request the address field answered. A hidden sidebar has no field: it answers when ⌘L brings it back.
+    @ObservationIgnored var addressFocusHandled = 0
 
     init(id: UUID = UUID(), session: UUID, parentProfileID: Profile.ID, tab: PrivateTab,
          opening: PrivateWindowPlacement.Opening = .page, placement: PrivateWindowPlacement.Placement? = nil) {
@@ -225,6 +233,8 @@ extension BrowserViewModel {
         }
         let window = PrivateWindowModel(session: session, parentProfileID: parent, tab: tab, opening: opening, placement: placement)
         privateWindows[window.id] = window
+        // Its sidebar starts shown whatever the window it was opened from has: the address field is in it.
+        if window.hasSidebar { sidebarVisibility.open(window.sidebarID) }
         if let windowPresenter {
             windowPresenter.presentPrivateWindow(window)
         } else {
@@ -263,7 +273,15 @@ extension BrowserViewModel {
             return
         }
         openPrivateTab(in: window)
+        focusPrivateAddress(in: window)
+    }
+
+    /// ⌘L and ⌘T in a private window: the keyboard in its address field. The
+    /// field is in the sidebar, so a hidden sidebar comes back for it (as a
+    /// browser window's does for the Library).
+    func focusPrivateAddress(in window: PrivateWindowModel) {
         window.addressFocusRequest += 1
+        if window.hasSidebar, !isSidebarVisible(in: window.sidebarID) { toggleSidebar(in: window.sidebarID) }
     }
 
     /// Closes a private tab. The last one takes its window with it, and the
@@ -308,6 +326,7 @@ extension BrowserViewModel {
     func privateWindowClosed(_ id: UUID) {
         guard let window = privateWindows.removeValue(forKey: id) else { return }
         if keyPrivateWindowID == id { keyPrivateWindowID = nil }
+        forgetSidebarVisibility(for: window.sidebarID)
         window.tabs.forEach(forgetPrivatePage)
         if !privateWindows.values.contains(where: { $0.session == window.session }) {
             sitePermissions.dropScope(SitePermissionStore.ephemeralPrefix + window.session.uuidString)
@@ -317,11 +336,28 @@ extension BrowserViewModel {
         }
     }
 
-    /// The private window that is the key window, if any.
+    /// The private window that has the keyboard, if one has: the key window,
+    /// or the window a key popover or sheet belongs to. Commands (⌘T, ⌘S, ⌘W
+    /// and the rest) go to it and never to the browser window behind it.
+    /// With a popover of a private window key, the key window alone said "no
+    /// private window", and every command went to the browser window.
     var keyPrivateWindow: PrivateWindowModel? {
-        guard !privateWindows.isEmpty, let key = keyWindowProvider() else { return nil }
-        return privateWindows.values.first { $0.hostWindow === key }
+        guard !privateWindows.isEmpty, var key = keyWindowProvider() else { return nil }
+        // At most a popover on a sheet on a window: a few steps.
+        for _ in 0 ..< 8 {
+            if let window = privateWindows.values.first(where: { $0.hostWindow === key }) { return window }
+            guard let owner = key.sheetParent ?? key.parent else { return nil }
+            key = owner
+        }
+        return nil
     }
+
+    /// Commands of a browser window (its spaces, pins, folders, splits,
+    /// Library, Peek and captures) have nothing to act on while a private
+    /// window has the keyboard: their menu items are off there
+    /// (`ShellMenuItem.inBrowserWindowOnly`). They used to act on the browser
+    /// window behind it.
+    var browserWindowHasCommands: Bool { keyPrivateWindow == nil }
 
     /// A private window took the keyboard (its view tells).
     func privateWindowBecameKey(_ id: UUID) {
@@ -417,7 +453,6 @@ extension BrowserViewModel {
 struct PrivateWindowView: View {
     @Bindable var model: BrowserViewModel
     let window: PrivateWindowModel
-    @Environment(\.colorScheme) private var colorScheme
     @FocusState private var addressFocused: Bool
 
     var body: some View {
@@ -425,8 +460,6 @@ struct PrivateWindowView: View {
             header
             Divider()
             window.engine.makeView()
-                // No space here: the page's cards take the default theme in this window's appearance.
-                .environment(\.themeChrome, .outsideSpaces(dark: colorScheme == .dark))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .findBar(model.findBar, for: window.engine)
                 // The reader here loads no picture: its page is not this window's session.
@@ -437,7 +470,9 @@ struct PrivateWindowView: View {
         .overlay(alignment: .top) {
             DebuggerMarkerLayer(model: model, tabIDs: [window.selectedTabID], toolbarHeight: 36, cornerRadius: 0)
         }
-        .background(Color.purple.opacity(0.08))
+        // The private theme, as the window with a sidebar has it: the page's cards take it too.
+        .background(Color(PrivateWindowTheme.charcoal))
+        .privateWindowLook()
         .background(PrivateWindowReader(window: window))
         .background(WindowKeyObserver(onBecameKey: { model.privateWindowBecameKey(window.id) }, onClose: {}))
         .navigationTitle(window.title)
@@ -451,10 +486,6 @@ struct PrivateWindowView: View {
 
     private var header: some View {
         HStack(spacing: 8) {
-            Label("Private", systemImage: "eyeglasses")
-                .labelStyle(.iconOnly)
-                .foregroundStyle(.purple)
-                .help("Private window: cookies and site data are discarded when it closes")
             Button { window.engine.goBack() } label: { Image(systemName: "chevron.left") }
                 .disabled(!window.engine.canGoBack)
             Button { window.engine.goForward() } label: { Image(systemName: "chevron.right") }
@@ -463,22 +494,35 @@ struct PrivateWindowView: View {
             // Site information, as at the start of the address in the main window: what the
             // site may do in this private session (its rules end with the session).
             if let site = SiteControlCenter.site(for: window.engine.currentURL) {
-                SiteInfoButton(model: model, engine: window.engine, site: site, ink: .secondary, showsPanelLinks: false)
+                SiteInfoButton(model: model, engine: window.engine, site: site, ink: chrome.secondaryText, showsPanelLinks: false)
             }
-            TextField(AddressFieldCopy.privateWindowPlaceholder, text: Bindable(window).addressText)
-                .textFieldStyle(.roundedBorder)
-                .focused($addressFocused)
-                .onSubmit {
-                    window.submitAddress(
-                        schemes: model.engineHost.navigationSchemes,
-                        provider: model.commandBarServices.searchProvider(for: model.settingsProfileID(for: window.parentProfileID))
-                    )
-                }
-            ReaderAddressButton(model: model, pageID: window.selectedTabID, engine: window.engine)
+            // The address in the theme's field, the word and the eyes at its end.
+            HStack(spacing: 4) {
+                TextField(AddressFieldCopy.privateWindowPlaceholder, text: Bindable(window).addressText,
+                          prompt: Text(AddressFieldCopy.privateWindowPlaceholder).foregroundStyle(chrome.secondaryText))
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 13))
+                    .foregroundStyle(chrome.title)
+                    .addressFieldInput()
+                    .focused($addressFocused)
+                    .accessibilityLabel("Address")
+                    .onSubmit {
+                        window.submitAddress(
+                            schemes: model.engineHost.navigationSchemes,
+                            provider: model.commandBarServices.searchProvider(for: model.settingsProfileID(for: window.parentProfileID))
+                        )
+                    }
+                PrivateAddressMark(showsLabel: true)
+            }
+            .padding(.leading, 9)
+            .padding(.trailing, 5)
+            .frame(height: 28)
+            .background(PrivateWindowTheme.field(focused: addressFocused), in: RoundedRectangle(cornerRadius: 8))
+            ReaderAddressButton(model: model, pageID: window.selectedTabID, engine: window.engine, ink: chrome.secondaryText)
             if let error = window.addressError {
                 Text(error)
                     .font(.caption)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(Color(PrivateWindowTheme.error))
             }
             if !PageZoom.isDefault(window.engine.zoomFactor) {
                 Button("\(PageZoom.percent(window.engine.zoomFactor))%") { window.engine.setZoomFactor(1.0) }
@@ -487,10 +531,14 @@ struct PrivateWindowView: View {
             }
         }
         .buttonStyle(.borderless)
+        .foregroundStyle(chrome.glyph)
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(.bar)
+        .background(Color(PrivateWindowTheme.charcoal))
     }
+
+    /// This view sets the theme for what is under it, so it reads the theme itself.
+    private var chrome: ThemeChromeColors { PrivateWindowTheme.chrome }
 }
 
 /// Records the NSWindow hosting a private window, for key-window commands

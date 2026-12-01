@@ -922,6 +922,17 @@ final class ChromiumShell: NSObject, BrowserWindowPresenting, NSWindowDelegate {
         MainActor.assumeIsolated { _ = openBrowserWindow() }
     }
 
+    /// ⌘W in a browser window with nothing selected: closed as File › Close Window closes it.
+    /// Only when that window is the key one: ⌘W from a panel, a sheet or the sunrise over an
+    /// empty browser window (`CloseShortcutTarget` leaves those to "the tab behind") closes nothing.
+    func closeBrowserWindow(_ id: SidebarWindowID?) {
+        let browsers = browserWindows
+        let match = id.flatMap { id in browsers.first { sidebarWindowID(of: $0) == id } }
+            ?? browsers.first { $0.isKeyWindow } ?? (browsers.count == 1 ? browsers.first : nil)
+        guard let match, EmptyWindowClose.allows(keyWindow: NSApp.keyWindow, browserWindow: match) else { return }
+        closeWindow(match)
+    }
+
     func focusBrowserWindow(_ id: SidebarWindowID) {
         let match = windows.values.first { if case .browser(id) = $0.role { return true } else { return false } }
         guard let window = match?.window else { return }
@@ -1335,10 +1346,11 @@ final class ChromiumShell: NSObject, BrowserWindowPresenting, NSWindowDelegate {
         // open from its buttons and from here (docs/STOCK-SETTINGS-ROUTES.md).
         app.addItem(target.item("Settings…", ",") { model.showSettings() })
         if runtime.capabilities.navigationExtended {
+            // From a private window these open in a browser window, which comes forward.
             app.addItem(target.item("Clear Browsing Data…", "\u{8}", [.command, .shift]) {
-                model.openBrowserPage(.clearBrowsingData)
+                model.openBrowserPageFromMenu(.clearBrowsingData)
             })
-            app.addItem(target.item("About Chromium Engine", "") { model.openBrowserPage(.version) })
+            app.addItem(target.item("About Chromium Engine", "") { model.openBrowserPageFromMenu(.version) })
             app.addItem(.separator())
         }
         app.addItem(target.item("Set Darni as Default Browser…", "") { model.setAsDefaultBrowser() })
@@ -1371,7 +1383,7 @@ final class ChromiumShell: NSObject, BrowserWindowPresenting, NSWindowDelegate {
                 model.openPrivateWindow()
             })
         }
-        file.addItem(target.item("Reopen Closed Tab", "t", [.command, .shift]) { model.reopenClosedTab() })
+        target.add(ShellMenus.reopenClosedTab(model), to: file)
         file.addItem(target.item("Open Command Bar", "l") { model.focusLocation() })
         target.add(ShellMenus.peek(model), to: file)
         file.addItem(.separator())
@@ -1416,9 +1428,8 @@ final class ChromiumShell: NSObject, BrowserWindowPresenting, NSWindowDelegate {
 
         let view = NSMenu(title: "View")
         // Arc's title flips with the sidebar; ReArc's mini sidebar sits beside it.
-        target.add([[ShellMenuItem("Hide Sidebar", "s", liveTitle: { model.sidebarMenuTitle }) {
-            model.toggleSidebar()
-        }] + ShellMenus.miniSidebar(model)], to: view)
+        // Both follow the window that has the keyboard, a private window included.
+        target.add(ShellMenus.sidebar(model), to: view)
         view.addItem(.separator())
         target.add(ShellMenus.viewPageAndSplit(model), to: view)
         if runtime.capabilities.downloads {
@@ -1440,7 +1451,7 @@ final class ChromiumShell: NSObject, BrowserWindowPresenting, NSWindowDelegate {
         fullScreen.keyEquivalentModifierMask = [.command, .control]
         if runtime.capabilities.navigationExtended {
             view.addItem(.separator())
-            view.addItem(target.item("View Page Source", "u", [.command, .option]) { model.viewSelectedPageSource() })
+            target.add(ShellMenus.viewSource(model), to: view)
         }
         if runtime.capabilities.devTools {
             let developer = NSMenu(title: "Developer")
@@ -1451,13 +1462,22 @@ final class ChromiumShell: NSObject, BrowserWindowPresenting, NSWindowDelegate {
             view.addItem(.separator())
             target.add(ShellMenus.browserPages(model), to: view)
             if runtime.capabilities.extensionToolbar {
-                view.addItem(target.item("Chrome Web Store", "") { model.openChromeWebStore() })
+                view.addItem(target.item("Chrome Web Store", "") { model.openChromeWebStoreFromMenu() })
             }
         }
         main.addSubmenu(view, title: "View")
 
         let tabs = NSMenu(title: "Tabs")
         let close = target.item("Close Tab", "w") { [weak self] in
+            // A private window: its selected tab, and with one tab left the window. It is
+            // "another key window" below, where ⌘W closed it with every tab it had.
+            if let privateWindow = model.keyPrivateWindow {
+                switch PrivateWindowClose.resolve(privateWindow) {
+                case .tab(let id): model.closePrivateTab(id, in: privateWindow)
+                case .window: if let host = privateWindow.hostWindow { self?.closeWindow(host) }
+                }
+                return
+            }
             // Any other key window (About, Settings, Import, DevTools, a private
             // or Little Arc window): Cmd+W closes it, never a tab behind it.
             if let self, let window = NSApp.keyWindow, self.closeShortcutTarget(window) == .keyWindow {

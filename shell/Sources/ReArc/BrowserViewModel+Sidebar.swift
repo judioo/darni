@@ -230,7 +230,8 @@ extension BrowserViewModel {
     var closeTabMenuTitle: String {
         guard keyPrivateWindow == nil else { return "Close Tab" }
         if let ids = keySelectionIDs { return closeMenuTitle(for: ids) }
-        guard let id = store.selectedTabID else { return "Close Tab" }
+        // Nothing in the window to close: ⌘W closes the window (`closeSelectedTab`).
+        guard let id = store.selectedTabID else { return closeShortcutClosesWindow(in: store.keyWindowID) ? "Close Window" : "Close Tab" }
         return closeKind(of: id).menuTitle
     }
 

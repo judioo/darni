@@ -363,6 +363,15 @@ try {
   check(["clipped-rect", "clipped-path", "one-pixel", "far-left", "far-above"].every((l) => labels.alone.text.includes(l) && !labelText.includes(l))
         && labelText.includes("seen-by-everyone") && labelText.includes("folded-away-text"),
         "screen-reader-text: every label kept for screen readers alone is left out, and text the page shows or folds away stays");
+  // A magazine's feature: headings written for the outline, which the style sheet hides.
+  const outline = await photoPage("outline-headings", "/reader/photo/lead-");
+  const outlineText = flat(outline.read.content);
+  const unseen = ["Authored by", "Article body copy", "Pushed off the page", "Hidden by the sheet", "Without a size", "In a hidden wrapper", "A role of heading"];
+  check(["Authored by", "Article body copy"].every((h) => outline.alone.text.includes(h)),
+        `outline-headings: Readability alone keeps the headings the page hides (the control): ${JSON.stringify(outline.alone.text.slice(0, 200))}`);
+  check(unseen.every((h) => !outlineText.includes(h)), `outline-headings: no heading the page hides is in the article: ${JSON.stringify(unseen.filter((h) => outlineText.includes(h)))}`);
+  check(["The last miller", "See-through until scrolled to", "Folded away with its text"].every((h) => outlineText.includes(h)),
+        "outline-headings: a heading the page shows, or folds away with its text, stays");
 
   socket.close();
   exitCode = failures === 0 ? 0 : 1;

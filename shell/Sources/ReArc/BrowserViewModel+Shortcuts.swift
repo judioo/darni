@@ -36,6 +36,12 @@ extension BrowserViewModel {
 
     /// ⌘J: scrolls the page's selection into view.
     func jumpToSelection() {
+        // A private window's own page, not the tab of the browser window behind it.
+        if let window = keyPrivateWindow {
+            guard let reader = window.engine as? PageSelectionReading else { return }
+            Task { _ = await reader.scrollSelectionIntoView() }
+            return
+        }
         guard let id = store.selectedTabID, let tab = store.tab(withID: id),
               let reader = engineHost.engine(forTabID: id, profileID: profileID(for: tab)) as? PageSelectionReading else { return }
         Task { _ = await reader.scrollSelectionIntoView() }

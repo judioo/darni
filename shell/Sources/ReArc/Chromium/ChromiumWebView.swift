@@ -240,6 +240,7 @@ final class ChromiumHostView: NSView {
         let pageHadFocus = window.map { Self.contains(lease.view, firstResponderOf: $0) } ?? false
         if pageHadFocus { window?.makeFirstResponder(nil) }
         if detach {
+            if window != nil, !isHiddenOrHasHiddenAncestor, lease.view.alphaValue != 0 { Self.pagesDetachedWhileDrawn += 1 }
             let status = PerfSignposts.engineCall("ViewDetach") { ReArcViewDetach(lease.tabID, lease.attachmentID) }
             if status != .rearcOK, status != ReArcStatus(REARC_STALE_ATTACHMENT) {
                 ChromiumLog.info("tab \(lease.tabID) detach rejected: \(status.rearcName)")
@@ -258,6 +259,32 @@ final class ChromiumHostView: NSView {
             DispatchQueue.main.async { [engine] in engine.returnOwedPageFocus() }
         }
     }
+
+    /// `PageLeaveHiding`: the page's view stops being drawn, and that alone is sent to the
+    /// screen now (`CATransaction.flush`), ahead of the detach that follows in this turn. The
+    /// engine's detach hides the page, the GPU process drops its picture at once, and the
+    /// window's own change (this host leaving, what is drawn instead) is committed only when
+    /// the turn ends: without this the page's view could show for a frame or two with no
+    /// picture, which is the engine's white. Should nothing take the page out after all, it
+    /// is drawn again after `leaveHideLimit`.
+    func hidePageNow() {
+        guard let lease, window != nil, lease.view.alphaValue != 0 else { return }
+        lease.view.alphaValue = 0
+        CATransaction.flush()
+        Self.pagesHiddenBeforeLeaving += 1
+        let attachment = lease.attachmentID
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.leaveHideLimit) { [weak self] in
+            guard let self, let lease = self.lease, lease.attachmentID == attachment else { return }
+            lease.view.alphaValue = 1
+        }
+    }
+
+    static let leaveHideLimit: TimeInterval = 0.5
+    /// Pages whose view stopped being drawn before it was taken out, and pages detached
+    /// from a window while still drawn (a tab switch does that, and shows another page in
+    /// the same change). For the self-test: a Peek's close and an unload add to the first only.
+    nonisolated(unsafe) static var pagesHiddenBeforeLeaving = 0
+    nonisolated(unsafe) static var pagesDetachedWhileDrawn = 0
 
     /// The hidden views from `view` up, innermost first.
     private static func hiddenAncestry(of view: NSView) -> String {
@@ -350,6 +377,10 @@ final class ChromiumHostView: NSView {
             }
         }
     }
+}
+
+extension ChromiumEngine: PageLeaveHiding {
+    func hidePageBeforeItLeaves() { leaseHolder?.hidePageNow() }
 }
 
 /// Takes pointer and Escape input over the Chromium view while the boost

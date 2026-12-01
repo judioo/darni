@@ -56,6 +56,9 @@ extension BrowserViewModel {
     /// where they are and moves its edge on ⌘S's curve, with the page laid
     /// out once (`SidebarWidthMorph`); under Reduce Motion it switches at once.
     func toggleMiniSidebar(in window: SidebarWindowID? = nil) {
+        // A private window's sidebar has no mini column (its address field is in the
+        // sidebar): ⇧⌘S there does nothing. It used to change the browser window behind it.
+        guard window != nil || browserWindowHasCommands else { return }
         guard let target = window ?? store.keyWindowID else { return }
         let before = Double(sidebarWidth(in: target))
         let current = sidebarMorphs[target]

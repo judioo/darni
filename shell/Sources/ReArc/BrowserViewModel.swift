@@ -735,6 +735,12 @@ final class BrowserViewModel {
     @ObservationIgnored var peekCoverClock: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     /// The NSWindow the Peek opened in: only its keys (Esc) reach it.
     @ObservationIgnored weak var peekHostWindow: NSWindow?
+    /// Tabs whose page is coming back after an unload and has drawn nothing yet: the page
+    /// is not drawn until it has (`BrowserViewModel+PageReturn`).
+    var pagesReturning: Set<Tab.ID> = []
+    @ObservationIgnored var pageReturns: [Tab.ID: PageReturn] = [:]
+    /// Why each tab's last return ended, for tests and the self-test.
+    @ObservationIgnored var pageReturnLifts: [Tab.ID: PeekPageCover.Lift] = [:]
     /// The mouse-up of a click the Peek took (`handlePeekMouse`).
     @ObservationIgnored var peekSwallowsMouseUp: NSEvent.EventType?
     var focusedLittleArcID: LittleArcWindow.ID?
@@ -1236,6 +1242,7 @@ final class BrowserViewModel {
 
     func releaseEngine(for id: Tab.ID) {
         reader.forget(tabID: id)
+        endPageReturn(id)
         faviconObservedEngines[id] = nil
         titleObservedEngines[id] = nil
         observedPageTitles[id] = nil
@@ -1309,10 +1316,31 @@ final class BrowserViewModel {
         loadSelectedIfNeeded()
     }
 
+    /// ⌘W: the selection's rows, else the selected tab. In a browser window that shows
+    /// nothing (a new window from ⌘N, a window left blank by an unload) it closes the
+    /// window, as in Arc; until 1615 it did nothing there and only ⇧⌘W closed the window.
     func closeSelectedTab() {
         if let ids = keySelectionIDs { return closeItems(ids) }
-        guard let id = store.selectedTabID else { return }
+        guard let id = store.selectedTabID else { return closeKeyWindowIfEmpty() }
         closeTab(id)
+    }
+
+    /// Whether ⌘W in browser window `window` closes the window: nothing is selected in it
+    /// (no tab, split, Easel or note), and nothing else is on its card for ⌘W to be about
+    /// (a Peek, the Library's page).
+    ///
+    /// The last browser window closes this way too, as Arc's does and as ⇧⌘W and the
+    /// window's own close button do here: Darni keeps running, and its Dock icon or ⌘N
+    /// opens a window again.
+    func closeShortcutClosesWindow(in window: SidebarWindowID?) -> Bool {
+        keyPrivateWindow == nil && keySelectionIDs == nil && selectedItemID(in: window) == nil
+            && !showsPeek(in: window) && librarySection(in: window)?.coversPage != true
+    }
+
+    private func closeKeyWindowIfEmpty() {
+        let window = store.keyWindowID
+        guard closeShortcutClosesWindow(in: window) else { return }
+        windowPresenter?.closeBrowserWindow(window)
     }
 
     func selectSpace(_ id: Space.ID) {
@@ -1433,7 +1461,7 @@ final class BrowserViewModel {
         scheduleTransientWarmup()
         library.closeStale { [unowned self] in selectedItemID(in: $0) }
         applyAutoPiPOnTabSwitch()
-        noteVisibleTabsShown()
+        let backFromUnload = noteVisibleTabsShown()
         TabThumbnails.shared.tabShown(in: self)
         if store.selectedEaselRef != nil { return }
         if let split = activeSplit {
@@ -1453,6 +1481,8 @@ final class BrowserViewModel {
         let engine = engineHost.engine(for: tab, profileID: profileID(for: tab))
         configureLinkPeek(on: engine, tab: tab)
         loadStoredPageIfNeeded(engine, for: tab)
+        // Its page comes back after an unload: not drawn until it has drawn something.
+        if backFromUnload.contains(tab.id) { beginPageReturn(tab.id, engine: engine) }
         (engine as? PageZoomRefreshing)?.refreshZoomFactor()
         wireMediaObserver(for: tab)
         syncBoosts(for: tab)
@@ -1803,6 +1833,9 @@ final class BrowserViewModel {
     /// or moved into a tab just goes.
     func dismissPeek(animated: Bool = true) {
         guard let session = peekSession else { return }
+        // The card keeps its surface until the page is gone: the page stops being drawn
+        // first, so no frame shows its view without its picture (`PageLeaveHiding`).
+        (peekEngine as? PageLeaveHiding)?.hidePageBeforeItLeaves()
         endPeekCover()
         engineHost.removeEphemeral(id: session.engineID, profileID: session.profileID)
         peekSession = nil
@@ -2108,7 +2141,7 @@ final class BrowserViewModel {
     func focusLocation() {
         // A private window's own address field, never the command bar.
         if let window = keyPrivateWindow {
-            window.addressFocusRequest += 1
+            focusPrivateAddress(in: window)
             return
         }
         PerfSignposts.interaction(.commandBarOpen, isCommandBarPresented ? "close" : "open")

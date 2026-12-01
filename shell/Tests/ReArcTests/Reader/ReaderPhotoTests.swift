@@ -288,6 +288,56 @@ final class ReaderPhotoTests: XCTestCase {
         XCTAssertTrue(reader.body.contains(">the ledgers</a>"), reader.body)
     }
 
+    // MARK: Headings for the outline, the site's name in the title, the headline twice
+
+    /// Readability's own reading of the page with nothing done around it: its title, and the headings it keeps.
+    private func whatReadabilityKeeps(in engine: WKEngine) async throws -> (title: String, headings: [String]) {
+        let readability = try ReaderScripts.vendored(ReaderScripts.readabilityFile, sha256: ReaderScripts.readabilitySHA256)
+        let json = try await ReaderWebKitEvaluation.evaluate("""
+            (function () { var module;
+            \(readability)
+            var article = new Readability(document.cloneNode(true), {serializer: function (e) { return e; }}).parse();
+            if (!article) return JSON.stringify({title: "", headings: []});
+            return JSON.stringify({title: article.title || "", headings: Array.prototype.map.call(
+              article.content.querySelectorAll("h1, h2, h3, h4, h5, h6, [role=heading]"), function (h) { return h.textContent.trim(); })});
+            })()
+            """, in: engine.webView)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+        return (object["title"] as? String ?? "", object["headings"] as? [String] ?? [])
+    }
+
+    /// A magazine's feature (Hakai, 1615 clips): the reader printed "Authored by" and "Article
+    /// body copy" as headings, its title ended "| Hakai Magazine", and the headline came a
+    /// second time under the lead photo's caption.
+    func testHeadingsThePageHidesTheSitesNameAndTheSecondHeadlineAreLeftOut() async throws {
+        let engine = try await engine(showing: Fixture.outlineHeadingsPath, loaded: [Fixture.leadPicture])
+        let before = try await whatReadabilityKeeps(in: engine)
+        XCTAssertEqual(before.title, "\(Fixture.title) | \(Fixture.site)", "the page no longer models the fault")
+        for heading in ["Authored by", "Article body copy", Fixture.title] {
+            XCTAssertTrue(before.headings.contains(heading), "the page no longer models the fault: \(heading) is not in \(before.headings)")
+        }
+
+        let reader = try await open(Fixture.outlineHeadingsPath, in: engine)
+        XCTAssertEqual(reader.article.title, Fixture.title, "the site's name is said once, above the title")
+        XCTAssertEqual(reader.article.siteName, Fixture.site)
+        for heading in Fixture.unseenHeadings { XCTAssertFalse(reader.body.contains(heading), "\(heading) in \(reader.body)") }
+        for heading in Fixture.seenHeadings { XCTAssertTrue(reader.body.contains(heading), "\(heading) is not in \(reader.body)") }
+        XCTAssertTrue(reader.body.contains("<h2>The last miller</h2>"), reader.body)
+        XCTAssertTrue(reader.body.contains("folded-away-text"), reader.body)
+        // The headline is the reader's own header: the article starts with its photo, caption and deck.
+        XCTAssertFalse(reader.body.contains(">\(Fixture.title)<"), "the headline is said again in \(reader.body)")
+        XCTAssertTrue(reader.body.hasPrefix("<figure>\(image(Fixture.leadPicture, alt: "The mill from the sea wall"))"), reader.body)
+        assertInOrder([Fixture.leadCaption, "A mill that keeps the sea", "by A. Tidewater", String(Fixture.text[0].prefix(40)), "The last miller",
+                       String(Fixture.text[2].prefix(40)), String(Fixture.text[4].prefix(40))], in: reader.body)
+        XCTAssertEqual(reader.article.imagesShown, 1)
+        XCTAssertFalse(reader.body.contains("data-darni"), reader.body)
+        // The whole page, as the reader writes it, names the site once and the headline once.
+        let page = ReaderHTML.document(for: reader.article, appearance: ReaderAppearance())
+        XCTAssertEqual(page.components(separatedBy: "<h1>").count - 1, 1)
+        XCTAssertTrue(page.contains("<h1>\(Fixture.title)</h1>"), "the reader's own header")
+        XCTAssertFalse(page.contains("| \(Fixture.site)"))
+    }
+
     // MARK: The page is only read
 
     /// Putting photos back reads the page (its tree, its styles, its layout) and changes

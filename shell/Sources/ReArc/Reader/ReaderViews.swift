@@ -45,9 +45,11 @@ struct ReaderAddressButton: View {
                 .accessibilityIdentifier("reader-button")
             }
         }
+        // Every load is looked at afresh (a reload, a tab opened again after an unload), and a
+        // page too busy to answer is asked again while it is the page shown.
         .task(id: PageKey(pageID: pageID, url: engine?.currentURL, isLoading: engine?.isLoading ?? true)) {
             guard let pageID, let engine else { return }
-            model.detectReaderArticle(forPage: pageID, engine: engine)
+            await model.keepLookingForReaderArticle(forPage: pageID, engine: engine)
         }
     }
 }

@@ -231,8 +231,9 @@ struct CommandBarOverlay: View {
                 .font(.system(size: Self.fieldFontSize))
                 .foregroundStyle(Color(CommandBarInk.primaryText(dark: dark)))
                 // Not a credential: AppKit then skips its password AutoFill
-                // check as the field takes the keyboard (≈ 3 ms on ⌘T / ⌘L).
-                .textContentType(.URL)
+                // check as the field takes the keyboard (≈ 3 ms on ⌘T / ⌘L),
+                // and the system puts no panel of its own under the field.
+                .addressFieldInput()
                 .focused($isFieldFocused)
                 .overlay(alignment: .leading) { inlineCompletion(dark: dark) }
                 .onSubmit(onSubmit)

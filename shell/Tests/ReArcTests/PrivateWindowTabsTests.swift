@@ -544,7 +544,7 @@ final class PrivateWindowTabsTests: XCTestCase {
         let named = Self.names(in: host)
         XCTAssertEqual(AccessibilityTree.elements(labelled: "New Tab", in: host, maxDepth: 24).count, 3,
                        "two blank tabs' rows and the New Tab row under them")
-        XCTAssertTrue(named.contains("Private window"), "the glasses mark, in \(named)")
+        XCTAssertTrue(named.contains("Private window"), "the header with the eyes mark, in \(named)")
         XCTAssertTrue(named.contains("Back (⌘[)") && named.contains("Forward (⌘])"))
         XCTAssertTrue(named.contains("Reload (⌘R, ⇧⌘R ignores the cache)"))
         XCTAssertTrue(named.contains("Address"), "a plain address field")

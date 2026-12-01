@@ -87,11 +87,8 @@ struct ReArcApp: App {
             }
             // Cmd+S — toggle the sidebar, replacing File > Save.
             CommandGroup(replacing: .saveItem) {
-                Button(model.sidebarMenuTitle) {
-                    model.toggleSidebar()
-                }
-                .keyboardShortcut("s")
-                ShellMenuButtons(groups: [ShellMenus.miniSidebar(model)], overrides: model.shortcutOverrides)
+                // The window that has the keyboard, a private window included.
+                ShellMenuButtons(groups: ShellMenus.sidebar(model), overrides: model.shortcutOverrides)
             }
             CommandGroup(replacing: .importExport) {
                 ShellMenuButtons(groups: ShellMenus.importing(model, chromiumImporter: false), overrides: model.shortcutOverrides)
@@ -121,10 +118,17 @@ struct ReArcApp: App {
                 // placement for File > Close Window, so BrowserView strips
                 // its key equivalent on launch, leaving this the sole ⌘W.
                 // Named for what it does to the selected tab ("Archive Tab" in Today).
-                Button(model.closeTabMenuTitle) { model.closeSelectedTabOrPrivateWindow() }
-                    .keyboardShortcut("w")
-                Button("Reopen Closed Tab") { model.reopenClosedTab() }
-                    .keyboardShortcut("t", modifiers: [.command, .shift])
+                Button(model.closeTabMenuTitle) {
+                    // A browser window that shows nothing closes (`closeShortcutClosesWindow`);
+                    // here the windows are SwiftUI's own, so the key window closes itself.
+                    if model.closeShortcutClosesWindow(in: model.store.keyWindowID) {
+                        NSApp.keyWindow?.performClose(nil)
+                    } else {
+                        model.closeSelectedTabOrPrivateWindow()
+                    }
+                }
+                .keyboardShortcut("w")
+                ShellMenuButtons(groups: ShellMenus.reopenClosedTab(model), overrides: model.shortcutOverrides)
                 Divider()
                 ShellMenuButtons(groups: ShellMenus.tabNavigation(model), overrides: model.shortcutOverrides)
                 ShellMenuButtons(groups: ShellMenus.tabSwitcher(model), overrides: model.shortcutOverrides)

@@ -15,3 +15,27 @@ enum CloseShortcutTarget: Equatable {
         return .keyWindow
     }
 }
+
+/// ⌘W in a browser window that shows nothing closes that window
+/// (`BrowserViewModel.closeShortcutClosesWindow`), when the keys are that
+/// window's own. With another window key over it (an extension's popup panel,
+/// a sheet, the sunrise at first run) ⌘W is left alone: nobody asked for the
+/// window behind to close.
+enum EmptyWindowClose {
+    static func allows(keyWindow: NSWindow?, browserWindow: NSWindow) -> Bool {
+        keyWindow == nil || keyWindow === browserWindow
+    }
+}
+
+/// ⌘W in a private window: its selected tab, and with one tab left the
+/// window (and its session). On the Chromium shell ⌘W used to close the
+/// whole window whatever it had open, since a private window is "another key
+/// window" to `CloseShortcutTarget`.
+enum PrivateWindowClose: Equatable {
+    case tab(PrivateTab.ID)
+    case window
+
+    static func resolve(_ window: PrivateWindowModel) -> PrivateWindowClose {
+        window.tabs.count > 1 ? .tab(window.selectedTabID) : .window
+    }
+}

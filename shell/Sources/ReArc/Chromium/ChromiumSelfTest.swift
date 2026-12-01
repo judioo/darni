@@ -1565,6 +1565,9 @@ final class ChromiumSelfTest {
                 + "mapping persisted in \(mapURL?.lastPathComponent ?? "-")")
         }
 
+        // The first private window of this run, before any other step puts the keyboard in a text field.
+        try await privateWindowBlankPanelChecks(model: model, shell: shell, browserWindow: first, homeEngine: engineA)
+
         let leaseBefore = engineA.attachmentID ?? 0
         let windowsBefore = runtime.registeredWindowCount
         try await newBrowserWindowSizeChecks(shell: shell, browserWindow: first)
@@ -1604,6 +1607,28 @@ final class ChromiumSelfTest {
         try await wait("the new window closed by its close button") { shell.browserWindowCount == 1 }
         try await checkPageStayed(engineA, in: first, lease: leaseBefore, registeredWindows: windowsBefore,
                                   after: "a new window closed by its close button")
+        // ⌘W in a new, empty window closes the window (1615 clips: it did nothing, and only
+        // ⇧⌘W closed it). In the first window, which shows tab A, ⌘W stays the tab's.
+        guard let fourth = shell.openBrowserWindow() else { throw Failure(description: "New Window opened nothing") }
+        let fourthID = shell.sidebarWindowID(of: fourth), firstID = shell.sidebarWindowID(of: first)
+        // The model's own key window: ⌘W must not be sent while the first window, with tab A, is still the key one.
+        try await wait("a new window for ⌘W, key") {
+            shell.browserWindowCount == 2 && fourth.isVisible && fourthID != nil && store.keyWindowID == fourthID
+        }
+        try check(model.selectedItemID(in: fourthID) == nil && model.closeShortcutClosesWindow(in: fourthID)
+                    && model.closeTabMenuTitle == "Close Window",
+                  "the new window is not one ⌘W closes (selected \(String(describing: model.selectedItemID(in: fourthID))), "
+                    + "menu \(model.closeTabMenuTitle))")
+        let tabsBefore = store.displayTabs().map(\.id)
+        Timer.scheduledTimer(withTimeInterval: 0.05, repeats: false) { _ in MainActor.assumeIsolated { model.closeSelectedTab() } }
+        try await wait("⌘W closed the empty window") { shell.browserWindowCount == 1 && !fourth.isVisible }
+        try check(store.displayTabs().map(\.id) == tabsBefore && store.tab(withID: tabA.id) != nil, "⌘W on the empty window closed a tab")
+        try await wait("the first window key again with tab A") { store.keyWindowID == firstID && model.selectedTab(in: firstID)?.id == tabA.id }
+        try check(!model.closeShortcutClosesWindow(in: firstID) && model.closeTabMenuTitle != "Close Window",
+                  "⌘W would close the window that shows tab A")
+        try await checkPageStayed(engineA, in: first, lease: leaseBefore, registeredWindows: windowsBefore,
+                                  after: "⌘W closed a new, empty window")
+        log("PASS ⌘W in a new, empty window closes the window; in the window that shows a tab it stays the tab's")
         log("PASS New Window: starts with nothing selected; tab A stays in window 1 on lease \(leaseBefore) while new windows open "
             + "and close (closed from here, by the close button, and two closed with the next opened in the same turn); "
             + "no closed window registered with the engine (\(windowsBefore)); one live attachment throughout; app still running")
@@ -1837,6 +1862,9 @@ final class ChromiumSelfTest {
             log("NOTE the private window is not key (app inactive); its zoom-command routing is not exercised")
         }
         try await privateWindowSizeAndTabsChecks(model: model, shell: shell, privateWindow: privateWindow, privateEngine: privateEngine, base: base)
+        try await privateWindowKeyRoutingChecks(model: model, shell: shell, privateWindow: privateWindow, privateEngine: privateEngine,
+                                                browser: first)
+        try await privateWindowLookChecks(model: model, shell: shell, privateWindow: privateWindow, privateEngine: privateEngine)
         let privateProfileID = privateEngine.engineProfileID
         var events: [String] = []
         runtime.onProfileEvent = { events.append($0) }
@@ -5224,6 +5252,32 @@ extension ChromiumSelfTest {
             try check(model.readerButtonState(for: tab, engine: engine) != .showing, "reader: a reader is open before it was asked for")
             model.detectReaderArticle(for: tab, engine: engine)
             try await wait("the reader button on an article") { model.readerButtonState(for: tab, engine: engine) == .available }
+            // The button after ⌘R, and after an unload and a reopening (1615 clips: it was
+            // missing until View › Show Reader was chosen): every load is asked afresh, and
+            // the button stays while the page loads.
+            engine.reload()
+            let sawReload = await eventually(timeout: 3) { engine.isLoading }
+            await model.lookForReaderArticle(forPage: tab.id, engine: engine)
+            try check(model.readerButtonState(for: tab, engine: engine) == .available, "reader: the button went away while the article reloaded")
+            try await wait("the article reloaded") { !engine.isLoading && engine.pageTitle?.contains(Fixture.articleTitle) == true }
+            await model.keepLookingForReaderArticle(forPage: tab.id, engine: engine)
+            try check(model.readerButtonState(for: tab, engine: engine) == .available && !model.reader.wantsLook(for: tab.id, url: engine.currentURL),
+                      "reader: no button after a reload (\(model.reader.availability(for: tab.id, url: engine.currentURL)))")
+            var reopened = "not exercised (no tab_discard)"
+            if runtime.capabilities.tabDiscard {
+                model.unloadTab(tab.id)
+                try await wait("the article's tab unloaded", timeout: 10) { engine.isDiscarded && model.isTabUnloaded(tab.id) }
+                try check(model.reader.wantsLook(for: tab.id, url: engine.currentURL), "reader: the unloaded page's answer was kept for the page to come")
+                model.selectTab(tab.id)
+                try await wait("the article loaded again", timeout: 20) {
+                    !engine.isDiscarded && !engine.isLoading && !model.isTabUnloaded(tab.id) && engine.pageTitle?.contains(Fixture.articleTitle) == true
+                }
+                await model.keepLookingForReaderArticle(forPage: tab.id, engine: engine)
+                try check(model.readerButtonState(for: tab, engine: engine) == .available && !model.reader.wantsLook(for: tab.id, url: engine.currentURL),
+                          "reader: no button after an unload and a reopening (\(model.reader.availability(for: tab.id, url: engine.currentURL)))")
+                reopened = "there"
+            }
+            log("PASS reader button: there after a reload (reload seen loading: \(sawReload)), and after an unload and a reopening: \(reopened)")
             try check(menuItem?.shownTitle == "Show Reader" && menuItem?.isEnabledNow == true,
                       "reader: View > Show Reader is \(menuItem?.shownTitle ?? "missing"), enabled \(menuItem?.isEnabledNow ?? false)")
             try check(model.readerImageMode(for: tab, engine: engine) == .loadedByPage, "reader: an ordinary tab's reader has pictures off")
@@ -5242,6 +5296,8 @@ extension ChromiumSelfTest {
             // that is covered or minimised gives "notInView", and the reader then shows at once.
             log("reader: shown once its page was drawn (\(model.reader.session(for: tab.id)?.page.drawn.map { "\($0)" } ?? "not drawn"))")
             try check(model.reader.session(for: tab.id)?.page.drawn != nil, "reader: it was shown before its page counted as drawn")
+            try check(model.reader.session(for: tab.id)?.page.hasContent == true && model.reader.session(for: tab.id)?.page.drawn != .never,
+                      "reader: it was shown with no article laid out in its page")
             try check(article.title == Fixture.articleTitle && article.byline == Fixture.articleByline && article.siteName == Fixture.articleSite,
                       "reader: title [\(article.title)] byline [\(article.byline ?? "none")] site [\(article.siteName)]")
             try check(article.imagesShown == 1 && article.imagesWithheld == 0,
@@ -6760,6 +6816,9 @@ extension ChromiumSelfTest {
         try await wait("the Task Manager lists the shown tab", timeout: 10) { stack() != nil }
         guard let shownStack = stack() else { throw Failure(description: "no stack for the shown tab") }
         try check(manager.canUnload(shownStack), "the Task Manager's Unload is off for the tab on screen")
+        // No white page before the window goes blank (1615 clips): the page stops being
+        // drawn before its view is detached.
+        let hiddenBefore = ChromiumHostView.pagesHiddenBeforeLeaving, drawnBefore = ChromiumHostView.pagesDetachedWhileDrawn
         manager.unload(shownStack)
 
         // Blank at once: nothing selected, and no tab of the three counts as on screen.
@@ -6772,6 +6831,10 @@ extension ChromiumSelfTest {
                     && model.isTabUnloaded(shown.id)
             }
             try check(engine(of: shown) === shownEngine, "the discard dropped the engine")
+            try check(ChromiumHostView.pagesHiddenBeforeLeaving == hiddenBefore + 1 && ChromiumHostView.pagesDetachedWhileDrawn == drawnBefore,
+                      "the unloaded page was detached while it was still drawn (hidden first: "
+                        + "\(ChromiumHostView.pagesHiddenBeforeLeaving - hiddenBefore), detached while drawn: "
+                        + "\(ChromiumHostView.pagesDetachedWhileDrawn - drawnBefore))")
         } else {
             try await wait("the shown tab's engine dropped", timeout: 10) { engine(of: shown) == nil && model.isTabUnloaded(shown.id) }
         }
@@ -6793,8 +6856,23 @@ extension ChromiumSelfTest {
                   "the other loaded tab: attached \(loadedEngine.attachmentID != nil) loading \(loadedEngine.isLoading) "
                     + "generation \(generationBefore) -> \(loadedEngine.contentGeneration) same document \(sameDocument)")
 
-        // Choosing the tab shows it and loads it again.
+        // Choosing the tab shows it and loads it again. No white page before it comes back
+        // (1615 clips): its view is in the window but not drawn until the page has drawn.
+        let paintsBefore = shownEngine.firstPaintsReported
+        let chosen = ProcessInfo.processInfo.systemUptime
         model.selectTab(shown.id)
+        let heldBack = model.isPageReturning(shown.id)
+        if runtime.capabilities.tabDiscard, shownEngine.reportsFirstPaint(of: shownEngine.currentURL) {
+            try check(heldBack, "the page coming back from an unload is drawn before it has drawn anything")
+        }
+        if heldBack {
+            try await wait("the returning page to be drawn", timeout: 20) { !model.isPageReturning(shown.id) }
+            let lift = model.pageReturnLifts[shown.id]
+            log(String(format: "unload: the returning page was held back for %.2f s and shown by %@ (%d paint reports)",
+                       ProcessInfo.processInfo.systemUptime - chosen, lift.map { "\($0)" } ?? "its end",
+                       shownEngine.firstPaintsReported - paintsBefore))
+            try check(lift == .painted, "the returning page was shown by \(lift.map { "\($0)" } ?? "its end"), not by its first paint")
+        }
         if runtime.capabilities.tabDiscard {
             try await wait("the unloaded tab restored when chosen", timeout: 20) {
                 !shownEngine.isDiscarded && shownEngine.attachmentID != nil && !shownEngine.isLoading && !model.isTabUnloaded(shown.id)
@@ -6806,6 +6884,15 @@ extension ChromiumSelfTest {
             }
         }
         try check(store.selectedItemID == shown.id, "choosing the unloaded tab did not select it")
+        // Keep from Auto-Archive: the clock mark is on the row at rest, with no pointer on it
+        // (1615 clips: only the row under the pointer drew it).
+        model.toggleKeepFromAutoArchive([loaded.id])
+        try check(store.isKeptFromAutoArchive(loaded.id), "Keep from Auto-Archive did not keep the tab")
+        let marked = await eventually(timeout: 5) { self.sidebarKeepMark(loaded.id) != nil && self.sidebarKeepMark(loaded.id) != .missing }
+        try check(marked, "the kept tab's row shows no clock mark at rest (\(String(describing: sidebarKeepMark(loaded.id))))")
+        // The row of the tab on screen may be live (the pointer on it): only its plain drawing is read.
+        try check(sidebarKeepMark(shown.id) != .atRest, "a tab that is not kept shows the clock mark")
+        log("PASS Keep from Auto-Archive: the kept row draws its clock mark (\(sidebarKeepMark(loaded.id).map { "\($0)" } ?? "?")), a row that is not kept draws none")
         log("PASS unload the shown tab from the Task Manager: the window went blank (nothing selected), the page's view left "
             + "the window and the page was \(runtime.capabilities.tabDiscard ? "discarded in place" : "dropped"), the tab under it "
             + "got no engine, the other loaded tab kept its document off screen, the history says Task Manager, and choosing "
@@ -7937,6 +8024,312 @@ extension ChromiumSelfTest {
             + "tab 2's own window.close() took its row and kept the window, the session and the cookie")
     }
 
+    // MARK: Keys in a private window (owner's recording, 2026-12-01)
+
+    /// The owner's recording of build 1615: a browser window and a private
+    /// window side by side, ⌘S pressed in the private one, and the browser
+    /// window's sidebar hid and showed; the private window's never moved.
+    /// Commands with no window of their own went to `store.keyWindowID`, the
+    /// last browser window that was key, and a private window's sidebar was
+    /// fixed. With the private window key and its page focused:
+    ///
+    /// 1. ⌘S hides its sidebar (its traffic lights go with it and its page is
+    ///    laid out wider) and the browser window keeps its own: the model's
+    ///    state, the traffic lights and the page's width. The View menu says
+    ///    Show Sidebar. ⌘S again brings it back.
+    /// 2. With the sidebar hidden, ⌘L brings it back for the address field,
+    ///    and the browser window's command bar does not open.
+    /// 3. ⌘T opens a private tab, and ⌘W closes that tab and keeps the window
+    ///    (the shell's ⌘W used to close the window with every tab it had).
+    /// 4. ⇧⌘S (mini sidebar) and ⌘D (pin) are a browser window's: they change
+    ///    nothing in the browser window behind.
+    @MainActor
+    private func privateWindowKeyRoutingChecks(model: BrowserViewModel, shell: ChromiumShell, privateWindow: PrivateWindowModel,
+                                               privateEngine: ChromiumEngine, browser: NSWindow) async throws {
+        guard let host = privateWindow.hostWindow, let browserID = shell.sidebarWindowID(of: browser) else {
+            throw Failure(description: "private window keys: no private NSWindow or no browser window")
+        }
+        guard await bringToFront(host, for: "private"), NSApp.keyWindow === host else {
+            log("NOTE the private window is not key (app inactive); its key routing (⌘S, ⌘L, ⌘T, ⌘W) is not exercised")
+            return
+        }
+        model.privateWindowBecameKey(privateWindow.id)
+        try check(model.keyPrivateWindow === privateWindow && model.sidebarCommandTarget == .privateWindow(privateWindow.sidebarID),
+                  "the key private window is not the sidebar commands' target: \(model.sidebarCommandTarget)")
+        func lightsHidden(_ window: NSWindow) -> Bool { window.standardWindowButton(.closeButton)?.isHidden ?? false }
+        func pageWidth(_ window: NSWindow) -> CGFloat? { window.contentView?.firstDescendant(ofType: ChromiumHostView.self)?.bounds.width }
+        func key(_ characters: String, _ keyCode: UInt16, _ flags: NSEvent.ModifierFlags = .command) {
+            press(characters, keyCode: keyCode, flags, in: host, model: model, delivery: .appKit)
+        }
+        let sidebar = privateWindow.sidebarID
+        if !model.isSidebarVisible(in: sidebar) { model.toggleSidebar(in: sidebar) }
+        try await wait("the private window shows its sidebar", timeout: 5) {
+            model.sidebarVisibility.state(in: sidebar) == .shown && !lightsHidden(host)
+        }
+        // The page has the keyboard, as in the recording: ⌘S goes to it first and comes back unconsumed.
+        _ = privateEngine.focusPage()
+        try await Task.sleep(nanoseconds: 300_000_000)
+        let browserState = model.sidebarVisibility.state(in: browserID)
+        let browserLights = lightsHidden(browser)
+        let browserWidth = pageWidth(browser)
+        let browserMode = model.sidebarMode(in: browserID)
+        let shownWidth = pageWidth(host)
+
+        // 1. ⌘S: this window's sidebar, and no other.
+        key("s", 1)
+        try await wait("⌘S hid the private window's sidebar", timeout: 5) {
+            !model.isSidebarVisible(in: sidebar) && !model.isSidebarSliding(in: sidebar)
+        }
+        try await wait("the private window's traffic lights went with its sidebar", timeout: 5) { lightsHidden(host) }
+        try await Task.sleep(nanoseconds: 700_000_000)
+        try check(model.sidebarVisibility.state(in: browserID) == browserState && lightsHidden(browser) == browserLights,
+                  "⌘S in the private window changed the browser window's sidebar: \(model.sidebarVisibility.state(in: browserID))")
+        if let browserWidth, let now = pageWidth(browser) {
+            try check(abs(now - browserWidth) < 1, "⌘S in the private window resized the browser window's page (\(browserWidth) -> \(now))")
+        }
+        if let shownWidth, let now = pageWidth(host) {
+            try check(now > shownWidth + 100, "the private window's page did not take the hidden sidebar's room (\(shownWidth) -> \(now))")
+        }
+        try check(model.sidebarMenuTitle == "Show Sidebar", "the View menu says \(model.sidebarMenuTitle) with the private window's sidebar hidden")
+        key("s", 1)
+        try await wait("⌘S showed the private window's sidebar again", timeout: 5) {
+            model.sidebarVisibility.state(in: sidebar) == .shown && !lightsHidden(host)
+        }
+        try check(model.sidebarVisibility.state(in: browserID) == browserState, "the second ⌘S changed the browser window's sidebar")
+
+        // 2. ⌘L with the sidebar hidden: it comes back for the address field.
+        _ = privateEngine.focusPage()
+        key("s", 1)
+        try await wait("⌘S hid the private window's sidebar before ⌘L", timeout: 5) {
+            !model.isSidebarVisible(in: sidebar) && !model.isSidebarSliding(in: sidebar)
+        }
+        let focusRequests = privateWindow.addressFocusRequest
+        key("l", 37)
+        try await wait("⌘L brought the private window's sidebar back", timeout: 5) {
+            model.sidebarVisibility.state(in: sidebar) == .shown && privateWindow.addressFocusRequest == focusRequests + 1
+        }
+        try await wait("the address field answered ⌘L", timeout: 5) { privateWindow.addressFocusHandled == privateWindow.addressFocusRequest }
+        try check(!model.isCommandBarPresented, "⌘L in the private window opened the browser window's command bar")
+
+        // 3. ⌘T a private tab, ⌘W that tab and not the window.
+        let tabs = privateWindow.tabs.count
+        let sidebarTabs = model.store.displayTabs().map(\.id)
+        key("t", 17)
+        try await wait("⌘T opened a private tab", timeout: 5) { privateWindow.tabs.count == tabs + 1 }
+        try check(!model.isCommandBarPresented && model.store.displayTabs().map(\.id) == sidebarTabs,
+                  "⌘T in the private window reached the browser window (command bar \(model.isCommandBarPresented))")
+        key("w", 13)
+        try await wait("⌘W closed the private tab", timeout: 5) { privateWindow.tabs.count == tabs }
+        try await Task.sleep(nanoseconds: 500_000_000)
+        try check(model.privateWindows[privateWindow.id] != nil && host.isVisible && model.store.displayTabs().map(\.id) == sidebarTabs,
+                  "⌘W in a private window with two tabs closed the window, or a tab of the browser window")
+        try await wait("the first private tab shown again after ⌘W", timeout: 15) {
+            privateEngine.attachmentID != nil && privateEngine.leaseHolder?.window === host
+        }
+
+        // 4. A browser window's commands are off here.
+        _ = privateEngine.focusPage()
+        let selected = model.store.selectedTab
+        key("s", 1, [.command, .shift])
+        key("d", 2)
+        try await Task.sleep(nanoseconds: 900_000_000)
+        try check(model.sidebarMode(in: browserID) == browserMode, "⇧⌘S in the private window changed the browser window's sidebar mode")
+        try check(model.store.selectedTab?.kind == selected?.kind && model.store.selectedTabID == selected?.id,
+                  "⌘D in the private window pinned or moved the browser window's tab")
+        try check(model.sidebarVisibility.state(in: sidebar) == .shown && model.sidebarVisibility.state(in: browserID) == browserState,
+                  "the private window's key step left a sidebar changed")
+        log("PASS private window keys: ⌘S hid and showed the private window's own sidebar (traffic lights with it, page "
+            + "\(shownWidth.map { "\(Int($0)) pt" } ?? "?") wide beside it, wider without it) and the browser window kept its sidebar, lights and page width; "
+            + "⌘L brought a hidden sidebar back for the address; ⌘T opened a private tab and ⌘W closed that tab, not the window; "
+            + "⇧⌘S and ⌘D changed nothing in the browser window")
+    }
+
+    // MARK: A private window's look (owner, 2026-12-01)
+
+    /// A private window is charcoal and grey with light writing, whatever the
+    /// Mac's appearance and the spaces' colours (`PrivateWindowTheme`). On the
+    /// window the caller opened, showing a page:
+    ///
+    /// 1. Its window is in dark appearance.
+    /// 2. Its sidebar is drawn a dark grey, with no colour of its own.
+    /// 3. The eyes are in its address field, and in no browser window.
+    /// 4. A tab with no page shows the theme's near-black and its line, not a
+    ///    blank page's white; back on the tab with a page, the line is gone.
+    ///
+    /// The colours are read from the window's own drawing. Read by eye at the
+    /// break as well: the menus, the popovers and an extension's popup.
+    @MainActor
+    private func privateWindowLookChecks(model: BrowserViewModel, shell: ChromiumShell, privateWindow: PrivateWindowModel,
+                                         privateEngine: ChromiumEngine) async throws {
+        guard let host = privateWindow.hostWindow, let content = host.contentView else {
+            throw Failure(description: "private window has no NSWindow")
+        }
+        /// The colour drawn at a point of the window's content (top-left origin).
+        func drawn(_ x: CGFloat, _ y: CGFloat) -> SpaceColor? {
+            guard let rep = content.bitmapImageRepForCachingDisplay(in: content.bounds) else { return nil }
+            content.cacheDisplay(in: content.bounds, to: rep)
+            let scale = CGFloat(rep.pixelsWide) / max(content.bounds.width, 1)
+            guard let color = rep.colorAt(x: Int(x * scale), y: Int(y * scale))?.usingColorSpace(.sRGB) else { return nil }
+            return SpaceColor(red: color.redComponent, green: color.greenComponent, blue: color.blueComponent)
+        }
+        func line() -> Bool { accessibilityElement(in: host, labelled: PrivateEmptyPageView.line) != nil }
+        let mac = SystemAppearance.isSystemDark ? "dark" : "light"
+
+        // 1. The appearance.
+        try check(host.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua,
+                  "the private window is not in dark appearance (the Mac is \(mac))")
+
+        // 2. The sidebar, clear of its rows: its left edge, half way down.
+        let size = content.bounds.size
+        guard let sidebar = drawn(3, size.height / 2) else { throw Failure(description: "the private window's drawing could not be read") }
+        try check(PrivateWindowTheme.isCharcoal(sidebar), "the private sidebar is drawn \(sidebar.hex), not a dark grey (the Mac is \(mac))")
+
+        // 3. The eyes.
+        try await wait("the eyes in the private window's address field") {
+            accessibilityElement(in: host, labelled: PrivateAddressMark.accessibilityLabel) != nil
+        }
+        let strays = shell.browserWindows.filter { accessibilityElement(in: $0, labelled: PrivateAddressMark.accessibilityLabel) != nil }
+        try check(strays.isEmpty, "\(strays.count) browser window(s) show the private mark")
+        try check(!line(), "the empty page's line is over a private tab that shows a page")
+
+        // 4. A tab with no page.
+        let first = privateWindow.selectedTabID
+        model.newPrivateTab(in: privateWindow)
+        let blank = privateWindow.selectedTabID
+        try check(blank != first && privateWindow.selectedTab.isBlank, "⌘T in a private window opened no blank tab")
+        try await wait("the empty page's line on a private tab with no page") { line() }
+        // In the page's card, away from the centred line.
+        let pageX = SidebarMetrics.width + (size.width - SidebarMetrics.width) / 4
+        guard let empty = drawn(pageX, size.height / 4) else { throw Failure(description: "the private window's drawing could not be read") }
+        try check(PrivateWindowTheme.isCharcoal(empty), "a private tab with no page is drawn \(empty.hex) in the page's place, not the theme's near-black")
+        model.closePrivateTab(blank, in: privateWindow)
+        try await wait("the private tab with a page shown again, without the line", timeout: 15) {
+            privateWindow.selectedTabID == first && privateEngine.attachmentID != nil && privateEngine.leaseHolder?.window === host && !line()
+        }
+        try check(privateWindow.tabs.count == 1, "the blank private tab did not close")
+        log("PASS private window look: dark appearance on a \(mac) Mac; sidebar \(sidebar.hex); the eyes in its address field and in no "
+            + "browser window; a tab with no page drawn \(empty.hex) with \"\(PrivateEmptyPageView.line)\", gone with a page shown")
+        log("NOTE private window look, to check by eye: the tab row's menu, the site controls and site information popovers, an extension's popup "
+            + "and the page's own alert are dark with light text; nothing is purple or light")
+    }
+
+    // MARK: A new private window opens with nothing over its sidebar (owner, 2026-12-01)
+
+    /// A window on screen, as the window server lists it.
+    private struct ScreenWindow {
+        var id: Int
+        var owner: String
+        var pid: Int
+        /// In screen points from the main screen's top left.
+        var bounds: CGRect
+    }
+
+    /// Every window on screen that shows something, of every app. Owner names and frames need no permission.
+    private static func windowsOnScreen() -> [ScreenWindow] {
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+        return list.compactMap { entry in
+            guard let id = entry[kCGWindowNumber as String] as? Int, let frame = entry[kCGWindowBounds as String] as? [String: Any],
+                  let bounds = CGRect(dictionaryRepresentation: frame as CFDictionary),
+                  (entry[kCGWindowAlpha as String] as? Double ?? 1) > 0 else { return nil }
+            return ScreenWindow(id: id, owner: entry[kCGWindowOwnerName as String] as? String ?? "?",
+                                pid: entry[kCGWindowOwnerPID as String] as? Int ?? 0, bounds: bounds)
+        }
+    }
+
+    /// What macOS itself puts on screen at any time, over any window.
+    private static let systemOverlayOwners: Set<String> = ["Window Server", "Dock", "Control Center", "Notification Center",
+                                                           "NotificationCenter", "SystemUIServer", "screencapture", "loginwindow"]
+
+    /// ⇧⌘N in build 1615: the first private window of a run had an empty,
+    /// translucent panel of about 330 × 265 pt under its address field, over
+    /// the sidebar's rows. It was macOS's own AutoFill panel: the window puts
+    /// the keyboard in its address field as it opens, and the field named no
+    /// content type (`AddressFieldAutoFill`). A blank private window, as ⇧⌘N
+    /// opens it:
+    ///
+    /// 1. Its address field says it holds an address.
+    /// 2. With Darni in front, the field has the keyboard without a click, and
+    ///    what is typed goes into it.
+    /// 3. A second and a half later no window that was not on screen before,
+    ///    Darni's or another process's, is over the window's sidebar, and the
+    ///    window has no child window and no sheet.
+    /// 4. AppKit never asked macOS to put its panel under the field
+    ///    (`SystemAutoFillProbe`, which answers as macOS does here, so what
+    ///    is on screen is what a person would get).
+    ///
+    /// The step is early in the run: the panel of 1615 was empty because the
+    /// system's helper had not started, and it starts with the first text
+    /// field of a run that takes the keyboard.
+    @MainActor
+    private func privateWindowBlankPanelChecks(model: BrowserViewModel, shell: ChromiumShell, browserWindow: NSWindow,
+                                               homeEngine: ChromiumEngine) async throws {
+        let front = await bringToFront(browserWindow, for: "new private window")
+        let counted = SystemAutoFillProbe.install(answer: .asMacOS)
+        let asked = SystemAutoFillProbe.asks
+        let before = Set(Self.windowsOnScreen().map(\.id))
+        let privateWindow = model.openPrivateWindow()
+        try await wait("the blank private window on screen", timeout: 20) { privateWindow.hostWindow?.isVisible == true }
+        guard let host = privateWindow.hostWindow else { throw Failure(description: "new private window: no NSWindow") }
+        try check(privateWindow.opening == .page && privateWindow.selectedTab.isBlank, "new private window: ⇧⌘N's window is not a blank page")
+        let placeholder = AddressFieldCopy.privateSidebarPlaceholder
+        try await wait("the new private window's address field") { AddressFieldAutoFill.field(in: host, placeholder: placeholder) != nil }
+        guard let field = AddressFieldAutoFill.field(in: host, placeholder: placeholder) else { throw Failure(description: "new private window: no address field") }
+
+        // 1. The field says what it holds.
+        try check(field.contentType == AddressFieldAutoFill.contentType && AddressFieldAutoFill.isLeftAlone(field),
+                  "new private window: the address field's content type is '\(field.contentType?.rawValue ?? "none")'; "
+                  + "a field that names none is offered macOS's own AutoFill panel")
+
+        // 2. The keyboard is in the field as the window opens. Nothing is typed yet: a key ended the panel of 1615.
+        let hasKeyboard = front ? await eventually(timeout: 5, { field.currentEditor() != nil && host.firstResponder === field.currentEditor() }) : false
+        try check(hasKeyboard || !front, "new private window: the address field did not take the keyboard as the window opened "
+                  + "(first responder \(String(describing: host.firstResponder)), key \(host.isKeyWindow))")
+
+        // 3. Nothing over the sidebar. The panel of 1615 was up at once and stayed until a click or a key.
+        try await Task.sleep(nanoseconds: 1_500_000_000)
+        let top = NSScreen.screens.first?.frame.maxY ?? 0
+        let sidebar = CGRect(x: host.frame.minX, y: top - host.frame.maxY, width: SidebarMetrics.width, height: min(host.frame.height, 360))
+        let over = Self.windowsOnScreen().filter {
+            !before.contains($0.id) && $0.id != host.windowNumber && $0.bounds.intersects(sidebar) && !Self.systemOverlayOwners.contains($0.owner)
+        }
+        try check(over.isEmpty, "new private window: over its sidebar at \(sidebar): "
+                  + over.map { "\($0.owner) (pid \($0.pid)) \($0.bounds)" }.joined(separator: "; "))
+        try check((host.childWindows ?? []).isEmpty && host.attachedSheet == nil,
+                  "new private window: it has child windows \((host.childWindows ?? []).map { "\(Swift.type(of: $0)) \($0.frame)" }) or a sheet")
+
+        // 4. The system's AutoFill was not asked for.
+        var system = "AppKit's question to macOS not counted (counted: \(counted), keyboard: \(hasKeyboard))"
+        if counted, hasKeyboard {
+            try check(SystemAutoFillProbe.asks == asked, "new private window: AppKit asked macOS \(SystemAutoFillProbe.asks - asked) time(s) "
+                      + "to put its own AutoFill panel under the address field")
+            system = "AppKit did not ask macOS for its AutoFill panel"
+        }
+
+        // What is typed goes into the field.
+        var typed = "typing not exercised"
+        if hasKeyboard, let editor = field.currentEditor() as? NSTextView {
+            editor.insertText("darni.test", replacementRange: NSRange(location: NSNotFound, length: 0))
+            try await wait("typing in the new private window's address field") { privateWindow.addressText == "darni.test" }
+            typed = "the field had the keyboard and took what was typed"
+        }
+
+        // The window goes, and tab A has its page in the browser window again.
+        let key = (privateWindow.engine as? ChromiumEngine)?.profileKey
+        shell.closeWindow(host)
+        try await wait("the blank private window closed", timeout: 20) {
+            model.privateWindows.isEmpty && key.map { self.runtime.engineProfileID(for: $0) == nil } != false
+        }
+        browserWindow.makeKeyAndOrderFront(nil)
+        try await wait("tab A in the browser window after the private window") {
+            homeEngine.leaseHolder?.window === browserWindow && homeEngine.attachmentID != nil
+        }
+        let line = "new private window: address field is a '\(field.contentType?.rawValue ?? "")' field; \(typed); "
+            + "no window over its sidebar, no child window, no sheet; \(system)"
+        let whole = hasKeyboard && counted
+        log((whole ? "PASS " : "NOTE ") + line
+            + (whole ? "" : " (the keyboard and AppKit's question are checked only with Darni in front)"))
+    }
+
     // MARK: Extensions in a private window (owner, 2026-11-30)
 
     /// A switch of a Chromium page (chrome://extensions), found in the page's
@@ -9054,8 +9447,16 @@ extension ChromiumSelfTest {
         try check(store.selectedItemID == selectedBefore, "the click that closed the Peek also reached the sidebar")
 
         (_, peek) = try await openPeek(from: tabA)
+        // The card keeps its surface until the page is gone (1615 clips: one white card frame
+        // when a Peek closed): the page's view stops being drawn before it is detached.
+        let hiddenBefore = ChromiumHostView.pagesHiddenBeforeLeaving, drawnBefore = ChromiumHostView.pagesDetachedWhileDrawn
         press("\u{1b}", keyCode: 53, [], in: window, model: model, delivery: .direct)
         try await wait("Esc closes the Peek") { model.peekSession == nil && runtime.liveLeaseCount(forTab: peek.tabID) == 0 }
+        try check(ChromiumHostView.pagesHiddenBeforeLeaving == hiddenBefore + 1 && ChromiumHostView.pagesDetachedWhileDrawn == drawnBefore,
+                  "the closing Peek's page was detached while it was still drawn (hidden first: "
+                    + "\(ChromiumHostView.pagesHiddenBeforeLeaving - hiddenBefore), detached while drawn: "
+                    + "\(ChromiumHostView.pagesDetachedWhileDrawn - drawnBefore))")
+        log("PASS Peek close: its page stopped being drawn before its view left the card")
 
         // The washed page beside the card, left- and right-clicked: the Peek
         // closes from the mouse-down and the page under it gets nothing.
@@ -10267,6 +10668,28 @@ extension ChromiumSelfTest {
 // MARK: Wave 34 pinned lifecycle (ARC-RECORDING-2026-11-06.md §4 item 3)
 
 extension ChromiumSelfTest {
+    /// How a tab's sidebar row draws its "Kept from Auto-Archive" mark; nil when the row is not on screen.
+    enum KeepMark: Equatable {
+        /// By the plain row, at rest.
+        case atRest
+        /// The pointer is on the row: the live SwiftUI row draws it, and the plain drawing is hidden.
+        case rowIsLive
+        case missing
+    }
+
+    @MainActor
+    func sidebarKeepMark(_ id: UUID) -> KeepMark? {
+        var stack: [NSView] = NSApp.windows.compactMap(\.contentView)
+        while let view = stack.popLast() {
+            if let cell = view as? SidebarPlainRowCell, cell.rowID == id, !cell.visibleRect.isEmpty {
+                if cell.showsKeepMarkForTesting { return .atRest }
+                return cell.isAccessibilityElement() ? .missing : .rowIsLive
+            }
+            stack.append(contentsOf: view.subviews)
+        }
+        return nil
+    }
+
     /// The plain sidebar cell drawing `id` on screen in `window`, as a screen rect.
     @MainActor
     private func sidebarRowFrame(_ id: UUID, in window: NSWindow) -> NSRect? {

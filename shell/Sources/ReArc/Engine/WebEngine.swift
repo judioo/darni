@@ -170,6 +170,9 @@ protocol BrowserWindowPresenting: AnyObject {
     func focusBrowserWindow(_ id: SidebarWindowID)
     /// File › New Window: another browser window, key, on the key window's space.
     func presentBrowserWindow()
+    /// Closes a browser window as File › Close Window does: ⌘W in a window with nothing
+    /// selected. Nil: the key browser window, or the only one.
+    func closeBrowserWindow(_ id: SidebarWindowID?)
     /// A page asks "Leave site?": windows a quit hid come back to show it.
     func revealForPagePrompt()
 }
@@ -179,6 +182,7 @@ extension BrowserWindowPresenting {
     func dismissDevToolsWindow(for tabID: Tab.ID) {}
     func focusBrowserWindow(_ id: SidebarWindowID) {}
     func presentBrowserWindow() {}
+    func closeBrowserWindow(_ id: SidebarWindowID?) {}
     func revealForPagePrompt() {}
 }
 
