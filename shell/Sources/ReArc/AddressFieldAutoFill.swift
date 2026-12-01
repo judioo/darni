@@ -1,5 +1,6 @@
 import AppKit
 import ObjectiveC
+import SidebarModel
 import SwiftUI
 
 /// What an address field tells macOS it holds, so that macOS puts no panel
@@ -85,6 +86,13 @@ enum SystemAutoFillProbe {
     /// False when this macOS has no such question to count.
     @discardableResult
     static func install(answer: Answer) -> Bool {
+        install(answer: answer, shipped: ShippedBuild.current)
+    }
+
+    /// Never in a shipped app: only the self-test and unit tests patch the system class
+    /// (security, MERGE-c72232558-private-blank-panel.md).
+    static func install(answer: Answer, shipped: Bool) -> Bool {
+        guard !shipped else { return false }
         self.answer = answer
         if installed { return true }
         // AppKit loads the framework itself, the first time a text field takes the keyboard.

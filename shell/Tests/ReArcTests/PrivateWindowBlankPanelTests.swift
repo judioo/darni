@@ -204,4 +204,10 @@ final class PrivateWindowBlankPanelTests: XCTestCase {
         let field = try addressField(in: host, placeholder: CommandBarOverlay.placeholder(text: "", siteSearch: nil))
         XCTAssertEqual(field.contentType, AddressFieldAutoFill.contentType)
     }
+
+    /// Security, MERGE-c72232558: a shipped app never patches the system class.
+    func testTheAutoFillProbeIsNeverInstalledInAShippedApp() {
+        XCTAssertFalse(SystemAutoFillProbe.install(answer: .no, shipped: true))
+    }
+
 }
