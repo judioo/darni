@@ -364,9 +364,10 @@ final class PinnedNativeHostTests: XCTestCase {
         XCTAssertFalse(PinnedNativeHosts.isWebStoreEntry(prefs(["from_webstore": true, "location": 5]), extensionID: host.extensionID), "policy")
     }
 
-    /// Step 15b's fixture host builds and answers: a C quoting slip once made the step skip on
-    /// every Mac (2026-12-01). Skipped only where this Mac has no compiler, as the step itself.
-    func testTheSelfTestFixtureHostBuildsAndAnswersPong() throws {
+    /// Step 15b's fixture host, as release.sh builds it before the self-test: the script lays it out
+    /// as an install does, it is not quarantined, the cdhash it prints is the code's own, and it
+    /// answers {"pong":true} with its 13-byte length. Skipped only where this Mac has no compiler.
+    func testTheSelfTestFixtureHostScriptBuildsAnUnquarantinedHostThatAnswersPong() throws {
         let find = Process()
         find.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
         find.arguments = ["--find", "clang"]
@@ -375,31 +376,44 @@ final class PinnedNativeHostTests: XCTestCase {
         try find.run()
         find.waitUntilExit()
         try XCTSkipIf(find.terminationStatus != 0, "no compiler on this Mac")
-        let source = root.appendingPathComponent("host.c")
-        let binary = root.appendingPathComponent("extension-host")
-        try Data(PinnedNativeHosts.selfTestFixtureHostSource.utf8).write(to: source)
-        let compile = Process()
-        compile.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
-        compile.arguments = ["clang", "-o", binary.path, source.path]
-        let errors = Pipe()
-        compile.standardError = errors
-        try compile.run()
-        let written = errors.fileHandleForReading.readDataToEndOfFile()
-        compile.waitUntilExit()
-        XCTAssertEqual(compile.terminationStatus, 0, String(decoding: written, as: UTF8.self))
+        let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../scripts/release/selftest-openai-host.sh").standardizedFileURL
+        let build = Process()
+        build.executableURL = script
+        build.arguments = [root.path]
+        let output = Pipe(), errors = Pipe()
+        build.standardOutput = output
+        build.standardError = errors
+        try build.run()
+        let printed = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        let complaint = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        build.waitUntilExit()
+        XCTAssertEqual(build.terminationStatus, 0, complaint)
+        let fields = printed.trimmingCharacters(in: .newlines).components(separatedBy: "\t")
+        XCTAssertEqual(fields.count, 2, printed)
+        let home = URL(fileURLWithPath: fields[0], isDirectory: true)
+        let binary = home.appendingPathComponent(".codex/plugins/chatgpt/1.0.0/extension-host")
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: home.appendingPathComponent(".codex/plugins/chatgpt/latest").path), "1.0.0")
+        XCTAssertLessThan(getxattr(binary.path, "com.apple.quarantine", nil, 0, 0, 0), 0, "quarantined")
+        var code: SecStaticCode?
+        var information: CFDictionary?
+        XCTAssertEqual(SecStaticCodeCreateWithPath(binary as CFURL, [], &code), errSecSuccess)
+        XCTAssertEqual(SecCodeCopySigningInformation(try XCTUnwrap(code), SecCSFlags(rawValue: kSecCSSigningInformation), &information), errSecSuccess)
+        let unique = try XCTUnwrap((information as? [String: Any])?[kSecCodeInfoUnique as String] as? Data)
+        XCTAssertEqual(fields[1], unique.map { String(format: "%02x", $0) }.joined())
         let run = Process()
         run.executableURL = binary
-        let input = Pipe(), output = Pipe()
+        let input = Pipe(), answer = Pipe()
         run.standardInput = input
-        run.standardOutput = output
+        run.standardOutput = answer
         try run.run()
         input.fileHandleForWriting.write(Data([2, 0, 0, 0]) + Data("{}".utf8))
         try input.fileHandleForWriting.close()
-        let answer = output.fileHandleForReading.readDataToEndOfFile()
+        let reply = answer.fileHandleForReading.readDataToEndOfFile()
         run.waitUntilExit()
         XCTAssertEqual(run.terminationStatus, 0)
-        XCTAssertEqual(Array(answer.prefix(4)), [13, 0, 0, 0])
-        XCTAssertEqual(String(decoding: answer.dropFirst(4), as: UTF8.self), #"{"pong":true}"#)
+        XCTAssertEqual(Array(reply.prefix(4)), [13, 0, 0, 0])
+        XCTAssertEqual(String(decoding: reply.dropFirst(4), as: UTF8.self), #"{"pong":true}"#)
     }
 }
 

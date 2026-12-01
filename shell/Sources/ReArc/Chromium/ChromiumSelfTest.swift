@@ -481,6 +481,12 @@ final class ChromiumSelfTest {
     /// no answer; on, the fixture host answers; another extension cannot reach it; off again, no
     /// answer. The fixture host is this step's own ad-hoc binary (never OpenAI's): the pinned
     /// signer refuses it, and only an unshipped bundle's test requirement (its cdhash) admits it.
+    /// Step 15b's fixture host, built by scripts/release/selftest-openai-host.sh before the
+    /// self-test starts: the folder that holds `.codex/plugins/chatgpt/1.0.0/extension-host`, and
+    /// the cdhash the script read from it. Read only by an unshipped bundle's self-test.
+    static let openAIFixtureHomeVariable = "REARC_SELFTEST_OPENAI_HOST_HOME"
+    static let openAIFixtureCDHashVariable = "REARC_SELFTEST_OPENAI_HOST_CDHASH"
+
     /// On the main actor: the engine's extension action calls must come from the main thread
     /// (rearc_extension_actions.cc checks it; run 3 on 2026-12-01 stopped there).
     @MainActor
@@ -488,49 +494,34 @@ final class ChromiumSelfTest {
         let host = PinnedNativeHost.openAI
         guard let data = runtime.userDataDir else { return log("SKIP OpenAI host: the run has no user data folder") }
         guard !ShippedBuild.current else { return log("SKIP OpenAI host: a shipped bundle has no test requirement") }
+        // The fixture host is built outside Darni, before the self-test starts, by
+        // scripts/release/selftest-openai-host.sh (release.sh runs it): a file Darni wrote would be
+        // quarantined (LSFileQuarantineEnabled) and Gatekeeper would ask a person when the engine
+        // launches it. The self-test compiles nothing; it checks what it is given.
+        let environment = ProcessInfo.processInfo.environment
+        guard let given = environment[Self.openAIFixtureHomeVariable], !given.isEmpty,
+              let expected = environment[Self.openAIFixtureCDHashVariable]?.lowercased(),
+              expected.count == 40, expected.allSatisfy(\.isHexDigit) else {
+            let why = "no fixture host given (\(Self.openAIFixtureHomeVariable), \(Self.openAIFixtureCDHashVariable); "
+                + "scripts/release/selftest-openai-host.sh builds it)"
+            if environment["REARC_RELEASE_VERIFICATION"] == "1" { throw Failure(description: "OpenAI host: \(why)") }
+            return log("SKIP OpenAI host: \(why)")
+        }
         let fm = FileManager.default
         let made = fm.temporaryDirectory.appendingPathComponent("rearc-selftest-native-\(UUID().uuidString)", isDirectory: true)
         try fm.createDirectory(at: made, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: made) }
         let root = URL(fileURLWithPath: PinnedNativeHosts.FileFacts.live.resolve(made.path) ?? made.path, isDirectory: true)
-        let home = root.appendingPathComponent("home", isDirectory: true)
+        let home = URL(fileURLWithPath: PinnedNativeHosts.FileFacts.live.resolve(given) ?? given, isDirectory: true)
         let version = home.appendingPathComponent(".codex/plugins/chatgpt/1.0.0", isDirectory: true)
         let sources = root.appendingPathComponent("sources", isDirectory: true)
-        for folder in [version, sources] {
-            try fm.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
-        }
-        var walk = version
-        while walk.path.count >= root.path.count { chmod(walk.path, 0o755); walk.deleteLastPathComponent() }
-        try fm.createSymbolicLink(atPath: version.deletingLastPathComponent().appendingPathComponent("latest").path,
-                                  withDestinationPath: "1.0.0")
-        // The fixture host: answers one message with {"pong":true} (13 bytes, the length first, little-endian).
-        let source = root.appendingPathComponent("host.c")
-        try Data(PinnedNativeHosts.selfTestFixtureHostSource.utf8).write(to: source)
+        try fm.createDirectory(at: sources, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+        chmod(root.path, 0o755)
+        // The fixture host answers one message with {"pong":true} (13 bytes, the length first, little-endian).
         let helper = version.appendingPathComponent("extension-host")
-        /// Nil when the tool ran and succeeded; else its exit and what it wrote to stderr.
-        func tool(_ path: String, _ arguments: [String]) -> String? {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: path)
-            process.arguments = arguments
-            process.standardOutput = FileHandle.nullDevice
-            let errors = Pipe()
-            process.standardError = errors
-            do { try process.run() } catch { return "\(path) did not start: \(error)" }
-            let written = errors.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            guard process.terminationStatus != 0 else { return nil }
-            return "\(path) exited \(process.terminationStatus): \(String(decoding: written.prefix(600), as: UTF8.self))"
-        }
-        // Only a Mac with no compiler skips; a fixture that does not build or sign fails the step
-        // (a C quoting error once made this step skip on every Mac, 2026-12-01).
-        guard tool("/usr/bin/xcrun", ["--find", "clang"]) == nil else {
-            return log("SKIP OpenAI host: no compiler on this Mac for the fixture host (xcrun clang)")
-        }
-        if let problem = tool("/usr/bin/xcrun", ["clang", "-o", helper.path, source.path])
-            ?? tool("/usr/bin/codesign", ["--force", "--sign", "-", "--options", "runtime", helper.path]) {
-            throw Failure(description: "OpenAI host: the fixture host did not build: \(problem)")
-        }
-        chmod(helper.path, 0o755)
+        try check(fm.isExecutableFile(atPath: helper.path), "OpenAI host: the given fixture host \(helper.path) is not an executable file")
+        try check(getxattr(helper.path, "com.apple.quarantine", nil, 0, 0, 0) < 0,
+                  "OpenAI host: the given fixture host is quarantined; Gatekeeper would ask a person (build it outside Darni)")
         let manifest = sources.appendingPathComponent(host.manifestName)
         try JSONSerialization.data(withJSONObject: ["name": host.hostName, "type": "stdio",
                                                     "path": version.deletingLastPathComponent().appendingPathComponent("latest/extension-host").path,
@@ -544,7 +535,9 @@ final class ChromiumSelfTest {
               let unique = (information as? [String: Any])?[kSecCodeInfoUnique as String] as? Data else {
             throw Failure(description: "OpenAI host: the fixture host has no cdhash")
         }
-        let testRequirement = host.requirement(testRequirement: "cdhash H\"" + unique.map { String(format: "%02x", $0) }.joined() + "\"")
+        let cdhash = unique.map { String(format: "%02x", $0) }.joined()
+        try check(cdhash == expected, "OpenAI host: the fixture host's cdhash \(cdhash) is not the one the launcher pinned (\(expected))")
+        let testRequirement = host.requirement(testRequirement: "cdhash H\"" + expected + "\"")
         // The test folder is under /private/var/folders, which the shipped list refuses.
         let forbidden = ["/tmp", "/Volumes"]
         let fixture = { PinnedNativeHosts.manifest(for: host, sources: [sources], home: home.path, requirement: testRequirement, forbidden: forbidden) }

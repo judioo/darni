@@ -318,7 +318,13 @@ if [[ $VERIFY == 1 ]]; then
   PROFILE="$(mktemp -d "${TMPDIR:-/tmp}/rearc-release-selftest.XXXXXX")"
   echo "==> self-test, real Keychain (log: $LOG, watchdog ${SELFTEST_TIMEOUT}s)"
   t0=$SECONDS
-  REARC_RELEASE_VERIFICATION=1 MallocNanoZone=0 "$APP/Contents/MacOS/ReArc" --rearc-selftest --user-data-dir="$PROFILE" >"$LOG" 2>&1 &
+  # Step 15b's fixture host, built here and not by Darni (whose files are quarantined, so
+  # Gatekeeper would ask a person): its folder and cdhash go to the self-test.
+  FIXTURE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/rearc-selftest-fixture.XXXXXX")"
+  IFS=$'\t' read -r FIXTURE_HOME FIXTURE_CDHASH < <("$LIVE_SHELL/scripts/release/selftest-openai-host.sh" "$FIXTURE_DIR") \
+    || die "the self-test's OpenAI host fixture did not build (scripts/release/selftest-openai-host.sh)"
+  REARC_SELFTEST_OPENAI_HOST_HOME="$FIXTURE_HOME" REARC_SELFTEST_OPENAI_HOST_CDHASH="$FIXTURE_CDHASH" \
+    REARC_RELEASE_VERIFICATION=1 MallocNanoZone=0 "$APP/Contents/MacOS/ReArc" --rearc-selftest --user-data-dir="$PROFILE" >"$LOG" 2>&1 &
   pid=$!
   while kill -0 "$pid" 2>/dev/null && (( SECONDS - t0 < SELFTEST_TIMEOUT )); do sleep 1; done
   if kill -0 "$pid" 2>/dev/null; then
@@ -330,6 +336,7 @@ if [[ $VERIFY == 1 ]]; then
   fi
   set +e; wait "$pid"; status=$?; set -e
   echo "exit status: $status (${SECONDS}s total, $((SECONDS - t0))s self-test)" >>"$LOG"
+  rm -rf "$FIXTURE_DIR"
   grep -E "^\[selftest|SELFTEST|ABI-GAP" "$LOG" | tail -n 20 || true
   [[ $status == 0 ]] || die "self-test failed with status $status (log $LOG)"
   echo "==> self-test passed in $((SECONDS - t0))s"
