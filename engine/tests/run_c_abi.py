@@ -1524,10 +1524,13 @@ def main():
     # Keep physical helper bundles/Info.plists. A symlinked Frameworks directory
     # prevents sandboxed NSBundle metadata discovery in this native harness.
     subprocess.run(["cp", "-cR", str(OUT / "Chromium.app"), str(app)], check=True)
-    # The copy checks in with LaunchServices as a UI element from its first instant: a host's own
-    # TransformProcessType comes after the check-in, and a regular app shows a Dock tile until then
-    # (a run on 2026-12-01 caught one). Only this throwaway copy changes; the out dir is untouched.
-    subprocess.run(["plutil", "-replace", "LSUIElement", "-bool", "true", str(app / "Contents/Info.plist")], check=True)
+    # The copy checks in with LaunchServices as background-only from its first instant, so it never
+    # shows a Dock tile: a host's own TransformProcessType (to a UI element, which may have its
+    # off-screen window) comes after the check-in, and a regular app showed a tile until then (a run
+    # on 2026-12-01 caught one). Not LSUIElement: Chromium reads that as "I am a helper" and looks
+    # for its framework three folders too high (base::apple::IsBackgroundOnlyProcess,
+    # chrome_paths_mac.mm). Only this throwaway copy changes; the out dir is untouched.
+    subprocess.run(["plutil", "-replace", "LSBackgroundOnly", "-bool", "true", str(app / "Contents/Info.plist")], check=True)
     for library in OUT.glob("*.dylib"):
         (workspace / library.name).symlink_to(library)
     executable = app / "Contents/MacOS/Chromium"
