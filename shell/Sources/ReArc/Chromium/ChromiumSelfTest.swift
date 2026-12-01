@@ -7088,7 +7088,17 @@ enum SelfTestExtensionFixture {
         chrome.debugger.onDetach.addListener((source, reason) => {
           chrome.action.setBadgeText({text: reason === 'canceled_by_user' ? 'dc' : 'dt'});
         });
-        const hidden = async () => (await chrome.tabs.query({})).find((t) => t.url && t.url.includes('/dbgsel-hidden'));
+        // The tab in the other space: the shell tells the engine its window after the page loads,
+        // so a click right after the load may come before tabs.query lists it (159 run 8). Wait up
+        // to 5 s for it.
+        const hidden = async () => {
+          for (let i = 0; i < 50; i++) {
+            const found = (await chrome.tabs.query({})).find((t) => t.url && t.url.includes('/dbgsel-hidden'));
+            if (found) return found;
+            await new Promise((ok) => setTimeout(ok, 100));
+          }
+          throw new Error('no tab at /dbgsel-hidden');
+        };
         chrome.action.onClicked.addListener(async (tab) => {
           clicks += 1;
           try {
