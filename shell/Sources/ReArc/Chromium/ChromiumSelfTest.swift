@@ -40,6 +40,8 @@ final class ChromiumSelfTest {
     private var window: NSWindow?
     private var shutdownStatus: ReArcStatus?
     private let started = Date()
+    /// AppKit's own window frames in the person's domain as they were when the run began.
+    private let appKitFrames = AppKitWindowFrames()
     /// The blocking fixture's page loads so far: each load has a number of its own (`SelfTestBlockingFixture`).
     private var blockingRun = 0
 
@@ -3687,6 +3689,10 @@ final class ChromiumSelfTest {
 
     @MainActor
     private func shutdown() {
+        // AppKit saves frames for its own windows (12-01: the spell checker's substitutions panel)
+        // under names Darni doesn't choose; the person's are put back as the run found them.
+        let restored = appKitFrames.restore()
+        if !restored.isEmpty { log("NOTE put back the person's AppKit window frames the run changed: \(restored)") }
         log("requesting orderly shutdown")
         let status = runtime.requestShutdown(force: true) { [self] status, cancelled in
             shutdownStatus = cancelled ? ReArcStatus(REARC_CANCELLED) : status
@@ -7721,8 +7727,13 @@ extension ChromiumSelfTest {
         try check(model.sidebarMode(in: browserID) == browserMode, "⇧⌘S in the private window changed the browser window's sidebar mode")
         try check(model.store.selectedTab?.kind == selected?.kind && model.store.selectedTabID == selected?.id,
                   "⌘D in the private window pinned or moved the browser window's tab")
-        try check(model.sidebarVisibility.state(in: sidebar) == .shown && model.sidebarVisibility.state(in: browserID) == browserState,
-                  "the private window's key step left a sidebar changed")
+        // Which half (12-01, B6 on 159): the private window's own sidebar, or the browser window's.
+        try check(model.sidebarVisibility.state(in: sidebar) == .shown,
+                  "⇧⌘S or ⌘D in the private window left its own sidebar \(model.sidebarVisibility.state(in: sidebar)) "
+                    + "(mode \(model.sidebarMode(in: sidebar)), sliding \(model.isSidebarSliding(in: sidebar)), lights hidden \(lightsHidden(host)))")
+        try check(model.sidebarVisibility.state(in: browserID) == browserState,
+                  "⇧⌘S or ⌘D in the private window changed the browser window's sidebar: \(browserState) -> "
+                    + "\(model.sidebarVisibility.state(in: browserID))")
         log("PASS private window keys: ⌘S hid and showed the private window's own sidebar (traffic lights with it, page "
             + "\(shownWidth.map { "\(Int($0)) pt" } ?? "?") wide beside it, wider without it) and the browser window kept its sidebar, lights and page width; "
             + "⌘L brought a hidden sidebar back for the address; ⌘T opened a private tab and ⌘W closed that tab, not the window; "
@@ -8786,17 +8797,40 @@ extension ChromiumSelfTest {
         log("PASS Peek close: its page stopped being drawn before its view left the card")
 
         // The washed page beside the card, left- and right-clicked: the Peek
-        // closes from the mouse-down and the page under it gets nothing.
+        // closes from the mouse-down and the page under it gets nothing. The page
+        // keeps its own record of the mouse events it receives (one listener,
+        // installed once; a context menu is prevented so a bug can't open one).
+        _ = try await engineA.evaluate("""
+            (() => { if (!window.__peekClicks) { window.__peekClicks = [];
+              for (const t of ['mousedown', 'mouseup', 'click', 'auxclick', 'contextmenu'])
+                addEventListener(t, e => { window.__peekClicks.push(t + ':' + e.button); if (t === 'contextmenu') e.preventDefault(); }, true); }
+              return true; })()
+            """, in: .page)
+        func pageClicks() async -> [String] {
+            ((try? await engineA.evaluate("JSON.stringify(window.__peekClicks)", in: .page) as? String)
+                .flatMap { try? JSONDecoder().decode([String].self, from: Data($0.utf8)) }) ?? ["(unreadable)"]
+        }
         for right in [false, true] {
+            let kind = right ? "right-" : ""
             (_, peek) = try await openPeek(from: tabA)
+            _ = try await engineA.evaluate("window.__peekClicks.length = 0; true", in: .page)
             let layout = model.peekLayout(in: store.keyWindowID, windowSize: content.bounds.size)
             let pageBefore = engineA.currentURL
             post(CGPoint(x: (layout.region.minX + layout.card.minX) / 2, y: layout.card.midY), right: right)
-            try await wait("a \(right ? "right-" : "")click on the washed page closes the Peek") {
+            try await wait("a \(kind)click on the washed page closes the Peek") {
                 model.peekSession == nil && runtime.liveLeaseCount(forTab: peek.tabID) == 0
             }
-            try check(engineA.currentURL == pageBefore && model.peekSwallowsMouseUp == nil,
-                      "the \(right ? "right-" : "")click that closed the Peek reached the page or kept its mouse-up")
+            // The close comes from the mouse-down; the posted mouse-up may still be in the
+            // queue (12-01: dispatched 7 ms before or just after the close). Once dispatched
+            // it is swallowed and the flag clears. A flag still set after 1 s would swallow
+            // the person's next mouse-up: that is a product bug.
+            try await wait("the \(kind)click's mouse-up was taken and the Peek let go of it", timeout: 1) {
+                model.peekSwallowsMouseUp == nil
+            }
+            try await Task.sleep(nanoseconds: 100_000_000)
+            let clicks = await pageClicks()
+            try check(engineA.currentURL == pageBefore && clicks.isEmpty,
+                      "the \(kind)click that closed the Peek reached the page (it recorded \(clicks))")
         }
         // A click on the card itself (its address line) leaves it open.
         (_, peek) = try await openPeek(from: tabA)
