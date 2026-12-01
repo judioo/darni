@@ -69,6 +69,35 @@ def owner_away_refusal(kind):
     return None
 
 
+# Every activation c_abi_no_activation.mm refused or saw arrive, with its stack, for the run's
+# summary (security PIN-159 addendum 7): a refused activation a page or an extension started (a
+# Chromium dialog, bubble or widget shown at its request) is a product path in Darni.
+ACTIVATION_MARKS = ("TEST HOST ACTIVATION REFUSED", "TEST HOST BECOMING ACTIVE", "TEST HOST ACTIVATION:")
+ACTIVATION_EVENTS = []
+
+
+def activation_events(text):
+    """Each activation mark in a host's log, with the indented lines (its stack) after it."""
+    blocks, current = [], None
+    for line in text.splitlines():
+        if line.startswith(ACTIVATION_MARKS):
+            current = [line]
+            blocks.append(current)
+        elif current is not None and line.startswith("  "):
+            current.append(line)
+        else:
+            current = None
+    return ["\n".join(block) for block in blocks]
+
+
+def print_activation_summary():
+    refused = sum(1 for _, block in ACTIVATION_EVENTS if block.startswith("TEST HOST ACTIVATION REFUSED"))
+    print(f"Activation summary: {refused} refused, {len(ACTIVATION_EVENTS) - refused} other "
+          "(became active, or could not become background-only)", flush=True)
+    for label, block in ACTIVATION_EVENTS:
+        print(f"[{label}] {block}", flush=True)
+
+
 def chunk(kind, data):
     return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
 
@@ -995,17 +1024,75 @@ def probe_attempts(path):
     return sockets, results
 
 
+# Chromium's own after-exit processes, which may outlive the host briefly (security PIN-159
+# addendum 8): this run's crash handler, and its helper that deletes the code-sign clone at exit.
+# Matched by executable path inside this run's engine copy, never by name.
+FAST_QUIT_EXEMPT_UNTIL = 5.0
+
+
+def fast_quit_exempt(workspace, executable, command):
+    framework = workspace / "Chromium.app/Contents/Frameworks/Chromium Framework.framework"
+    try:
+        path = Path(executable).resolve()
+    except OSError:
+        return None
+    if not path.is_relative_to(framework.resolve()):
+        return None
+    if path.name == "chrome_crashpad_handler" and path.parent.name == "Helpers":
+        return "chrome_crashpad_handler"
+    if (path.name == "Chromium Helper" and path.parent.name == "MacOS"
+            and path.parent.parent.parent.name == "Chromium Helper.app"
+            and re.search(r"(^| )--type=code-sign-clone-cleanup( |$)", command)):
+        return "code-sign-clone-cleanup"
+    return None
+
+
 def check_fast_quit_left_nothing(workspace, profile, quit_at):
-    """fast_quit's correctness, whatever its time bound (security PIN-159 addendum 5): after the
-    host has returned, no process of this run's engine is left, and nothing in the profile is
-    written after the quit."""
-    time.sleep(2)
-    left = subprocess.run(["pgrep", "-f", str(workspace / "Chromium.app")], capture_output=True, text=True).stdout.split()
-    assert not left, f"fast_quit: engine processes left after the quit: {left}"
+    """fast_quit's correctness, whatever its time bound (security PIN-159 addenda 5 and 8): 2 s after
+    the host has returned, no process of this run's engine is left but the two exempt kinds, which
+    must be gone by 5 s; and nothing in the profile is written after the quit."""
+    def engine_processes():
+        # By executable path, and also any process whose command line names this run's copy.
+        listing = subprocess.run(["ps", "-ax", "-o", "pid=,comm="], capture_output=True, text=True).stdout
+        roots = (str(workspace / "Chromium.app"), str((workspace / "Chromium.app").resolve()))
+        named = set(subprocess.run(["pgrep", "-f", roots[0]], capture_output=True, text=True).stdout.split())
+        found = {}
+        for line in listing.splitlines():
+            pid, _, executable = line.strip().partition(" ")
+            if any(root in executable for root in roots) or pid in named:
+                command = subprocess.run(["ps", "-o", "command=", "-p", pid], capture_output=True, text=True).stdout.strip()
+                found[pid] = (executable.strip(), command)
+        return found
+    time.sleep(max(0.0, quit_at + 2 - time.time()))
+    left = engine_processes()
+    exempt, others = {}, {}
+    for pid, (executable, command) in left.items():
+        kind = fast_quit_exempt(workspace, executable, command)
+        if kind:
+            exempt[pid] = kind
+        else:
+            process_type = re.search(r"--type=([\w-]+)", command)
+            others[pid] = f"{Path(executable).name} type={process_type.group(1) if process_type else '-'}"
+    for pid, what in others.items():
+        print(f"FAST QUIT left at 2 s: pid {pid} {what}", flush=True)
+    gone = {}
+    while exempt.keys() - gone.keys() and time.time() < quit_at + FAST_QUIT_EXEMPT_UNTIL:
+        now = engine_processes()
+        for pid in exempt.keys() - gone.keys():
+            if pid not in now:
+                gone[pid] = time.time() - quit_at
+        time.sleep(0.1)
+    for pid, kind in exempt.items():
+        when = f"gone {gone[pid]:.1f} s after the host returned" if pid in gone else f"still there at {FAST_QUIT_EXEMPT_UNTIL:.0f} s"
+        print(f"FAST QUIT exempt: pid {pid} {kind}, {when}", flush=True)
     late = [str(p.relative_to(profile)) for p in profile.rglob("*")
             if p.is_file() and not p.is_symlink() and p.stat().st_mtime > quit_at + 0.5]
+    assert not others, f"fast_quit: engine processes left after the quit: {others} (profile files written after the quit: {late[:10]})"
+    lingering = sorted(exempt.keys() - gone.keys())
+    assert not lingering, f"fast_quit: exempt processes still there {FAST_QUIT_EXEMPT_UNTIL:.0f} s after the quit: {lingering}"
     assert not late, f"fast_quit: profile files written after the quit: {late[:10]}"
-    print("FAST QUIT no engine process left and no profile write after the quit PASS", flush=True)
+    print("FAST QUIT no engine process left (the crash handler and the code-sign clone cleanup gone within 5 s) "
+          "and no profile write after the quit PASS", flush=True)
 
 
 def check_no_ipv6_probe(phase, text, netlog):
@@ -1800,6 +1887,9 @@ def main():
                           if kind == "debugger_sessions" else []),
                     ]), stdout=output, stderr=subprocess.STDOUT, env=env)
                 quit_at = time.time()
+                for block in activation_events(log.read_text(errors="replace")):
+                    ACTIVATION_EVENTS.append((f"{kind}{suffix}", block))
+                    print(f"{kind}{suffix}: {block.splitlines()[0]} (stack in the activation summary)", flush=True)
                 assert REFUSED_LINE not in log.read_text(errors="replace"), (
                     f"{kind}: the engine refused to start: it would have dropped a test switch (the host did not "
                     f"call ReArcEngineAllowTestSwitches first); nothing ran; {log}")
@@ -1930,6 +2020,7 @@ def main():
             lsof.thread.join()
             lsof.report(OUT, ran_kinds)
     finally:
+        print_activation_summary()
         if lsof:
             lsof.stopping.set()
         server.shutdown()
