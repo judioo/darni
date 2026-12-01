@@ -276,11 +276,27 @@ public enum ShippedBuild {
 /// What a verify copy refuses at launch (security/PRE-verify-bundle-identifier.md, 2): the
 /// person's own data folder, named through `REARC_DATA_DIR` or `--user-data-dir`. It runs on
 /// the mock keychain, and that folder's cookies and passwords are under the real key.
+///
+/// And the verify identifier itself on a bundle that is not in release verification mode
+/// (`ShippedBuild.verificationKey` in its signed Info.plist): `verify-bundle.sh` stamps only
+/// bundles that have the key, and the release gates refuse the key in what ships, so such a
+/// bundle was made some other way. It gets no mock keychain and must not ask the person for
+/// their real item, so it does not start (security/MERGE-verify-bundle-id.md, hardening).
 public enum VerifyCopyData {
+    public static let verificationModeRefusal = "a bundle with the identifier \(BundleIdentity.verifyIdentifier) starts only in release "
+        + "verification mode (\(ShippedBuild.verificationKey) in its signed Info.plist); this one has no such key and does not start"
+
+    /// The signed Info.plist carries the verification key.
+    public static func isInVerificationMode(infoDictionary: [String: Any]?) -> Bool {
+        infoDictionary?[ShippedBuild.verificationKey] as? Bool == true
+    }
+
     public static func launchRefusal(arguments: [String], environment: [String: String],
                                      isVerifyCopy: Bool = BundleIdentity.isVerifyCopy,
+                                     inVerificationMode: Bool = VerifyCopyData.isInVerificationMode(infoDictionary: Bundle.main.infoDictionary),
                                      personRoot: URL = ShellDataLocation.personRoot) -> String? {
         guard isVerifyCopy else { return nil }
+        guard inVerificationMode else { return verificationModeRefusal }
         var named: [String] = []
         if let dir = environment[ShellDataLocation.environmentKey], !dir.isEmpty { named.append(dir) }
         let flag = "--user-data-dir"

@@ -118,12 +118,41 @@ class VerifyCopyReleaseTests(wiring.ReleaseHarness):
         self.assertEqual(self.ran("sign"), [(VERIFY, str(self.app))])
 
     def test_no_probe_is_only_for_a_qa_bundle_that_is_not_verified(self):
-        for arguments in ((), ("--qa",), ("--no-verify",)):
+        result = self.release("--qa", "--no-probe")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("--no-probe is for --qa --no-verify", result.stderr)
+        self.assertEqual(self.seen_by("bundle"), [], "refused before anything is built")
+
+    def test_no_probe_is_refused_for_a_bundle_to_ship(self):
+        # security/MERGE-verify-bundle-id.md: --no-probe is for builds only, never a release run.
+        ship = "a bundle to ship is always started before it is distributed"
+        could = "--no-probe is refused for a bundle that could ship"
+        appcast = str(self.root / "appcast")
+        cases = {
+            (): could,                                      # a plain release build
+            ("--no-verify",): could,
+            ("--dmg",): ship,
+            ("--no-verify", "--dmg"): ship,
+            ("--notarize",): ship,
+            ("--appcast", appcast): ship,
+            ("--dmg", "--notarize", "--appcast", appcast): ship,
+            # Even a --qa bundle, should the rule that keeps --qa from --dmg ever go.
+            ("--qa", "--no-verify", "--dmg"): ship,
+            ("--qa", "--no-verify", "--notarize"): ship,
+            ("--qa", "--no-verify", "--appcast", appcast): ship,
+        }
+        for arguments, message in cases.items():
             with self.subTest(arguments):
+                self.calls.write_text("")
                 result = self.release(*arguments, "--no-probe")
-                self.assertEqual(result.returncode, 1)
-                self.assertIn("--no-probe is for --qa --no-verify", result.stderr)
-                self.assertEqual(self.seen_by("bundle"), [], "refused before anything is built")
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(message, result.stderr)
+                self.assertEqual(self.seen(), [], "refused before anything is built, signed or started")
+                self.assertFalse((self.dist / "Darni.app").exists())
+        # Its place in the options does not matter.
+        result = self.release("--no-probe", "--dmg", "--qa", "--no-verify")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(ship, result.stderr)
 
     def test_an_exception_keeps_the_products_identifier_in_a_qa_bundle(self):
         result = self.release("--qa", "--real-id-for", "onscreen-check")

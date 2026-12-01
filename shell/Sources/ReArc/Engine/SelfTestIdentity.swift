@@ -60,6 +60,8 @@ enum SelfTestIdentity {
             return "keychain: MOCK (--use-mock-keychain, development bundle; cookies not Keychain-encrypted)"
         case .devMockRefused:
             return "keychain: macOS Keychain (mock keychain refused in a release build)"
+        case .verifyRefused:
+            return "keychain: none (the verify identifier without release verification mode: this bundle is refused at launch)"
         case .verifyMock:
             return "keychain: MOCK (--use-mock-keychain, verify copy; '\(safeStorageItem)' is never read. The real Keychain path is "
                 + "not tested here: the update check on a fresh account and the keychain gate on the shipped bundle cover it)"

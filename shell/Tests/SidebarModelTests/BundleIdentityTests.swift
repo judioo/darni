@@ -55,7 +55,8 @@ final class BundleIdentityTests: XCTestCase {
         let link = temp.appendingPathComponent("link")
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: person)
         func refusal(_ arguments: [String] = ["ReArc"], _ environment: [String: String] = [:], verify: Bool = true) -> String? {
-            VerifyCopyData.launchRefusal(arguments: arguments, environment: environment, isVerifyCopy: verify, personRoot: person)
+            VerifyCopyData.launchRefusal(arguments: arguments, environment: environment, isVerifyCopy: verify, inVerificationMode: true,
+                                         personRoot: person)
         }
         XCTAssertNil(refusal(), "no folder named: its own default one")
         XCTAssertNil(refusal(["ReArc", "--user-data-dir=\(throwaway.path)/profile"], ["REARC_DATA_DIR": throwaway.path]))
@@ -73,5 +74,30 @@ final class BundleIdentityTests: XCTestCase {
         XCTAssertNil(refusal(["ReArc", "--user-data-dir=\(person.path)/Chromium"], ["REARC_DATA_DIR": person.path], verify: false))
         XCTAssertNil(VerifyCopyData.launchRefusal(arguments: ["ReArc"], environment: ["REARC_DATA_DIR": ShellDataLocation.personRoot.path]),
                      "a test process is no verify copy")
+    }
+
+    /// security/MERGE-verify-bundle-id.md, hardening: the verify identifier starts only with
+    /// `ReArcReleaseVerification` in the signed Info.plist. Without it the bundle gets no mock
+    /// keychain, and it must not ask the person for their real item, so it does not start.
+    func testTheVerifyIdentifierStartsOnlyInVerificationMode() {
+        XCTAssertTrue(VerifyCopyData.isInVerificationMode(infoDictionary: [ShippedBuild.verificationKey: true]))
+        XCTAssertTrue(VerifyCopyData.isInVerificationMode(infoDictionary: [ShippedBuild.releaseKey: true, ShippedBuild.verificationKey: true]))
+        for info in [nil, [:], [ShippedBuild.releaseKey: true], [ShippedBuild.verificationKey: false], [ShippedBuild.verificationKey: "true"],
+                     [ShippedBuild.verificationKey: 1.5]] as [[String: Any]?] {
+            XCTAssertFalse(VerifyCopyData.isInVerificationMode(infoDictionary: info), "\(info ?? [:])")
+        }
+        let person = URL(fileURLWithPath: "/nowhere/Application Support/ReArc", isDirectory: true)
+        func refusal(verify: Bool, mode: Bool, _ environment: [String: String] = [:]) -> String? {
+            VerifyCopyData.launchRefusal(arguments: ["ReArc"], environment: environment, isVerifyCopy: verify, inVerificationMode: mode,
+                                         personRoot: person)
+        }
+        XCTAssertEqual(refusal(verify: true, mode: false), VerifyCopyData.verificationModeRefusal)
+        XCTAssertEqual(refusal(verify: true, mode: false, ["REARC_DATA_DIR": "/tmp/throwaway"]), VerifyCopyData.verificationModeRefusal,
+                       "whatever folder it is given")
+        XCTAssertNil(refusal(verify: true, mode: true))
+        // The product's identifier is not judged by this: a shipped Darni has no such key.
+        XCTAssertNil(refusal(verify: false, mode: false))
+        XCTAssertNil(VerifyCopyData.launchRefusal(arguments: ["ReArc"], environment: [:]), "a test process is no verify copy")
+        XCTAssertTrue(VerifyCopyData.verificationModeRefusal.contains("ReArcReleaseVerification"))
     }
 }

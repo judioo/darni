@@ -152,8 +152,10 @@ final class ChromiumLaunchArgumentsTests: XCTestCase {
     /// Storage item, and the product's identifier never runs on the mock keychain. Both ways.
     func testAVerifyCopyIsAlwaysOnTheMockKeychain() {
         let verify = BundleIdentity.verifyIdentifier
+        let mode: [String: Any] = [ShippedBuild.verificationKey: true]
         for debug in [true, false] {
-            for info in [nil, [:], [key: true], [key: false], [ShippedBuild.releaseKey: true, ShippedBuild.verificationKey: true]] as [[String: Any]?] {
+            for info in [mode, mode.merging([ShippedBuild.releaseKey: true]) { $1 }, mode.merging([key: true]) { $1 },
+                         mode.merging([key: false]) { $1 }] {
                 XCTAssertEqual(ChromiumLaunchArguments.keychainMode(infoDictionary: info, isDebugBuild: debug, bundleIdentifier: verify), .verifyMock)
             }
         }
@@ -164,6 +166,30 @@ final class ChromiumLaunchArgumentsTests: XCTestCase {
                                                                     isRelease: release, isShipped: false)
             XCTAssertEqual(arguments.filter { $0 == mock }.count, 1, "release \(release)")
         }
+    }
+
+    /// security/MERGE-verify-bundle-id.md, hardening: the identifier alone is not enough. Without
+    /// `ReArcReleaseVerification` in the signed Info.plist a bundle gets neither keychain: no
+    /// mock (it could be distributed), no real one (macOS would ask the person for their item).
+    func testTheVerifyIdentifierWithoutVerificationModeGetsNoKeychainAtAll() {
+        let verify = BundleIdentity.verifyIdentifier
+        for debug in [true, false] {
+            for info in [nil, [:], [ShippedBuild.releaseKey: true], [ShippedBuild.verificationKey: false], [key: true],
+                         [ShippedBuild.releaseKey: true, key: true], [ShippedBuild.verificationKey: "true"]] as [[String: Any]?] {
+                let mode = ChromiumLaunchArguments.keychainMode(infoDictionary: info, isDebugBuild: debug, bundleIdentifier: verify)
+                XCTAssertEqual(mode, .verifyRefused, "debug \(debug) \(info?.keys.sorted() ?? [])")
+            }
+        }
+        XCTAssertFalse(ChromiumLaunchArguments.KeychainMode.verifyRefused.usesMockKeychain)
+        for release in [true, false] {
+            let arguments = ChromiumLaunchArguments.engineArguments(["ReArc", "--user-data-dir=/tmp/p"], defaultUserDataDir: { "/tmp/p" },
+                                                                    keychain: .verifyRefused, isRelease: release, isShipped: false)
+            XCTAssertFalse(arguments.contains(mock), "release \(release)")
+        }
+        // And the process refuses to start, before any engine or keychain: the launch refusal.
+        XCTAssertEqual(VerifyCopyData.launchRefusal(arguments: ["ReArc"], environment: [:], isVerifyCopy: true, inVerificationMode: false),
+                       VerifyCopyData.verificationModeRefusal)
+        XCTAssertTrue(SelfTestIdentity.keychainLine(.verifyRefused, safeStorageItem: "x").hasPrefix("keychain: none"))
     }
 
     func testTheProductsIdentifierNeverGetsTheMockKeychainInARelease() {

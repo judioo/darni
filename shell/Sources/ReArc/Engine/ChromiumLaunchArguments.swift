@@ -310,6 +310,11 @@ enum ChromiumLaunchArguments {
         /// A verify copy: always the mock keychain, in release builds too. It never reads the
         /// person's Safe Storage item.
         case verifyMock
+        /// The verify identifier on a bundle whose signed Info.plist is not in release
+        /// verification mode. `verify-bundle.sh` never makes one. It gets neither keychain:
+        /// not the mock (it may be a bundle someone can distribute), and not the real one (macOS
+        /// would ask the person for their item). The launch is refused.
+        case verifyRefused
 
         /// Chromium runs with `--use-mock-keychain`.
         var usesMockKeychain: Bool { self == .devMock || self == .verifyMock }
@@ -324,10 +329,14 @@ enum ChromiumLaunchArguments {
     }
 
     /// The bundle identifier decides first: a verify copy is on the mock keychain whatever
-    /// else its Info.plist says, and no other identifier gets it in a release build.
+    /// else its Info.plist says, and no other identifier gets it in a release build. Both
+    /// marks are needed: the identifier and `ReArcReleaseVerification` in the signed Info.plist,
+    /// the key the release gates refuse in anything that ships. The identifier alone is refused.
     static func keychainMode(infoDictionary: [String: Any]?, isDebugBuild: Bool,
                              bundleIdentifier: String? = Bundle.main.bundleIdentifier) -> KeychainMode {
-        if BundleIdentity.isVerifyCopy(bundleIdentifier: bundleIdentifier) { return .verifyMock }
+        if BundleIdentity.isVerifyCopy(bundleIdentifier: bundleIdentifier) {
+            return VerifyCopyData.isInVerificationMode(infoDictionary: infoDictionary) ? .verifyMock : .verifyRefused
+        }
         guard infoDictionary?[devMockKeychainInfoKey] as? Bool == true else { return .system }
         return isDebugBuild ? .devMock : .devMockRefused
     }

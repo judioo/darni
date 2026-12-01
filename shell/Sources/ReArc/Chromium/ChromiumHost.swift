@@ -34,6 +34,10 @@ enum ChromiumHost {
                 ChromiumLog.info(
                     "\(ChromiumLaunchArguments.devMockKeychainInfoKey) ignored: release builds always use the macOS Keychain"
                 )
+            case .verifyRefused:
+                // ReArcMain refuses this bundle before it gets here; never the real Keychain, never the mock.
+                StandardError.write("ReArc: \(VerifyCopyData.verificationModeRefusal)\n")
+                exit(64)
             case .verifyMock:
                 ChromiumLog.info(
                     "VERIFY COPY (\(BundleIdentity.verifyIdentifier)): \(ChromiumLaunchArguments.mockKeychainSwitch) is on, so the "

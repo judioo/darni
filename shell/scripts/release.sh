@@ -62,7 +62,9 @@
 #                     Such a bundle shares the person's defaults domain and reads the real
 #                     Safe Storage item
 #   --no-probe        with --qa --no-verify: do not start the bundle at all (a build made
-#                     while the screen is not ours); run scripts/check-launch.sh on it later
+#                     while the screen is not ours); run scripts/check-launch.sh on it later.
+#                     Refused for any bundle that ships or could (no --qa, --dmg, --appcast,
+#                     --notarize)
 # Signing settings: see sign-release.sh (REARC_RELEASE_IDENTITY, REARC_TEAM_ID, iCloud, and the
 # keychain access group of "this Mac" passkeys, which no release may lose once it has shipped).
 set -euo pipefail
@@ -136,7 +138,7 @@ while [[ $# -gt 0 ]]; do
     --qa) QA=1 ;;
     --real-id-for) REAL_ID_FOR="${2:?--real-id-for needs a name from scripts/release/real-id-exceptions.txt}"; shift ;;
     --no-probe) PROBE=0 ;;
-    -h|--help) sed -n '2,67p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,69p' "$0"; exit 0 ;;
     *) die "unknown option: $1" ;;
   esac
   shift
@@ -144,13 +146,19 @@ done
 # --private-return-loop: each time more than one adds 8 s to the watchdog; the self-test adds the
 # same to its own limit (SelfTestPrivateReturnLoop.secondsPerRun), which so stays below this one.
 SELFTEST_TIMEOUT=$(( SELFTEST_TIMEOUT + (PRIVATE_RETURN_LOOP - 1) * 8 ))
+# --no-probe makes a bundle that was never started. Never one that ships or may ship: said
+# outright here, whatever the rules for --qa below become (security/MERGE-verify-bundle-id.md).
+[[ $PROBE == 1 || ( $DMG == 0 && $NOTARIZE == 0 && -z $APPCAST ) ]] \
+  || die "--no-probe is refused with --dmg, --appcast or --notarize: a bundle to ship is always started before it is distributed"
+[[ $PROBE == 1 || $QA == 1 ]] \
+  || die "--no-probe is refused for a bundle that could ship: only a --qa bundle (--qa --no-verify), which is never distributed, may go unstarted"
+[[ $PROBE == 1 || $VERIFY == 0 ]] || die "--no-probe is for --qa --no-verify"
 [[ -z $CHANNEL || -n $APPCAST ]] || die "--channel requires --appcast DIR"
 [[ $CRITICAL == 0 && -z $REQUIRED_BELOW || -n $APPCAST ]] || die "--critical and --required-below require --appcast DIR"
 [[ $QA == 0 || ( $DMG == 0 && $NOTARIZE == 0 ) ]] || die "--qa makes a test bundle that is never distributed: no --dmg, --appcast or --notarize"
 [[ -z $REAL_ID_FOR || $QA == 1 ]] || die "--real-id-for is for a --qa bundle; every other bundle already keeps com.rearc.browser"
 [[ -z $REAL_ID_FOR ]] || "$SHELL_DIR/scripts/release/verify-bundle.sh" exception "$REAL_ID_FOR" \
   || die "--real-id-for $REAL_ID_FOR: not on the exceptions list (scripts/release/real-id-exceptions.txt: $("$SHELL_DIR/scripts/release/verify-bundle.sh" exceptions | tr '\n' ' '))"
-[[ $PROBE == 1 || ( $QA == 1 && $VERIFY == 0 ) ]] || die "--no-probe is for --qa --no-verify"
 # A feed is published only from a fully gated run (security RC-0.1.0-544 N-04).
 OVERRIDES=()
 [[ $ALLOW_OUTDATED_ENGINE == 0 ]] || OVERRIDES+=(allow-outdated-engine)
