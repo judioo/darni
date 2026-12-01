@@ -91,10 +91,16 @@ enum ChromiumLaunchArguments {
     ///   on a CHECK (seen in the 159 engine run headless, 2026-12-01). Off, those WebUIs use the
     ///   person's profile, as on 156. The profile is in memory only, so nothing on disk changes.
     ///   tab/105's own fix comes with the next engine build; remove this then, after a check.
+    /// - `OmniboxEverywhere` and `Dictation` (security NA-04), both off by default in Chromium
+    ///   and turned on for Mac by the testing config Darni applies, since Chromium 159. With the
+    ///   first, the engine makes an Omnibox Everywhere controller at start
+    ///   (`global_features.cc`) that can register a system-wide hotkey; with the second, Chrome's
+    ///   own dictation, a global hotkey and speech recognition (and Darni ships no AI). Darni
+    ///   uses neither. Off, neither is created; nothing on disk changes.
     /// - The engine's AI features, `noAIEngineFeatureNames` (security NA-01).
     static let disabledEngineFeatureNames: [String] = ["SafeBrowsingLocalListsUseSBv5", "LazyBrowserInterfaceBroker", "PreemptiveSodaDownload",
                                                        "RemoveOldDownloadsFromHistory", "TriggerNetworkDataMigration",
-                                                       "TopChromeWebUISharedRenderer"]
+                                                       "TopChromeWebUISharedRenderer", "OmniboxEverywhere", "Dictation"]
         + noAIEngineFeatureNames
     /// Darni ships no AI, so every launch, shipped or not, turns off the engine's AI features:
     /// the list and the ruling are security's, `security/NA-01-no-ai-engine-features.md`

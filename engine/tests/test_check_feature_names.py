@@ -53,6 +53,8 @@ class ReadersSeeEveryNameTests(unittest.TestCase):
         self.assertIn("ClientSideDetectionImageEmbeddingMatch", off)
         self.assertIn("KeychainKeyProviderUserDataDirProtection", off)
         self.assertIn("TopChromeWebUISharedRenderer", off)  # security DM-01
+        self.assertIn("OmniboxEverywhere", off)  # security NA-04
+        self.assertIn("Dictation", off)  # security NA-04
         self.assertNotIn("OptimizationHints", off)
         self.assertGreaterEqual(len(off), 52)
         self.assertTrue(off <= set(names.shell_names(self.text)), "the two readers disagree")
