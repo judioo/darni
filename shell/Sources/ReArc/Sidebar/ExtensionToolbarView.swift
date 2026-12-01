@@ -71,8 +71,40 @@ struct ExtensionWindowsAsTabsToggle: View {
     var body: some View {
         Toggle(ExtensionWindowsAsTabs.label, isOn: Binding(get: { isOn }, set: { _ in toggle() }))
             .help(ExtensionWindowsAsTabs.help)
-        // A menu shows plain text as a dimmed line: what the switch does not do.
-        Text(ExtensionWindowsAsTabs.note)
+        // A menu shows plain text as a dimmed line: what the switch does not do. One long
+        // line made the menu as wide as the sentence (599 pt on the extension's tile, 1615
+        // clips), so it is wrapped into lines no wider than a menu usually is.
+        ForEach(Self.noteLines, id: \.self) { Text($0) }
+    }
+
+    /// The note, wrapped. The words and their order are security's (`ExtensionWindowsAsTabs.note`):
+    /// joined by spaces the lines are the note again.
+    static let noteLines = MenuNote.lines(ExtensionWindowsAsTabs.note)
+}
+
+/// A sentence under a menu item, wrapped by hand: a menu item's title is one
+/// line however long it is, and the menu is as wide as its longest title.
+enum MenuNote {
+    /// About the width of a menu that holds "Open New Windows as Tabs" with its tick.
+    static let lineWidth: CGFloat = 230
+
+    /// `text` as lines of whole words, none wider than `width` in the menu's font (a word
+    /// wider than that has a line to itself). Words are parted by single spaces again.
+    static func lines(_ text: String, width: CGFloat = lineWidth, font: NSFont = .menuFont(ofSize: 0)) -> [String] {
+        func measure(_ line: String) -> CGFloat { ceil((line as NSString).size(withAttributes: [.font: font]).width) }
+        var lines: [String] = []
+        var line = ""
+        for word in text.split(whereSeparator: \.isWhitespace).map(String.init) {
+            let longer = line.isEmpty ? word : line + " " + word
+            if line.isEmpty || measure(longer) <= width {
+                line = longer
+            } else {
+                lines.append(line)
+                line = word
+            }
+        }
+        if !line.isEmpty { lines.append(line) }
+        return lines
     }
 }
 
