@@ -54,13 +54,17 @@ struct ChromiumCapabilities: Equatable {
     static let clientCertificatesFeature = "client_certificates"
     static let keyEquivalentEventsFeature = "key_equivalent_events"
     static let pipEmbeddedFeature = "pip_embedded"
-    /// Off: the engine's embedded video (`HostVideoOverlay`) presents black on screen in every
-    /// release build from 500 on, whatever the codec, while its own read-back shows the video
-    /// (found on YouTube in 677). Until the engine presents it, Picture in Picture uses
-    /// Chromium's own floating window (tab/048), which shows the video. `defaults write
-    /// com.rearc.browser ReArcHostsLiveVideo -bool YES` turns the shell's panel and sidebar
-    /// video back on to work on the fix.
-    static var hostsLiveVideo = UserDefaults.standard.bool(forKey: "ReArcHostsLiveVideo")
+    /// tab/118: the embedded video's picture lands inside its view. Engines without it
+    /// (`HostVideoOverlay` in every release build from 500 on) present black on screen,
+    /// whatever the codec, while their own read-back shows the video (found on YouTube in
+    /// 677): the overlay's view was flipped, so the remote layer started at its bottom edge
+    /// and the picture was drawn below it. On those engines Picture in Picture uses
+    /// Chromium's own floating window (tab/048) and the sidebar has no video.
+    static let pipEmbeddedInViewFeature = "pip_embedded_in_view"
+    /// The person's override of that rule, nil when unset: `defaults write com.rearc.browser
+    /// ReArcHostsLiveVideo -bool YES` turns the shell's panel and sidebar video on for an
+    /// engine without the fix (to work on it), `-bool NO` turns them off for one with it.
+    static var hostsLiveVideo = UserDefaults.standard.object(forKey: "ReArcHostsLiveVideo") as? Bool
     static let perfMetricsFeature = "perf_metrics"
     static let earlyWindowFeature = "early_window"
     static let mediaCaptureFeature = "media_capture"
@@ -172,6 +176,9 @@ struct ChromiumCapabilities: Equatable {
         extensionTabMoveFeature: 79,
         extensionDisableFeature: 80,
         extensionTabGroupsHostFeature: 81,
+        // Bridge 0.95.0 (tab/118): where the embedded video's layer sits, no new call or minor.
+        // Only the feature's name says an engine has it.
+        pipEmbeddedInViewFeature: 43,
         // Bridge 0.91.0 (engine patch tab/110, first in Chromium 159): a behaviour of the 1.36
         // extension windows, no new minor. Only the feature's name says an engine has it.
         extensionCurrentWindowIncognitoFeature: 36,
@@ -282,6 +289,9 @@ struct ChromiumCapabilities: Equatable {
     /// Video PiP renders into a shell view (`ReArcEngineSetVideoOverlayCallback`) and
     /// media events come with `ReArcTabGetMediaActions`; requires `pictureInPicture`.
     var pipEmbedded: Bool
+    /// The engine's embedded video shows inside its view (tab/118). Without it
+    /// `pipEmbedded` stays off unless `hostsLiveVideo` forces it.
+    var pipEmbeddedInView: Bool
     /// Measurement channels for the bench (`ReArcEngineSetPageTimingCallback`,
     /// `ReArcEngineSetViewPresentationCallback`, `ReArcMetricsGetHistogram`,
     /// `ReArcEngineGetProcesses`). Only `--rearc-bench` registers the callbacks.
@@ -430,7 +440,8 @@ struct ChromiumCapabilities: Equatable {
         devToolsDocking = devTools && adopted(Self.devToolsDockingFeature)
         clientCertificates = adopted(Self.clientCertificatesFeature)
         keyEquivalentEvents = adopted(Self.keyEquivalentEventsFeature)
-        pipEmbedded = pictureInPicture && adopted(Self.pipEmbeddedFeature) && Self.hostsLiveVideo
+        pipEmbeddedInView = pictureInPicture && adopted(Self.pipEmbeddedFeature) && adopted(Self.pipEmbeddedInViewFeature)
+        pipEmbedded = pictureInPicture && adopted(Self.pipEmbeddedFeature) && (Self.hostsLiveVideo ?? pipEmbeddedInView)
         perfMetrics = adopted(Self.perfMetricsFeature)
         earlyWindow = adopted(Self.earlyWindowFeature)
         mediaCapture = adopted(Self.mediaCaptureFeature)
@@ -537,6 +548,7 @@ struct ChromiumCapabilities: Equatable {
             (Self.clientCertificatesFeature, clientCertificates),
             (Self.keyEquivalentEventsFeature, keyEquivalentEvents),
             (Self.pipEmbeddedFeature, pipEmbedded),
+            (Self.pipEmbeddedInViewFeature, pipEmbeddedInView),
             (Self.perfMetricsFeature, perfMetrics),
             (Self.earlyWindowFeature, earlyWindow),
             (Self.mediaCaptureFeature, mediaCapture),

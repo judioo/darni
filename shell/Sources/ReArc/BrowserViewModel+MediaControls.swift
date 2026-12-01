@@ -228,7 +228,8 @@ extension BrowserViewModel {
     /// VP9 and AV1) has shown black here while the page's own video played;
     /// then the strip stays and the player shows a still of the tab.
     /// The read-back is the compositor's copy of the view, so it sees a
-    /// surface that never arrives, not a CALayer that fails to present it.
+    /// surface that never arrives, not a CALayer that fails to present it:
+    /// `LiveVideoPresentation` reads the view's layers for that, each round.
     /// On the main actor: the engine's read-back aborts off the main thread, and this
     /// model's state is the main thread's (the first build of this crashed the self-test).
     @MainActor
@@ -242,7 +243,7 @@ extension BrowserViewModel {
                     samples.append(await withCheckedContinuation { done in video.readPixel { done.resume(returning: $0) } })
                 }
                 guard !Task.isCancelled, liveVideo(for: tabID) === video else { return }
-                if LiveVideoDrawing.isBlank(samples) {
+                if LiveVideoDrawing.isBlank(samples) || LiveVideoPresentation.of(video.view).losesThePicture {
                     if blankLiveVideos.insert(tabID).inserted { await takeLiveVideoStill(tabID) }
                 } else if blankLiveVideos.contains(tabID) {
                     blankLiveVideos.remove(tabID)

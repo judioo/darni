@@ -41,3 +41,62 @@ protocol LiveVideoHandle: AnyObject {
 protocol LiveVideoProviding: AnyObject {
     var liveVideo: (any LiveVideoHandle)? { get }
 }
+
+/// Where the engine's picture lands in a live video's view, read from the
+/// view's own layer tree: what the shell's layer presents, not the
+/// compositor's copy of it (`readPixel`).
+///
+/// Chromium shows a compositor's output through a `CALayerHost`: a layer
+/// with no size that stands for the GPU process's layer tree. That tree is
+/// drawn from the host layer's origin to the right and down the screen,
+/// whatever flips lie above the host (`preservesFlip` is off). So the
+/// picture covers the view only when the host's origin is the view's
+/// top-left corner. From 500 to 1615 it was the bottom-left one: the
+/// engine's view was flipped, AppKit flipped its layer for that, and
+/// Chromium's own flipped layer inside turned it back. The picture was drawn
+/// below the view, the view showed its black background, and the read-back,
+/// which never looks at these layers, went on seeing the video.
+enum LiveVideoPresentation: Equatable {
+    /// The remote layer starts at the view's top-left corner.
+    case inView
+    /// The remote layer starts elsewhere (points, in the view's layer): the
+    /// picture is drawn beside the view, which shows its own black.
+    case outsideView(origin: CGPoint, expected: CGPoint)
+    /// The remote layer, or a layer above it up to the window's, is hidden or
+    /// clear: the engine's own, or a host that keeps the view out of sight.
+    case hidden
+    /// No remote layer in the view: nothing presented yet, or the engine
+    /// draws another way (an IOSurface layer, software compositing).
+    case noRemoteLayer
+
+    /// The picture is on its way to the screen and cannot be seen in the view.
+    var losesThePicture: Bool {
+        switch self {
+        case .outsideView, .hidden: true
+        case .inView, .noRemoteLayer: false
+        }
+    }
+
+    static func of(_ view: NSView) -> LiveVideoPresentation {
+        guard let root = view.layer, let host = remoteLayer(in: root) else { return .noRemoteLayer }
+        var layer: CALayer? = host
+        while let current = layer {
+            if current.isHidden || current.opacity == 0 { return .hidden }
+            layer = current.superlayer
+        }
+        let origin = host.convert(CGPoint.zero, to: root)
+        // The root's coordinates run down the screen when the flips on it and above it leave one.
+        let expected = CGPoint(x: root.bounds.minX, y: root.contentsAreFlipped() ? root.bounds.minY : root.bounds.maxY)
+        let inView = abs(origin.x - expected.x) <= 0.5 && abs(origin.y - expected.y) <= 0.5
+        return inView ? .inView : .outsideView(origin: origin, expected: expected)
+    }
+
+    /// The first `CALayerHost` under `layer`, depth first.
+    static func remoteLayer(in layer: CALayer) -> CALayer? {
+        if let hostClass = NSClassFromString("CALayerHost"), layer.isKind(of: hostClass) { return layer }
+        for sublayer in layer.sublayers ?? [] {
+            if let found = remoteLayer(in: sublayer) { return found }
+        }
+        return nil
+    }
+}

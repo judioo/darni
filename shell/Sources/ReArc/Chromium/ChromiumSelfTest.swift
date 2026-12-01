@@ -7035,6 +7035,7 @@ extension ChromiumSelfTest {
         try check(rvfc2 > rvfc1, "the hidden tab's video presented no frames (requestVideoFrameCallback \(rvfc1) -> \(rvfc2))")
         try check(read.count == pixels.count, "the view's output could not be read back: \(hex)")
         try check(showsVideo && pixelsChanged, "the view's pixels did not advance with the video: \(hex)")
+        try presentedInView(video.view, label: "the sidebar card (\(path), \(decoding))")
         let cardScreen = try await onScreenVideo(video.view, label: "the sidebar card (\(path), \(decoding))")
         try check(!model.blankLiveVideos.contains(tab.id), "the shell judged the sidebar card blank though it shows the video")
 
@@ -7053,6 +7054,7 @@ extension ChromiumSelfTest {
             model.livePanel.isShowing && video.view.window === model.livePanel.window
         }
         try check(model.mediaStrips(in: nil).contains(tab.id), "no strip beside the floating panel")
+        try presentedInView(video.view, label: "the floating panel (\(path), \(decoding))")
         let panelScreen = try await onScreenVideo(video.view, label: "the floating panel (\(path), \(decoding))")
         model.minimizeLiveVideo(tab.id)
         try await wait("minimized into the strip", timeout: 5) {
@@ -7080,6 +7082,7 @@ extension ChromiumSelfTest {
             homeEngine.leaseHolder?.window === window && homeEngine.attachmentID != nil
         }
         log("PASS live video and media strip (ABI 1.43, \(path), \(decoding) decoding): switch away -> strip + sidebar video \(Int(size.width))x\(Int(size.height)); "
+            + "the engine's layer starts at the view's top-left corner in the card and in the panel; "
             + "on screen: card \(cardScreen), panel \(panelScreen); "
             + String(format: "hidden tab at %.1f fps (rVFC) with the view's pixels changing (%@); ", videoRate, hex)
             + "strip pause/play kept the strip; pop-out, minimize, Open Picture in Picture and dock kept overlay \(overlayID); "
@@ -7088,6 +7091,19 @@ extension ChromiumSelfTest {
 }
 
 extension ChromiumSelfTest {
+    /// What the shell's layer presents, with no screen to read (`LiveVideoPresentation`):
+    /// the engine's remote layer must start at the view's top-left corner. In 500 to
+    /// 1615 it started at the bottom-left one, so the picture was drawn below a black
+    /// view while `readPixel` passed. This runs in every build; `onScreenVideo` reads
+    /// the pixels too, where Screen Recording access lets it.
+    @MainActor
+    private func presentedInView(_ view: NSView, label: String) throws {
+        let presentation = LiveVideoPresentation.of(view)
+        try check(presentation == .inView,
+                  "\(label): the engine's layer does not put the picture in its view (\(presentation)), "
+                  + "so the view shows black while the compositor's copy shows the video")
+    }
+
     /// The live video as it is on screen: a 3 x 3 grid inside `view`, read
     /// twice 400 ms apart from a ScreenCaptureKit picture of its window. The
     /// overlay's read-back (`readPixel`) is the compositor's own copy, which

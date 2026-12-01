@@ -19,9 +19,10 @@ struct LivePlayerCard: View {
             ZStack {
                 Color.black
                 if let video {
+                    // Shown at once, over the card's black. The engine's first-frame event is its first
+                    // layer update, which can come up to 10 s after the picture (viz sends unchanged
+                    // layer parameters again only that often): a card that waits for it is black until then.
                     LiveVideoHostView(video: video, owner: .sidebar)
-                        .opacity(video.hasFirstFrame ? 1 : 0)
-                        .animation(.easeOut(duration: 0.2), value: video.hasFirstFrame)
                     if model.blankLiveVideos.contains(info.id) {
                         LiveVideoStill(model: model, tabID: info.id)
                     }

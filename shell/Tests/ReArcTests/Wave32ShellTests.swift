@@ -24,10 +24,24 @@ final class Wave32ShellTests: XCTestCase {
 
     func testCapabilitiesGateEmbeddedVideoOnABI143WithPictureInPicture() {
         let all: (String) -> Bool = { _ in true }
-        XCTAssertFalse(ChromiumCapabilities(abiMinorVersion: 43, hasFeature: all).pipEmbedded,
-                       "off until the engine presents the embedded video on screen")
+        let saved = ChromiumCapabilities.hostsLiveVideo
+        defer { ChromiumCapabilities.hostsLiveVideo = saved }
+        // An engine whose embedded video is drawn below its view (every one before tab/118): off.
+        let before118: (String) -> Bool = { $0 != ChromiumCapabilities.pipEmbeddedInViewFeature }
+        ChromiumCapabilities.hostsLiveVideo = nil
+        XCTAssertFalse(ChromiumCapabilities(abiMinorVersion: 81, hasFeature: before118).pipEmbedded,
+                       "off until the engine presents the embedded video in its view")
+        XCTAssertFalse(ChromiumCapabilities(abiMinorVersion: 81, hasFeature: before118).pipEmbeddedInView)
+        XCTAssertTrue(ChromiumCapabilities(abiMinorVersion: 81, hasFeature: before118).summary.contains("pip_embedded=0"))
+        // The engine that says its picture lands in the view: on, with no defaults key.
+        let fixed = ChromiumCapabilities(abiMinorVersion: 81, hasFeature: all)
+        XCTAssertTrue(fixed.pipEmbedded && fixed.pipEmbeddedInView)
+        XCTAssertTrue(fixed.summary.contains("pip_embedded_in_view=1"))
+        // The defaults key overrides both ways: off for a fixed engine, on to work on one that is not.
+        ChromiumCapabilities.hostsLiveVideo = false
+        XCTAssertFalse(ChromiumCapabilities(abiMinorVersion: 81, hasFeature: all).pipEmbedded, "ReArcHostsLiveVideo NO")
         ChromiumCapabilities.hostsLiveVideo = true
-        defer { ChromiumCapabilities.hostsLiveVideo = false }
+        XCTAssertTrue(ChromiumCapabilities(abiMinorVersion: 81, hasFeature: before118).pipEmbedded, "ReArcHostsLiveVideo YES")
         XCTAssertFalse(ChromiumCapabilities(abiMinorVersion: 42, hasFeature: all).pipEmbedded)
         let current = ChromiumCapabilities(abiMinorVersion: 43, hasFeature: all)
         XCTAssertTrue(current.pipEmbedded)
