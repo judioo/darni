@@ -59,7 +59,7 @@ enum LittleArcWindowPlacement {
 /// in its defaults (a `REARC_DATA_DIR` launch under its own key); the
 /// self-test and benches keep it in memory only.
 final class LittleArcFrameMemory {
-    static let defaultsKey = ShellDataLocation.isOverridden ? "ReArcLittleDarniFrame.isolated" : "ReArcLittleDarniFrame"
+    static var defaultsKey: String { WindowFrameIsolation.name("ReArcLittleDarniFrame") }
 
     private let defaults: UserDefaults?
     private let key: String

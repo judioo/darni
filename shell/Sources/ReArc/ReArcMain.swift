@@ -34,6 +34,8 @@ enum ReArcMain {
             infoDictionary: info
         )
         let options = parsed.resolvingApplicationClass(requiresChromium: chromiumOwnsApplication)
+        // Before any window: a run that isn't the person's saves no frame under the person's names.
+        WindowFrameIsolation.decide(selfTest: options.selfTest, launchProbe: options.launchProbePath != nil, bench: options.bench != nil)
         if let refusal = options.verificationRefusal {
             StandardError.write("ReArc: \(refusal)\nSELFTEST FAIL: verification refused\n")
             exit(64)
