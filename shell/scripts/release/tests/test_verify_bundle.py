@@ -237,6 +237,28 @@ class CleanupTests(Case):
         self.assertEqual([path for path in person if not path.exists()], [], "the person's are never touched")
         self.assertEqual([line for line in self.calls() if line.startswith("defaults:") and line != f"defaults:delete {VERIFY}"], [])
 
+    def test_cleanup_never_touches_the_previews_identifier(self):
+        # Darni Preview is a long-lived app with an identifier of its own, com.rearc.browser.preview
+        # (2026-12-01): what it keeps is not a verify copy's, and no cleanup removes it.
+        preview = "com.rearc.browser.preview"
+        app = self.bundle("a", bundle_id=VERIFY)
+        own, kept = self.seed(VERIFY), self.seed(preview)
+        data = self.home / "Library/Application Support/ReArc Preview/sidebar.json"
+        data.parent.mkdir(parents=True)
+        data.write_text("{}")
+        self.assertEqual(self.tool("cleanup", app).returncode, 0)
+        self.assertEqual([path for path in own if path.exists()], [])
+        self.assertEqual([path for path in kept + [data] if not path.exists()], [], "the preview's files are never removed")
+        self.assertEqual([line for line in self.calls() if preview in line], [], "nothing names the preview's domain")
+        # A preview bundle given to cleanup is no verify copy: nothing happens at all.
+        self.fakes.log.write_text("")
+        result = self.tool("cleanup", self.bundle("p", bundle_id=preview))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([line for line in self.calls() if line.startswith(("lsregister:", "defaults:"))], [])
+        self.assertTrue(all(path.exists() for path in kept))
+        # And it can never be stamped or signed as one.
+        self.assertEqual(self.tool("is-verify", self.root / "p/Darni.app").returncode, 1)
+
     def test_cleanup_does_nothing_for_the_products_identifier(self):
         app = self.bundle("a")
         own, person = self.seed(VERIFY), self.seed(PRODUCT)
