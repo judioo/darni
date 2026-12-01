@@ -57,7 +57,16 @@ static void check_presented_in_view() {
          CGRectGetMinX(root.bounds), top);
   assert(fabs(origin.x - CGRectGetMinX(root.bounds)) <= 0.5 && fabs(origin.y - top) <= 0.5);
   assert([picture contentsAreFlipped]);
-  puts("PIP EMBEDDED the picture's layer starts at the view's top-left corner PASS");
+  // The frame the picture takes (the view's size, down the screen from that origin) lies within the
+  // view: nothing of a page's video is drawn outside the view the host was handed (security
+  // PRE-video-leave-modes-tab-118.md §3, §6).
+  const CGSize size = root.bounds.size;
+  const CGRect frame = [root contentsAreFlipped] ? CGRectMake(origin.x, origin.y, size.width, size.height)
+                                                 : CGRectMake(origin.x, origin.y - size.height, size.width, size.height);
+  printf("PIP EMBEDDED picture frame (%.1f, %.1f, %.1f, %.1f) in view bounds (%.1f, %.1f, %.1f, %.1f)\n", frame.origin.x, frame.origin.y,
+         frame.size.width, frame.size.height, root.bounds.origin.x, root.bounds.origin.y, size.width, size.height);
+  assert(CGRectContainsRect(CGRectInset(root.bounds, -0.5, -0.5), frame));
+  puts("PIP EMBEDDED the picture's layer starts at the view's top-left corner and its frame lies within the view PASS");
 }
 // Four reads of the view's composited centre pixel, 0.5 s apart: the video
 // (not black) and changing (the fixture's colour changes every 50 ms).
