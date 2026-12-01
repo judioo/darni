@@ -209,6 +209,9 @@ class ReleaseHarness(Wiring):
             shutil.copy(SCRIPTS / "release" / name, self.scripts / "release" / name)
         (self.scripts / "release" / "check-verify-bundle.py").write_text(
             "import os, sys\nopen(os.environ['STUB_CALLS'], 'a').write('verify-check ' + sys.argv[1] + '\\n')\n")
+        # Step 15b's fixture host is built by a script of its own before the self-test starts;
+        # here a stub that prints "<home folder><TAB><cdhash>" as that script does.
+        stub(self.scripts / "release" / "selftest-openai-host.sh", "openai-host", 'printf \'%s/home\\tstub-cdhash\\n\' "$1"\n')
         for tool in ("lsregister", "defaults"):
             stub(self.bin / tool, tool, 'echo "' + tool + '-call $*" >> "$STUB_CALLS"\n')
         home = self.root / "home"
