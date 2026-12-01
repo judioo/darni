@@ -8530,10 +8530,10 @@ extension ChromiumSelfTest {
         // action leaves the toolbar. Turning it on again is the person's, in the extensions UI.
         if runtime.capabilities.extensionDisable {
             let last = try await click("reattach for Turn Off", until: { $0.hasPrefix("a") || $0.hasPrefix("e") })
-            // Click 6 ("a6") in order. After step 5b one more click came first (on the private tab), and
-            // Allow in Incognito may have reloaded the fixture, restarting its count: "a2" if it did,
-            // "a7" if not.
-            let expected: Set<String> = privateStepRan ? ["a2", "a7"] : ["a6"]
+            // Click 6 ("a6") in order. After step 5b, Allow in Incognito reloaded the fixture and its
+            // click on the private tab went to the fixture's own Incognito instance, so this is the
+            // reloaded regular instance's first click ("a1", 159 run 9); "a7" if it was not reloaded.
+            let expected: Set<String> = privateStepRan ? ["a1", "a7"] : ["a6"]
             try check(expected.contains(last), "debugger marker: the last attach failed ('\(last)', expected \(expected.sorted()))")
             try await wait("debugger marker: marked again", timeout: 10) { model.debuggerSessions.isDebugged(tab.id) }
             let session = try XUnwrap(model.debuggerSessions.reattachedAfterStop(onTab: tab.id).first, "Turn Off offered")
