@@ -6521,6 +6521,15 @@ extension ChromiumSelfTest {
             }
         }
         try check(store.selectedItemID == shown.id, "choosing the unloaded tab did not select it")
+        // Keep from Auto-Archive: the clock mark is on the row at rest, with no pointer on it
+        // (1615 clips: only the row under the pointer drew it).
+        model.toggleKeepFromAutoArchive([loaded.id])
+        try check(store.isKeptFromAutoArchive(loaded.id), "Keep from Auto-Archive did not keep the tab")
+        let marked = await eventually(timeout: 5) { self.sidebarKeepMark(loaded.id) != nil && self.sidebarKeepMark(loaded.id) != .missing }
+        try check(marked, "the kept tab's row shows no clock mark at rest (\(String(describing: sidebarKeepMark(loaded.id))))")
+        // The row of the tab on screen may be live (the pointer on it): only its plain drawing is read.
+        try check(sidebarKeepMark(shown.id) != .atRest, "a tab that is not kept shows the clock mark")
+        log("PASS Keep from Auto-Archive: the kept row draws its clock mark (\(sidebarKeepMark(loaded.id).map { "\($0)" } ?? "?")), a row that is not kept draws none")
         log("PASS unload the shown tab from the Task Manager: the window went blank (nothing selected), the page's view left "
             + "the window and the page was \(runtime.capabilities.tabDiscard ? "discarded in place" : "dropped"), the tab under it "
             + "got no engine, the other loaded tab kept its document off screen, the history says Task Manager, and choosing "
@@ -9631,6 +9640,28 @@ extension ChromiumSelfTest {
 // MARK: Wave 34 pinned lifecycle (ARC-RECORDING-2026-11-06.md §4 item 3)
 
 extension ChromiumSelfTest {
+    /// How a tab's sidebar row draws its "Kept from Auto-Archive" mark; nil when the row is not on screen.
+    enum KeepMark: Equatable {
+        /// By the plain row, at rest.
+        case atRest
+        /// The pointer is on the row: the live SwiftUI row draws it, and the plain drawing is hidden.
+        case rowIsLive
+        case missing
+    }
+
+    @MainActor
+    func sidebarKeepMark(_ id: UUID) -> KeepMark? {
+        var stack: [NSView] = NSApp.windows.compactMap(\.contentView)
+        while let view = stack.popLast() {
+            if let cell = view as? SidebarPlainRowCell, cell.rowID == id, !cell.visibleRect.isEmpty {
+                if cell.showsKeepMarkForTesting { return .atRest }
+                return cell.isAccessibilityElement() ? .missing : .rowIsLive
+            }
+            stack.append(contentsOf: view.subviews)
+        }
+        return nil
+    }
+
     /// The plain sidebar cell drawing `id` on screen in `window`, as a screen rect.
     @MainActor
     private func sidebarRowFrame(_ id: UUID, in window: NSWindow) -> NSRect? {
