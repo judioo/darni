@@ -38,7 +38,7 @@ NOT_SHIPPED = re.compile(r"(_|/)(unit|browser|ui|interactive_ui|api|integration|
                          r"|(^|/)(test|tests|testing|test_data|testdata|web_tests|wpt|fuzzers?|tools|infra|docs|e2e_test|perf)(/|$)"
                          r"|(^|/)(OWNERS|DIR_METADATA|PRESUBMIT\.py|README(\.md)?|\.gitignore|COMMON_METADATA)$"
                          r"|\.(md|pyl|star|cfg|textpb|txtpb)$|^infra/config/|^\.?gn$|^tools/|^testing/|TestExpectations|\.filter$")
-NO_CODE = re.compile(r"\.xtb$|^chrome/VERSION$|\.pgo\.txt$|\.afdo(\.bz2)?(\.newest\.txt)?$|afdo.*\.txt$|orderfile|\.profdata|/profiles/")
+NO_CODE = re.compile(r"\.xtb$|^chrome/VERSION$|^chrome/android/profiles/|^chromeos/profiles/|^chrome/build/")
 
 
 def version(value):
@@ -89,7 +89,7 @@ def read_fix_check(path):
                 raise ValueError(f"malformed line: {line[:120]}")
             head = parts[0].split()
             changes.append({"kind": key, "range": " ".join(head[:-1]), "commit": head[-1],
-                            "location": parts[1].strip(), "evidence": parts[2].strip()})
+                            "location": parts[1].strip(), "evidence": parts[2].strip(), "subject": parts[3].strip()})
         elif key in fields:
             fields[key].append(value)
         else:
@@ -148,6 +148,8 @@ def check_location(change, series, engine, obj_index):
                         raise ValueError(f"{where}: {path} has an object in the release out dir")
                 elif any(d == path or d.startswith(path + "/") for d in dirs):
                     raise ValueError(f"{where}: {path} has objects in the release out dir")
+            elif note == "no code" and NO_CODE.search(path):
+                continue
             elif note != "not shipped" or not NOT_SHIPPED.search(path):
                 raise ValueError(f"{where}: {path} ({note}) is no Mac-build evidence")
     elif loc == "not shipped code":
@@ -156,6 +158,9 @@ def check_location(change, series, engine, obj_index):
                 raise ValueError(f"{where}: {path} is not test, bot or doc code")
     elif loc == "no code":
         if change["kind"] == "sub" and ev.startswith("version number commit"):
+            # Only a sub-project's own version commit (V8's "Version 15.9.130.12"), by its subject.
+            if not re.fullmatch(r"Version \d+(\.\d+){3}", change["subject"]):
+                raise ValueError(f"{where}: {change['subject']!r} is not a version number commit")
             return
         for path, note in path_evidence(ev):
             if not (NO_CODE.search(path) or (note == "not shipped" and NOT_SHIPPED.search(path))):

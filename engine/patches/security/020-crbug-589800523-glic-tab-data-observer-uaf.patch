@@ -1,0 +1,309 @@
+From: ReArc Authors
+Subject: [PATCH] security backport: Glic: no member access after a TabDataObserver callback (UAF)
+
+Upstream d7124155e ("[M158] [glic] Avoid member access after TabDataObserver callback",
+refs/branch-heads/8127@{#2730}), the M158 pick of main 35d7c1057 (main@{#1753887}); the two
+diffs are identical.
+Upstream-Commit: d7124155e33d53a6465874517ba5ebb3d3367a61
+First Chrome builds with the fix: 158.0.8127.107/.108 (2026-12-01); no CVE published yet.
+It is on no 159 branch commit up to 159.0.8154.56 (security PIN-159 Addendum 13 item 1: the
+fix check had matched it by bug number to d7f0bdcc, a different change).
+
+GlicTabData and GlicActivePinnedFocusedTabManager no longer touch their members after calling a
+TabDataObserver, which can destroy them. Glic is off in every Darni launch (NA-01); carried so
+the fix list has no exceptions.
+
+Upstream change unchanged, tests included: the same hunks at the same lines.
+Drop this patch when the pin moves to a build that has the fix.
+
+Last rebased: 2026-12-02 onto Chromium 159.0.8154.56.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+diff --git a/chrome/browser/glic/host/context/glic_active_pinned_focused_tab_manager.cc b/chrome/browser/glic/host/context/glic_active_pinned_focused_tab_manager.cc
+index b154a52082..ac96802f2a 100644
+--- a/chrome/browser/glic/host/context/glic_active_pinned_focused_tab_manager.cc
++++ b/chrome/browser/glic/host/context/glic_active_pinned_focused_tab_manager.cc
+@@ -106,9 +106,14 @@ void GlicActivePinnedFocusedTabManager::UpdateActiveTabDataObserver(
+ }
+ 
+ void GlicActivePinnedFocusedTabManager::UpdateFocusedTab() {
+-  FocusedTabData focused_tab_data = GetFocusedTabData();
+-  NotifyFocusedTabChanged(focused_tab_data);
+-  NotifyFocusedTabDataChanged(CreateTabData(focused_tab_data.focus()).get());
++  base::WeakPtr<GlicActivePinnedFocusedTabManager> weak_this =
++      weak_ptr_factory_.GetWeakPtr();
++  const uint64_t update_generation = ++update_generation_;
++  NotifyFocusedTabChanged(GetFocusedTabData());
++  if (!weak_this || update_generation != update_generation_) {
++    return;
++  }
++  NotifyFocusedTabDataChanged(CreateTabData(GetFocusedTabData().focus()).get());
+ }
+ 
+ void GlicActivePinnedFocusedTabManager::NotifyFocusedTabChanged(
+diff --git a/chrome/browser/glic/host/context/glic_active_pinned_focused_tab_manager.h b/chrome/browser/glic/host/context/glic_active_pinned_focused_tab_manager.h
+index 349663866c..4ef87dd7a8 100644
+--- a/chrome/browser/glic/host/context/glic_active_pinned_focused_tab_manager.h
++++ b/chrome/browser/glic/host/context/glic_active_pinned_focused_tab_manager.h
+@@ -5,6 +5,9 @@
+ #ifndef CHROME_BROWSER_GLIC_HOST_CONTEXT_GLIC_ACTIVE_PINNED_FOCUSED_TAB_MANAGER_H_
+ #define CHROME_BROWSER_GLIC_HOST_CONTEXT_GLIC_ACTIVE_PINNED_FOCUSED_TAB_MANAGER_H_
+ 
++#include <cstdint>
++
++#include "base/memory/weak_ptr.h"
+ #include "chrome/browser/glic/host/context/glic_focused_tab_manager_interface.h"
+ #include "chrome/browser/glic/host/context/glic_sharing_utils.h"
+ #include "chrome/browser/glic/host/context/glic_tab_data.h"
+@@ -96,6 +99,14 @@ class GlicActivePinnedFocusedTabManager
+   std::unique_ptr<TabDataObserver> active_tab_data_observer_;
+ 
+   raw_ptr<Profile> profile_;
++
++  // Monotonically incremented each time `UpdateFocusedTab()` starts so an outer
++  // invocation skips its trailing `NotifyFocusedTabDataChanged()` call when a
++  // re-entrant notification has already published a newer update.
++  uint64_t update_generation_ = 0;
++
++  base::WeakPtrFactory<GlicActivePinnedFocusedTabManager> weak_ptr_factory_{
++      this};
+ };
+ 
+ }  // namespace glic
+diff --git a/chrome/browser/glic/host/context/glic_active_pinned_focused_tab_manager_browsertest.cc b/chrome/browser/glic/host/context/glic_active_pinned_focused_tab_manager_browsertest.cc
+index e5df5092ce..a938bbe96b 100644
+--- a/chrome/browser/glic/host/context/glic_active_pinned_focused_tab_manager_browsertest.cc
++++ b/chrome/browser/glic/host/context/glic_active_pinned_focused_tab_manager_browsertest.cc
+@@ -4,19 +4,25 @@
+ 
+ #include "chrome/browser/glic/host/context/glic_active_pinned_focused_tab_manager.h"
+ 
++#include <vector>
++
+ #include "base/functional/callback_helpers.h"
++#include "base/test/bind.h"
++#include "base/test/run_until.h"
+ #include "base/test/test_future.h"
+ #include "chrome/browser/glic/glic_pref_names.h"
+ #include "chrome/browser/glic/host/glic.mojom.h"
+ #include "chrome/browser/glic/host/glic_features.mojom-features.h"
+ #include "chrome/browser/glic/public/context/glic_sharing_manager.h"
+ #include "chrome/browser/glic/public/glic_keyed_service.h"
++#include "chrome/browser/glic/service/glic_instance_impl.h"
+ #include "chrome/browser/glic/test_support/glic_browser_test.h"
+ #include "chrome/browser/glic/test_support/glic_test_util.h"
+ #include "chrome/browser/tab_list/tab_list_interface.h"
+ #include "chrome/common/chrome_features.h"
+ #include "components/tabs/public/tab_interface.h"
+ #include "content/public/test/browser_test.h"
++#include "content/public/test/browser_test_utils.h"
+ #include "testing/gtest/include/gtest/gtest.h"
+ 
+ namespace glic {
+@@ -165,4 +171,56 @@ IN_PROC_BROWSER_TEST_F(GlicActivePinnedFocusedTabManagerBrowserTest,
+   EXPECT_FALSE(future.IsReady());
+ }
+ 
++// Regression test for https://crbug.com/589800523: activating another tab
++// synchronously inside `FocusedTabChangedCallback` during a tab data update
++// destroys the old `TabDataObserver` mid-callback. Ensure this neither
++// crashes/UAFs nor notifies stale `TabData` for the previously active tab
++// afterward.
++IN_PROC_BROWSER_TEST_F(GlicActivePinnedFocusedTabManagerBrowserTest,
++                       ReentrantActiveTabSwitchDuringTabDataUpdate) {
++  std::vector<raw_ptr<tabs::TabInterface>> tabs = SetupTabs(2);
++  ASSERT_EQ(tabs.size(), 2u);
++  tabs::TabInterface* tab1 = tabs[0];
++  tabs::TabInterface* tab2 = tabs[1];
++
++  // Query the instance's own sharing manager directly rather than
++  // `active_instance_sharing_manager()`. Activating `tab1` hides `tab2`'s Glic
++  // embedder and starts `GlicInstanceImpl`'s 30ms deactivation timer, which can
++  // clear `active_instance_sharing_manager_`'s delegate while `ExecJs()` waits
++  // for the renderer reply on slower bots (e.g. Android emulators).
++  ASSERT_OK_AND_ASSIGN(GlicInstanceImpl * instance, OpenGlicForActiveTab());
++  auto& manager = instance->GetSharingManagerInternal();
++
++  manager.PinTabs({tab1->GetHandle(), tab2->GetHandle()},
++                  GlicPinTrigger::kUnknown);
++  ASSERT_OK(WaitForPinnedTabs({tab2, tab1}));
++  ASSERT_EQ(manager.GetFocusedTabData().focus(), tab2);
++
++  bool switched = false;
++  auto focus_sub = manager.AddFocusedTabChangedCallback(
++      base::BindLambdaForTesting([&](const FocusedTabData& data) {
++        if (!switched && data.focus() == tab2) {
++          switched = true;
++          GetTabListInterface()->ActivateTab(tab1->GetHandle());
++        }
++      }));
++
++  std::vector<int> notified_tab_ids;
++  auto data_sub = manager.AddFocusedTabDataChangedCallback(
++      base::BindLambdaForTesting([&](const mojom::TabData* data) {
++        if (data) {
++          notified_tab_ids.push_back(data->tab_id);
++        }
++      }));
++
++  ASSERT_TRUE(content::ExecJs(tab2->GetContents()->GetPrimaryMainFrame(),
++                              "document.title = 'trigger update';"));
++
++  ASSERT_TRUE(base::test::RunUntil([&]() { return switched; }));
++  EXPECT_EQ(GetTabListInterface()->GetActiveTab(), tab1);
++  EXPECT_EQ(manager.GetFocusedTabData().focus(), tab1);
++  ASSERT_FALSE(notified_tab_ids.empty());
++  EXPECT_EQ(notified_tab_ids.back(), tab1->GetHandle().raw_value());
++}
++
+ }  // namespace glic
+diff --git a/chrome/browser/glic/host/context/glic_tab_data.cc b/chrome/browser/glic/host/context/glic_tab_data.cc
+index 256f66c8df..6e01083082 100644
+--- a/chrome/browser/glic/host/context/glic_tab_data.cc
++++ b/chrome/browser/glic/host/context/glic_tab_data.cc
+@@ -192,6 +192,7 @@ void TabDataObserver::ClearObservation() {
+   Observe(nullptr);
+   deferred_update_.Stop();
+   updates_since_navigation_ = 0;
++  change_causes_ = {};
+   tab_detach_subscription_ = {};
+   tab_.reset();
+ }
+@@ -204,8 +205,8 @@ void TabDataObserver::DidFinishNavigation(
+   }
+   if (!navigation_handle->IsSameDocument()) {
+     change_causes_.Put(TabDataChangeCause::kCrossDocNavigation);
+-    SendUpdate();
+     updates_since_navigation_ = 0;
++    NotifyTabDataChanged();
+     return;
+   }
+ 
+@@ -234,10 +235,16 @@ void TabDataObserver::SendRateLimitedUpdate() {
+ }
+ 
+ void TabDataObserver::SendUpdate() {
+-  deferred_update_.Stop();
+   ++updates_since_navigation_;
+-  tab_data_changed_.Run({change_causes_, CreateTabData(tab_.get())});
+-  change_causes_ = {};
++  NotifyTabDataChanged();
++}
++
++void TabDataObserver::NotifyTabDataChanged() {
++  deferred_update_.Stop();
++  // Clear `change_causes_` before invoking the callback because the callback
++  // may synchronously destroy or re-enter `this`.
++  TabDataChangeCauseSet causes = std::exchange(change_causes_, {});
++  tab_data_changed_.Run({causes, CreateTabData(tab_.get())});
+ }
+ 
+ #if !BUILDFLAG(IS_ANDROID)
+diff --git a/chrome/browser/glic/host/context/glic_tab_data.h b/chrome/browser/glic/host/context/glic_tab_data.h
+index 11bdaa904a..9954174073 100644
+--- a/chrome/browser/glic/host/context/glic_tab_data.h
++++ b/chrome/browser/glic/host/context/glic_tab_data.h
+@@ -120,6 +120,7 @@ class TabDataObserver : public content::WebContentsObserver
+  private:
+   void SendRateLimitedUpdate();
+   void SendUpdate();
++  void NotifyTabDataChanged();
+   void ClearObservation();
+ 
+   // Handler for TabInterface callback subscription.
+diff --git a/chrome/browser/glic/host/context/glic_tab_data_browsertest.cc b/chrome/browser/glic/host/context/glic_tab_data_browsertest.cc
+index fdd06bc1c8..3fb2df2f97 100644
+--- a/chrome/browser/glic/host/context/glic_tab_data_browsertest.cc
++++ b/chrome/browser/glic/host/context/glic_tab_data_browsertest.cc
+@@ -8,7 +8,9 @@
+ #include <vector>
+ 
+ #include "base/functional/bind.h"
++#include "base/strings/strcat.h"
+ #include "base/task/current_thread.h"
++#include "base/test/bind.h"
+ #include "base/test/mock_callback.h"
+ #include "base/test/run_until.h"
+ #include "base/test/scoped_feature_list.h"
+@@ -258,5 +260,80 @@ IN_PROC_BROWSER_TEST_F(GlicTabDataBrowserTest,
+   }));
+ }
+ 
++// Regression test for https://crbug.com/589800523: destroying TabDataObserver
++// inside its own cross-document navigation callback must not trigger a UAF
++// write.
++IN_PROC_BROWSER_TEST_F(GlicTabDataBrowserTest,
++                       DestroyObserverDuringCrossDocNavigationCallback) {
++  bool destroyed = false;
++  observer_ = std::make_unique<TabDataObserver>(
++      web_contents_, base::BindLambdaForTesting([&](TabDataChange change) {
++        if (change.causes.Has(TabDataChangeCause::kCrossDocNavigation)) {
++          destroyed = true;
++          observer_.reset();
++        }
++      }));
++
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(
++      browser(), embedded_test_server()->GetURL("/simple.html")));
++  EXPECT_TRUE(destroyed);
++  EXPECT_EQ(observer_, nullptr);
++}
++
++// Regression test for https://crbug.com/589800523: destroying TabDataObserver
++// inside its own same-document navigation callback must not trigger a UAF
++// write.
++IN_PROC_BROWSER_TEST_F(GlicTabDataBrowserTest,
++                       DestroyObserverDuringSameDocNavigationCallback) {
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(
++      browser(), embedded_test_server()->GetURL("/simple.html")));
++
++  bool destroyed = false;
++  observer_ = std::make_unique<TabDataObserver>(
++      web_contents_, base::BindLambdaForTesting([&](TabDataChange change) {
++        if (change.causes.Has(TabDataChangeCause::kSameDocNavigation)) {
++          destroyed = true;
++          observer_.reset();
++        }
++      }));
++
++  ASSERT_TRUE(content::ExecJs(web_contents_->GetPrimaryMainFrame(),
++                              "history.pushState({}, '', '#next');"));
++  EXPECT_TRUE(destroyed);
++  EXPECT_EQ(observer_, nullptr);
++}
++
++// Regression test for https://crbug.com/589800523: destroying TabDataObserver
++// inside its deferred (rate-limited) timer callback must not trigger a UAF
++// write.
++IN_PROC_BROWSER_TEST_F(GlicTabDataBrowserTest,
++                       DestroyObserverDuringDeferredTitleUpdateCallback) {
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(
++      browser(), embedded_test_server()->GetURL("/simple.html")));
++
++  bool destroy_on_next_update = false;
++  bool destroyed = false;
++  observer_ = std::make_unique<TabDataObserver>(
++      web_contents_, base::BindLambdaForTesting([&](TabDataChange change) {
++        if (destroy_on_next_update) {
++          destroyed = true;
++          observer_.reset();
++        }
++      }));
++  observer_->SetTaskRunnerForTesting(mock_task_runner_);
++
++  for (const char* title : {"A", "B", "C", "D", "E"}) {
++    ASSERT_TRUE(
++        content::ExecJs(web_contents_->GetPrimaryMainFrame(),
++                        base::StrCat({"document.title = `", title, "`;"})));
++  }
++  ASSERT_FALSE(destroyed);
++
++  destroy_on_next_update = true;
++  mock_task_runner_->FastForwardBy(base::Milliseconds(250));
++  EXPECT_TRUE(destroyed);
++  EXPECT_EQ(observer_, nullptr);
++}
++
+ }  // namespace
+ }  // namespace glic

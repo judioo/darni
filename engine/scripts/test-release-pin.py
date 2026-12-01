@@ -114,6 +114,28 @@ class AheadOfStableTests(unittest.TestCase):
                     "third_party/blink/renderer/core/never.cc (no .o in obj/) | a fix"])
         self.ahead()
 
+    def test_no_code_is_only_translations_versions_and_build_profiles(self):
+        # Security PIN-159 addendum 13 item 2: an unanchored "/profiles/" took Chromium's profile code.
+        self.write(["change: M158 " + "1" * 40 + " | no code | chrome/browser/profiles/profile_impl.cc (no code) | a change"])
+        with self.assertRaisesRegex(ValueError, "is code"):
+            self.ahead()
+        self.write(["change: M158 " + "1" * 40 + " | no code | chrome/app/resources/generated_resources_ca.xtb (no code); "
+                    "chromeos/profiles/atom.afdo.newest.txt (no code); chrome/build/mac-arm.pgo.txt (no code); chrome/VERSION (no code) | a roll"])
+        self.ahead()
+
+    def test_a_sub_project_version_commit_is_named_by_its_subject(self):
+        # Security PIN-159 addendum 13 item 3: the evidence text alone does not make a version commit.
+        def sub(subject):
+            text = self.check.read_text().replace("range: M156 c ^d count 1", "range: M156 c ^d count 1\nsub-range: v8 M158_a..b count 1")
+            self.check.write_text(text + f"sub: v8 M158_a..b {'4' * 40} | no code | version number commit of the sub-project's release branch | {subject}\n")
+        self.write(["change: M158 " + "1" * 40 + " | in the pin | main@{#1} x | a fix"])
+        sub("Version 15.9.130.12")
+        self.ahead()
+        self.write(["change: M158 " + "1" * 40 + " | in the pin | main@{#1} x | a fix"])
+        sub("[runtime] Fix a use-after-free")
+        with self.assertRaisesRegex(ValueError, "not a version number commit"):
+            self.ahead()
+
     def test_5_a_missing_line_fails(self):
         self.write(["change: M158 " + "1" * 40 + " | in the pin | main@{#1} x | a fix"], m158=2)
         with self.assertRaisesRegex(ValueError, "counts"):

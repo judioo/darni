@@ -152,3 +152,4 @@ security/016-crbug-590790196-ax-block-flow-null-fragment-guard.patch # upstream 
 security/017-crbug-569370395-webxr-swap-chain-context-loss-uaf.patch # upstream ae1450982 (Chrome 158.0.8127.107/.108): WebXR swap chain UAF on context loss
 security/018-crbug-571871625-xr-camera-update-helper-uaf.patch # upstream 5c6e37994 (Chrome 158.0.8127.107/.108, 156.0.8078.129): XRCameraUpdateHelper UAF
 security/019-crbug-577371305-external-vk-image-no-gl-for-pixmap.patch # upstream d4d9ca2aa (Chrome 156.0.8078.129): ExternalVkImageBacking no GL for a pixmap (Fuchsia only; carried so no exception)
+security/020-crbug-589800523-glic-tab-data-observer-uaf.patch # upstream d7124155e (M158 pick of main 35d7c1057, Chrome 158.0.8127.107/.108): glic TabDataObserver UAF; PIN-159 Addendum 13 item 1
