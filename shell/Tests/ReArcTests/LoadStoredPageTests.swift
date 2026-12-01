@@ -119,6 +119,7 @@ final class LoadStoredPageTests: XCTestCase {
         server.route("/b", .page(title: "b"))
         server.route("/c", .page(title: "c"))
         server.route("/empty", .init(status: 204))
+        server.route("/redirect/empty", .init(status: 302, headers: ["Location": "/empty"]))
     }
 
     override func tearDown() async throws {
@@ -150,6 +151,17 @@ final class LoadStoredPageTests: XCTestCase {
         TestWait.until("the 204 ended") { !engine.hasPendingLoad && !engine.webView.isLoading }
         XCTAssertEqual(engine.webView.url, server.url("/a"))
         XCTAssertEqual(engine.currentURL, server.url("/a"), "the address stayed on a load that showed nothing")
+    }
+
+    /// A load that redirects to a 204 (security should-fix, 2026-12-01): WebKit's navigation object
+    /// is the same through the redirect, so its end is the load's; the address goes back to /a.
+    func testWebKitARedirectToA204GoesBackToThePageShown() {
+        let engine = webKitEngine(showing: "/a")
+        engine.load(server.url("/redirect/empty"))
+        XCTAssertTrue(engine.hasPendingLoad)
+        TestWait.until("the redirected 204 ended") { !engine.hasPendingLoad && !engine.webView.isLoading }
+        XCTAssertEqual(engine.webView.title, "a")
+        XCTAssertEqual(engine.currentURL, server.url("/a"), "the address stayed on the redirect")
     }
 
     /// A newer load replaces an older one: the older one's cancel leaves the newer one pending.

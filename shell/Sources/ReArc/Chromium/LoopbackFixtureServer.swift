@@ -667,6 +667,12 @@ final class LoopbackFixtureServer {
         if route == "/suggest" {
             return suggest(connection, path: path)
         }
+        // A load that redirects and ends with no page (the self-test's PendingLoadTracker step).
+        if route == "/redirect/no-content" { return plain(connection, path: path, status: "302 Found", headers: "Location: /no-content\r\n") }
+        if route == "/redirect/download" {
+            return plain(connection, path: path, status: "302 Found", headers: "Location: /download/rearc-redirected.bin\r\n")
+        }
+        if route == "/no-content" { return plain(connection, path: path, status: "204 No Content", headers: "") }
         let extra = route == "/image/tenor.gif" ? (body: linkedGIF, type: "image/gif") : blockingScript(path) ?? SelfTestReaderFixture.response(forPathAndQuery: path) ?? settings.routes(route)
         let body = isIcon || extra != nil ? nil : pages[route]
         let found = isIcon || body != nil || extra != nil
@@ -686,6 +692,13 @@ final class LoopbackFixtureServer {
         } else {
             send()
         }
+    }
+
+    /// A response with no body: a redirect or a 204.
+    private static func plain(_ connection: NWConnection, path: String, status: String, headers: String) {
+        log("[fixture] GET \(path) -> \(status)")
+        let head = "HTTP/1.1 \(status)\r\n\(headers)Content-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+        connection.send(content: Data(head.utf8), completion: .contentProcessed { _ in connection.cancel() })
     }
 
     /// OpenSearch suggestions for the self-test's loopback search provider.
