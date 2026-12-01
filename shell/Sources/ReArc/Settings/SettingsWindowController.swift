@@ -42,7 +42,7 @@ final class SettingsWindowController: NSWindowController, NSToolbarDelegate, NSW
         observePane()
     }
 
-    static let frameName = ShellDataLocation.isOverridden ? "ReArcSettings.isolated" : "ReArcSettings"
+    static var frameName: String { WindowFrameIsolation.name("ReArcSettings") }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }

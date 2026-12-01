@@ -10,7 +10,7 @@ import SwiftUI
 enum AirTrafficControlWindow {
     static let title = "Air Traffic Control"
     /// Only the frame is remembered (a launch on `REARC_DATA_DIR` keeps its own).
-    static let autosaveName = ShellDataLocation.isOverridden ? "ReArcAirTrafficControl.isolated" : "ReArcAirTrafficControl"
+    static var autosaveName: String { WindowFrameIsolation.name("ReArcAirTrafficControl") }
     static let defaultContentSize = NSSize(width: 880, height: 480)
     static let minContentSize = NSSize(width: AirTrafficControlView.minWidth, height: AirTrafficControlView.minHeight)
 

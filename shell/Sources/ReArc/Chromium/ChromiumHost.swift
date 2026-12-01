@@ -298,8 +298,7 @@ final class ChromiumShell: NSObject, BrowserWindowPresenting, NSWindowDelegate {
 
     /// AppKit's frame autosave name before the window session (read once, to
     /// migrate). A launch on `REARC_DATA_DIR` had its own.
-    static let mainWindowFrameName = ShellDataLocation.isOverridden
-        ? "ReArcChromiumMainWindow.isolated" : "ReArcChromiumMainWindow"
+    static var mainWindowFrameName: String { WindowFrameIsolation.name("ReArcChromiumMainWindow") }
 
     /// `sessionFile` overrides where the window session lives; by default it is
     /// `WindowSessionFile.defaultFileURL`, and nothing when `autosavesFrames` is off.

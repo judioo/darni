@@ -40,7 +40,7 @@ final class TaskManagerWindowController: NSWindowController, NSWindowDelegate {
     let controller: TaskManagerController
 
     /// Only the frame is remembered (a launch on `REARC_DATA_DIR` keeps its own).
-    static let frameName = ShellDataLocation.isOverridden ? "ReArcTaskManager.isolated" : "ReArcTaskManager"
+    static var frameName: String { WindowFrameIsolation.name("ReArcTaskManager") }
 
     init(controller: TaskManagerController) {
         self.controller = controller
