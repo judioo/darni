@@ -20,6 +20,8 @@ final class RecordingWindowPresenter: BrowserWindowPresenting {
     var devTools: [String] = []
     var focused: [SidebarWindowID] = []
     var browserWindows = 0
+    /// Browser windows asked to close, in order (nil: the key one, or the only one).
+    var closedBrowserWindows: [SidebarWindowID?] = []
 
     func presentLittleArcWindow(_ id: LittleArcWindow.ID, inFront: Bool) { shown.append(Shown(id: id, inFront: inFront)) }
     func dismissLittleArcWindow(_ id: LittleArcWindow.ID) { dismissed.append(id) }
@@ -28,4 +30,5 @@ final class RecordingWindowPresenter: BrowserWindowPresenting {
     func dismissDevToolsWindow(for tabID: Tab.ID) { devTools.append("dismiss") }
     func focusBrowserWindow(_ id: SidebarWindowID) { focused.append(id) }
     func presentBrowserWindow() { browserWindows += 1 }
+    func closeBrowserWindow(_ id: SidebarWindowID?) { closedBrowserWindows.append(id) }
 }

@@ -121,8 +121,16 @@ struct ReArcApp: App {
                 // placement for File > Close Window, so BrowserView strips
                 // its key equivalent on launch, leaving this the sole ⌘W.
                 // Named for what it does to the selected tab ("Archive Tab" in Today).
-                Button(model.closeTabMenuTitle) { model.closeSelectedTabOrPrivateWindow() }
-                    .keyboardShortcut("w")
+                Button(model.closeTabMenuTitle) {
+                    // A browser window that shows nothing closes (`closeShortcutClosesWindow`);
+                    // here the windows are SwiftUI's own, so the key window closes itself.
+                    if model.closeShortcutClosesWindow(in: model.store.keyWindowID) {
+                        NSApp.keyWindow?.performClose(nil)
+                    } else {
+                        model.closeSelectedTabOrPrivateWindow()
+                    }
+                }
+                .keyboardShortcut("w")
                 Button("Reopen Closed Tab") { model.reopenClosedTab() }
                     .keyboardShortcut("t", modifiers: [.command, .shift])
                 Divider()

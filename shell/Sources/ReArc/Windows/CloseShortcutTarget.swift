@@ -15,3 +15,14 @@ enum CloseShortcutTarget: Equatable {
         return .keyWindow
     }
 }
+
+/// ⌘W in a browser window that shows nothing closes that window
+/// (`BrowserViewModel.closeShortcutClosesWindow`), when the keys are that
+/// window's own. With another window key over it (an extension's popup panel,
+/// a sheet, the sunrise at first run) ⌘W is left alone: nobody asked for the
+/// window behind to close.
+enum EmptyWindowClose {
+    static func allows(keyWindow: NSWindow?, browserWindow: NSWindow) -> Bool {
+        keyWindow == nil || keyWindow === browserWindow
+    }
+}

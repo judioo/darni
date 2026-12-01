@@ -1390,6 +1390,28 @@ final class ChromiumSelfTest {
         try await wait("the new window closed by its close button") { shell.browserWindowCount == 1 }
         try await checkPageStayed(engineA, in: first, lease: leaseBefore, registeredWindows: windowsBefore,
                                   after: "a new window closed by its close button")
+        // ⌘W in a new, empty window closes the window (1615 clips: it did nothing, and only
+        // ⇧⌘W closed it). In the first window, which shows tab A, ⌘W stays the tab's.
+        guard let fourth = shell.openBrowserWindow() else { throw Failure(description: "New Window opened nothing") }
+        let fourthID = shell.sidebarWindowID(of: fourth), firstID = shell.sidebarWindowID(of: first)
+        // The model's own key window: ⌘W must not be sent while the first window, with tab A, is still the key one.
+        try await wait("a new window for ⌘W, key") {
+            shell.browserWindowCount == 2 && fourth.isVisible && fourthID != nil && store.keyWindowID == fourthID
+        }
+        try check(model.selectedItemID(in: fourthID) == nil && model.closeShortcutClosesWindow(in: fourthID)
+                    && model.closeTabMenuTitle == "Close Window",
+                  "the new window is not one ⌘W closes (selected \(String(describing: model.selectedItemID(in: fourthID))), "
+                    + "menu \(model.closeTabMenuTitle))")
+        let tabsBefore = store.displayTabs().map(\.id)
+        Timer.scheduledTimer(withTimeInterval: 0.05, repeats: false) { _ in MainActor.assumeIsolated { model.closeSelectedTab() } }
+        try await wait("⌘W closed the empty window") { shell.browserWindowCount == 1 && !fourth.isVisible }
+        try check(store.displayTabs().map(\.id) == tabsBefore && store.tab(withID: tabA.id) != nil, "⌘W on the empty window closed a tab")
+        try await wait("the first window key again with tab A") { store.keyWindowID == firstID && model.selectedTab(in: firstID)?.id == tabA.id }
+        try check(!model.closeShortcutClosesWindow(in: firstID) && model.closeTabMenuTitle != "Close Window",
+                  "⌘W would close the window that shows tab A")
+        try await checkPageStayed(engineA, in: first, lease: leaseBefore, registeredWindows: windowsBefore,
+                                  after: "⌘W closed a new, empty window")
+        log("PASS ⌘W in a new, empty window closes the window; in the window that shows a tab it stays the tab's")
         log("PASS New Window: starts with nothing selected; tab A stays in window 1 on lease \(leaseBefore) while new windows open "
             + "and close (closed from here, by the close button, and two closed with the next opened in the same turn); "
             + "no closed window registered with the engine (\(windowsBefore)); one live attachment throughout; app still running")

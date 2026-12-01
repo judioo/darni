@@ -1303,10 +1303,31 @@ final class BrowserViewModel {
         loadSelectedIfNeeded()
     }
 
+    /// ⌘W: the selection's rows, else the selected tab. In a browser window that shows
+    /// nothing (a new window from ⌘N, a window left blank by an unload) it closes the
+    /// window, as in Arc; until 1615 it did nothing there and only ⇧⌘W closed the window.
     func closeSelectedTab() {
         if let ids = keySelectionIDs { return closeItems(ids) }
-        guard let id = store.selectedTabID else { return }
+        guard let id = store.selectedTabID else { return closeKeyWindowIfEmpty() }
         closeTab(id)
+    }
+
+    /// Whether ⌘W in browser window `window` closes the window: nothing is selected in it
+    /// (no tab, split, Easel or note), and nothing else is on its card for ⌘W to be about
+    /// (a Peek, the Library's page).
+    ///
+    /// The last browser window closes this way too, as Arc's does and as ⇧⌘W and the
+    /// window's own close button do here: Darni keeps running, and its Dock icon or ⌘N
+    /// opens a window again.
+    func closeShortcutClosesWindow(in window: SidebarWindowID?) -> Bool {
+        keyPrivateWindow == nil && keySelectionIDs == nil && selectedItemID(in: window) == nil
+            && !showsPeek(in: window) && librarySection(in: window)?.coversPage != true
+    }
+
+    private func closeKeyWindowIfEmpty() {
+        let window = store.keyWindowID
+        guard closeShortcutClosesWindow(in: window) else { return }
+        windowPresenter?.closeBrowserWindow(window)
     }
 
     func selectSpace(_ id: Space.ID) {

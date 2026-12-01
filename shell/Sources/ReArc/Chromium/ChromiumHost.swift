@@ -911,6 +911,17 @@ final class ChromiumShell: NSObject, BrowserWindowPresenting, NSWindowDelegate {
         MainActor.assumeIsolated { _ = openBrowserWindow() }
     }
 
+    /// ⌘W in a browser window with nothing selected: closed as File › Close Window closes it.
+    /// Only when that window is the key one: ⌘W from a panel, a sheet or the sunrise over an
+    /// empty browser window (`CloseShortcutTarget` leaves those to "the tab behind") closes nothing.
+    func closeBrowserWindow(_ id: SidebarWindowID?) {
+        let browsers = browserWindows
+        let match = id.flatMap { id in browsers.first { sidebarWindowID(of: $0) == id } }
+            ?? browsers.first { $0.isKeyWindow } ?? (browsers.count == 1 ? browsers.first : nil)
+        guard let match, EmptyWindowClose.allows(keyWindow: NSApp.keyWindow, browserWindow: match) else { return }
+        closeWindow(match)
+    }
+
     func focusBrowserWindow(_ id: SidebarWindowID) {
         let match = windows.values.first { if case .browser(id) = $0.role { return true } else { return false } }
         guard let window = match?.window else { return }
