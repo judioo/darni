@@ -146,7 +146,9 @@ final class ReaderCenter {
     /// The reader is shown once its own page has drawn the article, not before:
     /// until then it is in the tab's card unseen (`staged`), the tab's page stays
     /// in view, and the reader is still opening (the button pulses). So it opens
-    /// straight to its text, never to an empty page.
+    /// straight to its text, never to an empty page. A reader whose page never
+    /// gets the article (`ReaderPage.Drawn.never`) is not shown at all: the
+    /// opening fails, as it does when the article cannot be read out of the page.
     @MainActor
     @discardableResult
     func open(tabID: UUID, url: URL, engine: any ReaderScriptEvaluating, images: ReaderImageMode,
@@ -189,6 +191,13 @@ final class ReaderCenter {
             if staged[tabID]?.id == session.id { staged[tabID] = nil }
             discard(session)
             throw OpenError.abandoned
+        }
+        // Its page never had the article to draw (`ReaderPage.Drawn.never`): an empty reader
+        // is not shown. The tab's page, which never left the view, stays.
+        guard session.page.drawn != .never else {
+            staged[tabID] = nil
+            discard(session)
+            throw OpenError.failed
         }
         // Shown before it leaves `staged`, in one turn: the card keeps the same reader, now seen.
         sessions[tabID] = session

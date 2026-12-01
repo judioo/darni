@@ -181,32 +181,149 @@ final class ReaderOpeningTests: XCTestCase {
 
     // MARK: When a page counts as drawn
 
-    /// In no window there is nothing to draw on: the page counts as drawn as soon as its document has loaded, not before.
-    func testAPageInNoWindowCountsAsDrawnOnceItsDocumentHasLoaded() async throws {
+    /// In no window there is nothing to draw on: the page counts as drawn as soon as its article is laid out, not before.
+    func testAPageInNoWindowCountsAsDrawnOnceItsArticleIsLaidOut() async throws {
         let page = ReaderPage()
-        var loaded = false
-        page.onLoad = { loaded = true }
+        var hadContent = false
+        page.onContent = { hadContent = true }
         page.show(sampleArticle(), appearance: ReaderAppearance())
-        XCTAssertNil(page.drawn, "not drawn before its document has loaded")
+        XCTAssertNil(page.drawn, "not drawn before its document is there")
+        XCTAssertFalse(page.hasContent)
         await page.whenDrawn()
         XCTAssertEqual(page.drawn, .notInView)
-        XCTAssertTrue(loaded, "it counted as drawn before its document had loaded")
+        XCTAssertTrue(hadContent, "it counted as drawn before its article was laid out")
+        XCTAssertTrue(page.hasContent)
         // Asked again, it answers at once.
         await page.whenDrawn()
     }
 
-    /// The wait cannot hold a reader back for good: a page whose document never loads counts as drawn at its limit.
-    func testAPageWhoseDocumentNeverLoadsStopsWaitingAtItsLimit() async throws {
+    /// A page whose document never comes is never drawn: at its limit the wait ends, and the page says so.
+    func testAPageWhoseDocumentNeverComesIsNeverDrawn() async throws {
         let page = ReaderPage()
         page.drawnLimit = 0.15
-        // The page never hears that its document loaded.
+        // The page never hears that its document came or loaded.
         page.webView.navigationDelegate = nil
         let started = Date()
         page.show(sampleArticle(), appearance: ReaderAppearance())
         await page.whenDrawn()
-        XCTAssertEqual(page.drawn, .limit)
+        XCTAssertEqual(page.drawn, .never)
+        XCTAssertFalse(page.hasContent)
         XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(started), 0.14)
         XCTAssertLessThan(Date().timeIntervalSince(started), 5)
+    }
+
+    /// No clock makes a page count as drawn while its document is on its way (1615 clips,
+    /// point 3: a one-second limit showed the reader empty for 1.3 s). The limit is long, and a
+    /// page that has its content before the limit is not turned into "never" by it afterwards.
+    func testTheLimitIsLongAndDoesNotUndoContent() async throws {
+        XCTAssertGreaterThanOrEqual(ReaderPage().drawnLimit, 5, "a web process started on a busy Mac needs seconds")
+        let page = ReaderPage()
+        page.drawnLimit = 0.4
+        page.show(sampleArticle(), appearance: ReaderAppearance())
+        await page.whenDrawn()
+        XCTAssertEqual(page.drawn, .notInView)
+        try await Task.sleep(nanoseconds: 600_000_000)
+        XCTAssertEqual(page.drawn, .notInView)
+    }
+
+    /// A photo story (modelled on a Medium story with many large photographs): its text is
+    /// there long before its last picture, and the reader does not wait for the pictures.
+    /// A document finishes loading only with its last picture, so the page asks for its
+    /// content when the document is committed.
+    func testAPhotoStorysTextCountsBeforeItsSlowPicturesHaveLoaded() async throws {
+        let pictureDelay: TimeInterval = 2.5
+        server.route("/slow-photo.png") { _ in
+            Thread.sleep(forTimeInterval: pictureDelay)
+            return .init(type: "image/png", body: SelfTestReaderFixture.response(forPathAndQuery: SelfTestReaderFixture.picturePath)!.body)
+        }
+        var photo = ReaderElement(.img)
+        photo.src = server.url("/slow-photo.png").absoluteString
+        photo.alt = "Two cranes"
+        photo.width = 1400
+        photo.height = 933
+        var body: [ReaderNode] = [.element(ReaderElement(.figure, children: [.element(photo)]))]
+        for index in 0 ..< 12 {
+            body.append(.element(ReaderElement(.p, children: [.text("Paragraph \(index): the cranes cross the valley each spring, and the refuge counts them at dawn.")])))
+        }
+        let story = ReaderArticle(sourceURL: URL(string: "https://stories.example/flight")!, title: "A Flight Over the Valley",
+                                  siteName: "Field Notes", body: body)
+        let page = ReaderPage()
+        var loadedAt: Date?
+        page.onLoad = { loadedAt = Date() }
+        let started = Date()
+        page.show(story, appearance: ReaderAppearance())
+        await page.whenDrawn()
+        let drawnAfter = Date().timeIntervalSince(started)
+        XCTAssertEqual(page.drawn, .notInView)
+        XCTAssertTrue(page.hasContent)
+        XCTAssertNil(loadedAt, "the page waited for its document to finish loading, which waits for the slow picture")
+        XCTAssertLessThan(drawnAfter, pictureDelay - 0.5, "the text was held back by the picture")
+        let text = try await ReaderWebKitEvaluation.evaluate("document.querySelector('main').innerText", in: page.webView)
+        XCTAssertTrue(text.contains("A Flight Over the Valley") && text.contains("Paragraph 11"), "counted as drawn without its text: \(text.prefix(120))")
+        try await wait("the slow picture") { loadedAt != nil }
+        XCTAssertEqual(page.drawn, .notInView, "the finished load changed nothing")
+    }
+
+    /// A document with nothing in it is not content: the page waits for the document to
+    /// finish loading before it gives up asking, and an article's page always has its header.
+    func testAnEmptyColumnIsNotContent() async throws {
+        let page = ReaderPage()
+        var contentAt: Date?, loadedAt: Date?
+        page.onContent = { contentAt = Date() }
+        page.onLoad = { loadedAt = Date() }
+        page.loadDocument("<!doctype html><html><body><main></main></body></html>")
+        await page.whenDrawn()
+        let content = try XCTUnwrap(contentAt), loaded = try XCTUnwrap(loadedAt)
+        XCTAssertGreaterThanOrEqual(content, loaded, "an empty column counted as content before the document had finished")
+    }
+
+    /// The page's web process ended: no article will be drawn.
+    func testAPageWhoseWebProcessEndedIsNeverDrawn() async throws {
+        let page = ReaderPage()
+        page.show(sampleArticle(), appearance: ReaderAppearance())
+        page.webViewWebContentProcessDidTerminate(page.webView)
+        await page.whenDrawn()
+        XCTAssertEqual(page.drawn, .never)
+    }
+
+    // MARK: Never shown empty
+
+    /// A reader whose page never gets the article is not shown: the tab's page stays, the
+    /// opening ends, and the person is told.
+    func testAReaderWhosePageNeverGetsTheArticleIsNotShown() async throws {
+        let model = makeModel()
+        var made: ReaderPage?
+        model.reader.pageDrawn = { page in
+            made = page
+            page.webViewWebContentProcessDidTerminate(page.webView)
+            await page.whenDrawn()
+        }
+        let (tab, engine) = try await tab(in: model, showing: SelfTestReaderFixture.articlePath)
+        model.toggleReader(tabID: tab.id)
+        try await wait("the opening to end") { made != nil && !model.reader.opening.contains(tab.id) }
+        XCTAssertEqual(made?.drawn, .never)
+        XCTAssertFalse(model.reader.isShowing(tab.id), "an empty reader was shown")
+        XCTAssertNil(model.reader.mounted(for: tab.id), "the empty reader was left in the card")
+        XCTAssertTrue(model.reader.staged.isEmpty)
+        XCTAssertEqual(model.toast?.message, "The reader could not open this page")
+        // The page is still an article: the button is back, and a second try can work.
+        XCTAssertEqual(model.readerButtonState(for: tab, engine: engine), .available)
+        model.reader.pageDrawn = { await $0.whenDrawn() }
+        model.toggleReader(tabID: tab.id)
+        try await wait("the reader to be shown on the second try") { model.reader.isShowing(tab.id) }
+        XCTAssertEqual(model.reader.session(for: tab.id)?.page.hasContent, true)
+    }
+
+    /// Whenever a reader is shown through the model, its page has the article laid out.
+    func testAShownReaderAlwaysHasItsArticleLaidOut() async throws {
+        let model = makeModel()
+        let (tab, _) = try await tab(in: model, showing: SelfTestReaderFixture.articlePath)
+        model.toggleReader(tabID: tab.id)
+        try await wait("the reader to be shown") { model.reader.isShowing(tab.id) }
+        let page = try XCTUnwrap(model.reader.session(for: tab.id)?.page)
+        XCTAssertTrue(page.hasContent)
+        XCTAssertNotEqual(page.drawn, .never)
+        XCTAssertNotNil(page.drawn)
     }
 
     /// A page shown again (a test's second document) waits for that document, not the first.
@@ -235,14 +352,14 @@ final class ReaderOpeningTests: XCTestCase {
         window.orderFrontRegardless()
         RunLoop.main.run(until: Date().addingTimeInterval(0.2))
         XCTAssertFalse(page.canDraw, "a window off every screen counts as seen: the wait for a frame would be tested on the owner's screen")
-        var loadedAt: Date?
-        page.onLoad = { loadedAt = Date() }
+        var contentAt: Date?
+        page.onContent = { contentAt = Date() }
         page.show(sampleArticle(), appearance: ReaderAppearance())
         XCTAssertNil(page.drawn)
         await page.whenDrawn()
-        let loaded = try XCTUnwrap(loadedAt, "it counted as drawn before its document had loaded")
+        let content = try XCTUnwrap(contentAt, "it counted as drawn before its article was laid out")
         XCTAssertEqual(page.drawn, .notInView)
-        XCTAssertLessThan(Date().timeIntervalSince(loaded), ReaderPage.drawnGrace)
+        XCTAssertLessThan(Date().timeIntervalSince(content), ReaderPage.drawnGrace)
     }
 
     /// A page in a hidden view is not drawn either.

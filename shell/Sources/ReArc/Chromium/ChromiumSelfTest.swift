@@ -4891,6 +4891,8 @@ extension ChromiumSelfTest {
             // that is covered or minimised gives "notInView", and the reader then shows at once.
             log("reader: shown once its page was drawn (\(model.reader.session(for: tab.id)?.page.drawn.map { "\($0)" } ?? "not drawn"))")
             try check(model.reader.session(for: tab.id)?.page.drawn != nil, "reader: it was shown before its page counted as drawn")
+            try check(model.reader.session(for: tab.id)?.page.hasContent == true && model.reader.session(for: tab.id)?.page.drawn != .never,
+                      "reader: it was shown with no article laid out in its page")
             try check(article.title == Fixture.articleTitle && article.byline == Fixture.articleByline && article.siteName == Fixture.articleSite,
                       "reader: title [\(article.title)] byline [\(article.byline ?? "none")] site [\(article.siteName)]")
             try check(article.imagesShown == 1 && article.imagesWithheld == 0,
