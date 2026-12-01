@@ -28,6 +28,33 @@ static void Replace(Class cls, SEL selector, id block) {
 }
 
 __attribute__((constructor)) static void RefuseActivation() {
+  // On screen (the runner with REARC_TEST_ON_SCREEN=1, the screen token and the away check): the
+  // kind needs its window key in the active app (fullscreen's click, perf's shown frame), and a
+  // window of an app that never activates stays behind the front app (2026-12-01, both failed so).
+  // macOS grants an activation only to an app with a window on screen (asking at launch, before
+  // the host's window, was refused while another app stayed in front): once a window of the host
+  // is visible, the host asks, every 0.2 s for up to 30 s, until it is the active app.
+  if (getenv("REARC_HOST_ACTIVATES")) {
+    [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidFinishLaunchingNotification object:nil queue:nil
+                                                usingBlock:^(NSNotification*) {
+      __block int tries = 0;
+      [NSTimer scheduledTimerWithTimeInterval:0.2 repeats:YES block:^(NSTimer* timer) {
+        if (NSApp.active || ++tries > 150) {
+          fprintf(stderr, "TEST HOST: on screen, %s\n", NSApp.active ? "the active app" : "never became the active app");
+          [timer invalidate];
+          return;
+        }
+        for (NSWindow* window in NSApp.windows) {
+          if (!window.visible || window.alphaValue == 0) continue;
+          if (@available(macOS 14.0, *)) [NSApp activate];
+          [NSApp activateIgnoringOtherApps:YES];
+          [window makeKeyWindow];
+          break;
+        }
+      }];
+    }];
+    return;
+  }
   // Off-screen hosts only (the runner sets it); an on-screen kind needs the active window.
   if (!getenv("REARC_HOST_REFUSES_ACTIVATION")) return;
   // The window server activates a host on its own at times, with no activation call in the host:

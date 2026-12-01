@@ -1702,6 +1702,9 @@ def main():
             env = dict(os.environ, REARC_TEST_PORT=str(server.server_port), **{REQUIRE_TEST_SWITCHES_ENV: "1"})
             if off_screen:
                 env["REARC_HOST_REFUSES_ACTIVATION"] = "1"
+            else:
+                # With the screen token the host's window must be key in the active app.
+                env["REARC_HOST_ACTIVATES"] = "1"
             if kind in ("files", "context", "drops"):
                 files = (workspace / f"files-{kind}").resolve()
                 (files / "folder/sub").mkdir(parents=True, exist_ok=True)

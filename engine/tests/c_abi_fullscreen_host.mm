@@ -14,7 +14,11 @@ static int step, entered, exited;
 static bool stopped, started, page_ok, event_ok, exit_seen, eval_done;
 static void eval(const std::string& s,ReArcScriptCallback2 cb){auto st=ReArcTabEvaluateScript2(tab,s.c_str(),1,nullptr,10000,cb,nullptr);if(st)printf("EVAL status=%d step=%d %s\n",st,step,s.c_str());assert(st==0);}
 static NSPoint point(){return [(__bridge NSView*)lease.native_view convertPoint:NSMakePoint(30,270) toView:nil];}
-static void click(void*,ReArcStatus s,uint64_t,uint64_t,uint8_t* png,size_t){assert(s==0);ReArcBufferFree(png);for(auto type:{NSEventTypeLeftMouseDown,NSEventTypeLeftMouseUp}){NSEvent* e=[NSEvent mouseEventWithType:type location:point() modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window.windowNumber context:nil eventNumber:1 clickCount:1 pressure:1];NSView* hit=[window.contentView hitTest:point()];if(type==NSEventTypeLeftMouseDown)[hit mouseDown:e];else[hit mouseUp:e];}}
+static NSView* find_rwhv(NSView* v){if([NSStringFromClass([v class]) isEqualToString:@"RenderWidgetHostViewCocoa"])return v;for(NSView* s in v.subviews)if(NSView* f=find_rwhv(s))return f;return nil;}
+// Chromium 159 grants fullscreen only to a view with focus (SuppressFullscreenFromUnfocusedView,
+// stable in 159): the tab's view is first responder of the key window, as after a real click in
+// the shell. CDP focus emulation makes only the page think it has focus.
+static void click(void*,ReArcStatus s,uint64_t,uint64_t,uint8_t* png,size_t){assert(s==0);ReArcBufferFree(png);NSView* rwhv=find_rwhv((__bridge NSView*)lease.native_view);assert(rwhv&&[window makeFirstResponder:rwhv]);printf("FULLSCREEN focus key=%d first_responder=%d\n",window.keyWindow,window.firstResponder==rwhv);for(auto type:{NSEventTypeLeftMouseDown,NSEventTypeLeftMouseUp}){NSEvent* e=[NSEvent mouseEventWithType:type location:point() modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window.windowNumber context:nil eventNumber:1 clickCount:1 pressure:1];NSView* hit=[window.contentView hitTest:point()];if(type==NSEventTypeLeftMouseDown)[hit mouseDown:e];else[hit mouseUp:e];}}
 static void install(){
  page_ok=event_ok=false;
  std::string n=std::to_string(step);
