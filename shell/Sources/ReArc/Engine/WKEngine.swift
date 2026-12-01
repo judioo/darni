@@ -416,13 +416,21 @@ final class WKEngine: NSObject, WebEngine {
         ))
     }
 
+    /// The load asked for last, until its main frame commits or fails (`hasPendingLoad`).
+    private(set) var pendingLoad: URL?
+    private var pendingNavigation: WKNavigation?
+    /// The page last committed: WebKit's own URL is the provisional one while a load starts.
+    private var committedURL: URL?
+    var hasPendingLoad: Bool { pendingLoad != nil }
+
     func load(_ url: URL) {
         currentURL = url
+        pendingLoad = url
         if url.isFileURL {
             // A file dropped on the sidebar: WebKit reads local files only through loadFileURL.
-            webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
+            pendingNavigation = webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
         } else {
-            webView.load(URLRequest(url: url))
+            pendingNavigation = webView.load(URLRequest(url: url))
         }
     }
 
@@ -434,7 +442,16 @@ final class WKEngine: NSObject, WebEngine {
         }
     }
 
-    func stopLoading() { webView.stopLoading() }
+    func stopLoading() {
+        webView.stopLoading()
+        // A load stopped before it began gets no delegate call: end it here, and the address goes
+        // back to the page still shown.
+        if pendingLoad != nil {
+            pendingLoad = nil
+            pendingNavigation = nil
+            currentURL = committedURL ?? currentURL
+        }
+    }
     func goBack() { webView.goBack() }
     func goForward() { webView.goForward() }
 
@@ -745,7 +762,10 @@ extension WKEngine: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        pendingLoad = nil
+        pendingNavigation = nil
         currentURL = webView.url ?? currentURL
+        committedURL = currentURL
         if faviconPageURL?.host() != currentURL?.host() {
             faviconTask?.cancel()
             faviconData = nil
@@ -779,6 +799,14 @@ extension WKEngine: WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         isLoading = false
+        // The load asked for ended before a page (failed, stopped, a download): the address goes
+        // back to the page still shown (WebKit's URL is the committed one again). An older load
+        // that a newer one replaced leaves the newer one pending.
+        if pendingNavigation == nil || navigation === pendingNavigation {
+            pendingLoad = nil
+            pendingNavigation = nil
+            currentURL = committedURL ?? currentURL
+        }
         syncNavigationState(from: webView)
     }
 

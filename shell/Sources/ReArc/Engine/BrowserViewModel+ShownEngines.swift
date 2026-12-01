@@ -21,9 +21,18 @@ extension BrowserViewModel {
               shownEngine(for: tab) == nil else { return }
         let engine = engineHost.engine(for: tab, profileID: profileID(for: tab))
         configureLinkPeek(on: engine, tab: tab)
-        if engine.currentURL != tab.url {
-            engine.load(tab.url)
-        }
+        loadStoredPageIfNeeded(engine, for: tab)
         syncBoosts(for: tab)
+    }
+
+    /// Showing a tab loads its stored page only into an engine that shows something else and was
+    /// asked for no load of its own. A load asked for (an address typed, a link, a script, a step)
+    /// is newer than the stored page and wins: showing the tab in the same run-loop turn used to
+    /// replace it with the stored page (2026-12-01). The stored page follows that load's commit,
+    /// and the address bar (the engine's address) shows the page on screen once it commits, or the
+    /// page still shown if it ends without one.
+    func loadStoredPageIfNeeded(_ engine: any WebEngine, for tab: Tab) {
+        guard engine.currentURL != tab.url, !engine.hasPendingLoad else { return }
+        engine.load(tab.url)
     }
 }
