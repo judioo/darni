@@ -307,6 +307,7 @@ struct LittleArcWindowView: View {
                     .flatMap { InlineDomainCompletion.suffix(typed: addressText, completion: $0) }
                 TextField(AddressFieldCopy.littleArcPlaceholder, text: $addressText)
                     .textFieldStyle(.plain)
+                    .addressFieldInput()
                     .focused($addressFocused)
                     .overlay(alignment: .leading) {
                         if let suffix {

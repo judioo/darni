@@ -1394,6 +1394,9 @@ final class ChromiumSelfTest {
                 + "mapping persisted in \(mapURL?.lastPathComponent ?? "-")")
         }
 
+        // The first private window of this run, before any other step puts the keyboard in a text field.
+        try await privateWindowBlankPanelChecks(model: model, shell: shell, browserWindow: first, homeEngine: engineA)
+
         let leaseBefore = engineA.attachmentID ?? 0
         let windowsBefore = runtime.registeredWindowCount
         try await newBrowserWindowSizeChecks(shell: shell, browserWindow: first)
@@ -7793,6 +7796,123 @@ extension ChromiumSelfTest {
             + "browser window; a tab with no page drawn \(empty.hex) with \"\(PrivateEmptyPageView.line)\", gone with a page shown")
         log("NOTE private window look, to check by eye: the tab row's menu, the site controls and site information popovers, an extension's popup "
             + "and the page's own alert are dark with light text; nothing is purple or light")
+    }
+
+    // MARK: A new private window opens with nothing over its sidebar (owner, 2026-12-01)
+
+    /// A window on screen, as the window server lists it.
+    private struct ScreenWindow {
+        var id: Int
+        var owner: String
+        var pid: Int
+        /// In screen points from the main screen's top left.
+        var bounds: CGRect
+    }
+
+    /// Every window on screen that shows something, of every app. Owner names and frames need no permission.
+    private static func windowsOnScreen() -> [ScreenWindow] {
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+        return list.compactMap { entry in
+            guard let id = entry[kCGWindowNumber as String] as? Int, let frame = entry[kCGWindowBounds as String] as? [String: Any],
+                  let bounds = CGRect(dictionaryRepresentation: frame as CFDictionary),
+                  (entry[kCGWindowAlpha as String] as? Double ?? 1) > 0 else { return nil }
+            return ScreenWindow(id: id, owner: entry[kCGWindowOwnerName as String] as? String ?? "?",
+                                pid: entry[kCGWindowOwnerPID as String] as? Int ?? 0, bounds: bounds)
+        }
+    }
+
+    /// What macOS itself puts on screen at any time, over any window.
+    private static let systemOverlayOwners: Set<String> = ["Window Server", "Dock", "Control Center", "Notification Center",
+                                                           "NotificationCenter", "SystemUIServer", "screencapture", "loginwindow"]
+
+    /// ⇧⌘N in build 1615: the first private window of a run had an empty,
+    /// translucent panel of about 330 × 265 pt under its address field, over
+    /// the sidebar's rows. It was macOS's own AutoFill panel: the window puts
+    /// the keyboard in its address field as it opens, and the field named no
+    /// content type (`AddressFieldAutoFill`). A blank private window, as ⇧⌘N
+    /// opens it:
+    ///
+    /// 1. Its address field says it holds an address.
+    /// 2. With Darni in front, the field has the keyboard without a click, and
+    ///    what is typed goes into it.
+    /// 3. A second and a half later no window that was not on screen before,
+    ///    Darni's or another process's, is over the window's sidebar, and the
+    ///    window has no child window and no sheet.
+    /// 4. AppKit never asked macOS to put its panel under the field
+    ///    (`SystemAutoFillProbe`, which answers as macOS does here, so what
+    ///    is on screen is what a person would get).
+    ///
+    /// The step is early in the run: the panel of 1615 was empty because the
+    /// system's helper had not started, and it starts with the first text
+    /// field of a run that takes the keyboard.
+    @MainActor
+    private func privateWindowBlankPanelChecks(model: BrowserViewModel, shell: ChromiumShell, browserWindow: NSWindow,
+                                               homeEngine: ChromiumEngine) async throws {
+        let front = await bringToFront(browserWindow, for: "new private window")
+        let counted = SystemAutoFillProbe.install(answer: .asMacOS)
+        let asked = SystemAutoFillProbe.asks
+        let before = Set(Self.windowsOnScreen().map(\.id))
+        let privateWindow = model.openPrivateWindow()
+        try await wait("the blank private window on screen", timeout: 20) { privateWindow.hostWindow?.isVisible == true }
+        guard let host = privateWindow.hostWindow else { throw Failure(description: "new private window: no NSWindow") }
+        try check(privateWindow.opening == .page && privateWindow.selectedTab.isBlank, "new private window: ⇧⌘N's window is not a blank page")
+        let placeholder = AddressFieldCopy.privateSidebarPlaceholder
+        try await wait("the new private window's address field") { AddressFieldAutoFill.field(in: host, placeholder: placeholder) != nil }
+        guard let field = AddressFieldAutoFill.field(in: host, placeholder: placeholder) else { throw Failure(description: "new private window: no address field") }
+
+        // 1. The field says what it holds.
+        try check(field.contentType == AddressFieldAutoFill.contentType && AddressFieldAutoFill.isLeftAlone(field),
+                  "new private window: the address field's content type is '\(field.contentType?.rawValue ?? "none")'; "
+                  + "a field that names none is offered macOS's own AutoFill panel")
+
+        // 2. The keyboard is in the field as the window opens. Nothing is typed yet: a key ended the panel of 1615.
+        let hasKeyboard = front ? await eventually(timeout: 5, { field.currentEditor() != nil && host.firstResponder === field.currentEditor() }) : false
+        try check(hasKeyboard || !front, "new private window: the address field did not take the keyboard as the window opened "
+                  + "(first responder \(String(describing: host.firstResponder)), key \(host.isKeyWindow))")
+
+        // 3. Nothing over the sidebar. The panel of 1615 was up at once and stayed until a click or a key.
+        try await Task.sleep(nanoseconds: 1_500_000_000)
+        let top = NSScreen.screens.first?.frame.maxY ?? 0
+        let sidebar = CGRect(x: host.frame.minX, y: top - host.frame.maxY, width: SidebarMetrics.width, height: min(host.frame.height, 360))
+        let over = Self.windowsOnScreen().filter {
+            !before.contains($0.id) && $0.id != host.windowNumber && $0.bounds.intersects(sidebar) && !Self.systemOverlayOwners.contains($0.owner)
+        }
+        try check(over.isEmpty, "new private window: over its sidebar at \(sidebar): "
+                  + over.map { "\($0.owner) (pid \($0.pid)) \($0.bounds)" }.joined(separator: "; "))
+        try check((host.childWindows ?? []).isEmpty && host.attachedSheet == nil,
+                  "new private window: it has child windows \((host.childWindows ?? []).map { "\(Swift.type(of: $0)) \($0.frame)" }) or a sheet")
+
+        // 4. The system's AutoFill was not asked for.
+        var system = "AppKit's question to macOS not counted (counted: \(counted), keyboard: \(hasKeyboard))"
+        if counted, hasKeyboard {
+            try check(SystemAutoFillProbe.asks == asked, "new private window: AppKit asked macOS \(SystemAutoFillProbe.asks - asked) time(s) "
+                      + "to put its own AutoFill panel under the address field")
+            system = "AppKit did not ask macOS for its AutoFill panel"
+        }
+
+        // What is typed goes into the field.
+        var typed = "typing not exercised"
+        if hasKeyboard, let editor = field.currentEditor() as? NSTextView {
+            editor.insertText("darni.test", replacementRange: NSRange(location: NSNotFound, length: 0))
+            try await wait("typing in the new private window's address field") { privateWindow.addressText == "darni.test" }
+            typed = "the field had the keyboard and took what was typed"
+        }
+
+        // The window goes, and tab A has its page in the browser window again.
+        let key = (privateWindow.engine as? ChromiumEngine)?.profileKey
+        shell.closeWindow(host)
+        try await wait("the blank private window closed", timeout: 20) {
+            model.privateWindows.isEmpty && key.map { self.runtime.engineProfileID(for: $0) == nil } != false
+        }
+        browserWindow.makeKeyAndOrderFront(nil)
+        try await wait("tab A in the browser window after the private window") {
+            homeEngine.leaseHolder?.window === browserWindow && homeEngine.attachmentID != nil
+        }
+        let line = "new private window: address field is a '\(field.contentType?.rawValue ?? "")' field; \(typed); "
+            + "no window over its sidebar, no child window, no sheet; \(system)"
+        let whole = hasKeyboard && counted
+        log((whole ? "PASS " : "NOTE ") + line
+            + (whole ? "" : " (the keyboard and AppKit's question are checked only with Darni in front)"))
     }
 
     // MARK: Extensions in a private window (owner, 2026-11-30)
