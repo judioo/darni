@@ -539,3 +539,24 @@ final class PinnedNativeHostController {
         }
     }
 }
+
+extension PinnedNativeHosts {
+    /// The self-test's fixture host for step 15b (never OpenAI's): C that answers one message
+    /// with {"pong":true} (13 bytes, the length first, little-endian). The self-test compiles it
+    /// with `xcrun clang` and signs it ad hoc; a unit test compiles it too, so a quoting slip
+    /// cannot turn the step into a skip again.
+    static let selfTestFixtureHostSource = #"""
+    #include <stdio.h>
+    #include <unistd.h>
+    int main(void) {
+      unsigned char length[4];
+      if (read(0, length, 4) != 4) return 1;
+      const char answer[] = "{\"pong\":true}";
+      unsigned int n = sizeof(answer) - 1;
+      unsigned char out[4] = {n & 255, (n >> 8) & 255, (n >> 16) & 255, n >> 24};
+      write(1, out, 4);
+      write(1, answer, n);
+      return 0;
+    }
+    """#
+}

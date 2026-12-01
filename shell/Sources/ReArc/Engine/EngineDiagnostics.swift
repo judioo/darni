@@ -63,7 +63,7 @@ enum EngineDiagnostics {
         /// Nil when the system-wide provider reads nothing and from inside `userDataDir`; else
         /// what is wrong.
         func problem(userDataDir: URL) -> String? {
-            func path(_ url: URL) -> String { url.resolvingSymlinksInPath().standardizedFileURL.path }
+            func path(_ url: URL) -> String { EngineDiagnostics.resolvedPath(url) }
             let root = path(userDataDir)
             if path(URL(fileURLWithPath: userDataDirectory, isDirectory: true)) != root {
                 return "the engine's data folder is \(userDataDirectory), not \(userDataDir.path)"
@@ -77,6 +77,22 @@ enum EngineDiagnostics {
             }
             return nil
         }
+    }
+
+    /// A path with its symbolic links resolved, also for a folder that does not exist: Foundation
+    /// resolves only paths that exist, so an existing `/var/folders/…` becomes `/var/…` while an
+    /// absent folder under `/private/var/folders/…` keeps `/private` (the 159 engine reports such a
+    /// folder by its real path). The nearest existing folder is resolved and the rest appended.
+    static func resolvedPath(_ url: URL) -> String {
+        var existing = url.standardizedFileURL
+        var rest: [String] = []
+        while !FileManager.default.fileExists(atPath: existing.path), existing.pathComponents.count > 1 {
+            rest.insert(existing.lastPathComponent, at: 0)
+            existing.deleteLastPathComponent()
+        }
+        var resolved = existing.resolvingSymlinksInPath().standardizedFileURL
+        for component in rest { resolved.appendPathComponent(component) }
+        return resolved.standardizedFileURL.path
     }
 
     static func externalExtensionsState(json: Data) -> ExternalExtensionsState? {

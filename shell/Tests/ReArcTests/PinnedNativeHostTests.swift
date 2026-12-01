@@ -363,6 +363,44 @@ final class PinnedNativeHostTests: XCTestCase {
         XCTAssertFalse(PinnedNativeHosts.isWebStoreEntry(prefs(["from_webstore": true, "location": 3]), extensionID: host.extensionID), "external")
         XCTAssertFalse(PinnedNativeHosts.isWebStoreEntry(prefs(["from_webstore": true, "location": 5]), extensionID: host.extensionID), "policy")
     }
+
+    /// Step 15b's fixture host builds and answers: a C quoting slip once made the step skip on
+    /// every Mac (2026-12-01). Skipped only where this Mac has no compiler, as the step itself.
+    func testTheSelfTestFixtureHostBuildsAndAnswersPong() throws {
+        let find = Process()
+        find.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+        find.arguments = ["--find", "clang"]
+        find.standardOutput = FileHandle.nullDevice
+        find.standardError = FileHandle.nullDevice
+        try find.run()
+        find.waitUntilExit()
+        try XCTSkipIf(find.terminationStatus != 0, "no compiler on this Mac")
+        let source = root.appendingPathComponent("host.c")
+        let binary = root.appendingPathComponent("extension-host")
+        try Data(PinnedNativeHosts.selfTestFixtureHostSource.utf8).write(to: source)
+        let compile = Process()
+        compile.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+        compile.arguments = ["clang", "-o", binary.path, source.path]
+        let errors = Pipe()
+        compile.standardError = errors
+        try compile.run()
+        let written = errors.fileHandleForReading.readDataToEndOfFile()
+        compile.waitUntilExit()
+        XCTAssertEqual(compile.terminationStatus, 0, String(decoding: written, as: UTF8.self))
+        let run = Process()
+        run.executableURL = binary
+        let input = Pipe(), output = Pipe()
+        run.standardInput = input
+        run.standardOutput = output
+        try run.run()
+        input.fileHandleForWriting.write(Data([2, 0, 0, 0]) + Data("{}".utf8))
+        try input.fileHandleForWriting.close()
+        let answer = output.fileHandleForReading.readDataToEndOfFile()
+        run.waitUntilExit()
+        XCTAssertEqual(run.terminationStatus, 0)
+        XCTAssertEqual(Array(answer.prefix(4)), [13, 0, 0, 0])
+        XCTAssertEqual(String(decoding: answer.dropFirst(4), as: UTF8.self), #"{"pong":true}"#)
+    }
 }
 
 private extension Result {

@@ -502,34 +502,30 @@ final class ChromiumSelfTest {
                                   withDestinationPath: "1.0.0")
         // The fixture host: answers one message with {"pong":true} (13 bytes, the length first, little-endian).
         let source = root.appendingPathComponent("host.c")
-        try Data(#"""
-        #include <stdio.h>
-        #include <unistd.h>
-        int main(void) {
-          unsigned char length[4];
-          if (read(0, length, 4) != 4) return 1;
-          const char answer[] = "{"pong":true}";
-          unsigned int n = sizeof(answer) - 1;
-          unsigned char out[4] = {n & 255, (n >> 8) & 255, (n >> 16) & 255, n >> 24};
-          write(1, out, 4);
-          write(1, answer, n);
-          return 0;
-        }
-        """#.utf8).write(to: source)
+        try Data(PinnedNativeHosts.selfTestFixtureHostSource.utf8).write(to: source)
         let helper = version.appendingPathComponent("extension-host")
-        func tool(_ path: String, _ arguments: [String]) -> Bool {
+        /// Nil when the tool ran and succeeded; else its exit and what it wrote to stderr.
+        func tool(_ path: String, _ arguments: [String]) -> String? {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: path)
             process.arguments = arguments
             process.standardOutput = FileHandle.nullDevice
-            process.standardError = FileHandle.nullDevice
-            guard (try? process.run()) != nil else { return false }
+            let errors = Pipe()
+            process.standardError = errors
+            do { try process.run() } catch { return "\(path) did not start: \(error)" }
+            let written = errors.fileHandleForReading.readDataToEndOfFile()
             process.waitUntilExit()
-            return process.terminationStatus == 0
+            guard process.terminationStatus != 0 else { return nil }
+            return "\(path) exited \(process.terminationStatus): \(String(decoding: written.prefix(600), as: UTF8.self))"
         }
-        guard tool("/usr/bin/xcrun", ["clang", "-o", helper.path, source.path]),
-              tool("/usr/bin/codesign", ["--force", "--sign", "-", "--options", "runtime", helper.path]) else {
+        // Only a Mac with no compiler skips; a fixture that does not build or sign fails the step
+        // (a C quoting error once made this step skip on every Mac, 2026-12-01).
+        guard tool("/usr/bin/xcrun", ["--find", "clang"]) == nil else {
             return log("SKIP OpenAI host: no compiler on this Mac for the fixture host (xcrun clang)")
+        }
+        if let problem = tool("/usr/bin/xcrun", ["clang", "-o", helper.path, source.path])
+            ?? tool("/usr/bin/codesign", ["--force", "--sign", "-", "--options", "runtime", helper.path]) {
+            throw Failure(description: "OpenAI host: the fixture host did not build: \(problem)")
         }
         chmod(helper.path, 0o755)
         let manifest = sources.appendingPathComponent(host.manifestName)

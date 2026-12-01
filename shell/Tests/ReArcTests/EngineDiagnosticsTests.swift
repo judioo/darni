@@ -118,6 +118,34 @@ final class EngineDiagnosticsTests: XCTestCase {
         XCTAssertNotNil(state.problem(userDataDir: URL(fileURLWithPath: "/Users/x/Library/Application Support/ReArc/Chromium")))
     }
 
+    /// The self-test's data folder is under /var/folders, a link to /private/var/folders. The 159
+    /// engine names its absent system folder by the real path; Foundation resolves only paths that
+    /// exist, so the comparison resolves the nearest existing folder (2026-12-01, a false FAIL).
+    func testAnAbsentSystemFolderNamedByItsRealPathIsInsideALinkedDataFolder() throws {
+        let made = FileManager.default.temporaryDirectory.appendingPathComponent("rearc-diag-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: made, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: made) }
+        XCTAssertTrue(made.path.hasPrefix("/var/") || made.path.hasPrefix("/private/var/"), made.path)
+        let linked = "/var/" + made.path.components(separatedBy: "/var/").dropFirst().joined(separator: "/var/")
+        let real = "/private" + linked
+        for (data, system) in [(linked, real), (real, real), (linked, linked), (real, linked)] {
+            let state = EngineDiagnostics.ExternalExtensionsState(
+                userDataDirectory: data, userDirectory: data + "/External Extensions",
+                systemDirectory: system + "/NoSystemExternalExtensions", own: true, systemFiles: [])
+            XCTAssertNil(state.problem(userDataDir: URL(fileURLWithPath: data, isDirectory: true)), "\(data) \(system)")
+            // Still not inside: a folder beside it whose name starts the same.
+            var beside = state
+            beside.systemDirectory = system + "x/NoSystemExternalExtensions"
+            XCTAssertNotNil(beside.problem(userDataDir: URL(fileURLWithPath: data, isDirectory: true)), "\(data) \(system)")
+        }
+    }
+
+    func testResolvedPathKeepsTheAbsentPartAndResolvesTheRest() {
+        XCTAssertEqual(EngineDiagnostics.resolvedPath(URL(fileURLWithPath: "/private/var/no-such-rearc-folder/a/b")),
+                       EngineDiagnostics.resolvedPath(URL(fileURLWithPath: "/var/no-such-rearc-folder/a/b")))
+        XCTAssertEqual(EngineDiagnostics.resolvedPath(URL(fileURLWithPath: "/data/Chromium/../Chromium/x")), "/data/Chromium/x")
+    }
+
     func testAnExternalExtensionsReplyThatIsNotTheStateIsRefused() {
         for text in ["", "[]", "{}", #"{"user_data_directory":"/d","user_directory":"/d/External Extensions","system_directory":"/d/x","own":true}"#,
                      #"{"user_data_directory":"/d","user_directory":"/d/External Extensions","system_directory":"/d/x","own":"yes","system_files":[]}"#,
