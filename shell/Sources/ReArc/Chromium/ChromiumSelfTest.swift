@@ -545,16 +545,31 @@ final class ChromiumSelfTest {
         // The test folder is under /private/var/folders, which the shipped list refuses.
         let forbidden = ["/tmp", "/Volumes"]
         let fixture = { PinnedNativeHosts.manifest(for: host, sources: [sources], home: home.path, requirement: testRequirement, forbidden: forbidden) }
-        var sent = 0
-        func send(_ id: String) async throws -> String {
-            sent += 1
-            let mark = "?n=\(sent)"
-            engine.load(URL(string: "chrome-extension://\(id)/native.html\(mark)")!)
-            try await wait("the native messaging page \(sent) answered", timeout: 15) {
-                engine.currentURL?.query == "n=\(sent)" && (engine.pageTitle?.hasPrefix("native-error") == true
-                                                           || engine.pageTitle?.hasPrefix("native-answer") == true)
+        // A fixture's toolbar click sends one message from its service worker and puts the answer,
+        // or the error, in its action's title, "n=<click> native-…". (The bridge loads no
+        // chrome-extension:// page in a tab, so the step cannot open the fixture's own page.)
+        var clicks: [String: Int] = [:]
+        func actionTitle(_ id: String) async -> String? {
+            await withCheckedContinuation { (done: CheckedContinuation<String?, Never>) in
+                let status = runtime.extensionActions(tab: engine.tabID, scale: 2) { status, actions in
+                    done.resume(returning: status == .rearcOK ? actions?.items.first { $0.id == id }?.title : nil)
+                }
+                if status != .rearcOK { done.resume(returning: nil) }  // a synchronous rejection never calls back
             }
-            return engine.pageTitle ?? ""
+        }
+        func send(_ id: String) async throws -> String {
+            let n = (clicks[id] ?? 0) + 1
+            clicks[id] = n
+            let (status, _, _) = runtime.runExtensionAction(tab: engine.tabID, extensionID: id)
+            try check(status == .rearcOK, "OpenAI host: the fixture \(id)'s toolbar click: \(status.rearcName)")
+            var title = ""
+            try await waitAsync("the native messaging fixture \(id) answered click \(n)", timeout: 15) {
+                title = await actionTitle(id) ?? ""
+                if title.hasPrefix("n=\(n) native-") { return true }
+                try? await Task.sleep(nanoseconds: 200_000_000)
+                return false
+            }
+            return String(title.dropFirst("n=\(n) ".count))
         }
         let pong = #"native-answer:{"pong":true}"#
         let copy = data.appendingPathComponent("\(ChromiumNativeMessagingHosts.directoryName)/\(host.manifestName)")
@@ -7118,15 +7133,21 @@ enum SelfTestExtensionFixture {
         // OpenAI's native host (security PRE-openai-native-host.md): a page that sends one message to
         // the host and puts the answer, or the error, in its title.
         let native = root.appendingPathComponent("native"), nativeOther = root.appendingPathComponent("native-other")
+        // A toolbar click sends one message to the host from the service worker and puts the
+        // answer, or the error, in the action's title (step 15b reads it).
         for (dir, name, key) in [(native, nativeName, chatGPTKey), (nativeOther, nativeOtherName, nativeOtherKey)] {
             file(dir, "manifest.json", """
-            {"name":"\(name)","version":"1.0","manifest_version":3,"permissions":["nativeMessaging"],"key":"\(key)"}
+            {"name":"\(name)","version":"1.0","manifest_version":3,"permissions":["nativeMessaging"],"key":"\(key)",
+             "background":{"service_worker":"bg.js"},"action":{"default_title":"native-waiting"}}
             """)
-            file(dir, "native.html", "<!doctype html><title>native-waiting</title><script src=\"native.js\"></script>")
-            file(dir, "native.js", """
-            chrome.runtime.sendNativeMessage('\(PinnedNativeHost.openAI.hostName)', {ping: location.search}, (answer) => {
-              const error = chrome.runtime.lastError;
-              document.title = 'native-' + (error ? 'error:' + error.message : 'answer:' + JSON.stringify(answer));
+            file(dir, "bg.js", """
+            let n = 0;
+            chrome.action.onClicked.addListener(() => {
+              const click = ++n;
+              chrome.runtime.sendNativeMessage('\(PinnedNativeHost.openAI.hostName)', {ping: click}, (answer) => {
+                const error = chrome.runtime.lastError;
+                chrome.action.setTitle({title: 'n=' + click + ' native-' + (error ? 'error:' + error.message : 'answer:' + JSON.stringify(answer))});
+              });
             });
             """)
         }
