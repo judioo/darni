@@ -39,6 +39,36 @@ def build_gate():
     assert process.returncode == 1, process.stdout.decode()
 
 
+# Kinds whose host became the active app in a run (2026-12-01): dark_mode at launch,
+# agent_compat mid-run. Security's rule (PIN-159 addendum 6) until the cause is fixed: such a kind
+# runs only while the owner is away, so it never takes the keyboard from a person typing in
+# another app. Every on-screen run (REARC_TEST_ON_SCREEN=1) counts as one too.
+MAY_ACTIVATE_KINDS = {"dark_mode", "agent_compat"}
+AWAY_GATE = Path.home() / "Library/Caches/rearc-input-allowed"
+AWAY_IDLE_SECONDS = 60
+
+
+def hid_idle_seconds():
+    """Seconds since the last real keyboard, mouse or trackpad input; None when unreadable."""
+    raw = subprocess.run(["ioreg", "-c", "IOHIDSystem", "-d", "4"], capture_output=True, text=True).stdout
+    found = re.search(r'"HIDIdleTime" = (\d+)', raw)
+    return int(found.group(1)) / 1e9 if found else None
+
+
+def owner_away_refusal(kind):
+    """Why a kind that may activate must not run now, or None when it may (fails closed)."""
+    if kind not in MAY_ACTIVATE_KINDS and os.environ.get("REARC_TEST_ON_SCREEN") != "1":
+        return None
+    if not AWAY_GATE.exists():
+        return f"{AWAY_GATE} is missing (the owner has not left the Mac to the agents)"
+    idle = hid_idle_seconds()
+    if idle is None:
+        return "HID idle time unreadable"
+    if idle < AWAY_IDLE_SECONDS:
+        return f"input {idle:.0f} s ago (needs {AWAY_IDLE_SECONDS} s idle)"
+    return None
+
+
 def chunk(kind, data):
     return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
 
@@ -1524,13 +1554,6 @@ def main():
     # Keep physical helper bundles/Info.plists. A symlinked Frameworks directory
     # prevents sandboxed NSBundle metadata discovery in this native harness.
     subprocess.run(["cp", "-cR", str(OUT / "Chromium.app"), str(app)], check=True)
-    # The copy checks in with LaunchServices as background-only from its first instant, so it never
-    # shows a Dock tile: a host's own TransformProcessType (to a UI element, which may have its
-    # off-screen window) comes after the check-in, and a regular app showed a tile until then (a run
-    # on 2026-12-01 caught one). Not LSUIElement: Chromium reads that as "I am a helper" and looks
-    # for its framework three folders too high (base::apple::IsBackgroundOnlyProcess,
-    # chrome_paths_mac.mm). Only this throwaway copy changes; the out dir is untouched.
-    subprocess.run(["plutil", "-replace", "LSBackgroundOnly", "-bool", "true", str(app / "Contents/Info.plist")], check=True)
     for library in OUT.glob("*.dylib"):
         (workspace / library.name).symlink_to(library)
     executable = app / "Contents/MacOS/Chromium"
@@ -1557,16 +1580,41 @@ def main():
             if kind == "no_ipv6_probe" and not strict_audit:
                 print(f"{kind}: skipped: {OUT} has no {NO_IPV6_PROBE_SWITCH} (tab/117)", flush=True)
                 continue
+            refusal = owner_away_refusal(kind)
+            if refusal:
+                print(f"{kind} NOT RUN: it may make its host the active app, and the owner may be at the Mac: {refusal}", flush=True)
+                raise SystemExit(f"{kind} refused: run it while the owner is away (security PIN-159 addendum 6)")
             source = ENGINE / f"tests/c_abi_{kind}_host.mm"
             refuse_offline_unsafe_host(kind, source.read_text(errors="replace"), OUT)
+            # No host shows a Dock tile or becomes the active app, since a person may be typing
+            # in another app while it runs:
+            # - the copy checks in with LaunchServices as background-only from its first instant
+            #   (a host's TransformProcessType comes after the check-in; a regular app showed a
+            #   tile until then, 2026-12-01). Not LSUIElement: Chromium reads that as "I am a
+            #   helper" and looks for its framework three folders too high;
+            # - with REARC_HOST_REFUSES_ACTIVATION, c_abi_no_activation.mm makes the host
+            #   background-only before AppKit finishes launching (the window server once activated
+            #   a host with no activation call in it) and refuses every activation call (Chromium
+            #   activates the app on some paths).
+            # Only a run with the screen token may opt out (REARC_TEST_ON_SCREEN=1), for the kinds
+            # that need a window on screen (fullscreen, perf).
+            off_screen = os.environ.get("REARC_TEST_ON_SCREEN") != "1"
+            info = str(app / "Contents/Info.plist")
+            if off_screen:
+                subprocess.run(["plutil", "-replace", "LSBackgroundOnly", "-bool", "true", info], check=True)
+            else:
+                subprocess.run(["plutil", "-remove", "LSBackgroundOnly", info], capture_output=True)
             subprocess.run([
                 "xcrun", "clang++", "-std=c++20", "-fobjc-arc", f"-I{BRIDGE}",
-                str(source), "-framework", "AppKit", "-framework", "QuartzCore", "-framework", "ImageIO", f"-F{OUT}", "-framework",
+                # c_abi_no_activation.mm keeps an off-screen host inactive (see above).
+                str(source), str(ENGINE / "tests/c_abi_no_activation.mm"), "-framework", "AppKit", "-framework", "QuartzCore", "-framework", "ImageIO", f"-F{OUT}", "-framework",
                 "Chromium Framework", f"-Wl,-rpath,{OUT}", "-o", str(executable),
             ], check=True)
             build_gate()
             profile = workspace / f"profile-{kind}"
             env = dict(os.environ, REARC_TEST_PORT=str(server.server_port), **{REQUIRE_TEST_SWITCHES_ENV: "1"})
+            if off_screen:
+                env["REARC_HOST_REFUSES_ACTIVATION"] = "1"
             if kind in ("files", "context", "drops"):
                 files = (workspace / f"files-{kind}").resolve()
                 (files / "folder/sub").mkdir(parents=True, exist_ok=True)
