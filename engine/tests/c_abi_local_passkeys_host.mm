@@ -6,16 +6,21 @@
 // (The profile's metadata secret says nothing here: Chromium writes it when a profile
 // starts, for its profile statistics, in every build.)
 //
-// No window, no tab, no page: nothing appears on screen and the front app does not change.
+// No window and nothing on screen; the front app does not change. One tab with no view loads a
+// loopback page just before the shutdown: it brings the network service up, so the net log is
+// written whole and the runner's strict audit can read it (with no request the network service
+// wrote nothing, a 0-byte net log the audit rightly refuses, 2026-12-01 05:50).
 #import <AppKit/AppKit.h>
 #include "rearc_engine_abi.h"
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string>
 
 static uint64_t profile, private_profile;
 static int delivered;
 static bool in_call, stopped;
+static uint64_t loopback_tab;
 
 static void never(void*, ReArcStatus, uint64_t, const char*) {
   assert(!"a refused call must not run its completion");
@@ -27,10 +32,19 @@ static void shutdown_done(void*, ReArcStatus status, bool cancelled) {
   puts("LOCAL_PASSKEYS unavailable host: empty list, delete refused, arguments, private profile PASS");
 }
 
+static void tab_event(void*, const ReArcTabEvent* e) {
+  if (e->tab_id != loopback_tab || e->kind != 3 || !e->is_main_frame || e->is_same_document) return;
+  fprintf(stderr, "LOCAL_PASSKEYS loopback page committed: %s\n", e->url);
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)NSEC_PER_SEC / 2), dispatch_get_main_queue(), ^{
+    assert(ReArcEngineShutdown(true, shutdown_done, nullptr) == REARC_OK);
+  });
+}
+
 static void private_closed(void*, ReArcStatus status, bool cancelled) {
   assert(status == REARC_OK && !cancelled);
   assert(ReArcProfileGetLocalPasskeys(private_profile, never, nullptr) == REARC_PROFILE_NOT_FOUND);
-  assert(ReArcEngineShutdown(true, shutdown_done, nullptr) == REARC_OK);
+  const std::string url = "http://127.0.0.1:" + std::string(getenv("REARC_TEST_PORT")) + "/test";
+  assert(ReArcTabCreate(profile, 1, url.c_str(), &loopback_tab) == REARC_OK);
 }
 
 static void private_opened(void*, ReArcStatus status, uint64_t id, bool off_the_record) {
@@ -86,7 +100,7 @@ int main(int argc, const char** argv) {
     // No Dock tile and no menu bar: this host shows nothing.
     ProcessSerialNumber process = {0, kCurrentProcess};
     TransformProcessType(&process, kProcessTransformToUIElementApplication);
-    ReArcCallbacks callbacks{ready, nullptr, nullptr, nullptr};
+    ReArcCallbacks callbacks{ready, tab_event, nullptr, nullptr};
     assert(ReArcEngineConfigure(1, &callbacks, nullptr) == REARC_OK);
     // A release engine drops --host-resolver-rules without this, and the host would go online.
     assert(ReArcEngineAllowTestSwitches() == REARC_OK);

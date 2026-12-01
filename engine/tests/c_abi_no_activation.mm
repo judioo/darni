@@ -38,11 +38,15 @@ __attribute__((constructor)) static void RefuseActivation() {
   // draws.
   [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationWillFinishLaunchingNotification object:nil queue:nil
                                               usingBlock:^(NSNotification*) {
+    // A host that never made itself a UI element is background-only already (LSBackgroundOnly in
+    // the runner's copy); AppKit refuses a change to the policy it has.
+    if (NSApp.activationPolicy == NSApplicationActivationPolicyProhibited) return;
     if ([NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited])
       fprintf(stderr, "TEST HOST: background-only before launch finishes (policy %ld)\n",
               (long)NSRunningApplication.currentApplication.activationPolicy);
     else
-      fprintf(stderr, "TEST HOST ACTIVATION: could not become background-only\n");
+      fprintf(stderr, "TEST HOST ACTIVATION: could not become background-only (policy %ld)\n",
+              (long)NSApp.activationPolicy);
   }];
   // Activation that comes from outside the host (the window server, AppKit's own event handling)
   // is not a call above: log where it lands, with the event that carried it.
