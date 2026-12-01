@@ -118,7 +118,9 @@ if [[ $DMG == 1 ]]; then
   # ${a[@]+...}: an empty array is "unbound" under set -u in macOS bash 3.2.
   pin_gate=()
   [[ $ALLOW_OUTDATED_ENGINE == 0 ]] || pin_gate+=(--allow-outdated-engine)
-  python3 "$REPO/engine/scripts/check-release-pin.py" ${pin_gate[@]+"${pin_gate[@]}"}
+  # Rule 2 (a pin ahead of Mac Stable and Extended, security PIN-159 Addendum 11/12) reads this
+  # engine's objects for its "not in the Mac build" evidence.
+  python3 "$REPO/engine/scripts/check-release-pin.py" --obj "$OUT/obj" ${pin_gate[@]+"${pin_gate[@]}"}
   # Every feature the shell turns off must exist in this engine's tree: Chromium ignores an
   # unknown name in --disable-features, so a renamed AI feature would quietly come back on
   # (security NA-01). The tree is the one the out dir was built from.
