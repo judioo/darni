@@ -3289,6 +3289,11 @@ final class ChromiumSelfTest {
     @MainActor
     private func fullscreenChecks(model: BrowserViewModel, shell: ChromiumShell, window: NSWindow, tab: Tab, engine: ChromiumEngine, base: String) async throws {
         model.selectTab(tab.id)
+        // A step before this one may have shown another tab and come back (withFixtureTab): the
+        // shell's loadShownTab for this tab then runs after the view update and loads the tab's own
+        // address over a fixture loaded at once (159 run 5, 2026-12-01). Let that settle first.
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        try await wait("tab A settled before the fullscreen fixture", timeout: 10) { engine.attachmentID != nil && !engine.isLoading }
         engine.load(URL(string: "\(base)/fullscreen")!)
         try await wait("fullscreen fixture", timeout: 15) { engine.pageTitle == "fs-ready" && !engine.isLoading && engine.attachmentID != nil }
         _ = await bringToFront(window, for: "HTML fullscreen")
