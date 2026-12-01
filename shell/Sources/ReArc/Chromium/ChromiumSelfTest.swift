@@ -56,8 +56,6 @@ final class ChromiumSelfTest {
             fflush(stdout)
             _exit(124)
         }
-        // Every setting the run writes goes to a scratch domain; the person's own is watched.
-        let defaultsWatch = SelfTestDefaultsWatch()
         Task { @MainActor in
             do {
                 if SelfTestBlockingFixture.isColdLaunch(CommandLine.arguments) {
@@ -68,12 +66,6 @@ final class ChromiumSelfTest {
             } catch {
                 self.failures.append(String(describing: error))
                 self.log("FAIL \(error)")
-            }
-            if let problem = defaultsWatch.finish() {
-                self.failures.append(problem)
-                self.log("FAIL settings: \(problem)")
-            } else {
-                self.log("PASS settings: \(defaultsWatch.summary)")
             }
             self.shutdown()
         }
@@ -1378,7 +1370,7 @@ final class ChromiumSelfTest {
         defer { sleepDefaults?.removePersistentDomain(forName: sleepDomain) }
         // Every other setting the model saves (picture in picture, video in the sidebar, Peek,
         // shortcuts, Warn Before Quitting, ...) goes to a scratch domain for the whole run: a step
-        // that changes one and puts it back never touches the person's store (SelfTestDefaultsWatch).
+        // that changes one and puts it back never touches the person's store (release.sh's launcher compares the domain).
         let settingsDomain = "darni-selftest-settings-\(UUID().uuidString)"
         if let settingsDefaults = UserDefaults(suiteName: settingsDomain) {
             model.externalLinkDefaults = settingsDefaults
@@ -3710,7 +3702,10 @@ final class ChromiumSelfTest {
         // AppKit saves frames for its own windows (12-01: the spell checker's substitutions panel)
         // under names Darni doesn't choose; the person's are put back as the run found them.
         let restored = appKitFrames.restore()
-        if !restored.isEmpty { log("NOTE put back the person's AppKit window frames the run changed: \(restored)") }
+        if !restored.isEmpty {
+            log("NOTE known issue (security MERGE-f413122d..301e28d4-selftest-settings): AppKit saved frames for its own "
+                + "panels during the run; put back as the run found them: \(restored)")
+        }
         log("requesting orderly shutdown")
         let status = runtime.requestShutdown(force: true) { [self] status, cancelled in
             shutdownStatus = cancelled ? ReArcStatus(REARC_CANCELLED) : status
@@ -6197,7 +6192,7 @@ extension ChromiumSelfTest {
             syncEngine: LocalSyncEngine(),
             faviconStore: FaviconStore(directory: nil)
         )
-        // Settings to a scratch domain for this run too (SelfTestDefaultsWatch).
+        // Settings to a scratch domain for this run too.
         let coldSettingsDomain = "darni-selftest-settings-\(UUID().uuidString)"
         if let settingsDefaults = UserDefaults(suiteName: coldSettingsDomain) {
             model.externalLinkDefaults = settingsDefaults
