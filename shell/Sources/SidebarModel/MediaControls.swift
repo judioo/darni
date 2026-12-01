@@ -190,8 +190,8 @@ public struct VideoSourceLabel: Equatable, Sendable {
     /// the rest (a file, about:blank, a data: page have no site to keep).
     public static func origin(of url: URL?) -> String {
         guard let url, let scheme = url.scheme?.lowercased() else { return "" }
-        guard let host = url.host()?.lowercased(), !host.isEmpty else { return scheme + ":" }
-        return url.port.map { "\(scheme)://\(host):\($0)" } ?? "\(scheme)://\(host)"
+        // A web page's origin as everything else in Darni writes it (`PageOrigin.of`).
+        return PageOrigin.of(url) ?? scheme + ":"
     }
 
     static func site(of url: URL?) -> String {

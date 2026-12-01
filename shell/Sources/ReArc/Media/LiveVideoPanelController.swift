@@ -249,14 +249,10 @@ struct LiveVideoPanelContent: View {
                     LiveVideoStill(model: model, tabID: tabID)
                 }
                 LiveVideoControls(model: model, tabID: tabID, video: video, style: .panel)
-                    .simultaneousGesture(DragGesture(minimumDistance: 4)
-                        .onChanged { _ in onDrag(false) }
-                        .onEnded { _ in onDrag(true) })
+                    .panelDrag(onDrag)
             }
             .clipped()
-            VideoSourceLine(label: model.videoSourceLabel(for: tabID))
-                .frame(height: LiveVideoPanelLayout.sourceLineHeight)
-                .background(Color(white: 0.11))
+            LiveVideoPanelSourceLine(label: model.videoSourceLabel(for: tabID))
         }
         .ignoresSafeArea()
         .task(id: video.overlayID) { await model.watchLiveVideo(tabID) }
@@ -283,9 +279,7 @@ struct PrivateLiveVideoPanelContent: View {
                 Color.clear
                     .contentShape(Rectangle())
                     .onTapGesture { backToTab() }
-                    .simultaneousGesture(DragGesture(minimumDistance: 4)
-                        .onChanged { _ in onDrag(false) }
-                        .onEnded { _ in onDrag(true) })
+                    .panelDrag(onDrag)
                 if isHovering {
                     HStack(spacing: 16) {
                         button("arrow.up.backward.square", help: "Back to Tab", action: backToTab)
@@ -302,9 +296,7 @@ struct PrivateLiveVideoPanelContent: View {
             }
             .clipped()
             .onHover { hovering in withAnimation(.easeOut(duration: 0.15)) { isHovering = hovering } }
-            VideoSourceLine(label: model.videoSourceLabel(for: tab))
-                .frame(height: LiveVideoPanelLayout.sourceLineHeight)
-                .background(Color(white: 0.11))
+            LiveVideoPanelSourceLine(label: model.videoSourceLabel(for: tab))
         }
         .ignoresSafeArea()
     }
@@ -324,6 +316,26 @@ struct PrivateLiveVideoPanelContent: View {
         .buttonStyle(.plain)
         .help(help)
         .accessibilityLabel(help)
+    }
+}
+
+/// The panel's source line under the picture: the same strip in a tab's panel and a private tab's.
+struct LiveVideoPanelSourceLine: View {
+    let label: VideoSourceLabel
+
+    var body: some View {
+        VideoSourceLine(label: label)
+            .frame(height: LiveVideoPanelLayout.sourceLineHeight)
+            .background(Color(white: 0.11))
+    }
+}
+
+private extension View {
+    /// A drag over the picture moves the panel (`LiveVideoPanelController.drag`): began, then ended.
+    func panelDrag(_ onDrag: @escaping (Bool) -> Void) -> some View {
+        simultaneousGesture(DragGesture(minimumDistance: 4)
+            .onChanged { _ in onDrag(false) }
+            .onEnded { _ in onDrag(true) })
     }
 }
 
