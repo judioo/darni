@@ -218,7 +218,7 @@ and `script_opener` remain unadvertised names. Unknown optional operations are u
 | `ReArcTabSetPictureInPicture(tab, active)` | Before 1.30, or without a `picture_in_picture` callback: unsupported, and pip_available/pip_active stay false. With it, see [video PiP](#video-picture-in-picture-130). |
 | `ReArcFaviconGet(tab, icon_ref, out_data, out_size)` | Returns decoded/re-encoded PNG from the adapter cache, scoped to tab/profile/session. No URL fetch. Stale ref is not_found. Output is +1 malloc storage; free using ReArcBufferFree. On rejection outputs are null/0. Cache entries are bounded to 64 KiB by the favicon adapter. |
 | `ReArcTabSetScripts(tab, entries, count, completion, context)` | Replaces the ordered document script/CSS plan. Copies all inputs. Empty plan removes registrations/styles. At most one install per tab: concurrent call busy. Completion means registrations are acknowledged; navigate afterward for document-start guarantees. |
-| `ReArcTabRefreshStyles(tab)` | Reapplies CSS to current primary document in isolated worlds; no script rerun. Asynchronous best effort, not an evaluation-result API. Busy during plan replacement. |
+| `ReArcTabRefreshStyles(tab)` | Reapplies CSS to current primary document from the host's isolated world (bridge 0.92.0; before, in each entry's world); no script rerun. Asynchronous best effort, not an evaluation-result API. Busy during plan replacement. |
 | `ReArcTabSetLinkPeek(tab, enabled, completion, context)` | Registers/removes an isolated host-world trusted shift-click listener in future and current primary documents. One change pending per tab. Completion acknowledges future-document registration; current listener application is asynchronous. |
 | `ReArcTabCaptureSnapshot(tab, scope, completion, context)` | 0 viewport, 1 full scrollable primary page. One pending capture per tab. Native Chromium PNG encoding, no shell bitmap painting. PNG transferred as +1 malloc storage to completion, free with ReArcBufferFree. |
 
@@ -3696,3 +3696,44 @@ a service worker and a popup of an extension allowed in Incognito with the priva
 focused and behind the browser window, an extension that is not allowed, and a third window of
 the browser's profile. Built on 2026-11-30 in `out/ReArc-codecs-arm64` (overlay 469d1576c2); the
 host passes on that release engine.
+
+## A boost's CSS leaves no name in the page (bridge 0.92.0, no ABI change)
+
+Feature `boost_styles_unmarked`, engine patch `tab/111-boost-styles-host-world`. First engine:
+Chromium 159.0.8154.34. Security finding FP-01.
+
+`ReArcTabSetScripts` gives a tab a plan of entries, each with a script, CSS or both. What the
+plan's CSS puts into the page:
+
+- **One `<style>` element per entry with CSS in scope**, with no attribute and no ID, at the
+  end of `<head>`, in plan order. Nothing else: no attribute on `<html>`, no name of the engine,
+  no entry ID.
+- **One script in the host's isolated world** holds the plan and the elements it made, and
+  nothing is read back from the DOM. A page can remove, move or rewrite an element, and the next
+  refresh puts it back; it cannot change which entries apply.
+- **A refresh that changes nothing writes nothing** into the page (`ReArcTabRefreshStyles`, a
+  same-document navigation, an install of the same plan).
+- **Timing is as before:** the CSS is applied when the script is evaluated in a document that
+  has an element, at `DOMContentLoaded` and at `pageshow`, and it is in the page before the
+  entry's own script runs.
+
+Before this patch every tab with a plan had the plan's entry IDs in `data-rearc-abi-plan` on
+`<html>`, and each element was `<style id="rearc-boost-<id>" data-rearc-abi data-rearc-order>`.
+A page could tell the browser by them, read IDs that are the same on every site an entry covers,
+and switch an entry off by writing the attribute itself.
+
+Nothing changes for the host: no function, no struct, no event. A host that wants to know asks
+`ReArcEngineHasFeature("boost_styles_unmarked")`.
+
+The bridge's tabs do not use the back-forward cache, so Back makes a new document with the
+current plan. The host test asserts that; if the cache is ever turned on, the styles must be
+refreshed when a page is restored from it.
+
+Tests: `engine/tests/c_abi_boost_markers_host.mm` (`run_c_abi.py boost_markers`), off-screen: the
+page's own world searches every element, the document's HTML, the window's property names and a
+`MutationObserver`'s record for the engine's names and the entry IDs, through install, load,
+`history.pushState`, a refresh, plan changes, a reload, Back and an empty plan; order, clean-up
+and a page that forges the old markers. `REARC_BOOST_MARKERS_REPORT=1` prints instead of
+asserting: on the engine before this patch it lists 47 findings. Built on 2026-11-30 in
+`out/ReArc-codecs-arm64` (overlay 2430621339); the host passes on that release engine. The
+`services` kind (screen) has not run since its page was changed to count `<style>` elements.

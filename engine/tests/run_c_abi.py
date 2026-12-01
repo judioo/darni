@@ -250,6 +250,9 @@ class Fixture(BaseHTTPRequestHandler):
         elif self.path.startswith("/capture"):
             body = CAPTURE_PAGE
             mime = "text/html"
+        elif self.path.startswith("/fp01"):
+            body = BOOST_MARKERS_PAGE
+            mime = "text/html"
         elif self.path.startswith("/freeze"):
             body = FREEZE_PAGE
             mime = "text/html"
@@ -261,11 +264,12 @@ class Fixture(BaseHTTPRequestHandler):
 const pageWorld = typeof rearcSecret === 'undefined';
 let hadStyle=false;
 new MutationObserver(()=>{
- const count=document.querySelectorAll('style[data-rearc-abi]').length;
+ // A boost's <style> has no name since tab/111 (security FP-01); this page has none of its own.
+ const count=document.querySelectorAll('style').length;
  if(count)hadStyle=true;
- else if(hadStyle&&document.documentElement.getAttribute('data-rearc-abi-plan')==='[]'){
+ else if(hadStyle){
   hadStyle=false;window.dispatchEvent(new PageTransitionEvent('pageshow'));
-  document.title='removed:'+document.querySelectorAll('style[data-rearc-abi]').length;
+  document.title='removed:'+document.querySelectorAll('style').length;
  }
 }).observe(document.documentElement,{childList:true,subtree:true,attributes:true});
 document.addEventListener('DOMContentLoaded',()=>{
@@ -849,6 +853,52 @@ def audit_netlog(path, label):
     return hosts
 
 
+# What a page can tell of the boosts applied to it (c_abi_boost_markers_host.mm, tab/111, security
+# FP-01). Everything here is the page's own world, from its first script: a MutationObserver on the
+# whole document, the colours as computed when its own DOMContentLoaded listener runs, and look(),
+# which the host calls. look() searches every element, the document's HTML, the window's own
+# property names and the observer's record for the engine's names (in any case) and for the boost
+# IDs the host passes. The names are put together at run time, so the page's own source has none.
+BOOST_MARKERS_PAGE = b"""<!doctype html><html><head><title>fp01</title><script>
+const bad=new RegExp(['re','arc'].join('')+'|'+['dar','ni'].join(''),'i');
+const seen=[],shows=[],token=Math.random();let atDCL=null;
+function attrs(el){return Array.from(el.attributes).map(a=>a.name+'='+a.value).join(',');}
+new MutationObserver(records=>{for(const r of records){
+ if(r.type==='attributes')seen.push('attr '+r.target.nodeName+' '+r.attributeName+' '+r.oldValue+'>'+r.target.getAttribute(r.attributeName));
+ else if(r.type==='characterData')seen.push('text '+(r.target.parentNode?r.target.parentNode.nodeName:''));
+ else{
+  for(const n of r.addedNodes)seen.push('add '+n.nodeName+(n.nodeType===1?' ['+attrs(n)+'] id='+n.id:''));
+  for(const n of r.removedNodes)seen.push('del '+n.nodeName);
+ }
+}}).observe(document,{subtree:true,childList:true,attributes:true,attributeOldValue:true,characterData:true});
+document.addEventListener('DOMContentLoaded',()=>{
+ atDCL=getComputedStyle(document.getElementById('p')).color+'|'+document.querySelectorAll('style').length;
+});
+addEventListener('pageshow',e=>shows.push(e.persisted));
+function look(ids){
+ const html=document.documentElement.outerHTML,found=[];
+ for(const el of document.querySelectorAll('*')){
+  for(const a of el.attributes)if(bad.test(a.name)||bad.test(a.value))found.push(el.nodeName+' '+a.name+'='+a.value);
+  if(bad.test(el.id))found.push(el.nodeName+' id='+el.id);
+ }
+ if(bad.test(html))found.push('the HTML');
+ for(const id of ids)if(html.includes(id))found.push('the HTML has '+id);
+ const styles=Array.from(document.querySelectorAll('style')),keep=window.keep||[];
+ return {token,path:location.pathname,found,
+  globals:Object.getOwnPropertyNames(window).filter(n=>bad.test(n)),
+  adopted:document.adoptedStyleSheets.length,
+  styles:styles.map(s=>s.textContent),
+  attributes:styles.map(s=>s.attributes.length+(s.id?1:0)+(s.className?1:0)).join(','),
+  named:styles.filter(s=>s.attributes.length).map(s=>attrs(s)+'|'+s.textContent),
+  parents:styles.map(s=>s.parentNode.nodeName).join(','),
+  p:getComputedStyle(document.getElementById('p')).color,
+  d:getComputedStyle(document.getElementById('d')).backgroundColor,
+  seenBad:seen.filter(s=>bad.test(s)||ids.some(id=>s.includes(id))),seen:seen.length,
+  atDCL,shows:shows.join(','),nav:performance.getEntriesByType('navigation')[0].type,
+  kept:keep.map(n=>n.isConnected).join(','),same:keep.map(n=>styles.indexOf(n)).join(',')};
+}
+</script></head><body><p id="p">text</p><div id="d">box</div><a href="https://example.com/peek">link</a></body></html>"""
+
 # Tab freezing (c_abi_freeze_host.mm, tab/103). The page counts its own timer ticks and the
 # longest gap between two of them, says each tick in its title (the host hears a title change
 # without asking the page anything: a script of the host's would thaw it), and counts the page
@@ -952,7 +1002,7 @@ def main():
     worker = threading.Thread(target=server.serve_forever, daemon=True)
     worker.start()
     try:
-        for kind in (sys.argv[1:] or ("launch", "devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "history", "danger", "discard", "passwords", "context", "permissions", "files", "dialogs", "helpers", "find", "downloads", "webui", "migration", "shutdown", "shutdown_veto", "fast_quit", "core", "services", "urls", "eval", "scheme_return", "profiles", "containers", "identity", "zoom", "messages", "branding", "theme", "display_capture", "dark_mode", "freeze", "freeze_now", "local_passkeys", "native_messaging", "safe_browsing_state", "old_downloads", "initial_preferences", "external_extensions", "otr_actions", "otr_visibility")):
+        for kind in (sys.argv[1:] or ("launch", "devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "history", "danger", "discard", "passwords", "context", "permissions", "files", "dialogs", "helpers", "find", "downloads", "webui", "migration", "shutdown", "shutdown_veto", "fast_quit", "core", "services", "urls", "eval", "scheme_return", "profiles", "containers", "identity", "zoom", "messages", "branding", "theme", "display_capture", "dark_mode", "freeze", "freeze_now", "local_passkeys", "native_messaging", "safe_browsing_state", "old_downloads", "initial_preferences", "external_extensions", "otr_actions", "otr_visibility", "boost_markers")):
             source = ENGINE / f"tests/c_abi_{kind}_host.mm"
             refuse_offline_unsafe_host(kind, source.read_text(errors="replace"), OUT)
             subprocess.run([
@@ -1059,7 +1109,7 @@ def main():
                 quiet_local_state(profile)
                 with log.open("wb") as output:
                     result = subprocess.run(merge_disabled_features([
-                        "timeout", "-k", "5", "300" if kind in ("freeze", "freeze_now") else "120" if kind in ("devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "helpers", "webui", "urls", "profiles", "migration", "dialogs", "files", "permissions", "context", "passwords", "display_capture", "dark_mode", "otr_actions", "otr_visibility") else "45", str(executable),
+                        "timeout", "-k", "5", "300" if kind in ("freeze", "freeze_now") else "120" if kind in ("devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "helpers", "webui", "urls", "profiles", "migration", "dialogs", "files", "permissions", "context", "passwords", "display_capture", "dark_mode", "otr_actions", "otr_visibility", "boost_markers") else "45", str(executable),
                         f"--user-data-dir={profile}", "--use-mock-keychain", f"--log-net-log={netlog}",
                         "--enable-logging=stderr",  # so an ignored test switch shows in the log (below)
                         # Chromium's "Your profile could not be opened correctly" is a modal alert on
@@ -1070,7 +1120,7 @@ def main():
                         *(["--process-per-site", *(["--disable-features=WebContentsDiscard"] if phase else [])] if kind == "discard" else []),
                         *(["--safebrowsing-manual-download-blacklist=" + hashlib.sha256(b"a" * 65536).hexdigest()] if kind == "danger" else []),
                         *(["--remote-debugging-port=0", "--enable-logging=stderr", "--vmodule=close_controller=1,rearc_keep_alive=1,keep_alive_registry=1,devtools_ui_bindings=1"] if kind in ("display_capture", "devtools", "webui", "helpers", "permissions", "passwords", "fullscreen", "pip", "extensions", "autofill", "leak", "save", "interstitials") else []),
-                        *(["--disable-backgrounding-occluded-windows"] if kind in ("freeze", "freeze_now", "display_capture", "dark_mode", "theme", "devtools", "helpers", "permissions", "passwords", "fullscreen", "pip", "pip_embedded", "perf", "extensions", "otr_actions", "otr_visibility", "autofill", "leak", "save", "interstitials") else []),
+                        *(["--disable-backgrounding-occluded-windows"] if kind in ("freeze", "freeze_now", "display_capture", "dark_mode", "theme", "devtools", "helpers", "permissions", "passwords", "fullscreen", "pip", "pip_embedded", "perf", "extensions", "otr_actions", "otr_visibility", "boost_markers", "autofill", "leak", "save", "interstitials") else []),
                         *(["--use-fake-device-for-media-stream"] if kind == "permissions" else []),
                         # Chromium's own parameters: a tab hidden a second ago may be frozen (a release
                         # keeps five minutes). The sound of the page that must not be frozen goes to a
