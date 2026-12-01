@@ -26,3 +26,16 @@ enum EmptyWindowClose {
         keyWindow == nil || keyWindow === browserWindow
     }
 }
+
+/// ⌘W in a private window: its selected tab, and with one tab left the
+/// window (and its session). On the Chromium shell ⌘W used to close the
+/// whole window whatever it had open, since a private window is "another key
+/// window" to `CloseShortcutTarget`.
+enum PrivateWindowClose: Equatable {
+    case tab(PrivateTab.ID)
+    case window
+
+    static func resolve(_ window: PrivateWindowModel) -> PrivateWindowClose {
+        window.tabs.count > 1 ? .tab(window.selectedTabID) : .window
+    }
+}

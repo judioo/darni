@@ -46,6 +46,12 @@ final class PrivateWindowModel: Identifiable {
     let parentProfileID: Profile.ID
     /// A window with a sidebar of tabs, or a popup with one page.
     let opening: PrivateWindowPlacement.Opening
+    /// The window's sidebar in what the shell keeps per window (⌘S: shown or
+    /// hidden, `SidebarVisibility`). It is no browser window: the sidebar's
+    /// store never hears of it.
+    var sidebarID: SidebarWindowID { SidebarWindowID(id) }
+    /// A popup shows one page under its own header: it has no sidebar to hide.
+    var hasSidebar: Bool { opening == .page }
     /// Never empty: closing the last tab closes the window.
     private(set) var tabs: [PrivateTab]
     private(set) var selectedTabID: PrivateTab.ID
@@ -57,6 +63,8 @@ final class PrivateWindowModel: Identifiable {
     var addressError: String?
     /// ⌘L and ⌘T: each change puts the keyboard in the address field, its text selected.
     var addressFocusRequest = 0
+    /// The last request the address field answered. A hidden sidebar has no field: it answers when ⌘L brings it back.
+    @ObservationIgnored var addressFocusHandled = 0
 
     init(id: UUID = UUID(), session: UUID, parentProfileID: Profile.ID, tab: PrivateTab,
          opening: PrivateWindowPlacement.Opening = .page, placement: PrivateWindowPlacement.Placement? = nil) {
@@ -223,6 +231,8 @@ extension BrowserViewModel {
         }
         let window = PrivateWindowModel(session: session, parentProfileID: parent, tab: tab, opening: opening, placement: placement)
         privateWindows[window.id] = window
+        // Its sidebar starts shown whatever the window it was opened from has: the address field is in it.
+        if window.hasSidebar { sidebarVisibility.open(window.sidebarID) }
         if let windowPresenter {
             windowPresenter.presentPrivateWindow(window)
         } else {
@@ -261,7 +271,15 @@ extension BrowserViewModel {
             return
         }
         openPrivateTab(in: window)
+        focusPrivateAddress(in: window)
+    }
+
+    /// ⌘L and ⌘T in a private window: the keyboard in its address field. The
+    /// field is in the sidebar, so a hidden sidebar comes back for it (as a
+    /// browser window's does for the Library).
+    func focusPrivateAddress(in window: PrivateWindowModel) {
         window.addressFocusRequest += 1
+        if window.hasSidebar, !isSidebarVisible(in: window.sidebarID) { toggleSidebar(in: window.sidebarID) }
     }
 
     /// Closes a private tab. The last one takes its window with it, and the
@@ -306,6 +324,7 @@ extension BrowserViewModel {
     func privateWindowClosed(_ id: UUID) {
         guard let window = privateWindows.removeValue(forKey: id) else { return }
         if keyPrivateWindowID == id { keyPrivateWindowID = nil }
+        forgetSidebarVisibility(for: window.sidebarID)
         window.tabs.forEach(forgetPrivatePage)
         if !privateWindows.values.contains(where: { $0.session == window.session }) {
             sitePermissions.dropScope(SitePermissionStore.ephemeralPrefix + window.session.uuidString)
@@ -315,11 +334,28 @@ extension BrowserViewModel {
         }
     }
 
-    /// The private window that is the key window, if any.
+    /// The private window that has the keyboard, if one has: the key window,
+    /// or the window a key popover or sheet belongs to. Commands (⌘T, ⌘S, ⌘W
+    /// and the rest) go to it and never to the browser window behind it.
+    /// With a popover of a private window key, the key window alone said "no
+    /// private window", and every command went to the browser window.
     var keyPrivateWindow: PrivateWindowModel? {
-        guard !privateWindows.isEmpty, let key = keyWindowProvider() else { return nil }
-        return privateWindows.values.first { $0.hostWindow === key }
+        guard !privateWindows.isEmpty, var key = keyWindowProvider() else { return nil }
+        // At most a popover on a sheet on a window: a few steps.
+        for _ in 0 ..< 8 {
+            if let window = privateWindows.values.first(where: { $0.hostWindow === key }) { return window }
+            guard let owner = key.sheetParent ?? key.parent else { return nil }
+            key = owner
+        }
+        return nil
     }
+
+    /// Commands of a browser window (its spaces, pins, folders, splits,
+    /// Library, Peek and captures) have nothing to act on while a private
+    /// window has the keyboard: their menu items are off there
+    /// (`ShellMenuItem.inBrowserWindowOnly`). They used to act on the browser
+    /// window behind it.
+    var browserWindowHasCommands: Bool { keyPrivateWindow == nil }
 
     /// A private window took the keyboard (its view tells).
     func privateWindowBecameKey(_ id: UUID) {

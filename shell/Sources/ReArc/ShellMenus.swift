@@ -109,6 +109,21 @@ struct ShellMenuItem: Identifiable {
         return (String(shifted), modifiers.subtracting(.shift))
     }
 
+    /// The item as a command of a browser window (its sidebar, spaces, splits,
+    /// Library, Peek, captures, DevTools): off, key included, while a private
+    /// window has the keyboard (`BrowserViewModel.browserWindowHasCommands`).
+    /// It used to act on the browser window behind the private one.
+    func inBrowserWindowOnly(_ model: BrowserViewModel) -> ShellMenuItem {
+        let isEnabled = isEnabled
+        let action = action
+        return ShellMenuItem(title, key, modifiers, alternate: isAlternate, liveTitle: liveTitle,
+                             isEnabled: { [weak model] in (model?.browserWindowHasCommands ?? false) && (isEnabled?() ?? true) },
+                             action: { [weak model] in
+                                 guard model?.browserWindowHasCommands == true else { return }
+                                 action()
+                             })
+    }
+
     /// The title to show now; nil hides the item.
     var shownTitle: String? { liveTitle.map { $0() } ?? title }
 
@@ -137,10 +152,42 @@ struct ShellMenuItem: Identifiable {
     }
 }
 
+extension Array where Element == [ShellMenuItem] {
+    /// Every item a browser window's own command (`ShellMenuItem.inBrowserWindowOnly`).
+    func inBrowserWindowOnly(_ model: BrowserViewModel) -> [[ShellMenuItem]] {
+        map { $0.map { $0.inBrowserWindowOnly(model) } }
+    }
+}
+
 /// Wave 17 menu groups (dividers between groups). Arc's evidenced commands
 /// (SIDEBAR-SPEC §6); since wave 30 the keys are Arc's own (`ArcShortcuts`,
 /// docs/SHORTCUTS.md).
+///
+/// Which window a command acts on while a private window has the keyboard:
+/// the page and tab commands (⌘T, ⌘L, ⌘W, ⌘S, back, forward, reload, find,
+/// zoom, the reader, print, Copy URL, ⌃Tab, ⌘1…9) act on the private window;
+/// the commands of a browser window's sidebar (spaces, pins, folders, splits,
+/// the Library, Peek, captures, DevTools, the mini sidebar) are off
+/// (`inBrowserWindowOnly`); Chromium's own pages open in a browser window that
+/// comes forward (`openBrowserPageFromMenu`); the rest are the app's.
 enum ShellMenus {
+    /// File and Tabs menus: Reopen Closed Tab (⇧⌘T). A private window keeps no closed tabs.
+    static func reopenClosedTab(_ model: BrowserViewModel) -> [[ShellMenuItem]] {
+        [[ShellMenuItem("Reopen Closed Tab", "t", [.command, .shift]) { model.reopenClosedTab() }]].inBrowserWindowOnly(model)
+    }
+
+    /// View menu: Show/Hide Sidebar (⌘S) in the window that has the keyboard,
+    /// a private window included, then Darni's mini sidebar.
+    static func sidebar(_ model: BrowserViewModel) -> [[ShellMenuItem]] {
+        [[ShellMenuItem("Hide Sidebar", .character("s"), liveTitle: { model.sidebarMenuTitle },
+                        isEnabled: { model.canToggleSidebar }) { model.toggleSidebar() }] + miniSidebar(model)]
+    }
+
+    /// View menu: View Page Source (⌥⌘U) opens a tab in a browser window.
+    static func viewSource(_ model: BrowserViewModel) -> [[ShellMenuItem]] {
+        [[ShellMenuItem("View Page Source", "u", [.command, .option]) { model.viewSelectedPageSource() }]].inBrowserWindowOnly(model)
+    }
+
     /// ReArc menu: remains available after dismissing the sidebar card.
     static func finishSetup(_ model: BrowserViewModel) -> [[ShellMenuItem]] {
         [[ShellMenuItem("Finish Setting Up Darni…", liveTitle: {
@@ -185,7 +232,7 @@ enum ShellMenus {
     /// command bar opens in Peek mode; what is typed, or a copied link, opens
     /// in a Peek. Arc has the command in its bar only, with no key (docs/SHORTCUTS.md).
     static func peek(_ model: BrowserViewModel) -> [[ShellMenuItem]] {
-        [[ShellMenuItem("Peek at URL…", "p", [.command, .shift]) { model.peekAtURL() }]]
+        [[ShellMenuItem("Peek at URL…", "p", [.command, .shift]) { model.peekAtURL() }]].inBrowserWindowOnly(model)
     }
 
     /// File menu: Arc's New Note (⌃⇧N) and New Easel (⌃⇧E), and ⌘O, Arc's
@@ -196,7 +243,7 @@ enum ShellMenus {
             ShellMenuItem("New Note", "n", [.control, .shift]) { _ = model.executeCommand(.newNote, commandID: nil) },
             ShellMenuItem("New Easel", "e", [.control, .shift]) { _ = model.executeCommand(.newEasel, commandID: nil) },
             ShellMenuItem("Open Little Darni or Peek in Space", "o") { model.openLittleArcOrPeekInSpace() },
-        ]]
+        ]].inBrowserWindowOnly(model)
     }
 
     /// View menu: Zoom In (⌘=, and ⌘+), Zoom Out (⌘-, and ⇧⌘-), Actual Size.
@@ -238,7 +285,7 @@ enum ShellMenus {
                 liveTitle: { model.focusedSplitPaneMove(offset: offset).title },
                 isEnabled: { model.focusedSplitPaneMove(offset: offset).isEnabled }
             ) { model.moveFocusedSplitPane(by: offset) }
-        }]
+        }].inBrowserWindowOnly(model)
     }
 
     /// The View menu's page groups on both engines: the page navigation,
@@ -265,7 +312,7 @@ enum ShellMenus {
             ShellMenuItem("Import Bookmarks from HTML File…") { model.importBookmarksFile() },
         ]
         if chromiumImporter {
-            items.insert(ShellMenuItem("Import from Safari or Firefox…") { model.openBrowserPage(.importData) }, at: 1)
+            items.insert(ShellMenuItem("Import from Safari or Firefox…") { model.openBrowserPageFromMenu(.importData) }, at: 1)
         }
         return [items]
     }
@@ -279,7 +326,7 @@ enum ShellMenus {
             ShellMenuItem(CaptureCommandTitle.visibleArea) { Task { await model.performCapture(scope: .visible) } },
             ShellMenuItem("Capture in Portrait Mode") { Task { await model.capturePortrait() } },
             ShellMenuItem("Portrait Capture Watermark On/Off") { model.portraitCaptureWatermark.toggle() },
-        ]]
+        ]].inBrowserWindowOnly(model)
     }
 
     /// View menu: the selected tab's video in or out of Picture in Picture.
@@ -292,16 +339,17 @@ enum ShellMenus {
     /// View menu, after Show/Hide Sidebar: ReArc's mini sidebar (⇧⌘S). The
     /// title names what the key window's sidebar becomes.
     static func miniSidebar(_ model: BrowserViewModel) -> [ShellMenuItem] {
+        // A private window's sidebar has no mini column: off there.
         [ShellMenuItem("Show Mini Sidebar", "s", [.command, .shift], liveTitle: { model.miniSidebarMenuTitle }) {
             model.toggleMiniSidebar()
-        }]
+        }.inBrowserWindowOnly(model)]
     }
 
     /// View menu: the sidebar's downloads tray (both engines).
     static func downloads(_ model: BrowserViewModel) -> [[ShellMenuItem]] {
         [[
             ShellMenuItem("Show Downloads", "j", [.command, .shift]) { model.toggleDownloadsTray() },
-        ]]
+        ]].inBrowserWindowOnly(model)
     }
 
     /// View menu, Chromium with `webui_daily_pages` only: Chromium's own
@@ -309,10 +357,11 @@ enum ShellMenus {
     /// Extensions menus). Shortcuts follow Chrome on macOS.
     static func browserPages(_ model: BrowserViewModel) -> [[ShellMenuItem]] {
         [[
-            ShellMenuItem("History", "y") { model.openBrowserPage(.history) },
-            ShellMenuItem("Downloads", "l", [.command, .option]) { model.openBrowserPage(.downloads) },
-            ShellMenuItem("Passwords") { model.openBrowserPage(.passwords) },
-            ShellMenuItem("Manage Extensions…") { model.openBrowserPage(.extensions) },
+            // From a private window: a tab of a browser window, which comes forward (`openBrowserPageFromMenu`).
+            ShellMenuItem("History", "y") { model.openBrowserPageFromMenu(.history) },
+            ShellMenuItem("Downloads", "l", [.command, .option]) { model.openBrowserPageFromMenu(.downloads) },
+            ShellMenuItem("Passwords") { model.openBrowserPageFromMenu(.passwords) },
+            ShellMenuItem("Manage Extensions…") { model.openBrowserPageFromMenu(.extensions) },
         ]]
     }
 
@@ -333,7 +382,8 @@ enum ShellMenus {
                 ShellMenuItem("Dock Developer Tools") { model.setDevToolsPlacement(.docked) },
             ]
         }
-        return [items]
+        // DevTools belong to a sidebar tab: a private tab has none yet.
+        return [items].inBrowserWindowOnly(model)
     }
 
     /// Tabs menu: Arc's Tab Switcher (forward/backward), recent tabs first.
@@ -389,7 +439,7 @@ enum ShellMenus {
                     model.pendingDeletion = .space(model.store.activeSpaceID)
                 },
             ],
-        ]
+        ].inBrowserWindowOnly(model)
     }
 
     /// Edit menu (Arc's place for them): Copy URL ⇧⌘C, as Markdown ⌥⇧⌘C and
@@ -442,7 +492,7 @@ enum ShellMenus {
                 ShellMenuItem("New Legacy Boost (Advanced)") { model.newLegacyBoost() },
                 ShellMenuItem("Import Boosts…") { BoostFilePanels.importBoosts(model: model) },
             ],
-        ]
+        ].inBrowserWindowOnly(model)
     }
 
     /// View menu: Arc's View Library and its pages (`openLibrary`,
@@ -467,7 +517,7 @@ enum ShellMenus {
             LibrarySection.allCases.map { section in
                 ShellMenuItem(section.menuTitle) { model.openLibrary(section) }
             },
-        ]
+        ].inBrowserWindowOnly(model)
     }
 }
 

@@ -142,6 +142,14 @@ extension BrowserViewModel {
     /// Shift+Cmd+C (plain), Option+Shift+Cmd+C (Markdown) and Copy as Quote.
     /// Quote reads the page's selection first; it falls back to the link.
     func copyURL(of tabID: Tab.ID? = nil, format: PageLinkCopyFormat) {
+        // In a private window, its own page's link. The selected tab of the browser window
+        // behind it used to be copied. No toast: the browser window's would show beside it.
+        if tabID == nil, let window = keyPrivateWindow {
+            let tab = window.selectedTab
+            guard !tab.isBlank, let pageURL = tab.engine.currentURL else { return }
+            let (url, cleaned) = linkForCopying(pageURL)
+            return copyPageLink(url: url, cleaned: cleaned, title: tab.title, engine: tab.engine, format: format, showsToast: false)
+        }
         // A Peek over the key window is the page in front: its link, not the tab's under it.
         if tabID == nil, let peek = keyWindowPeek, let peekURL = peekPageURL {
             let (url, cleaned) = linkForCopying(peekURL)
@@ -159,20 +167,23 @@ extension BrowserViewModel {
     }
 
     /// Writes one page's link in `format`; a quote reads the page's selection first.
-    private func copyPageLink(url: URL, cleaned: Bool, title: String, engine: (any WebEngine)?, format: PageLinkCopyFormat) {
+    private func copyPageLink(url: URL, cleaned: Bool, title: String, engine: (any WebEngine)?, format: PageLinkCopyFormat,
+                              showsToast: Bool = true) {
         guard format == .quote, let reader = engine as? PageSelectionReading else {
-            writeToPasteboard(format.text(url: url, title: title), toast: format, cleaned: cleaned, url: url)
+            writeToPasteboard(format.text(url: url, title: title), toast: showsToast ? format : nil, cleaned: cleaned, url: url)
             return
         }
         Task { @MainActor [weak self] in
             let selection = await reader.selectedText()
-            self?.writeToPasteboard(format.text(url: url, title: title, selection: selection), toast: format, cleaned: cleaned, url: url)
+            self?.writeToPasteboard(format.text(url: url, title: title, selection: selection), toast: showsToast ? format : nil,
+                                    cleaned: cleaned, url: url)
         }
     }
 
-    /// The last text a copy command wrote (the self-test reads it back).
-    private func writeToPasteboard(_ text: String, toast format: PageLinkCopyFormat, cleaned: Bool, url: URL) {
+    /// The last text a copy command wrote (the self-test reads it back). `format` nil: no toast.
+    private func writeToPasteboard(_ text: String, toast format: PageLinkCopyFormat?, cleaned: Bool, url: URL) {
         writeCopiedLinks(text)
+        guard let format else { return }
         // Arc's Copied Current URL toast carries a share button (§6).
         if cleaned, format != .quote {
             showToast(PageLinkCopyFormat.cleanConfirmation, systemImage: "checkmark.shield.fill", action: .share(url))

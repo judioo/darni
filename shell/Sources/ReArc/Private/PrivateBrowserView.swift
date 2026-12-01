@@ -28,12 +28,67 @@ enum PrivateWindowTheme {
     }
 }
 
+/// Where a private window's sidebar and page are for its sidebar's state
+/// (⌘S, `SidebarVisibilityState`), as a browser window lays them out: the
+/// sidebar slides out through the window's left edge, the page is laid out
+/// wide at the start of a hide and narrow at the end of a show (one resize
+/// of the page per ⌘S), and a hidden sidebar floats while the pointer is at
+/// the edge. A page in HTML fullscreen has the whole window.
+struct PrivateWindowLayout: Equatable {
+    /// The sidebar is in the window: shown, or sliding either way.
+    var showsSidebar: Bool
+    /// The sidebar's x offset: 0 shown, minus its width hidden.
+    var sidebarOffset: CGFloat
+    /// The hidden sidebar floats over the page's left edge.
+    var showsFloatingSidebar: Bool
+    /// The page's inset from the window's left edge.
+    var pageLeading: CGFloat
+    /// The page's other insets.
+    var pageInset: CGFloat
+    var pageRadius: CGFloat
+    /// The page's slide and the strip of it the sidebar still covers.
+    var slide: SidebarSlide
+    /// The traffic lights go with the sidebar, as in a browser window.
+    var showsTrafficLights: Bool
+    /// The pointer at the left edge floats the sidebar.
+    var watchesEdge: Bool
+
+    init(sidebar: SidebarVisibilityState, sidebarWidth: CGFloat, pageFullscreen: Bool,
+         inset: CGFloat = PrivateBrowserWindowView.cardInset, radius: CGFloat = PrivateBrowserWindowView.cardRadius) {
+        guard !pageFullscreen else {
+            showsSidebar = false
+            sidebarOffset = 0
+            showsFloatingSidebar = false
+            pageLeading = 0
+            pageInset = 0
+            pageRadius = 0
+            slide = SidebarSlide()
+            showsTrafficLights = false
+            watchesEdge = false
+            return
+        }
+        showsSidebar = sidebar.isVisible || sidebar.isSliding
+        sidebarOffset = CGFloat(SidebarPlacement(side: .left).sidebarOffset(reveal: sidebar.reveal, width: Double(sidebarWidth)))
+        showsFloatingSidebar = !sidebar.isVisible && sidebar.isPeeking
+        pageLeading = sidebar.isLaidOut ? sidebarWidth : inset
+        pageInset = inset
+        pageRadius = radius
+        slide = SidebarSlide(reveal: sidebar.reveal, width: sidebarWidth, inset: inset, showing: sidebar.isVisible, laidOut: sidebar.isLaidOut)
+        showsTrafficLights = sidebar.isVisible || sidebar.isPeeking
+        watchesEdge = !sidebar.isVisible
+    }
+}
+
 /// A private window: a browser window of its own, as Arc's incognito window
 /// is. A sidebar with back, forward and reload, the address, the pinned
 /// extensions that are allowed in private windows and the window's private
 /// tabs; the selected tab's page in a card beside it. It has no spaces,
 /// pinned tabs, folders or Library, and nothing of it is in the sidebar's
 /// store: the tabs are the window model's (`PrivateWindowModel.tabs`).
+///
+/// ⌘S hides and shows its sidebar as a browser window's (`PrivateWindowLayout`):
+/// the window's own state, under its `sidebarID`. The sidebar was fixed, and
+/// ⌘S in this window moved the sidebar of the browser window beside it.
 struct PrivateBrowserWindowView: View {
     let model: BrowserViewModel
     let window: PrivateWindowModel
@@ -48,12 +103,30 @@ struct PrivateBrowserWindowView: View {
         let tab = window.selectedTab
         // A page in HTML fullscreen (a video) has the whole window: no sidebar, no inset.
         let pageFullscreen = (tab.engine as? PageFullscreenControlling)?.isPageFullscreen ?? false
-        HStack(spacing: 0) {
-            if !pageFullscreen {
+        let sidebar = window.sidebarID
+        let layout = PrivateWindowLayout(sidebar: model.sidebarVisibility.state(in: sidebar), sidebarWidth: SidebarMetrics.width,
+                                         pageFullscreen: pageFullscreen)
+        ZStack(alignment: .topLeading) {
+            // The page keeps its place in the tree whatever the sidebar does: another tree would detach it.
+            page(tab, layout: layout)
+            if layout.showsSidebar {
                 PrivateSidebarView(model: model, window: window)
                     .frame(width: SidebarMetrics.width)
+                    .offset(x: layout.sidebarOffset)
             }
-            page(tab, fullscreen: pageFullscreen)
+            if layout.showsFloatingSidebar {
+                HStack(spacing: 0) {
+                    PrivateSidebarView(model: model, window: window)
+                        .frame(width: SidebarMetrics.width)
+                        .background(ThemeLayerView(theme: PrivateWindowTheme.theme(dark: dark), dark: dark))
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                        .shadow(color: .black.opacity(0.25), radius: 12, x: 2)
+                        .padding(.vertical, 6)
+                        .padding(.leading, 6)
+                    Spacer(minLength: 0)
+                }
+                .transition(.move(edge: .leading).combined(with: .opacity))
+            }
         }
         // The sidebar and card run up under the title bar, as in a browser window.
         .ignoresSafeArea(.container, edges: .top)
@@ -63,24 +136,38 @@ struct PrivateBrowserWindowView: View {
         .background(PrivateWindowReader(window: window))
         .background(WindowKeyObserver(onBecameKey: { model.privateWindowBecameKey(window.id) }, onClose: {}))
         // The traffic lights where a browser window has them, level with back, forward and
-        // reload; out of the way with the sidebar while a page is in fullscreen.
-        .background(TrafficLightPositioner(isHidden: pageFullscreen).frame(width: 0, height: 0))
+        // reload; out of the way with the sidebar, hidden or while a page is in fullscreen.
+        .background(TrafficLightPositioner(isHidden: !layout.showsTrafficLights).frame(width: 0, height: 0))
+        // The pointer at the left edge floats a hidden sidebar, as in a browser window.
+        .background(
+            SidebarEdgeHoverMonitor(
+                placement: SidebarPlacement(side: .left),
+                isEnabled: layout.watchesEdge,
+                isPeeking: layout.showsFloatingSidebar,
+                dismissWidth: SidebarMetrics.width + 36,
+                onChange: { model.setSidebarPeeking($0, in: sidebar) }
+            )
+            .frame(width: 0, height: 0)
+        )
         .navigationTitle(window.title)
         // The address follows the selected tab and where its page goes.
         .onChange(of: tab.addressText, initial: true) { _, text in window.addressText = text }
     }
 
-    private func page(_ tab: PrivateTab, fullscreen: Bool) -> some View {
-        tab.engine.makeView()
+    private func page(_ tab: PrivateTab, layout: PrivateWindowLayout) -> some View {
+        let shape = CardShape(radius: layout.pageRadius, sidebarCut: layout.slide.cut, cutEdge: .left)
+        return tab.engine.makeView()
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .findBar(model.findBar, for: tab.engine)
             // The reader here loads no picture: its page is not this window's session.
             .readerOverlay(model, tabID: tab.id, engine: tab.engine)
             .background(Color(nsColor: .windowBackgroundColor))
-            .clipShape(RoundedRectangle(cornerRadius: fullscreen ? 0 : Self.cardRadius, style: .continuous))
-            .shadow(color: .black.opacity(fullscreen ? 0 : 0.12), radius: 2, y: 0.5)
-            .padding(.vertical, fullscreen ? 0 : Self.cardInset)
-            .padding(.trailing, fullscreen ? 0 : Self.cardInset)
+            .clipShape(shape)
+            .shadow(color: .black.opacity(layout.pageInset == 0 ? 0 : 0.12), radius: 2, y: 0.5)
+            .padding(.vertical, layout.pageInset)
+            .padding(.trailing, layout.pageInset)
+            .padding(.leading, layout.pageLeading)
+            .offset(x: layout.slide.offset)
             // Each tab has its own page view, find bar and reader.
             .id(tab.id)
     }
@@ -134,12 +221,14 @@ struct PrivateSidebarView: View {
         }
         .onChange(of: window.addressFocusRequest) { _, _ in focusAddress() }
         .onAppear {
-            // A new window with nothing loaded is for typing an address.
-            if tab.isBlank { DispatchQueue.main.async { focusAddress() } }
+            // A new window with nothing loaded is for typing an address. So is a sidebar
+            // that ⌘L or ⌘T brought back: the request came before this field existed.
+            if tab.isBlank || window.addressFocusHandled != window.addressFocusRequest { DispatchQueue.main.async { focusAddress() } }
         }
     }
 
     private func focusAddress() {
+        window.addressFocusHandled = window.addressFocusRequest
         addressFocused = true
     }
 
@@ -321,12 +410,39 @@ extension BrowserViewModel {
     /// profile's own page (it is where Allow in Incognito is), so it opens as
     /// a tab of a browser window on that profile, and that window comes forward.
     func manageExtensions(fromPrivateWindow window: PrivateWindowModel) {
-        openBrowserPage(.extensions, inStorageOf: window.parentProfileID)
+        openBrowserPage(.extensions, fromPrivateWindow: window)
+    }
+
+    /// One of Chromium's own pages (History, Downloads, Passwords, the
+    /// extensions page, Clear Browsing Data) asked for from a private window.
+    /// It is the profile's page: it opens as a tab of a browser window on that
+    /// profile, and that window comes forward.
+    func openBrowserPage(_ page: BrowserInternalPage, fromPrivateWindow window: PrivateWindowModel) {
+        openBrowserPage(page, inStorageOf: window.parentProfileID)
+        bringBrowserWindowForward()
+    }
+
+    /// The key browser window in front, or a new one when none is open.
+    func bringBrowserWindowForward() {
         if let browser = store.keyWindowID, browserWindowRefs.contains(where: { $0.id == browser && $0.window != nil }) {
             windowPresenter?.focusBrowserWindow(browser)
         } else {
             windowPresenter?.presentBrowserWindow()
         }
+    }
+
+    /// A browser page from the menu bar or its key: from a private window the
+    /// tab used to open in the browser window behind it, out of sight.
+    func openBrowserPageFromMenu(_ page: BrowserInternalPage) {
+        guard let window = keyPrivateWindow else { return openBrowserPage(page) }
+        openBrowserPage(page, fromPrivateWindow: window)
+    }
+
+    /// The Chrome Web Store from the menu bar: a tab of a browser window, which comes forward from a private window.
+    func openChromeWebStoreFromMenu() {
+        let fromPrivateWindow = keyPrivateWindow != nil
+        openChromeWebStore()
+        if fromPrivateWindow { bringBrowserWindowForward() }
     }
 }
 

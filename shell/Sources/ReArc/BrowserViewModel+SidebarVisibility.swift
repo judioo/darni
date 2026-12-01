@@ -1,13 +1,43 @@
 import SwiftUI
 import SidebarModel
 
-/// ⌘S per window (`SidebarVisibility`): each browser window shows or hides
-/// its own sidebar. A view asks about the window it is in. Commands (⌘S,
-/// the View menu, the command bar) act on the key window and pass
-/// `store.keyWindowID`. There is no form without a window, as for the mini
-/// sidebar (`isMiniSidebar(in:)`): the key window's state drawn in every
-/// window is the bug this file fixes.
+/// ⌘S per window (`SidebarVisibility`): each browser window, and each
+/// private window, shows or hides its own sidebar. A view asks about the
+/// window it is in. Commands (⌘S, the View menu, the command bar) act on the
+/// window that has the keyboard (`sidebarCommandTarget`). There is no form
+/// without a window, as for the mini sidebar (`isMiniSidebar(in:)`): the key
+/// window's state drawn in every window is the bug this file fixes.
 extension BrowserViewModel {
+
+    /// Whose sidebar a command with no window of its own acts on.
+    enum SidebarCommandTarget: Equatable {
+        /// The key browser window's (nil: a model with no window, in tests).
+        case browserWindow(SidebarWindowID?)
+        /// The private window that has the keyboard.
+        case privateWindow(SidebarWindowID)
+        /// The window with the keyboard has no sidebar (a private popup): the command does nothing.
+        case none
+
+        var hasSidebar: Bool { self != .none }
+
+        /// The sidebar's key in `SidebarVisibility` (nil with `hasSidebar`: a model with no window).
+        var window: SidebarWindowID? {
+            switch self {
+            case .browserWindow(let id): return id
+            case .privateWindow(let id): return id
+            case .none: return nil
+            }
+        }
+    }
+
+    /// ⌘S and Show/Hide Sidebar act here: the private window that has the
+    /// keyboard, else the key browser window. `store.keyWindowID` alone is the
+    /// last browser window that was key, so ⌘S in a private window hid and
+    /// showed the sidebar of the browser window beside it.
+    var sidebarCommandTarget: SidebarCommandTarget {
+        guard let window = keyPrivateWindow else { return .browserWindow(store.keyWindowID) }
+        return window.hasSidebar ? .privateWindow(window.sidebarID) : .none
+    }
 
     func isSidebarVisible(in window: SidebarWindowID?) -> Bool {
         sidebarVisibility.isVisible(in: window)
@@ -44,10 +74,13 @@ extension BrowserViewModel {
         sidebarVisibility.forget(window)
     }
 
-    /// The View menu's title for ⌘S: it follows the key window.
+    /// The View menu's title for ⌘S: it follows the window that has the keyboard.
     var sidebarMenuTitle: String {
-        isSidebarVisible(in: store.keyWindowID) ? "Hide Sidebar" : "Show Sidebar"
+        isSidebarVisible(in: sidebarCommandTarget.window) ? "Hide Sidebar" : "Show Sidebar"
     }
+
+    /// Off in a window with no sidebar (a private popup).
+    var canToggleSidebar: Bool { sidebarCommandTarget.hasSidebar }
 
     /// ⌘S (Arc's Show/Hide Sidebar) in `window`, or the key window, as the
     /// user's recording shows it (ARC-RECORDING-ANALYSIS.md §3): one quick
@@ -58,7 +91,15 @@ extension BrowserViewModel {
     /// hidden, the window's leading edge floats the sidebar. Every other
     /// window keeps its sidebar as it is.
     func toggleSidebar(in window: SidebarWindowID? = nil) {
-        let target = window ?? store.keyWindowID
+        let target: SidebarWindowID?
+        if let window {
+            target = window
+        } else {
+            // No window named: the one that has the keyboard, a private window included.
+            let key = sidebarCommandTarget
+            guard key.hasSidebar else { return }
+            target = key.window
+        }
         PerfSignposts.interaction(.sidebarToggle, isSidebarVisible(in: target) ? "hide" : "show")
         let showing = sidebarVisibility.beginToggle(in: target)
         withAnimation(Self.sidebarAnimation, completionCriteria: .logicallyComplete) {

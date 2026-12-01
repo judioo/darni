@@ -1685,6 +1685,8 @@ final class ChromiumSelfTest {
             log("NOTE the private window is not key (app inactive); its zoom-command routing is not exercised")
         }
         try await privateWindowSizeAndTabsChecks(model: model, shell: shell, privateWindow: privateWindow, privateEngine: privateEngine, base: base)
+        try await privateWindowKeyRoutingChecks(model: model, shell: shell, privateWindow: privateWindow, privateEngine: privateEngine,
+                                                browser: first)
         let privateProfileID = privateEngine.engineProfileID
         var events: [String] = []
         runtime.onProfileEvent = { events.append($0) }
@@ -7601,6 +7603,126 @@ extension ChromiumSelfTest {
         log("PASS private window tabs: tab 2 on tab 1's engine profile \(privateEngine.engineProfileID) with its cookie, no sidebar tab; "
             + "a second private window on engine profile \(otherEngine.engineProfileID) without it; "
             + "tab 2's own window.close() took its row and kept the window, the session and the cookie")
+    }
+
+    // MARK: Keys in a private window (owner's recording, 2026-12-01)
+
+    /// The owner's recording of build 1615: a browser window and a private
+    /// window side by side, ⌘S pressed in the private one, and the browser
+    /// window's sidebar hid and showed; the private window's never moved.
+    /// Commands with no window of their own went to `store.keyWindowID`, the
+    /// last browser window that was key, and a private window's sidebar was
+    /// fixed. With the private window key and its page focused:
+    ///
+    /// 1. ⌘S hides its sidebar (its traffic lights go with it and its page is
+    ///    laid out wider) and the browser window keeps its own: the model's
+    ///    state, the traffic lights and the page's width. The View menu says
+    ///    Show Sidebar. ⌘S again brings it back.
+    /// 2. With the sidebar hidden, ⌘L brings it back for the address field,
+    ///    and the browser window's command bar does not open.
+    /// 3. ⌘T opens a private tab, and ⌘W closes that tab and keeps the window
+    ///    (the shell's ⌘W used to close the window with every tab it had).
+    /// 4. ⇧⌘S (mini sidebar) and ⌘D (pin) are a browser window's: they change
+    ///    nothing in the browser window behind.
+    @MainActor
+    private func privateWindowKeyRoutingChecks(model: BrowserViewModel, shell: ChromiumShell, privateWindow: PrivateWindowModel,
+                                               privateEngine: ChromiumEngine, browser: NSWindow) async throws {
+        guard let host = privateWindow.hostWindow, let browserID = shell.sidebarWindowID(of: browser) else {
+            throw Failure(description: "private window keys: no private NSWindow or no browser window")
+        }
+        guard await bringToFront(host, for: "private"), NSApp.keyWindow === host else {
+            log("NOTE the private window is not key (app inactive); its key routing (⌘S, ⌘L, ⌘T, ⌘W) is not exercised")
+            return
+        }
+        model.privateWindowBecameKey(privateWindow.id)
+        try check(model.keyPrivateWindow === privateWindow && model.sidebarCommandTarget == .privateWindow(privateWindow.sidebarID),
+                  "the key private window is not the sidebar commands' target: \(model.sidebarCommandTarget)")
+        func lightsHidden(_ window: NSWindow) -> Bool { window.standardWindowButton(.closeButton)?.isHidden ?? false }
+        func pageWidth(_ window: NSWindow) -> CGFloat? { window.contentView?.firstDescendant(ofType: ChromiumHostView.self)?.bounds.width }
+        func key(_ characters: String, _ keyCode: UInt16, _ flags: NSEvent.ModifierFlags = .command) {
+            press(characters, keyCode: keyCode, flags, in: host, model: model, delivery: .appKit)
+        }
+        let sidebar = privateWindow.sidebarID
+        if !model.isSidebarVisible(in: sidebar) { model.toggleSidebar(in: sidebar) }
+        try await wait("the private window shows its sidebar", timeout: 5) {
+            model.sidebarVisibility.state(in: sidebar) == .shown && !lightsHidden(host)
+        }
+        // The page has the keyboard, as in the recording: ⌘S goes to it first and comes back unconsumed.
+        _ = privateEngine.focusPage()
+        try await Task.sleep(nanoseconds: 300_000_000)
+        let browserState = model.sidebarVisibility.state(in: browserID)
+        let browserLights = lightsHidden(browser)
+        let browserWidth = pageWidth(browser)
+        let browserMode = model.sidebarMode(in: browserID)
+        let shownWidth = pageWidth(host)
+
+        // 1. ⌘S: this window's sidebar, and no other.
+        key("s", 1)
+        try await wait("⌘S hid the private window's sidebar", timeout: 5) {
+            !model.isSidebarVisible(in: sidebar) && !model.isSidebarSliding(in: sidebar)
+        }
+        try await wait("the private window's traffic lights went with its sidebar", timeout: 5) { lightsHidden(host) }
+        try await Task.sleep(nanoseconds: 700_000_000)
+        try check(model.sidebarVisibility.state(in: browserID) == browserState && lightsHidden(browser) == browserLights,
+                  "⌘S in the private window changed the browser window's sidebar: \(model.sidebarVisibility.state(in: browserID))")
+        if let browserWidth, let now = pageWidth(browser) {
+            try check(abs(now - browserWidth) < 1, "⌘S in the private window resized the browser window's page (\(browserWidth) -> \(now))")
+        }
+        if let shownWidth, let now = pageWidth(host) {
+            try check(now > shownWidth + 100, "the private window's page did not take the hidden sidebar's room (\(shownWidth) -> \(now))")
+        }
+        try check(model.sidebarMenuTitle == "Show Sidebar", "the View menu says \(model.sidebarMenuTitle) with the private window's sidebar hidden")
+        key("s", 1)
+        try await wait("⌘S showed the private window's sidebar again", timeout: 5) {
+            model.sidebarVisibility.state(in: sidebar) == .shown && !lightsHidden(host)
+        }
+        try check(model.sidebarVisibility.state(in: browserID) == browserState, "the second ⌘S changed the browser window's sidebar")
+
+        // 2. ⌘L with the sidebar hidden: it comes back for the address field.
+        _ = privateEngine.focusPage()
+        key("s", 1)
+        try await wait("⌘S hid the private window's sidebar before ⌘L", timeout: 5) {
+            !model.isSidebarVisible(in: sidebar) && !model.isSidebarSliding(in: sidebar)
+        }
+        let focusRequests = privateWindow.addressFocusRequest
+        key("l", 37)
+        try await wait("⌘L brought the private window's sidebar back", timeout: 5) {
+            model.sidebarVisibility.state(in: sidebar) == .shown && privateWindow.addressFocusRequest == focusRequests + 1
+        }
+        try await wait("the address field answered ⌘L", timeout: 5) { privateWindow.addressFocusHandled == privateWindow.addressFocusRequest }
+        try check(!model.isCommandBarPresented, "⌘L in the private window opened the browser window's command bar")
+
+        // 3. ⌘T a private tab, ⌘W that tab and not the window.
+        let tabs = privateWindow.tabs.count
+        let sidebarTabs = model.store.displayTabs().map(\.id)
+        key("t", 17)
+        try await wait("⌘T opened a private tab", timeout: 5) { privateWindow.tabs.count == tabs + 1 }
+        try check(!model.isCommandBarPresented && model.store.displayTabs().map(\.id) == sidebarTabs,
+                  "⌘T in the private window reached the browser window (command bar \(model.isCommandBarPresented))")
+        key("w", 13)
+        try await wait("⌘W closed the private tab", timeout: 5) { privateWindow.tabs.count == tabs }
+        try await Task.sleep(nanoseconds: 500_000_000)
+        try check(model.privateWindows[privateWindow.id] != nil && host.isVisible && model.store.displayTabs().map(\.id) == sidebarTabs,
+                  "⌘W in a private window with two tabs closed the window, or a tab of the browser window")
+        try await wait("the first private tab shown again after ⌘W", timeout: 15) {
+            privateEngine.attachmentID != nil && privateEngine.leaseHolder?.window === host
+        }
+
+        // 4. A browser window's commands are off here.
+        _ = privateEngine.focusPage()
+        let selected = model.store.selectedTab
+        key("s", 1, [.command, .shift])
+        key("d", 2)
+        try await Task.sleep(nanoseconds: 900_000_000)
+        try check(model.sidebarMode(in: browserID) == browserMode, "⇧⌘S in the private window changed the browser window's sidebar mode")
+        try check(model.store.selectedTab?.kind == selected?.kind && model.store.selectedTabID == selected?.id,
+                  "⌘D in the private window pinned or moved the browser window's tab")
+        try check(model.sidebarVisibility.state(in: sidebar) == .shown && model.sidebarVisibility.state(in: browserID) == browserState,
+                  "the private window's key step left a sidebar changed")
+        log("PASS private window keys: ⌘S hid and showed the private window's own sidebar (traffic lights with it, page "
+            + "\(shownWidth.map { "\(Int($0)) pt" } ?? "?") wide beside it, wider without it) and the browser window kept its sidebar, lights and page width; "
+            + "⌘L brought a hidden sidebar back for the address; ⌘T opened a private tab and ⌘W closed that tab, not the window; "
+            + "⇧⌘S and ⌘D changed nothing in the browser window")
     }
 
     // MARK: Extensions in a private window (owner, 2026-11-30)

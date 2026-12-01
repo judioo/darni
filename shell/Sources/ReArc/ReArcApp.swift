@@ -87,11 +87,8 @@ struct ReArcApp: App {
             }
             // Cmd+S — toggle the sidebar, replacing File > Save.
             CommandGroup(replacing: .saveItem) {
-                Button(model.sidebarMenuTitle) {
-                    model.toggleSidebar()
-                }
-                .keyboardShortcut("s")
-                ShellMenuButtons(groups: [ShellMenus.miniSidebar(model)], overrides: model.shortcutOverrides)
+                // The window that has the keyboard, a private window included.
+                ShellMenuButtons(groups: ShellMenus.sidebar(model), overrides: model.shortcutOverrides)
             }
             CommandGroup(replacing: .importExport) {
                 ShellMenuButtons(groups: ShellMenus.importing(model, chromiumImporter: false), overrides: model.shortcutOverrides)
@@ -131,8 +128,7 @@ struct ReArcApp: App {
                     }
                 }
                 .keyboardShortcut("w")
-                Button("Reopen Closed Tab") { model.reopenClosedTab() }
-                    .keyboardShortcut("t", modifiers: [.command, .shift])
+                ShellMenuButtons(groups: ShellMenus.reopenClosedTab(model), overrides: model.shortcutOverrides)
                 Divider()
                 ShellMenuButtons(groups: ShellMenus.tabNavigation(model), overrides: model.shortcutOverrides)
                 ShellMenuButtons(groups: ShellMenus.tabSwitcher(model), overrides: model.shortcutOverrides)

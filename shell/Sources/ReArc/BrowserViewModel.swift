@@ -2128,7 +2128,7 @@ final class BrowserViewModel {
     func focusLocation() {
         // A private window's own address field, never the command bar.
         if let window = keyPrivateWindow {
-            window.addressFocusRequest += 1
+            focusPrivateAddress(in: window)
             return
         }
         PerfSignposts.interaction(.commandBarOpen, isCommandBarPresented ? "close" : "open")
