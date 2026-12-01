@@ -497,6 +497,7 @@ struct PrivateWindowView: View {
                     .textFieldStyle(.plain)
                     .font(.system(size: 13))
                     .foregroundStyle(chrome.title)
+                    .addressFieldInput()
                     .focused($addressFocused)
                     .accessibilityLabel("Address")
                     .onSubmit {

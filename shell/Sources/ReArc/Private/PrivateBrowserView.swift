@@ -237,6 +237,8 @@ struct PrivateSidebarView: View {
     /// A plain field: what is typed here is resolved to an address or a
     /// search when Return is pressed, and goes nowhere before that. The
     /// command bar, with the profile's history and open tabs, never opens here.
+    /// Nothing opens under it: no suggestions of Darni's, and none of the
+    /// system's (`AddressFieldAutoFill`).
     private func addressField(_ tab: PrivateTab) -> some View {
         let engine = tab.engine
         let site = SiteControlCenter.site(for: engine.currentURL)
@@ -256,6 +258,9 @@ struct PrivateSidebarView: View {
                 .textFieldStyle(.plain)
                 .font(.system(size: 13))
                 .foregroundStyle(chrome.title)
+                // A new window puts the keyboard here as it opens: macOS must not answer
+                // that with its own AutoFill panel (1615: an empty one, once per run).
+                .addressFieldInput()
                 .focused($addressFocused)
                 .accessibilityLabel("Address")
                 .onSubmit {
