@@ -46,7 +46,8 @@ the first 159 release; the first build of this patch owes these runs):
 - run_c_abi.py pip_embedded: after the pixels read back advance, the host now
   reads the view's own layers: the CALayerHost (or, with software compositing,
   the IOSurface layer) must start at the view's top-left corner, be flipped
-  once, and have nothing hidden above it. On screen (it opens windows).
+  once, have nothing hidden above it, and its frame must lie within the view
+  (security PRE-video-leave-modes-tab-118.md §6). On screen (it opens windows).
 - The shell self-test's live video step makes the same check for the sidebar
   card and the floating panel in every build, and reads both from the screen
   (ScreenCaptureKit) where it has Screen Recording access.
