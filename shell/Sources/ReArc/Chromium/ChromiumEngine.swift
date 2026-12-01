@@ -57,7 +57,7 @@ private let snapshotCallback: ReArcSnapshotCallback = { context, status, _, gene
 /// engine profile is open (named profiles open asynchronously); commands
 /// issued earlier wait for it.
 @Observable
-final class ChromiumEngine: WebEngine, NavigationCommitReporting, FirstPaintReporting, TabDiscarding, TabFreezing, PageFullscreenControlling, LiveVideoProviding, MediaCaptureProviding, ScreenShareProviding, SiteAccessProviding {
+final class ChromiumEngine: WebEngine, NavigationCommitReporting, FirstPaintReporting, TabDiscarding, TabFreezing, PageActivationReporting, PageFullscreenControlling, LiveVideoProviding, MediaCaptureProviding, ScreenShareProviding, SiteAccessProviding {
     let profileContext: EngineProfileContext
     /// Only a Peek's changes, to `.tab`, when it is expanded (`retag(as:)`).
     @ObservationIgnored private(set) var role: EngineRole
@@ -761,6 +761,17 @@ final class ChromiumEngine: WebEngine, NavigationCommitReporting, FirstPaintRepo
             if state != mediaState { mediaStateSubject.send(state) }
         case .backToTab:
             break
+        }
+    }
+
+    // MARK: The person's activation of the page (`PageActivationReporting`)
+
+    /// The page's sticky user activation, read in the shell's isolated world. No
+    /// answer (no script evaluation, no tab, an error) is "no": the video stays with its strip.
+    func hasPersonActivation(_ completion: @escaping (Bool) -> Void) {
+        Task { @MainActor in
+            let result = try? await evaluate(PageActivationScript.source, in: .editor, timeoutMS: 2000)
+            completion(PageActivationScript.isTrue(result))
         }
     }
 

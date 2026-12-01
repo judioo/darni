@@ -319,7 +319,9 @@ final class MediaStripElsewhereTests: XCTestCase {
         let external = NSRect(x: -1696, y: 1117, width: 5120, height: 1415)
         let screens = [main, external]
         let fresh = LiveVideoPanelController.frame(last: nil, naturalSize: CGSize(width: 1920, height: 1080), screens: screens, on: external)
-        XCTAssertEqual(fresh, NSRect(x: external.maxX - 336, y: external.minY + 16, width: 320, height: 180), "bottom right of the window's display")
+        // 320 x 180 of picture over Darni's own source line.
+        XCTAssertEqual(fresh, NSRect(x: external.maxX - 336, y: external.minY + 16, width: 320, height: 180 + LiveVideoPanelLayout.sourceLineHeight),
+                       "bottom right of the window's display")
 
         let onMain = NSRect(x: 1392, y: 16, width: 320, height: 180)
         XCTAssertEqual(LiveVideoPanelController.frame(last: onMain, naturalSize: nil, screens: screens, on: main), onMain,

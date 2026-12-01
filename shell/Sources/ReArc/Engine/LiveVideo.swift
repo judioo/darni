@@ -91,6 +91,44 @@ enum LiveVideoPresentation: Equatable {
         return inView ? .inView : .outsideView(origin: origin, expected: expected)
     }
 
+    /// The picture's rect in the view's own coordinates: the view's size (the
+    /// size the engine composes at), drawn to the right and down the screen
+    /// from the remote layer's origin. Nil without a remote layer.
+    static func pictureFrame(in view: NSView) -> CGRect? {
+        guard let root = view.layer, let host = remoteLayer(in: root) else { return nil }
+        let origin = host.convert(CGPoint.zero, to: root)
+        let size = root.bounds.size
+        return root.contentsAreFlipped()
+            ? CGRect(origin: origin, size: size)
+            : CGRect(x: origin.x, y: origin.y - size.height, width: size.width, height: size.height)
+    }
+
+    /// Whether a page's picture can reach anything of Darni's: it must lie
+    /// inside the shell's own host view (the engine view's superview: the
+    /// sidebar card's or the panel's `LiveVideoContainerView`), and that view
+    /// must cut whatever goes past its bounds (security
+    /// PRE-video-leave-modes-tab-118.md §3). The engine decides where its
+    /// layers sit; the cut is the shell's and holds whatever the engine does.
+    enum Containment: Equatable {
+        /// The picture is inside the host, and the host cuts at its bounds.
+        case clippedInsideHost
+        /// The host cuts at its bounds, and the picture lies (partly) outside them: not seen, and misplaced.
+        case outsideHost(picture: CGRect, host: CGRect)
+        /// The host would let a picture past its bounds show.
+        case hostDoesNotClip
+        case noHost
+        case noRemoteLayer
+    }
+
+    static func containment(of view: NSView) -> Containment {
+        guard let host = view.superview else { return .noHost }
+        guard host.layer?.masksToBounds == true else { return .hostDoesNotClip }
+        guard let picture = pictureFrame(in: view) else { return .noRemoteLayer }
+        let inHost = view.convert(picture, to: host)
+        return host.bounds.insetBy(dx: -0.5, dy: -0.5).contains(inHost)
+            ? .clippedInsideHost : .outsideHost(picture: inHost, host: host.bounds)
+    }
+
     /// The first `CALayerHost` under `layer`, depth first.
     static func remoteLayer(in layer: CALayer) -> CALayer? {
         if let hostClass = NSClassFromString("CALayerHost"), layer.isKind(of: hostClass) { return layer }

@@ -135,7 +135,7 @@ final class ScriptingController {
             return refused(refusal)
         }
         // The window's space changes; Darni stays where it is among the apps.
-        model.selectSpace(space.id)
+        model.asProgram { model.selectSpace(space.id) }
         log(sender, .focusSpace, space: token, url: nil, .done("switched"))
         return .success(())
     }
@@ -159,7 +159,7 @@ final class ScriptingController {
         let tab = store.addTab(kind: .today, title: url.host ?? url.absoluteString, url: url, in: space.id)
         let selects = ScriptFocusRule.maySelectOpenedTab(lastInput: model.lastPersonInput, questionOpen: isQuestionOpen,
                                                          spaceOnScreen: space.id == store.activeSpaceID, now: clock())
-        if selects { model.selectTab(tab.id) }
+        if selects { model.asProgram { model.selectTab(tab.id) } }
         model.showToast("Opened by \(Self.toastName(sender))", systemImage: "arrow.up.forward.app")
         log(sender, .openURL, space: token, url: url, .done(selects ? "opened, selected" : "opened in the background"))
         return .success(())

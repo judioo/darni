@@ -809,6 +809,8 @@ private struct MiniSpaceSwitcher: View {
         .background(MiniScrollStepper { [window] forward in
             // `cycleSpace` switches the key window's space: not from a window behind it.
             guard spaces.count > 1, model.isKeyBrowserWindow(window) else { return }
+            // The swipe is the person's act, as a click on a space dot is (`isPersonsAct`).
+            model.notePersonAct()
             model.cycleSpace(forward: forward)
         })
         .contextMenu { SpaceContextMenu(model: model, space: current) }

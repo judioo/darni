@@ -153,3 +153,55 @@ public enum LiveVideoDrawing {
         (rgba >> 24) & 0xFF <= blackLevel && (rgba >> 16) & 0xFF <= blackLevel && (rgba >> 8) & 0xFF <= blackLevel
     }
 }
+
+/// Where a video shown outside its page comes from: the line Darni writes
+/// beside the picture, in the floating panel and in the sidebar card
+/// (security PRE-video-leave-modes-tab-118.md §3, §4). It is made from the
+/// page's committed address and the tab's own place, never from anything the
+/// page says about itself (its title, its media session).
+public struct VideoSourceLabel: Equatable, Sendable {
+    /// The session the tab belongs to, when it is not simply the profile's own.
+    public enum Context: Equatable, Sendable {
+        case privateWindow
+        /// A container, by its space's name, as its tabs' menus name it.
+        case container(String)
+    }
+
+    /// The page's host ("youtube.com", "http://old.example", "localhost:8080"), or what the page is when it has none.
+    public let site: String
+    public let context: Context?
+
+    public init(url: URL?, context: Context? = nil) {
+        site = Self.site(of: url)
+        self.context = context
+    }
+
+    /// One line: the session first, when there is one to name.
+    public var text: String {
+        switch context {
+        case nil: site
+        case .privateWindow?: "Private · \(site)"
+        case .container(let name)?: "\(name) · \(site)"
+        }
+    }
+
+    /// The origin of `url` as engines serialize it, for "is this still the
+    /// same site": scheme, host and port for a web page, the scheme alone for
+    /// the rest (a file, about:blank, a data: page have no site to keep).
+    public static func origin(of url: URL?) -> String {
+        guard let url, let scheme = url.scheme?.lowercased() else { return "" }
+        guard let host = url.host()?.lowercased(), !host.isEmpty else { return scheme + ":" }
+        return url.port.map { "\(scheme)://\(host):\($0)" } ?? "\(scheme)://\(host)"
+    }
+
+    static func site(of url: URL?) -> String {
+        guard let url, let scheme = url.scheme?.lowercased() else { return "No address" }
+        switch scheme {
+        case "http", "https":
+            guard let host = PageOrigin.promptHost(origin(of: url)) else { return "No address" }
+            return PageOrigin.shortenedHost(host)
+        case "file": return "A file on this Mac"
+        default: return "A page without a site"
+        }
+    }
+}

@@ -110,8 +110,86 @@ extension BrowserViewModel {
 
     /// Where the tab's live video is now: a sidebar placement falls back to
     /// the panel while the sidebar is hidden or mini (the column has no card).
+    /// Nowhere once the tab's page has crashed: no player outlives its page.
     func effectiveLivePlacement(for tabID: Tab.ID) -> LiveVideoPlacement? {
-        livePlacements[tabID]?.effective(sidebarVisible: showsLiveCardInSidebar)
+        guard liveEngine(for: tabID)?.isCrashed != true else { return nil }
+        return livePlacements[tabID]?.effective(sidebarVisible: showsLiveCardInSidebar)
+    }
+
+    // MARK: - A video outside its page: whose it is, and when it ends
+
+    /// What the floating panel shows: a sidebar tab's live video, or a
+    /// private window's (which has no other place: it is in no sidebar).
+    enum LivePanelTarget: Equatable {
+        case tab(Tab.ID)
+        case privateTab(window: UUID, tab: UUID)
+    }
+
+    /// The line beside a tab's video: its page's host, and its container when it is in one.
+    func videoSourceLabel(for tabID: Tab.ID) -> VideoSourceLabel {
+        guard let tab = store.tab(withID: tabID) else { return VideoSourceLabel(url: nil) }
+        let profile = profileID(for: tab)
+        let container = store.isContainer(profile) ? VideoSourceLabel.Context.container(store.spaces(in: profile).first?.name ?? "Container") : nil
+        return VideoSourceLabel(url: liveEngine(for: tabID)?.currentURL ?? tab.url, context: container)
+    }
+
+    func videoSourceLabel(for tab: PrivateTab) -> VideoSourceLabel {
+        VideoSourceLabel(url: tab.engine.currentURL, context: .privateWindow)
+    }
+
+    /// The open private tab whose video plays in a shell view, if one does.
+    /// A window that closed, or a page that crashed, has none.
+    var privateLiveVideo: (window: PrivateWindowModel, tab: PrivateTab, video: any LiveVideoHandle)? {
+        for window in privateWindows.values.sorted(by: { $0.id.uuidString < $1.id.uuidString }) {
+            for tab in window.tabs where !tab.engine.isCrashed {
+                if let video = (tab.engine as? LiveVideoProviding)?.liveVideo { return (window, tab, video) }
+            }
+        }
+        return nil
+    }
+
+    /// What the panel shows now. A private tab's video is only ever here: it
+    /// never has a placement, so no sidebar of a browser window shows it, and
+    /// it goes when its window does. A private page that went to another site
+    /// loses its player first.
+    func resolveLivePanelTarget() -> LivePanelTarget? {
+        let tab = livePlacements.keys.sorted { $0.uuidString < $1.uuidString }.first { id in
+            effectiveLivePlacement(for: id) == .panel && liveVideo(for: id) != nil
+        }
+        if let tab { return .tab(tab) }
+        let open = Set(privateWindows.values.flatMap { $0.tabs.map(\.id) })
+        for id in videoOrigins.keys where store.tab(withID: id) == nil && !open.contains(id) { videoOrigins[id] = nil }
+        guard let found = privateLiveVideo else { return nil }
+        let origin = VideoSourceLabel.origin(of: found.tab.engine.currentURL)
+        if let was = videoOrigins[found.tab.id], was != origin {
+            videoOrigins[found.tab.id] = nil
+            found.video.perform(.close)
+            return nil
+        }
+        videoOrigins[found.tab.id] = origin
+        return .privateTab(window: found.window.id, tab: found.tab.id)
+    }
+
+    /// The tab's page committed `url`. A video that is out of the page (in
+    /// the panel, the sidebar or the engine's own window) belongs to the site
+    /// it left: on another origin it ends, and the tab is back to its strip.
+    func videoPageCommitted(_ tabID: Tab.ID, url: URL) {
+        guard let was = videoOrigins[tabID], was != VideoSourceLabel.origin(of: url) else { return }
+        endVideoOutsidePage(tabID)
+    }
+
+    /// Takes a tab's video away from its player at once, without waiting for
+    /// the engine to report the session over, and ends the session.
+    func endVideoOutsidePage(_ tabID: Tab.ID) {
+        videoOrigins[tabID] = nil
+        autoPiPEnteredTabIDs.remove(tabID)
+        livePlacementRequests[tabID] = nil
+        let video = liveVideo(for: tabID)
+        if livePlacements[tabID] != nil {
+            revokedLiveVideos.insert(tabID)
+            livePlacements[tabID] = nil
+        }
+        if let video { video.perform(.close) } else { liveEngine(for: tabID)?.setPictureInPicture(false) }
     }
 
     private var showsLiveCardInSidebar: Bool {
@@ -139,11 +217,19 @@ extension BrowserViewModel {
         )
     }
 
+    /// Darni's own play button (the strip, the player, the keyboard's media
+    /// key) for a tab that is not playing: the playback that follows is the
+    /// person's, whatever the page's own activation says (`notePlaybackChanges`).
+    func notePersonPressedPlay(_ tabID: Tab.ID, at now: Date = Date()) {
+        if mediaStateByTab[tabID]?.isPlaying != true { personPlayRequests[tabID] = now }
+    }
+
     // MARK: - One video's place
 
     /// Where the tab's video shows now, in the setting's terms.
     func videoPlace(of tabID: Tab.ID) -> VideoLeaveMode {
-        VideoLeaveMode.current(isPictureInPicture: mediaState(for: tabID).isPictureInPicture, placement: livePlacements[tabID])
+        VideoLeaveMode.current(isPictureInPicture: mediaState(for: tabID).isPictureInPicture,
+                               placement: effectiveLivePlacement(for: tabID) == nil ? nil : livePlacements[tabID])
     }
 
     /// The places the strip offers to move this video to (Pop Out, Show in Sidebar, Hide Video).
@@ -177,7 +263,7 @@ extension BrowserViewModel {
                 guard liveEngine(for: tabID) != nil else { return }
                 if supportsSidebarVideo { livePlacementRequests[tabID] = placement }
                 setPictureInPicture(true, tabID: tabID)
-                if !visibleTabIDs.contains(tabID) { autoPiPEnteredTabIDs.insert(tabID) }
+                if !onScreenTabIDs.contains(tabID) { autoPiPEnteredTabIDs.insert(tabID) }
             }
         }
     }
@@ -210,7 +296,8 @@ extension BrowserViewModel {
     /// the setting says (the sidebar, or the floating panel); a tab without
     /// one has no placement.
     func reconcileLivePlacements() {
-        for (id, media) in mediaStateByTab where media.hasLiveVideo && livePlacements[id] == nil {
+        for id in revokedLiveVideos where mediaStateByTab[id]?.hasLiveVideo != true { revokedLiveVideos.remove(id) }
+        for (id, media) in mediaStateByTab where media.hasLiveVideo && livePlacements[id] == nil && !revokedLiveVideos.contains(id) {
             livePlacements[id] = .initial(mode: effectiveVideoLeaveMode, requested: livePlacementRequests.removeValue(forKey: id))
         }
         for id in livePlacements.keys where mediaStateByTab[id]?.hasLiveVideo != true {
@@ -286,6 +373,7 @@ extension BrowserViewModel {
     }
 
     func mediaTogglePlayPause(_ tabID: Tab.ID) {
+        notePersonPressedPlay(tabID)
         if let video = liveVideo(for: tabID) {
             video.perform(.togglePlayPause)
         } else {

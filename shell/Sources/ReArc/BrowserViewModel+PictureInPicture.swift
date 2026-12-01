@@ -23,6 +23,97 @@ extension BrowserViewModel {
         }
     }
 
+    // MARK: - Whose act (security PRE-video-leave-modes-tab-118.md §2)
+
+    /// Runs what a page, an extension or another app asked for. A tab that
+    /// leaves the screen inside it was not left by the person, so its video
+    /// stays with its strip.
+    func asProgram<T>(_ body: () throws -> T) rethrows -> T {
+        programActDepth += 1
+        defer { programActDepth -= 1 }
+        return try body()
+    }
+
+    /// A swipe of the person's in a Darni window (keys and buttons come
+    /// through `noteUserInput`).
+    func notePersonAct(at now: Date = Date()) { lastPersonAct = now }
+
+    /// The tab change happening now is the person's own: their key, button or
+    /// swipe in a Darni window came less than `AutoPiPPolicy.personActWindow`
+    /// ago, and no program's request is being carried out.
+    func isPersonsAct(at now: Date = Date()) -> Bool {
+        programActDepth == 0 && AutoPiPPolicy.isPersonsAct(lastAct: lastPersonAct, now: now)
+    }
+
+    /// Why this tab's video may not leave its page by itself; nil when it may.
+    func videoLeaveRefusal(for tabID: Tab.ID) -> AutoPiPPolicy.Refusal? {
+        AutoPiPPolicy.refusal(state: mediaForLeaving[tabID],
+                              inCall: captureStateByTab[tabID]?.isCapturingCallMedia == true,
+                              isMutedByPerson: tabMuteModel.userMutedTabIDs.contains(tabID),
+                              startedByPerson: videosStartedByPerson.contains(tabID) || vouchedVideos.contains(tabID))
+    }
+
+    /// The media the leave rules read: the engines' own, with sound for the
+    /// videos a test vouches for (`vouchedVideos`).
+    private var mediaForLeaving: [Tab.ID: WebMediaState] {
+        guard !vouchedVideos.isEmpty else { return mediaStateByTab }
+        var media = mediaStateByTab
+        for id in vouchedVideos { media[id]?.isAudible = true }
+        return media
+    }
+
+    /// Follows playback starting and stopping. A playback that starts is the
+    /// person's when they pressed play in Darni's own controls just before,
+    /// or when the engine says the person had acted on that page by then
+    /// (sticky user activation). One that starts with neither (autoplay) is
+    /// not, until it stops and starts again.
+    func notePlaybackChanges(from old: [Tab.ID: WebMediaState]) {
+        for id in videosStartedByPerson where mediaStateByTab[id]?.isPlaying != true && captureStateByTab[id] == nil {
+            videosStartedByPerson.remove(id)
+        }
+        for id in personPlayRequests.keys where mediaStateByTab[id] == nil { personPlayRequests[id] = nil }
+        // The site a video belonged to when it left its page (`videoPageCommitted`).
+        for (id, state) in mediaStateByTab where (state.isPictureInPicture || state.hasLiveVideo) && videoOrigins[id] == nil {
+            guard let tab = store.tab(withID: id) else { continue }
+            videoOrigins[id] = VideoSourceLabel.origin(of: liveEngine(for: id)?.currentURL ?? tab.url)
+        }
+        for id in old.keys where mediaStateByTab[id]?.isPictureInPicture != true && mediaStateByTab[id]?.hasLiveVideo != true {
+            videoOrigins[id] = nil
+        }
+        for (id, state) in mediaStateByTab where state.isPlaying && old[id]?.isPlaying != true {
+            if let pressed = personPlayRequests.removeValue(forKey: id), Date().timeIntervalSince(pressed) < AutoPiPPolicy.personActWindow {
+                videosStartedByPerson.insert(id)
+            } else {
+                askWhetherPersonStarted(id)
+            }
+        }
+    }
+
+    /// Asks the tab's engine whether the person has acted on its page. An
+    /// engine that cannot say leaves the video with its strip.
+    func askWhetherPersonStarted(_ tabID: Tab.ID) {
+        guard let engine = liveEngine(for: tabID) as? PageActivationReporting,
+              activationQuestionsPending.insert(tabID).inserted else { return }
+        engine.hasPersonActivation { [weak self] acted in
+            guard let self else { return }
+            self.activationQuestionsPending.remove(tabID)
+            guard acted else { return }
+            let stillOn = self.mediaStateByTab[tabID]?.isPlaying == true || self.captureStateByTab[tabID] != nil
+            if stillOn { self.videosStartedByPerson.insert(tabID) }
+        }
+    }
+
+    /// The tabs a person can see now: each window's own selected tab (or the
+    /// panes of its split) in the space that window shows. Not `visibleTabIDs`,
+    /// which also counts the selected tab of every other space: those stay
+    /// loaded, but nobody is looking at them, so switching space is leaving
+    /// a tab as much as switching tab is.
+    var onScreenTabIDs: Set<Tab.ID> {
+        var shown = visibleTabIDs(in: nil)
+        for window in store.focusedSpaceByWindow.keys { shown.formUnion(visibleTabIDs(in: window)) }
+        return shown
+    }
+
     // MARK: - Picture in Picture
 
     func isPictureInPicture(_ tabID: Tab.ID) -> Bool {
@@ -57,7 +148,7 @@ extension BrowserViewModel {
     /// it again. Where the video then shows (a floating window or the
     /// sidebar) is `reconcileLivePlacements`'s, from the same setting.
     func applyAutoPiPOnTabSwitch(now: Date = Date()) {
-        let visible = visibleTabIDs
+        let visible = onScreenTabIDs
         let previous = pipVisibleTabIDs
         pipVisibleTabIDs = visible
         guard visible != previous else { return }
@@ -70,10 +161,13 @@ extension BrowserViewModel {
         let plan = AutoPiPPolicy.tabSwitchPlan(
             previouslyVisible: previous,
             nowVisible: visible,
-            media: mediaStateByTab,
+            media: mediaForLeaving,
             hosts: hosts,
             autoEntered: autoPiPEnteredTabIDs,
             inCall: Set(captureStateByTab.filter(\.value.isCapturingCallMedia).keys),
+            startedByPerson: videosStartedByPerson.union(vouchedVideos),
+            mutedByPerson: tabMuteModel.userMutedTabIDs,
+            leftByPerson: isPersonsAct(at: now),
             isEnabled: effectiveVideoLeaveMode.showsVideo,
             settings: store.autoPiPPolicy,
             now: now

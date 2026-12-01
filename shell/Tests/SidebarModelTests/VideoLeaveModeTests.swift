@@ -102,8 +102,43 @@ final class VideoLeaveModeTests: XCTestCase {
         XCTAssertEqual(VideoLeaveMode.migrate(in: suite, sidebarVideoAvailable: false), .pictureInPicture)
         VideoLeaveMode.sidebar.save(to: suite)
         XCTAssertEqual(VideoLeaveMode.load(from: suite), .sidebar, "the stored choice, whatever the engine can do: effective() decides its use")
-        suite.set("somethingElse", forKey: VideoLeaveMode.defaultsKey)
-        XCTAssertEqual(VideoLeaveMode.load(from: suite), .pictureInPicture, "a value this build does not know reads as nothing stored")
+    }
+
+    /// Security PRE-video-leave-modes-tab-118.md §1: an unknown or corrupt stored value is the
+    /// default, never a crash, and never a reason to read the old switches again.
+    func testAnUnknownOrCorruptStoredValueReadsAsTheDefault() {
+        let broken: [Any] = ["somethingElse", "", "PictureInPicture", 7, true, 2.5, Data([0xFF, 0x00]), ["sidebar"], ["mode": "sidebar"], Date()]
+        for value in broken {
+            let suite = defaults()
+            // The old switches say Controls only: a broken new value must not fall back to them.
+            suite.set(false, forKey: VideoLeaveMode.legacyAutomaticPictureInPictureKey)
+            suite.set(true, forKey: VideoLeaveMode.legacySidebarVideoKey)
+            suite.set(value, forKey: VideoLeaveMode.defaultsKey)
+            XCTAssertEqual(VideoLeaveMode.load(from: suite), .pictureInPicture, "\(type(of: value)) \(value)")
+            XCTAssertNil(VideoLeaveMode.stored(in: suite))
+            XCTAssertTrue(VideoLeaveMode.isStored(in: suite))
+            XCTAssertNil(VideoLeaveMode.migrate(in: suite, sidebarVideoAvailable: true), "what is there is never written over")
+            XCTAssertEqual(suite.object(forKey: VideoLeaveMode.defaultsKey) as? NSObject, value as? NSObject,
+                           "another build's choice survives this one")
+        }
+    }
+
+    /// The migration's marker is the key itself: once anything is stored, no later launch migrates,
+    /// whatever the person chose since and whatever the old switches say by then.
+    func testMigrationNeverOverwritesALaterChoice() {
+        let suite = defaults()
+        suite.set(true, forKey: VideoLeaveMode.legacySidebarVideoKey)
+        XCTAssertEqual(VideoLeaveMode.migrate(in: suite, sidebarVideoAvailable: true), .sidebar)
+        for choice in VideoLeaveMode.allCases {
+            choice.save(to: suite)
+            for available in [false, true] {
+                XCTAssertNil(VideoLeaveMode.migrate(in: suite, sidebarVideoAvailable: available))
+                XCTAssertEqual(VideoLeaveMode.load(from: suite), choice, "launch after launch")
+            }
+        }
+        // Only these three keys exist, and the old two are as they were.
+        XCTAssertEqual(suite.object(forKey: VideoLeaveMode.legacySidebarVideoKey) as? Bool, true)
+        XCTAssertNil(suite.object(forKey: VideoLeaveMode.legacyAutomaticPictureInPictureKey))
     }
 
     // MARK: One video

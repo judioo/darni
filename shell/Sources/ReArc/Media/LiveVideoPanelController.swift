@@ -13,7 +13,14 @@ import SidebarModel
 final class LiveVideoPanelController {
     private weak var model: BrowserViewModel?
     private var panel: NSPanel?
-    private(set) var tabID: Tab.ID?
+    /// Keeps the picture's shape while the panel is resized: the source line under it has a fixed height.
+    private let sizer = LiveVideoPanelSizer()
+    /// Whose video the panel holds: a sidebar tab's, or a private window's tab's.
+    private(set) var target: BrowserViewModel.LivePanelTarget?
+    var tabID: Tab.ID? {
+        if case .tab(let id)? = target { return id }
+        return nil
+    }
     /// The last frame, so the panel reopens where it was (Arc `lastVideoPIPPosition`).
     private var lastFrame: NSRect?
 
@@ -33,25 +40,30 @@ final class LiveVideoPanelController {
 
     private func apply() {
         guard let model else { return }
-        let target = model.livePlacements.keys.sorted { $0.uuidString < $1.uuidString }.first { id in
-            model.effectiveLivePlacement(for: id) == .panel && model.liveVideo(for: id) != nil
-        }
-        guard let target, let video = model.liveVideo(for: target) else {
+        switch model.resolveLivePanelTarget() {
+        case .tab(let id)?:
+            guard let video = model.liveVideo(for: id) else { return hide() }
+            show(.tab(id), video: video, model: model) {
+                AnyView(LiveVideoPanelContent(model: model, tabID: id, video: video, onDrag: $0))
+            }
+        case .privateTab(let windowID, let tabID)?:
+            guard let found = model.privateLiveVideo, found.window.id == windowID, found.tab.id == tabID else { return hide() }
+            show(.privateTab(window: windowID, tab: tabID), video: found.video, model: model) {
+                AnyView(PrivateLiveVideoPanelContent(model: model, window: found.window, tab: found.tab, video: found.video, onDrag: $0))
+            }
+        case nil:
             hide()
-            return
         }
-        show(tabID: target, video: video, model: model)
     }
 
-    private func show(tabID: Tab.ID, video: any LiveVideoHandle, model: BrowserViewModel) {
-        let panel = self.panel ?? makePanel()
+    private func show(_ target: BrowserViewModel.LivePanelTarget, video: any LiveVideoHandle, model: BrowserViewModel,
+                      content: (@escaping (Bool) -> Void) -> AnyView) {
+        let panel = self.panel ?? Self.makePanel()
         self.panel = panel
-        if self.tabID != tabID || panel.contentView == nil {
-            self.tabID = tabID
-            let content = LiveVideoPanelContent(model: model, tabID: tabID, video: video) { [weak self] ended in
-                self?.drag(ended: ended)
-            }
-            let hosting = NSHostingView(rootView: content)
+        panel.delegate = sizer
+        if self.target != target || panel.contentView == nil {
+            self.target = target
+            let hosting = NSHostingView(rootView: content { [weak self] ended in self?.drag(ended: ended) })
             hosting.frame = NSRect(origin: .zero, size: panel.frame.size)
             hosting.autoresizingMask = [.width, .height]
             hosting.wantsLayer = true
@@ -60,14 +72,20 @@ final class LiveVideoPanelController {
             panel.contentView = hosting
         }
         if let size = video.naturalSize, size.width > 0, size.height > 0 {
-            panel.contentAspectRatio = size
+            sizer.aspect = size.width / size.height
+            // The video's shape changed (or is known now): the picture keeps the panel's width.
+            let fitted = LiveVideoPanelLayout.size(width: panel.frame.width, aspect: sizer.aspect)
+            if panel.isVisible, abs(fitted.height - panel.frame.height) > 0.5 {
+                panel.setFrame(NSRect(x: panel.frame.minX, y: panel.frame.maxY - fitted.height, width: fitted.width, height: fitted.height), display: true)
+            }
         }
         if !panel.isVisible {
             // On the display the person is looking at: the last frame's place
             // there, or the corner; a panel on another display is out of sight.
             let screens = NSScreen.screens.map(\.visibleFrame)
-            let target = anchorScreen()?.visibleFrame ?? screens.first ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-            panel.setFrame(Self.frame(last: lastFrame, naturalSize: video.naturalSize, screens: screens, on: target), display: false)
+            let screen = anchorScreen()?.visibleFrame ?? screens.first ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+            panel.setFrame(Self.frame(last: lastFrame, naturalSize: video.naturalSize, screens: screens, on: screen), display: false)
+            // In front without activating Darni or taking the keyboard (`LiveVideoPanel`).
             panel.orderFrontRegardless()
         }
         let shown = panel.isVisible && Self.isOnScreen(panel.frame) ? tabID : nil
@@ -76,12 +94,12 @@ final class LiveVideoPanelController {
 
     private func hide() {
         if model?.livePanelTabID != nil { model?.livePanelTabID = nil }
+        target = nil
         guard let panel, panel.isVisible || panel.contentView != nil else { return }
         lastFrame = panel.frame
         panel.orderOut(nil)
         // Dropping the hosting view takes the video view out of this window.
         panel.contentView = nil
-        tabID = nil
     }
 
     /// Most of the panel lies on some display.
@@ -103,10 +121,13 @@ final class LiveVideoPanelController {
         dragAnchor = ended ? nil : mouse
     }
 
-    private func makePanel() -> NSPanel {
+    /// The panel, not yet on screen. It never becomes key or main, so showing
+    /// it neither activates Darni nor takes the keyboard from the page or the
+    /// app the person is in; its buttons answer the pointer all the same.
+    static func makePanel() -> NSPanel {
         let visible = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let panel = NSPanel(contentRect: Self.frame(last: nil, naturalSize: nil, screens: [visible], on: visible), styleMask: [.borderless, .nonactivatingPanel, .resizable],
-                            backing: .buffered, defer: false)
+        let panel = LiveVideoPanel(contentRect: Self.frame(last: nil, naturalSize: nil, screens: [visible], on: visible),
+                                   styleMask: [.borderless, .nonactivatingPanel, .resizable], backing: .buffered, defer: true)
         panel.level = .floating
         panel.isFloatingPanel = true
         panel.hidesOnDeactivate = false
@@ -116,7 +137,7 @@ final class LiveVideoPanelController {
         panel.isOpaque = false
         panel.hasShadow = true
         panel.isReleasedWhenClosed = false
-        panel.minSize = NSSize(width: 200, height: 112)
+        panel.minSize = LiveVideoPanelLayout.size(width: LiveVideoPanelLayout.minimumWidth, aspect: 16.0 / 9.0)
         panel.title = "Picture in Picture"
         return panel
     }
@@ -148,8 +169,65 @@ final class LiveVideoPanelController {
         }
         var aspect = 16.0 / 9.0
         if let natural, natural.width > 0, natural.height > 0 { aspect = natural.width / natural.height }
-        let width: CGFloat = 320, height = (width / aspect).rounded()
-        return NSRect(x: target.maxX - width - 16, y: target.minY + 16, width: width, height: height)
+        let size = LiveVideoPanelLayout.size(width: 320, aspect: aspect)
+        return NSRect(x: target.maxX - size.width - 16, y: target.minY + 16, width: size.width, height: size.height)
+    }
+}
+
+/// The floating panel's shape: the picture at the video's aspect, and under
+/// it Darni's own line saying where the video comes from (`VideoSourceLabel`).
+/// The line is outside the picture: nothing the page draws reaches it.
+enum LiveVideoPanelLayout {
+    static let sourceLineHeight: CGFloat = 22
+    static let minimumWidth: CGFloat = 200
+
+    static func size(width: CGFloat, aspect: CGFloat) -> NSSize {
+        let width = max(minimumWidth, width.rounded())
+        return NSSize(width: width, height: (width / max(0.1, aspect)).rounded() + sourceLineHeight)
+    }
+}
+
+/// The panel itself: never key, never main.
+final class LiveVideoPanel: NSPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+}
+
+/// Resizing keeps the picture's aspect over the fixed source line.
+final class LiveVideoPanelSizer: NSObject, NSWindowDelegate {
+    var aspect: CGFloat = 16.0 / 9.0
+
+    func windowWillResize(_ sender: NSWindow, to frameSize: NSSize) -> NSSize {
+        LiveVideoPanelLayout.size(width: frameSize.width, aspect: aspect)
+    }
+}
+
+/// Darni's line under (or beside) a video that plays outside its page: the
+/// page's host, with the session it belongs to when that is a private window
+/// or a container. It is one line of Darni's own, never the page's.
+struct VideoSourceLine: View {
+    let label: VideoSourceLabel
+    var onDark = true
+
+    var body: some View {
+        HStack(spacing: 4) {
+            switch label.context {
+            case .privateWindow?: Image(systemName: "eyes").font(.system(size: 9, weight: .semibold))
+            case .container?: Image(systemName: "shippingbox.fill").font(.system(size: 9, weight: .semibold))
+            case nil: Image(systemName: "globe").font(.system(size: 9, weight: .semibold))
+            }
+            Text(label.text)
+                .font(.system(size: 11, weight: .medium))
+                .lineLimit(1)
+                .truncationMode(.head)
+            Spacer(minLength: 0)
+        }
+        .foregroundStyle(onDark ? Color.white.opacity(0.85) : Color.primary.opacity(0.7))
+        .padding(.horizontal, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Video from \(label.text)")
+        .accessibilityIdentifier("liveVideoSource")
     }
 }
 
@@ -163,19 +241,89 @@ struct LiveVideoPanelContent: View {
     let onDrag: (Bool) -> Void
 
     var body: some View {
-        ZStack {
-            Color.black
-            LiveVideoHostView(video: video, owner: .panel)
-            if model.blankLiveVideos.contains(tabID) {
-                LiveVideoStill(model: model, tabID: tabID)
+        VStack(spacing: 0) {
+            ZStack {
+                Color.black
+                LiveVideoHostView(video: video, owner: .panel)
+                if model.blankLiveVideos.contains(tabID) {
+                    LiveVideoStill(model: model, tabID: tabID)
+                }
+                LiveVideoControls(model: model, tabID: tabID, video: video, style: .panel)
+                    .simultaneousGesture(DragGesture(minimumDistance: 4)
+                        .onChanged { _ in onDrag(false) }
+                        .onEnded { _ in onDrag(true) })
             }
-            LiveVideoControls(model: model, tabID: tabID, video: video, style: .panel)
-                .simultaneousGesture(DragGesture(minimumDistance: 4)
-                    .onChanged { _ in onDrag(false) }
-                    .onEnded { _ in onDrag(true) })
+            .clipped()
+            VideoSourceLine(label: model.videoSourceLabel(for: tabID))
+                .frame(height: LiveVideoPanelLayout.sourceLineHeight)
+                .background(Color(white: 0.11))
         }
         .ignoresSafeArea()
         .task(id: video.overlayID) { await model.watchLiveVideo(tabID) }
+    }
+}
+
+/// The panel for a private tab's video: the picture, its own few controls
+/// (back to its window's tab, play or pause, close), and the source line
+/// marked Private. It has no strip, no sidebar card and no minimize: a
+/// private tab's video is here or in its page.
+struct PrivateLiveVideoPanelContent: View {
+    let model: BrowserViewModel
+    let window: PrivateWindowModel
+    let tab: PrivateTab
+    let video: any LiveVideoHandle
+    let onDrag: (Bool) -> Void
+    @State private var isHovering = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ZStack {
+                Color.black
+                LiveVideoHostView(video: video, owner: .panel)
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture { backToTab() }
+                    .simultaneousGesture(DragGesture(minimumDistance: 4)
+                        .onChanged { _ in onDrag(false) }
+                        .onEnded { _ in onDrag(true) })
+                if isHovering {
+                    HStack(spacing: 16) {
+                        button("arrow.up.backward.square", help: "Back to Tab", action: backToTab)
+                        button(video.isPlaying ? "pause.fill" : "play.fill", help: video.isPlaying ? "Pause" : "Play") {
+                            video.perform(.togglePlayPause)
+                        }
+                        button("xmark", help: "Close Player") { video.perform(.closeAndPause) }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(.black.opacity(0.45), in: Capsule())
+                    .transition(.opacity)
+                }
+            }
+            .clipped()
+            .onHover { hovering in withAnimation(.easeOut(duration: 0.15)) { isHovering = hovering } }
+            VideoSourceLine(label: model.videoSourceLabel(for: tab))
+                .frame(height: LiveVideoPanelLayout.sourceLineHeight)
+                .background(Color(white: 0.11))
+        }
+        .ignoresSafeArea()
+    }
+
+    private func backToTab() {
+        model.showPrivateTab(tab.id, in: window)
+        video.perform(.backToTab)
+    }
+
+    private func button(_ systemName: String, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 15)).foregroundStyle(.white)
+                .frame(width: 28, height: 28)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .accessibilityLabel(help)
     }
 }
 

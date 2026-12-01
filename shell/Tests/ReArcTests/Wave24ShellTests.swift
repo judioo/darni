@@ -253,6 +253,9 @@ final class Wave24ShellTests: XCTestCase {
         model.videoLeaveMode = .pictureInPicture
         model.loadSelectedIfNeeded()
         model.mediaStateByTab[a.id] = WebMediaState(isPlaying: true, isAudible: true, canPictureInPicture: true)
+        // A video the person started (this page's engine is WebKit's, on nothing: vouched for), left by their own key.
+        model.vouchedVideos.insert(a.id)
+        model.noteUserInput()
         model.selectTab(b.id)
         XCTAssertEqual(model.autoPiPEnteredTabIDs, [a.id], "leaving the playing video put it in PiP")
 
@@ -268,6 +271,7 @@ final class Wave24ShellTests: XCTestCase {
 
         model.mediaStateByTab[a.id]?.isPictureInPicture = false
         model.videoLeaveMode = .controlsOnly
+        model.noteUserInput()
         model.selectTab(b.id)
         XCTAssertTrue(model.autoPiPEnteredTabIDs.isEmpty, "the setting is Controls only")
         XCTAssertEqual(VideoLeaveMode.stored(in: model.externalLinkDefaults), .controlsOnly)

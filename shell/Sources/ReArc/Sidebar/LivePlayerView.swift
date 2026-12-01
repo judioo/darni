@@ -31,6 +31,9 @@ struct LivePlayerCard: View {
             }
             .frame(height: CGFloat(height))
             .clipped()
+            // Darni's own line, outside the picture: where the video comes from.
+            VideoSourceLine(label: model.videoSourceLabel(for: info.id), onDark: false)
+                .frame(height: 18)
             MediaStripRow(model: model, info: info)
         }
         .clipShape(RoundedRectangle(cornerRadius: MediaStripMetrics.radius, style: .continuous))
@@ -250,6 +253,19 @@ final class LiveVideoContainerView: NSView {
     init(owner: LiveVideoHostView.Owner) {
         self.owner = owner
         super.init(frame: .zero)
+        // The engine's picture is cut to this view, whatever the engine does with its layers: a
+        // page's video never covers Darni's controls, the address field or anything outside its
+        // card (security PRE-video-leave-modes-tab-118.md §3). tab/118 changes where that layer sits.
+        wantsLayer = true
+        clipsToBounds = true
+        layer?.masksToBounds = true
+    }
+
+    /// AppKit makes a layer anew when the view moves between windows: it is cut again.
+    override func makeBackingLayer() -> CALayer {
+        let layer = super.makeBackingLayer()
+        layer.masksToBounds = true
+        return layer
     }
 
     @available(*, unavailable)

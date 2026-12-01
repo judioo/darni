@@ -1799,6 +1799,7 @@ final class ChromiumSelfTest {
                 // The owner's black panel: YouTube's hardware-decoded MSE video, not /pip's software VP8.
                 try await liveVideoChecks(model: model, store: store, home: tabA, homeEngine: engineA, other: tabB, window: first,
                                           path: "/pip-mse")
+                try await privateLiveVideoChecks(model: model, base: base, window: first)
             } else {
                 log("ABI-GAP pip_embedded not advertised (ABI minor < 43): PiP uses Chromium's window and strips have no track state")
             }
@@ -5111,6 +5112,13 @@ extension ChromiumSelfTest {
         let leaveMode = model.videoLeaveMode
         model.videoLeaveMode = .controlsOnly
         defer { model.videoLeaveMode = leaveMode }
+        // The setting is written to the run's scratch domain, never to the person's own
+        // (security PRE-video-leave-modes-tab-118.md §1; SelfTestDefaultsWatch judges the whole run).
+        try check(model.externalLinkDefaults !== UserDefaults.standard, "the self-test's model saves settings to the person's own domain")
+        // (Already Controls only: nothing changed, so nothing was written.)
+        try check(leaveMode == .controlsOnly || VideoLeaveMode.stored(in: model.externalLinkDefaults) == .controlsOnly,
+                  "the video setting was not written to the self-test's scratch domain")
+        try check(!model.migratesSettingsOnStartup, "the self-test's model would migrate the person's video setting")
         model.selectTab(tab.id)
         engine.load(URL(string: "\(serverBase)/pip")!)
         try await wait("PiP fixture playing", timeout: 25) {
@@ -5145,6 +5153,38 @@ extension ChromiumSelfTest {
 
         // 2. Automatic PiP: switching to another tab puts the playing video in PiP; coming back ends it.
         model.videoLeaveMode = .pictureInPicture
+        // First the rule (security PRE-video-leave-modes-tab-118.md §2), on the engine's own answers: this
+        // fixture's video has no sound and started by itself, so the person leaving its tab moves nothing.
+        // (A covered or locked window's own trigger can still open Picture in Picture once the video is
+        // vouched for; these checks read what the tab switch did, and put the video back after each.)
+        func backOnItsTab() async throws {
+            if model.isPictureInPicture(tab.id) { model.setPictureInPicture(false, tabID: tab.id) }
+            model.selectTab(tab.id)
+            try await wait("the video back in its tab", timeout: 10) { !model.isPictureInPicture(tab.id) }
+        }
+        model.noteUserInput()
+        model.selectTab(other.id)
+        try await Task.sleep(nanoseconds: 1_500_000_000)
+        let refusal = model.videoLeaveRefusal(for: tab.id)
+        try check(!model.isPictureInPicture(tab.id) && !model.autoPiPEnteredTabIDs.contains(tab.id) && refusal != nil,
+                  "a silent video that started by itself went to Picture in Picture on leaving its tab (refusal \(String(describing: refusal)))")
+        try await backOnItsTab()
+        // Vouched for from here (sound and the person's start), a tab change a program asks for still moves nothing,
+        model.vouchedVideos.insert(tab.id)
+        defer { model.vouchedVideos.remove(tab.id) }
+        model.noteUserInput()
+        model.asProgram { model.selectTab(other.id) }
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        try check(!model.autoPiPEnteredTabIDs.contains(tab.id), "a tab change made for a program put the video in Picture in Picture")
+        try await backOnItsTab()
+        // nor one with no key, button or swipe of the person's behind it,
+        model.lastPersonAct = nil
+        model.selectTab(other.id)
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        try check(!model.autoPiPEnteredTabIDs.contains(tab.id), "a tab change with no act of the person put the video in Picture in Picture")
+        try await backOnItsTab()
+        // and the person's own does.
+        model.noteUserInput()
         model.selectTab(other.id)
         try await wait("automatic PiP on switching away", timeout: 10) {
             model.isPictureInPicture(tab.id) && model.autoPiPEnteredTabIDs.contains(tab.id) && engine.pageTitle == "pip-in"
@@ -5153,10 +5193,12 @@ extension ChromiumSelfTest {
         try await wait("automatic PiP ends when the tab is shown again", timeout: 10) {
             !model.isPictureInPicture(tab.id) && !model.autoPiPEnteredTabIDs.contains(tab.id) && engine.pageTitle == "pip-out"
         }
-        var paths = ["command in and out", "automatic on switching away, back on return"]
+        var paths = ["command in and out", "nothing moves for a silent self-started video (\(refusal?.rawValue ?? "?")), for a program's tab change "
+                     + "or without the person's act", "automatic on switching away, back on return"]
 
         // 2b. The setting's other choices, and one video moved from its strip (VideoLeaveMode).
         model.videoLeaveMode = .controlsOnly
+        model.noteUserInput()
         model.selectTab(other.id)
         try await wait("Controls only: the strip for the tab left playing", timeout: 10) { model.mediaStrips(in: nil).contains(tab.id) }
         try await Task.sleep(nanoseconds: 1_000_000_000)
@@ -5186,6 +5228,7 @@ extension ChromiumSelfTest {
             model.videoLeaveMode = .sidebar
             try check(model.effectiveVideoLeaveMode == .pictureInPicture && !model.videoMoves(for: tab.id).contains(.sidebar),
                       "In the sidebar is in effect, or offered for one video, on an engine without sidebar video")
+            model.noteUserInput()
             model.selectTab(other.id)
             try await wait("In the sidebar without sidebar video: Picture in Picture on leaving", timeout: 10) {
                 model.isPictureInPicture(tab.id) && model.autoPiPEnteredTabIDs.contains(tab.id) && engine.pageTitle == "pip-in"
@@ -5200,6 +5243,7 @@ extension ChromiumSelfTest {
         model.videoLeaveMode = .pictureInPicture
 
         // 3. Back to tab (phase 2) from the overlay's button shows the tab again.
+        model.noteUserInput()
         model.selectTab(other.id)
         try await wait("automatic PiP for back-to-tab", timeout: 10) { model.isPictureInPicture(tab.id) }
         if embedded, let video = engine.videoOverlay {
@@ -6995,7 +7039,11 @@ extension ChromiumSelfTest {
         try await wait("pip_available for the live video tab", timeout: 15) { model.mediaState(for: tab.id).canPictureInPicture }
         try check(!model.mediaStrips(in: nil).contains(tab.id), "a strip showed while its tab is on screen")
 
-        // 1. Switch away: the strip and the live video in the sidebar.
+        // 1. Switch away: the strip and the live video in the sidebar. The fixture is silent and starts by
+        // itself, so the test vouches for it and leaves as the person does (the rule itself: the PiP step).
+        model.vouchedVideos.insert(tab.id)
+        defer { model.vouchedVideos.remove(tab.id) }
+        model.noteUserInput()
         model.selectTab(other.id)
         try await wait("live video in the sidebar after switching away", timeout: 10) {
             model.sidebarLiveVideoTabID(in: nil) == tab.id && engine.videoOverlay?.view.window === window
@@ -7055,6 +7103,11 @@ extension ChromiumSelfTest {
         }
         try check(model.mediaStrips(in: nil).contains(tab.id), "no strip beside the floating panel")
         try presentedInView(video.view, label: "the floating panel (\(path), \(decoding))")
+        let source = model.videoSourceLabel(for: tab.id).text
+        try check(model.livePanel.window.flatMap { accessibilityElement(in: $0, labelled: "Video from \(source)") } != nil,
+                  "the floating panel does not show where its video comes from ('\(source)')")
+        try check(model.livePanel.window?.isKeyWindow == false && model.livePanel.window?.canBecomeKey == false,
+                  "the floating panel can take the keyboard")
         let panelScreen = try await onScreenVideo(video.view, label: "the floating panel (\(path), \(decoding))")
         model.minimizeLiveVideo(tab.id)
         try await wait("minimized into the strip", timeout: 5) {
@@ -7091,6 +7144,58 @@ extension ChromiumSelfTest {
 }
 
 extension ChromiumSelfTest {
+    /// Security PRE-video-leave-modes-tab-118.md §3 and §4, through the engine: a private tab's video goes to
+    /// the floating panel and nowhere else, under Darni's own line marked Private with the page's host; the
+    /// panel does not take the keyboard; and it closes with the private window. No synthesized input.
+    @MainActor
+    private func privateLiveVideoChecks(model: BrowserViewModel, base: String, window: NSWindow) async throws {
+        let leaveMode = model.videoLeaveMode
+        // The sidebar is the setting: a private tab's video must not follow it into a browser window's sidebar.
+        model.videoLeaveMode = .sidebar
+        defer { model.videoLeaveMode = leaveMode }
+        let privateWindow = model.openPrivateWindow(url: URL(string: "\(base)/pip")!)
+        guard let engine = privateWindow.engine as? ChromiumEngine else { throw Failure(description: "private window engine is not Chromium") }
+        try await wait("private live video fixture playing", timeout: 25) {
+            privateWindow.hostWindow != nil && (engine.pageTitle == "pip-playing" || engine.pageTitle?.hasPrefix("pip-err") == true)
+        }
+        try check(engine.pageTitle == "pip-playing", "private live video fixture: '\(engine.pageTitle ?? "")'")
+        try await wait("pip_available for the private tab", timeout: 15) { engine.mediaState.canPictureInPicture }
+        let keyBefore = NSApp.keyWindow
+        engine.setPictureInPicture(true)
+        try await wait("the private tab's video in the floating panel", timeout: 10) {
+            model.livePanel.isShowing && engine.videoOverlay?.view.window === model.livePanel.window
+        }
+        guard let video = engine.videoOverlay, let panel = model.livePanel.window else { throw Failure(description: "no overlay for the private tab") }
+        try check(model.resolveLivePanelTarget() == .privateTab(window: privateWindow.id, tab: privateWindow.selectedTab.id),
+                  "the panel's video is not the private tab's: \(String(describing: model.resolveLivePanelTarget()))")
+        try check(model.sidebarLiveVideoTabID(in: nil) == nil && model.livePlacements.isEmpty && model.mediaStrips(in: nil).isEmpty,
+                  "a private tab's video has a place or a strip in a browser window's sidebar")
+        try check(video.view.window !== window, "the private tab's video is in the browser window")
+        try presentedInView(video.view, label: "the private tab's panel")
+        let label = model.videoSourceLabel(for: privateWindow.selectedTab)
+        try check(label.context == .privateWindow && label.site.contains("127.0.0.1"), "the private panel's source line: '\(label.text)'")
+        try check(accessibilityElement(in: panel, labelled: "Video from \(label.text)") != nil,
+                  "the panel does not show its source line '\(label.text)'")
+        try check(!panel.isKeyWindow && !panel.canBecomeKey && NSApp.keyWindow === keyBefore, "the panel took the keyboard")
+        // The page goes to another site: its player ends.
+        engine.load(URL(string: "http://localhost:\(URL(string: base)?.port ?? 0)/a")!)
+        try await wait("the panel closed when the private page went to another origin", timeout: 15) {
+            !model.livePanel.isShowing && engine.videoOverlay == nil
+        }
+        // Again, and this time the window closes under it.
+        engine.load(URL(string: "\(base)/pip")!)
+        try await wait("private live video fixture playing again", timeout: 25) { engine.pageTitle == "pip-playing" }
+        try await wait("pip_available for the private tab again", timeout: 15) { engine.mediaState.canPictureInPicture }
+        engine.setPictureInPicture(true)
+        try await wait("the private tab's video in the panel again", timeout: 10) { model.livePanel.isShowing }
+        model.closePrivateWindow(privateWindow)
+        try await wait("the panel closed with its private window", timeout: 15) {
+            !model.livePanel.isShowing && model.privateWindows[privateWindow.id] == nil && model.resolveLivePanelTarget() == nil
+        }
+        log("PASS private live video: the floating panel only (no sidebar card, no strip), under '\(label.text)'; "
+            + "the panel did not take the keyboard; it closed on another origin and with its private window")
+    }
+
     /// What the shell's layer presents, with no screen to read (`LiveVideoPresentation`):
     /// the engine's remote layer must start at the view's top-left corner. In 500 to
     /// 1615 it started at the bottom-left one, so the picture was drawn below a black
@@ -7102,6 +7207,12 @@ extension ChromiumSelfTest {
         try check(presentation == .inView,
                   "\(label): the engine's layer does not put the picture in its view (\(presentation)), "
                   + "so the view shows black while the compositor's copy shows the video")
+        // And it cannot reach anything of Darni's: the picture's frame is inside the shell's host
+        // view, which cuts at its bounds (security PRE-video-leave-modes-tab-118.md §3).
+        let containment = LiveVideoPresentation.containment(of: view)
+        try check(containment == .clippedInsideHost,
+                  "\(label): the picture is not held inside its host view (\(containment)): "
+                  + "a page's video could cover Darni's own controls")
     }
 
     /// The live video as it is on screen: a 3 x 3 grid inside `view`, read
@@ -11110,6 +11221,10 @@ extension ChromiumSelfTest {
 
         // (4) The owner's settings: Picture in Picture on leaving a video. The strip or a panel on screen shows the video.
         model.videoLeaveMode = .pictureInPicture
+        // The fixture is silent and starts by itself: vouched for, and left as the person leaves.
+        model.vouchedVideos.insert(tab.id)
+        defer { model.vouchedVideos.remove(tab.id) }
+        model.noteUserInput()
         model.selectSpace(otherSpace.id)
         try await wait("space switch back to '\(otherSpace.name)'", timeout: 5) { store.activeSpaceID == otherSpace.id }
         try await Task.sleep(nanoseconds: 1_500_000_000)

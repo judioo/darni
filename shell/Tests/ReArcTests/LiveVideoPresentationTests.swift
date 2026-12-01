@@ -11,40 +11,6 @@ import XCTest
 /// reads the layers the shell's view presents. These views are built the
 /// way the engine builds its own (`HostVideoOverlay`, `ui::DisplayCALayerTree`).
 final class LiveVideoPresentationTests: XCTestCase {
-    /// The engine's overlay view: layer-hosting, with Chromium's flipped
-    /// layer inside its root layer and the remote layer at that layer's origin.
-    private final class EngineView: NSView {
-        private let flips: Bool
-        let chromiumLayer = CALayer()
-
-        init(flipped: Bool, frame: NSRect = NSRect(x: 0, y: 0, width: 320, height: 180)) {
-            flips = flipped
-            super.init(frame: frame)
-            let background = CALayer()
-            chromiumLayer.isGeometryFlipped = true
-            chromiumLayer.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
-            chromiumLayer.anchorPoint = .zero
-            background.addSublayer(chromiumLayer)
-            layer = background
-            wantsLayer = true
-        }
-
-        @available(*, unavailable)
-        required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
-
-        override var isFlipped: Bool { flips }
-
-        /// The first frame: `DisplayCALayerTree::GotCALayerFrame`.
-        func presentRemoteLayer() throws -> CALayer {
-            let hostClass = try XCTUnwrap(NSClassFromString("CALayerHost") as? CALayer.Type)
-            let remote = hostClass.init()
-            remote.anchorPoint = .zero
-            remote.autoresizingMask = [.layerMaxXMargin, .layerMaxYMargin]
-            chromiumLayer.addSublayer(remote)
-            return remote
-        }
-    }
-
     /// A window that is never ordered in, with the view in a host as the sidebar card and the panel have it.
     private func place(_ view: NSView, inFlippedHost: Bool) -> NSWindow {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.borderless],
@@ -64,7 +30,7 @@ final class LiveVideoPresentationTests: XCTestCase {
 
     func testTheShippedFlippedViewDrawsThePictureBelowItself() throws {
         for inFlippedHost in [true, false] {
-            let view = EngineView(flipped: true)
+            let view = EngineLayerView(flipped: true)
             let window = place(view, inFlippedHost: inFlippedHost)
             _ = try view.presentRemoteLayer()
             let presentation = LiveVideoPresentation.of(view)
@@ -77,7 +43,7 @@ final class LiveVideoPresentationTests: XCTestCase {
 
     func testAnUnflippedViewPutsThePictureInItself() throws {
         for inFlippedHost in [true, false] {
-            let view = EngineView(flipped: false)
+            let view = EngineLayerView(flipped: false)
             let window = place(view, inFlippedHost: inFlippedHost)
             XCTAssertEqual(LiveVideoPresentation.of(view), .noRemoteLayer, "no frame yet")
             XCTAssertFalse(LiveVideoPresentation.noRemoteLayer.losesThePicture, "not presenting yet is not a lost picture")
@@ -96,7 +62,7 @@ final class LiveVideoPresentationTests: XCTestCase {
     }
 
     func testTheFlippedViewStaysWrongAtEverySize() throws {
-        let view = EngineView(flipped: true)
+        let view = EngineLayerView(flipped: true)
         let window = place(view, inFlippedHost: true)
         _ = try view.presentRemoteLayer()
         view.superview?.setFrameSize(NSSize(width: 240, height: 135))
@@ -107,7 +73,7 @@ final class LiveVideoPresentationTests: XCTestCase {
     }
 
     func testAHiddenLayerOnTheWayLosesThePicture() throws {
-        let view = EngineView(flipped: false)
+        let view = EngineLayerView(flipped: false)
         let window = place(view, inFlippedHost: true)
         let remote = try view.presentRemoteLayer()
         view.chromiumLayer.isHidden = true
@@ -157,7 +123,7 @@ final class LiveVideoPresentationTests: XCTestCase {
     /// before the engine has reported a first frame: that event can come
     /// seconds late, and the card that waited for it showed black meanwhile.
     func testTheShellsHostShowsTheVideoWithoutWaitingForTheFirstFrameEvent() throws {
-        let view = EngineView(flipped: false)
+        let view = EngineLayerView(flipped: false)
         _ = try view.presentRemoteLayer()
         let video = FakeVideo(view: view)
         XCTAssertFalse(video.hasFirstFrame)
@@ -170,7 +136,7 @@ final class LiveVideoPresentationTests: XCTestCase {
 
     /// A host that keeps the view clear (the card's old wait for the first frame) is a lost picture too.
     func testAHostThatKeepsTheViewClearLosesThePicture() throws {
-        let view = EngineView(flipped: false)
+        let view = EngineLayerView(flipped: false)
         _ = try view.presentRemoteLayer()
         let window = host(LiveVideoHostView(video: FakeVideo(view: view), owner: .sidebar).opacity(0))
         XCTAssertNotNil(view.window)

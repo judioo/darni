@@ -79,15 +79,25 @@ public enum VideoLeaveMode: String, CaseIterable, Codable, Sendable {
 
     // MARK: Stored choice and migration
 
-    /// The stored choice, or what the old switches say while nothing is
-    /// stored yet. Writes nothing: `migrate` stores the choice once the
-    /// engine's abilities are known.
+    /// The stored choice. A stored value this build cannot read (another
+    /// build's choice, a number, anything broken) is the default: never a
+    /// crash, and never the old switches again. While nothing at all is
+    /// stored, what the old switches say. Writes nothing: `migrate` stores
+    /// the choice once the engine's abilities are known.
     public static func load(from defaults: UserDefaults) -> VideoLeaveMode {
-        stored(in: defaults) ?? legacy(in: defaults, sidebarVideoAvailable: false)
+        guard isStored(in: defaults) else { return legacy(in: defaults, sidebarVideoAvailable: false) }
+        return stored(in: defaults) ?? defaultValue
     }
 
+    /// The stored choice when it is one this build knows.
     public static func stored(in defaults: UserDefaults) -> VideoLeaveMode? {
-        defaults.string(forKey: defaultsKey).flatMap(VideoLeaveMode.init(rawValue:))
+        (defaults.object(forKey: defaultsKey) as? String).flatMap(VideoLeaveMode.init(rawValue:))
+    }
+
+    /// Something is stored under the key, readable or not: the migration's
+    /// marker. The old switches are never consulted again once it is there.
+    public static func isStored(in defaults: UserDefaults) -> Bool {
+        defaults.object(forKey: defaultsKey) != nil
     }
 
     public func save(to defaults: UserDefaults) {
@@ -95,11 +105,13 @@ public enum VideoLeaveMode: String, CaseIterable, Codable, Sendable {
     }
 
     /// One time, from the two old switches: stores the choice they stood for
-    /// and returns it; nil when a choice is already stored. The old keys stay
-    /// as they were (an older build still reads them).
+    /// and returns it; nil when anything is stored under the key already, so
+    /// a choice made since (or one only a newer build can read) is never
+    /// written over. The old keys stay as they were (an older build still
+    /// reads them).
     @discardableResult
     public static func migrate(in defaults: UserDefaults, sidebarVideoAvailable: Bool) -> VideoLeaveMode? {
-        guard stored(in: defaults) == nil else { return nil }
+        guard !isStored(in: defaults) else { return nil }
         let mode = legacy(in: defaults, sidebarVideoAvailable: sidebarVideoAvailable)
         mode.save(to: defaults)
         return mode

@@ -16,7 +16,8 @@ final class MeetAutoPiPTests: XCTestCase {
         AutoPiPPolicy.tabSwitchPlan(
             previouslyVisible: previous, nowVisible: visible, media: media,
             hosts: [meet: "meet.google.com", video: "video.test", other: "other.test"],
-            autoEntered: autoEntered, inCall: inCall, isEnabled: enabled, settings: settings, now: now
+            autoEntered: autoEntered, inCall: inCall, startedByPerson: Set(media.keys), mutedByPerson: [], leftByPerson: true,
+            isEnabled: enabled, settings: settings, now: now
         )
     }
 
