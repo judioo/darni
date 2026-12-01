@@ -411,10 +411,11 @@ extension BrowserViewModel {
 
     // MARK: - Live video buttons
 
-    func popOutLiveVideo(_ tabID: Tab.ID) { livePlacements[tabID] = .panel }
-    func dockLiveVideo(_ tabID: Tab.ID) { livePlacements[tabID] = .sidebar }
+    // The player's own buttons move its video as the strip's menu does (`moveVideo`).
+    func popOutLiveVideo(_ tabID: Tab.ID) { moveVideo(tabID, to: .pictureInPicture) }
+    func dockLiveVideo(_ tabID: Tab.ID) { moveVideo(tabID, to: .sidebar) }
     /// Arc's minimize: the panel collapses into the strip, which offers "Open Picture in Picture".
-    func minimizeLiveVideo(_ tabID: Tab.ID) { livePlacements[tabID] = .minimized }
+    func minimizeLiveVideo(_ tabID: Tab.ID) { moveVideo(tabID, to: .controlsOnly) }
 
     /// Close (×): the session ends and the video pauses; the paused strip stays.
     func closeLiveVideo(_ tabID: Tab.ID) {
