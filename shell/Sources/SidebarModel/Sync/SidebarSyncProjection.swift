@@ -95,9 +95,12 @@ public enum SidebarSyncProjection {
             }
         }
 
-        // A group of a profile that is gone has no place: it is not written.
+        // A group of a profile that is gone has no place: it is not written. An extension's group
+        // (tab/116) is held back, with its tabs and any row of it, until the person hands it over.
         let groups = Dictionary(
-            snapshot.tabGroups.groups.filter { group in snapshot.profiles.contains { $0.id == group.profileID } }.map { ($0.id, $0) },
+            snapshot.tabGroups.groups.filter { group in
+                group.extensionOwnerID == nil && snapshot.profiles.contains { $0.id == group.profileID }
+            }.map { ($0.id, $0) },
             uniquingKeysWith: { first, _ in first }
         )
         let spaceRanks = SyncRanks.normalized(snapshot.spaces.map(\.sortRank))

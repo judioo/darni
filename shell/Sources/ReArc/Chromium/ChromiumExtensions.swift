@@ -122,9 +122,13 @@ private let extensionActionCallback: ReArcExtensionActionCallback = { context, e
 
 private let extensionTabRequestCallback: ReArcExtensionTabRequestCallback = { context, event in
     guard let e = event?.pointee, let kind = ExtensionTabRequestKind(rawValue: e.kind) else { return }
+    // A move's index is asked while the request is open (ABI 1.79).
+    var index: Int32 = -1
+    if kind == .move, e.phase == 0 { _ = ReArcExtensionTabRequestGetIndex(e.request_id, &index) }
     let copied = ExtensionTabRequest(
         id: e.request_id, profileID: e.profile_id, tabID: e.tab_id, openerTabID: e.opener_tab_id, windowID: e.window_id,
-        kind: kind, isWithdrawal: e.phase == 1, active: e.active, url: string(e.url), extensionID: string(e.extension_id)
+        kind: kind, isWithdrawal: e.phase == 1, active: e.active, url: string(e.url), extensionID: string(e.extension_id),
+        index: index
     )
     MainActor.assumeIsolated { extensionRuntime(context).handleExtensionTabRequest(copied) }
 }

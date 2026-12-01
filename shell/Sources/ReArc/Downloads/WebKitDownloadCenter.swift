@@ -66,10 +66,10 @@ final class WebKitDownloadCenter: NSObject, DownloadBackend {
         emit(id, kind: existing == nil ? .created : .updated)
     }
 
-    /// The page a download started on. A private window's (non-persistent
-    /// store), or one with no page, reports nothing and is never tidied.
+    /// The page a download started on. A private window's (a store that is
+    /// no profile's), or one with no page, reports nothing and is never tidied.
     static func origin(of webView: WKWebView?) -> DownloadOrigin {
-        guard let webView, webView.configuration.websiteDataStore.isPersistent else {
+        guard let webView, !WebKitProfileStores.isPrivate(webView.configuration.websiteDataStore) else {
             return DownloadOrigin(page: TidyDownloads.Origin(), isPrivate: true)
         }
         return DownloadOrigin(page: TidyDownloads.Origin(pageTitle: webView.title, pageHost: webView.url?.host()), isPrivate: false)

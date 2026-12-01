@@ -1,0 +1,480 @@
+From: ReArc Authors
+Subject: [PATCH] P-TAB-001 extension tab groups told to the host, creator-only changes (ABI 1.81)
+
+Security PRE-extension-tab-groups.md (tab/116, ABI 1.81). Since ABI 1.50 the engine kept extension
+tab groups to itself and the host showed grouped tabs as plain tabs, so Claude in Chrome's "Claude"
+group and OpenAI's session group were invisible in Darni.
+
+Now the host is told, and the person's edits are told back:
+- ReArcEngineSetTabGroupCallback: a ReArcTabGroupEvent after each change an extension's call, a
+  tab's close or a profile's end makes: 0 created, 1 updated (title, colour, collapsed), 2 removed,
+  3 tab joined, 4 tab left; the group ID, window, profile, tab, title, colour (Chromium's nine in
+  enum order) and the group's creator. Posted on main, in order, before the extension's answer.
+- ReArcTabGroupSetProperties (title, colour, collapsed), ReArcTabSetGroup (a tab in or out) and
+  ReArcTabGroupRemove (the person hands the group over or deletes it): tabGroups.onUpdated,
+  tabs.onUpdated(groupId) and tabGroups.onRemoved for the extensions. The host's own calls post no
+  host event (no echo, no loop), ReArcTabSetExtensionWindow's group change included.
+- ReArcTabGroupsGet lists the groups, then their tabs, for a host that starts late.
+- Only the extension that made a group may change it: tabs.group into it, tabs.ungroup or
+  regrouping a tab out of it, tabGroups.update and move answer another extension "No group with
+  id: N.", Chrome's error. Reading (get, query) stays as in Chrome.
+- A group stays in one logical window and one profile (ReArcTabSetGroup refuses another window's
+  tab). The host's own groups are never told to the engine.
+- A caller with no extension can neither make a group nor change one: an empty creator or caller
+  never matches (security MERGE-tab-116-engine.md).
+- The title in the host's events and in ReArcTabGroupsGet is at most 1024 bytes, cut on a UTF-8
+  character boundary: tabGroups.update sets no limit. The host caps and cleans it for display.
+
+ABI 1.81, feature extension_tab_groups_host, bridge 0.94.0. Nothing persisted.
+
+Tested: run_c_abi.py extension_tab_groups (new host and two fixtures driven through
+externally_connectable), off screen, on the release engine: each event kind in order with the
+creator's ID, window and profile; Chromium's colour index; another extension refused on update,
+move, group into, ungroup from and regroup out of, while it may read; a 6000-byte title reaches
+the host as 1024 bytes on a character boundary; the person's edits reach the
+extension and post no host event; bad values and another window's tab refused; the late-host
+list; a handover ends the extension's reach; ungrouping or closing a group's last tab removes it.
+otr_visibility: a private window's group reaches the host in its off-the-record profile and no
+extension that is not allowed in Incognito. check_abi181_imports.py: layouts kept, five functions, one struct and one callback type added,
+Swift adoption typechecks.
+
+Touches: rearc_extension_windows.{cc,h}, rearc_engine_abi.{h,mm},
+chrome/browser/extensions/api/tab_groups/tab_groups_api.cc, framework.exports, framework.order.
+
+First applied: 2026-11-30 onto Chromium 159.0.8154.34, after tab/117.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+diff --git a/chrome/app/framework.exports b/chrome/app/framework.exports
+index dc7386ff2f..535f805c2b 100644
+--- a/chrome/app/framework.exports
++++ b/chrome/app/framework.exports
+@@ -78,6 +78,11 @@ _ReArcDebuggerStop
+ _ReArcDebuggerGetSessions
+ _ReArcExtensionTabRequestGetIndex
+ _ReArcProfileDisableExtension
++_ReArcEngineSetTabGroupCallback
++_ReArcTabGroupSetProperties
++_ReArcTabSetGroup
++_ReArcTabGroupRemove
++_ReArcTabGroupsGet
+ _ReArcEngineSetDownloadHistoryCallback
+ _ReArcDownloadSetHistoryPolicy
+ _ReArcDownloadLoadHistory
+diff --git a/chrome/app/framework.order b/chrome/app/framework.order
+index 53e8efb4c7..6e7adfc651 100644
+--- a/chrome/app/framework.order
++++ b/chrome/app/framework.order
+@@ -87,6 +87,11 @@ _ReArcDebuggerStop
+ _ReArcDebuggerGetSessions
+ _ReArcExtensionTabRequestGetIndex
+ _ReArcProfileDisableExtension
++_ReArcEngineSetTabGroupCallback
++_ReArcTabGroupSetProperties
++_ReArcTabSetGroup
++_ReArcTabGroupRemove
++_ReArcTabGroupsGet
+ _ReArcEngineSetDownloadHistoryCallback
+ _ReArcDownloadSetHistoryPolicy
+ _ReArcDownloadLoadHistory
+diff --git a/chrome/browser/extensions/api/tab_groups/tab_groups_api.cc b/chrome/browser/extensions/api/tab_groups/tab_groups_api.cc
+index 755def2e1a..db9f9f7cb2 100644
+--- a/chrome/browser/extensions/api/tab_groups/tab_groups_api.cc
++++ b/chrome/browser/extensions/api/tab_groups/tab_groups_api.cc
+@@ -352,7 +352,8 @@ ExtensionFunction::ResponseAction TabGroupsMoveFunction::Run() {
+   // window, so a move there is accepted and changes nothing.
+   if (rearc::IsEngineEmbeddedMode()) {
+     std::string error;
+-    auto group = rearc::GetExtensionGroup(this, group_id, &error);
++    // tab/116: only the group's creator may move it.
++    auto group = rearc::ChangeableExtensionGroup(this, group_id, &error);
+     if (!group) return RespondNow(Error(std::move(error)));
+     if (window_id && *window_id != group->window_id)
+       return RespondNow(Error("Moving a group to another window is unsupported."));
+diff --git a/chrome/browser/rearc_bridge/rearc_engine_abi.h b/chrome/browser/rearc_bridge/rearc_engine_abi.h
+index 361e493225..cb31b33b82 100644
+--- a/chrome/browser/rearc_bridge/rearc_engine_abi.h
++++ b/chrome/browser/rearc_bridge/rearc_engine_abi.h
+@@ -42,7 +42,7 @@ enum {
+   REARC_SCRIPT_ERROR = 17,
+   REARC_TIMEOUT = 18
+ };
+-enum { REARC_ABI_VERSION = 1, REARC_ABI_MINOR_VERSION = 80, REARC_MAX_BLOB_BYTES = 16777216 };
++enum { REARC_ABI_VERSION = 1, REARC_ABI_MINOR_VERSION = 81, REARC_MAX_BLOB_BYTES = 16777216 };
+ 
+ // kind: 0 created, 1 updated, 2 closed, 3 navigation committed, 4 failed.
+ // ABI 1.25 adds kind 5 discarded, 6 discard cleared (also on state refresh).
+@@ -1384,8 +1384,9 @@ REARC_ENGINE_EXPORT ReArcStatus ReArcTabGetExtensionState(uint64_t tab_id, ReArc
+ // Extension tab groups (extension_tab_groups, ABI 1.50): tabs.group/ungroup,
+ // tabGroups.get/query/update/move and tab/group events for mapped tabs, kept in
+ // the engine. A group stays in one window and ends with its last tab; a tab
+-// that leaves its window (or the host's mapping) leaves its group. No new
+-// functions: the host shows grouped tabs as ordinary tabs.
++// that leaves its window (or the host's mapping) leaves its group. Before
++// ABI 1.81 the host shows grouped tabs as ordinary tabs; from 1.81
++// (extension_tab_groups_host) it is told about them, below.
+ // extension_tab_size (tab/113, bridge 0.93.0; no signature change): a tab that
+ // answers a tabs.create or windows.create request and has never been shown is
+ // given the size of its window's active tab (else the calling tab's, else the
+@@ -2366,6 +2367,66 @@ REARC_ENGINE_EXPORT ReArcStatus ReArcDebuggerGetSessions(
+ // host calls it only from the person's click.
+ REARC_ENGINE_EXPORT ReArcStatus ReArcProfileDisableExtension(
+     uint64_t profile_id, const char* extension_id);
++// extension_tab_groups_host (ABI 1.81, tab/116, bridge 0.94.0; security
++// PRE-extension-tab-groups.md): the extension tab groups of ABI 1.50 told to
++// the host, so it shows them, and the person's edits told back to them.
++// - Only the extension that made a group may change it (tabs.group into it,
++//   tabs.ungroup or regrouping a tab out of it, tabGroups.update, move):
++//   another extension gets "No group with id: N.", Chrome's error. Reading
++//   (get, query) stays as in Chrome, where the caller sees one of its tabs.
++// - The host's own groups are never told to the engine: extensions cannot see
++//   or change them.
++// Events, posted on main after each change an extension's call, a tab's
++// close or a profile's end makes; never for the host's own calls below (no
++// echo). kind: 0 created, 1 updated (title, colour, collapsed), 2 removed
++// (its last tab left or closed, or its profile ended), 3 tab joined, 4 tab
++// left (tab_id set for 3 and 4; for 2 and 4 the group as it was). color:
++// Chromium's nine in their enum order, 0 grey, 1 blue, 2 red, 3 yellow,
++// 4 green, 5 pink, 6 purple, 7 cyan, 8 orange. extension_id: the group's
++// creator, never empty (a caller with no extension cannot make a group or
++// change one). title: at most 1024 bytes, cut on a character boundary;
++// untrusted (the host caps and cleans it before showing it). title and
++// extension_id are borrowed for the callback.
++// A group lives in one logical window and one profile (a container is its
++// own profile; a private window's tabs have their off-the-record profile).
++// Nothing is persisted.
++typedef struct ReArcTabGroupEvent {
++  uint64_t profile_id, tab_id;
++  int32_t group_id, window_id;
++  uint32_t kind, color;
++  bool collapsed;
++  const char* title;
++  const char* extension_id;
++} ReArcTabGroupEvent;
++typedef void (*ReArcTabGroupCallback)(void* context,
++                                      const ReArcTabGroupEvent* event);
++REARC_ENGINE_EXPORT void ReArcEngineSetTabGroupCallback(
++    ReArcTabGroupCallback callback, void* context);
++// The person's edits, sent to the extensions as tabGroups.onUpdated; no host
++// event. title null: unchanged; color -1: unchanged, else 0 to 8 as above;
++// collapsed -1: unchanged, 0 open, 1 closed. Unknown group: not_found; a value
++// out of range: invalid_argument; nothing changed: OK, no event.
++REARC_ENGINE_EXPORT ReArcStatus ReArcTabGroupSetProperties(int32_t group_id,
++                                                         const char* title,
++                                                         int32_t color,
++                                                         int32_t collapsed);
++// The person moves a mapped tab into a group (group_id >= 0) or out of its
++// group (-1): tabs.onUpdated(groupId) for the extensions, and
++// tabGroups.onRemoved when the group empties; no host event. The group must be
++// in the tab's window and profile (invalid_argument); unknown group:
++// not_found; a tab with no extension window (ABI 1.47): invalid_state.
++REARC_ENGINE_EXPORT ReArcStatus ReArcTabSetGroup(uint64_t tab_id,
++                                               int32_t group_id);
++// The group's tabs leave it and it ends (tabGroups.onRemoved): the person
++// handed it over (shared it into another space or pinned it) or deleted it.
++// The extension can no longer address it; a later group is a new one. No host
++// event. Unknown group: not_found.
++REARC_ENGINE_EXPORT ReArcStatus ReArcTabGroupRemove(int32_t group_id);
++// Calls `each` synchronously, for a host that starts or sets its callback
++// late: kind 0 once per group, then kind 3 once per grouped tab. Null `each`:
++// invalid_argument.
++REARC_ENGINE_EXPORT ReArcStatus ReArcTabGroupsGet(ReArcTabGroupCallback each,
++                                                void* context);
+ 
+ #ifdef __cplusplus
+ }  // extern "C"
+diff --git a/chrome/browser/rearc_bridge/rearc_engine_abi.mm b/chrome/browser/rearc_bridge/rearc_engine_abi.mm
+index 677631b308..914b2d82d0 100644
+--- a/chrome/browser/rearc_bridge/rearc_engine_abi.mm
++++ b/chrome/browser/rearc_bridge/rearc_engine_abi.mm
+@@ -966,6 +966,7 @@ bool ReArcEngineHasFeature(const char* feature) {
+          std::string(feature) == "extension_tab_size" ||
+          std::string(feature) == "extension_tab_move" ||
+          std::string(feature) == "extension_disable" ||
++         std::string(feature) == "extension_tab_groups_host" ||
+          std::string(feature) == "extension_tab_groups" ||
+          std::string(feature) == "autofill_save_prompts" ||
+          std::string(feature) == "http_auth" ||
+diff --git a/chrome/browser/rearc_bridge/rearc_extension_windows.cc b/chrome/browser/rearc_bridge/rearc_extension_windows.cc
+index 04f2fe7e2a..854b80cf37 100644
+--- a/chrome/browser/rearc_bridge/rearc_extension_windows.cc
++++ b/chrome/browser/rearc_bridge/rearc_extension_windows.cc
+@@ -41,9 +41,43 @@ namespace rearc {
+ namespace {
+ struct State { int window; bool active; int group = -1; };
+ namespace groups = extensions::api::tab_groups;
+-struct Group { int window; uint64_t profile; std::string title; groups::Color color; bool collapsed; };
++// creator: the extension that made the group (tab/116): only it may change
++// the group; others may read it where they see its tabs.
++struct Group { int window; uint64_t profile; std::string title; groups::Color color; bool collapsed; std::string creator; };
+ auto& Groups() { static base::NoDestructor<std::map<int, Group>> g; return *g; }
+ int next_group = 1;
++// tab/116 (extension_tab_groups_host): what extensions do to groups, told to
++// the host. Never what the host itself asked for (no echo).
++ReArcTabGroupCallback group_host = nullptr;
++void* group_context = nullptr;
++uint64_t group_epoch = 0;
++uint32_t ColorIndex(groups::Color c) {
++  return c == groups::Color::kNone ? 0 : static_cast<uint32_t>(c) - static_cast<uint32_t>(groups::Color::kGrey);
++}
++ReArcTabGroupEvent GroupEvent(uint32_t kind, int id, const Group& g, uint64_t tab) {
++  ReArcTabGroupEvent e{};
++  e.profile_id = g.profile; e.tab_id = tab; e.group_id = id; e.window_id = g.window;
++  e.kind = kind; e.color = ColorIndex(g.color); e.collapsed = g.collapsed;
++  return e;
++}
++// The title as it goes to the host: at most 1 KB, cut on a UTF-8 character
++// boundary (security MERGE-tab-116-engine.md: tabGroups.update sets no limit;
++// the shell's 64-character cap is the display rule, this bounds memory).
++std::string HostTitle(const std::string& title) {
++  constexpr size_t kMax = 1024;
++  if (title.size() <= kMax) return title;
++  size_t end = kMax;
++  while (end > 0 && (static_cast<unsigned char>(title[end]) & 0xC0) == 0x80) --end;
++  return title.substr(0, end);
++}
++void PostGroup(uint32_t kind, int id, const Group& g, uint64_t tab) {
++  if (!group_host) return;
++  ABIPost(base::BindOnce([](uint64_t expected, ReArcTabGroupEvent e, std::string title, std::string creator) {
++    if (!group_host || expected != group_epoch) return;
++    e.title = title.c_str(); e.extension_id = creator.c_str();
++    group_host(group_context, &e);
++  }, group_epoch, GroupEvent(kind, id, g, tab), HostTitle(g.title), g.creator));
++}
+ auto& States() { static base::NoDestructor<std::map<uint64_t, State>> s; return *s; }
+ int focused_window = 0;
+ ReArcExtensionTabRequestCallback host = nullptr;
+@@ -121,16 +155,23 @@ void BroadcastGroup(content::BrowserContext* browser_context, extensions::events
+   base::ListValue args; args.Append(GroupObject(id, it->second).ToValue());
+   Broadcast(browser_context, histogram, name, std::move(args));
+ }
+-// Moves a tab to group (-1: none). An emptied group is removed. Events are
+-// sent unless the tab is closing (its onRemoved stands for the change).
+-void SetGroup(uint64_t id, int group, bool events) {
++// Moves a tab to group (-1: none). An emptied group is removed. Extension
++// events are sent unless the tab is closing (its onRemoved stands for the
++// change). The host is told (tab left 4, tab joined 3, removed 2) unless the
++// change is its own call (from_host).
++void SetGroup(uint64_t id, int group, bool events, bool from_host = false) {
+   auto it = States().find(id); if (it == States().end() || it->second.group == group) return;
+   int old = it->second.group; it->second.group = group;
++  if (!from_host) {
++    if (old >= 0 && Groups().contains(old)) PostGroup(4, old, Groups().at(old), id);
++    if (group >= 0 && Groups().contains(group)) PostGroup(3, group, Groups().at(group), id);
++  }
+   auto* s = TabRegistry::Get().FindSession(id); if (!s) return;
+   if (events) TabUpdated(s->web_contents(), {"groupId"});
+   if (old < 0) return;
+   for (const auto& [other, state] : States()) if (state.group == old) return;
+   BroadcastGroup(s->web_contents()->GetBrowserContext(), extensions::events::TAB_GROUPS_ON_REMOVED, groups::OnRemoved::kEventName, old);
++  if (!from_host && Groups().contains(old)) PostGroup(2, old, Groups().at(old), 0);
+   Groups().erase(old);
+ }
+ bool Open(TabSession* s) {
+@@ -359,6 +400,7 @@ void ABICancelExtensionTabs(uint64_t tab, uint64_t profile) {
+   for (auto& [id,r] : Requests()) if ((tab && (r.event.tab_id == tab || r.event.opener_tab_id == tab)) || (profile && r.event.profile_id == profile)) ids.push_back(id);
+   for (auto id : ids) Cancel(id);
+   if (profile) {
++    for (const auto& [id, g] : Groups()) if (g.profile == profile) PostGroup(2, id, g, 0);
+     std::erase_if(Groups(), [&](const auto& g) { return g.second.profile == profile; });
+     for (auto& [id, state] : States()) if (!Groups().contains(state.group)) state.group = -1;
+   }
+@@ -394,13 +436,30 @@ bool VisibleGroup(ExtensionFunction* f, int id) {
+   return false;
+ }
+ std::string GroupNotFound(int id) { return "No group with id: " + base::NumberToString(id) + "."; }
++std::string Caller(ExtensionFunction* f) { return f->extension() ? f->extension()->id() : std::string(); }
++// tab/116 (security PRE-extension-tab-groups.md §1): only the group's creator
++// changes it. Another extension's group answers as not found, Chrome's shape.
++// An empty creator or caller (a function with no extension) never matches.
++bool Changeable(ExtensionFunction* f, int id) {
++  auto it = Groups().find(id);
++  const std::string caller = Caller(f);
++  return it != Groups().end() && !caller.empty() && !it->second.creator.empty() && it->second.creator == caller;
++}
++// A tab in another extension's group may not be moved out of it.
++bool TabsChangeable(ExtensionFunction* f, const std::vector<uint64_t>& tabs, std::string* error) {
++  for (auto tab : tabs) {
++    const int group = States().at(tab).group;
++    if (group >= 0 && !Changeable(f, group)) { *error = GroupNotFound(group); return false; }
++  }
++  return true;
++}
+ }  // namespace
+ int GroupExtensionTabs(ExtensionFunction* f, const std::vector<int>& ids, std::optional<int> group_id, std::optional<int> window_id, std::string* error) {
+   std::vector<uint64_t> tabs;
+   if (ids.empty() || !MappedTabs(f, ids, &tabs, error)) { if (error->empty()) *error = "No tabs to group."; return -1; }
+   int window = States().at(tabs[0]).window;
+   if (group_id) {
+-    if (!Groups().contains(*group_id) || !VisibleGroup(f, *group_id)) { *error = GroupNotFound(*group_id); return -1; }
++    if (!Groups().contains(*group_id) || !VisibleGroup(f, *group_id) || !Changeable(f, *group_id)) { *error = GroupNotFound(*group_id); return -1; }
+     window = Groups().at(*group_id).window;
+   } else if (window_id) {
+     window = *window_id == -2 ? CurrentWindow(f) : *window_id;
+@@ -408,8 +467,10 @@ int GroupExtensionTabs(ExtensionFunction* f, const std::vector<int>& ids, std::o
+   // Chromium would move the tabs; the host owns placement, so they must
+   // already be in the group's window.
+   for (auto tab : tabs) if (States().at(tab).window != window) { *error = "Tabs can only be grouped within their window."; return -1; }
++  if (!TabsChangeable(f, tabs, error)) return -1;
+   auto* contents = TabRegistry::Get().FindSession(tabs[0])->web_contents();
+   int group = group_id.value_or(0);
++  if (!group_id && Caller(f).empty()) { *error = "Tabs can only be grouped by an extension."; return -1; }
+   if (!group_id) {
+     std::set<groups::Color> used;
+     for (const auto& [id, g] : Groups()) used.insert(g.color);
+@@ -418,7 +479,8 @@ int GroupExtensionTabs(ExtensionFunction* f, const std::vector<int>& ids, std::o
+                    groups::Color::kPink, groups::Color::kPurple, groups::Color::kCyan, groups::Color::kOrange})
+       if (!used.contains(c)) { color = c; break; }
+     group = next_group++;
+-    Groups()[group] = {window, BridgeProfileId(Profile::FromBrowserContext(contents->GetBrowserContext())), "", color, false};
++    Groups()[group] = {window, BridgeProfileId(Profile::FromBrowserContext(contents->GetBrowserContext())), "", color, false, Caller(f)};
++    PostGroup(0, group, Groups().at(group), 0);
+     BroadcastGroup(contents->GetBrowserContext(), extensions::events::TAB_GROUPS_ON_CREATED, groups::OnCreated::kEventName, group);
+   }
+   for (auto tab : tabs) SetGroup(tab, group, true);
+@@ -426,7 +488,7 @@ int GroupExtensionTabs(ExtensionFunction* f, const std::vector<int>& ids, std::o
+ }
+ bool UngroupExtensionTabs(ExtensionFunction* f, const std::vector<int>& ids, std::string* error) {
+   std::vector<uint64_t> tabs;
+-  if (!MappedTabs(f, ids, &tabs, error)) return false;
++  if (!MappedTabs(f, ids, &tabs, error) || !TabsChangeable(f, tabs, error)) return false;
+   for (auto tab : tabs) SetGroup(tab, -1, true);
+   return true;
+ }
+@@ -435,6 +497,11 @@ std::optional<groups::TabGroup> GetExtensionGroup(ExtensionFunction* f, int id,
+   if (it == Groups().end() || !VisibleGroup(f, id)) { *error = GroupNotFound(id); return std::nullopt; }
+   return GroupObject(id, it->second);
+ }
++std::optional<groups::TabGroup> ChangeableExtensionGroup(ExtensionFunction* f, int id, std::string* error) {
++  auto group = GetExtensionGroup(f, id, error); if (!group) return std::nullopt;
++  if (!Changeable(f, id)) { *error = GroupNotFound(id); return std::nullopt; }
++  return group;
++}
+ base::ListValue QueryExtensionGroups(ExtensionFunction* f, const groups::Query::Params::QueryInfo& q) {
+   base::ListValue result;
+   int current = q.window_id && *q.window_id == -2 ? CurrentWindow(f) : 0;
+@@ -448,14 +515,16 @@ base::ListValue QueryExtensionGroups(ExtensionFunction* f, const groups::Query::
+   return result;
+ }
+ std::optional<groups::TabGroup> UpdateExtensionGroup(ExtensionFunction* f, int id, const groups::Update::Params::UpdateProperties& u, std::string* error) {
+-  auto group = GetExtensionGroup(f, id, error); if (!group) return std::nullopt;
++  auto group = ChangeableExtensionGroup(f, id, error); if (!group) return std::nullopt;
+   auto& g = Groups().at(id);
+   const Group before = g;
+   if (u.collapsed) g.collapsed = *u.collapsed;
+   if (u.color != groups::Color::kNone) g.color = u.color;
+   if (u.title) g.title = *u.title;
+-  if (g.collapsed != before.collapsed || g.color != before.color || g.title != before.title)
++  if (g.collapsed != before.collapsed || g.color != before.color || g.title != before.title) {
++    PostGroup(1, id, g, 0);
+     BroadcastGroup(f->browser_context(), extensions::events::TAB_GROUPS_ON_UPDATED, groups::OnUpdated::kEventName, id);
++  }
+   return GroupObject(id, g);
+ }
+ void UpdateExtensionWindow(ExtensionFunction* f, int window, const extensions::api::windows::Update::Params::UpdateInfo& u,
+@@ -502,7 +571,8 @@ ReArcStatus ReArcTabSetExtensionWindow(uint64_t id, int32_t window, bool active,
+     if (window && candidate && state.window == window && candidate->profile_id() != s->profile_id()) return REARC_INVALID_ARGUMENT;
+   }
+   auto previous = rearc::States().find(id);
+-  if (previous != rearc::States().end() && previous->second.window != window) rearc::SetGroup(id, -1, true);
++  // The host's own call: the tab leaves its group with no host event (tab/116).
++  if (previous != rearc::States().end() && previous->second.window != window) rearc::SetGroup(id, -1, true, true);
+   if (!window) { rearc::Observers().erase(id); rearc::States().erase(id); return REARC_OK; }
+   const bool created = previous == rearc::States().end();
+   const bool activated = active && (created || !previous->second.active || previous->second.window != window);
+@@ -674,3 +744,82 @@ void ReArcEngineSetLinkOpenCallback(ReArcLinkOpenCallback cb,void* ctx) {
+ ReArcStatus ReArcLinkOpenRespond(uint64_t id,uint64_t tab) {
+   return RespondCreation(id,tab,true);
+ }
++namespace rearc {
++namespace {
++content::BrowserContext* GroupContext(int group) {
++  for (const auto& [tab, state] : States()) {
++    if (state.group != group) continue;
++    if (auto* s = TabRegistry::Get().FindSession(tab)) return s->web_contents()->GetBrowserContext();
++  }
++  return nullptr;
++}
++}  // namespace
++}  // namespace rearc
++void ReArcEngineSetTabGroupCallback(ReArcTabGroupCallback callback, void* context) {
++  CHECK(pthread_main_np());
++  ++rearc::group_epoch;
++  rearc::group_host = callback;
++  rearc::group_context = context;
++}
++ReArcStatus ReArcTabGroupSetProperties(int32_t group_id, const char* title, int32_t color, int32_t collapsed) {
++  CHECK(pthread_main_np());
++  auto it = rearc::Groups().find(group_id);
++  if (it == rearc::Groups().end()) return REARC_NOT_FOUND;
++  if (color < -1 || color > 8 || collapsed < -1 || collapsed > 1) return REARC_INVALID_ARGUMENT;
++  auto& g = it->second;
++  const rearc::Group before = g;
++  if (title) g.title = title;
++  if (color >= 0) g.color = static_cast<rearc::groups::Color>(static_cast<int>(rearc::groups::Color::kGrey) + color);
++  if (collapsed >= 0) g.collapsed = collapsed == 1;
++  if (g.collapsed == before.collapsed && g.color == before.color && g.title == before.title) return REARC_OK;
++  if (auto* context = rearc::GroupContext(group_id))
++    rearc::BroadcastGroup(context, extensions::events::TAB_GROUPS_ON_UPDATED, rearc::groups::OnUpdated::kEventName, group_id);
++  return REARC_OK;
++}
++ReArcStatus ReArcTabSetGroup(uint64_t tab_id, int32_t group_id) {
++  CHECK(pthread_main_np());
++  rearc::TabSession* s; if (auto status = rearc::ABICheckTab(tab_id, &s)) return status;
++  auto state = rearc::States().find(tab_id);
++  if (state == rearc::States().end()) return REARC_INVALID_STATE;
++  if (group_id < -1) return REARC_INVALID_ARGUMENT;
++  if (group_id >= 0) {
++    auto it = rearc::Groups().find(group_id);
++    if (it == rearc::Groups().end()) return REARC_NOT_FOUND;
++    if (it->second.window != state->second.window || it->second.profile != s->profile_id()) return REARC_INVALID_ARGUMENT;
++  }
++  rearc::SetGroup(tab_id, group_id, true, true);
++  return REARC_OK;
++}
++ReArcStatus ReArcTabGroupRemove(int32_t group_id) {
++  CHECK(pthread_main_np());
++  if (!rearc::Groups().contains(group_id)) return REARC_NOT_FOUND;
++  std::vector<uint64_t> tabs;
++  for (const auto& [tab, state] : rearc::States()) if (state.group == group_id) tabs.push_back(tab);
++  for (auto tab : tabs) rearc::SetGroup(tab, -1, true, true);
++  // A group whose tabs had no session left: removed here, still with no host event.
++  if (rearc::Groups().contains(group_id)) {
++    if (auto* context = rearc::GroupContext(group_id))
++      rearc::BroadcastGroup(context, extensions::events::TAB_GROUPS_ON_REMOVED, rearc::groups::OnRemoved::kEventName, group_id);
++    rearc::Groups().erase(group_id);
++  }
++  return REARC_OK;
++}
++ReArcStatus ReArcTabGroupsGet(ReArcTabGroupCallback each, void* context) {
++  CHECK(pthread_main_np());
++  if (!each) return REARC_INVALID_ARGUMENT;
++  for (const auto& [id, g] : rearc::Groups()) {
++    auto e = rearc::GroupEvent(0, id, g, 0);
++    const std::string title = rearc::HostTitle(g.title);
++    e.title = title.c_str(); e.extension_id = g.creator.c_str();
++    each(context, &e);
++  }
++  for (const auto& [tab, state] : rearc::States()) {
++    auto it = rearc::Groups().find(state.group);
++    if (it == rearc::Groups().end()) continue;
++    auto e = rearc::GroupEvent(3, state.group, it->second, tab);
++    const std::string title = rearc::HostTitle(it->second.title);
++    e.title = title.c_str(); e.extension_id = it->second.creator.c_str();
++    each(context, &e);
++  }
++  return REARC_OK;
++}
+diff --git a/chrome/browser/rearc_bridge/rearc_extension_windows.h b/chrome/browser/rearc_bridge/rearc_extension_windows.h
+index 7edb42d33f..41400c2c0e 100644
+--- a/chrome/browser/rearc_bridge/rearc_extension_windows.h
++++ b/chrome/browser/rearc_bridge/rearc_extension_windows.h
+@@ -56,6 +56,8 @@ int GroupExtensionTabs(ExtensionFunction*, const std::vector<int>& tab_ids, std:
+ bool UngroupExtensionTabs(ExtensionFunction*, const std::vector<int>& tab_ids, std::string* error);
+ std::optional<extensions::api::tab_groups::TabGroup> GetExtensionGroup(ExtensionFunction*, int group_id, std::string* error);
+ base::ListValue QueryExtensionGroups(ExtensionFunction*, const extensions::api::tab_groups::Query::Params::QueryInfo&);
++// tab/116: the group when the calling extension made it, else not found.
++std::optional<extensions::api::tab_groups::TabGroup> ChangeableExtensionGroup(ExtensionFunction*, int group_id, std::string* error);
+ std::optional<extensions::api::tab_groups::TabGroup> UpdateExtensionGroup(ExtensionFunction*, int group_id, const extensions::api::tab_groups::Update::Params::UpdateProperties&, std::string* error);
+ // windows.update for a logical window: focus only. Responds through done with
+ // the window, or an error.

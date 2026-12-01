@@ -105,6 +105,10 @@ static void ready(void*, uint64_t id) {
   assert(ReArcTabCreate(profile, 1, (base_url + "/visit-a").c_str(), &tab) == REARC_OK);
 }
 int main(int argc, const char** argv) { @autoreleasepool {
+ // Off screen (agent integration chip, 2026-12-01): no Dock tile, no menu bar, never the active app,
+ // so the kind runs with nobody at the screen.
+ {ProcessSerialNumber process={0,kCurrentProcess};TransformProcessType(&process,kProcessTransformToUIElementApplication);}
+
   setbuf(stdout, nullptr);
   base_url = "http://127.0.0.1:" + std::string(getenv("REARC_TEST_PORT"));
   ReArcCallbacks c{ready, event, nullptr, nullptr};

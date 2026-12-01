@@ -1,0 +1,397 @@
+From: ReArc Authors
+Subject: [PATCH] P-TAB-001 a test-only switch turns off the IPv6 reachability probe; launch-switch rules hardened and tested alone
+
+Security PRE-tab-117-no-ipv6-probe.md. Every host lookup in Chromium starts with an IPv6
+reachability probe: a UDP connect() to [2001:4860:4860::8888]:443, made whatever the resolver
+rules say. When the Mac has an IPv6 route, a test engine's attempt leaves the Mac, and a firewall
+asks about the newly built engine (2026-11-30 21:23).
+
+Now a test run can turn the probe off, and nothing else can:
+- --rearc-test-no-ipv6-probe is a test switch (LaunchSwitch::kTest). A release engine keeps it
+  only after the host's ReArcEngineAllowTestSwitches, else it is dropped and logged. When kept,
+  the bridge adds ReArcIPv6ReachabilityProbe to the last --disable-features, or a new one.
+- The feature is defined in host_resolver_manager.cc, its only reader, and is on by default. When
+  it is off, StartIPv6ReachabilityCheck returns OK at once and opens no socket; IPv6 is taken as
+  reachable (last_ipv6_probe_result_ keeps its default). Nothing else in the resolver changes;
+  kEnableIPv6ReachabilityOverride is untouched.
+- Every --disable-features loses that feature's name, test run or not, in both switch forms
+  ("--" and "-"), with a "<trial" suffix, and with the ASCII whitespace Chromium trims around an
+  entry (" \t\n\v\f\r", base::TRIM_WHITESPACE; security MERGE-tab-117-engine.md). So only the
+  test switch turns the probe off.
+- --force-fieldtrials and --force-fieldtrial-params are test switches too (nothing uses them).
+- --host-rules is a test switch too: Chromium 159 reads it as --host-resolver-rules
+  (network_context.cc), so a shipped launch could map hosts with it (security
+  INCIDENT-2026-11-30-test-launch-egress.md, finding 1; the shell already drops it in shipped
+  bundles).
+- Security's should-fixes from that note: --ssl-key-log-file (every TLS secret to a file) is
+  never kept; --log-net-log and --net-log-capture-mode (headers and cookies) are test switches.
+- A test runner can ask the engine to refuse a launch that would drop a test switch: with
+  REARC_TEST_REQUIRE_TEST_SWITCHES=1 in the environment, ReArcEngineRun returns invalid_state and
+  logs which switches, before anything starts. A host that forgot ReArcEngineAllowTestSwitches
+  then fails instead of running with no resolver rules (that note, required 2). The variable can
+  only stop a launch.
+- The rules (classification, the drop decision, the refusal, the feature removal) are in
+  rearc_launch_switches.h, which needs nothing from Chromium, so they are tested by compiling the
+  header alone. No engine is launched without the allow to test a drop (required 1).
+- No chrome://flags entry, no testing/variations entry; Darni fetches no variations seed.
+
+No signature change, ABI 1.80 and bridge 0.94.0 stay. Nothing persisted.
+
+Tested:
+- check_launch_switches.py: the header compiled alone with a test main: every test switch in
+  both forms is dropped without the allow and kept with it; --ssl-key-log-file and the other
+  never-kept switches are dropped either way; the refusal only with "1" and a dropped test switch;
+  the feature removal (with \n, \r, \v, \f around the name; a leading "*" left as it is, a
+  different name) and the probe's disable. The 156 rules are cut out of its
+  rearc_engine_abi.mm and checked the same way (--host-rules kept there: known, closed by the
+  shell, no 156 patch by ruling).
+- run_c_abi.py no_ipv6_probe, off screen, on the release engine, with the runner's route
+guard (no IPv6 route to the probe address before each kind and phase):
+- with the switch, a fixture page and a mapped name load and the net log shows no probe socket
+  and no socket to any outside address (strict audit);
+- without the switch the probe still runs (it fails inside the Mac, -109);
+- --disable-features=ReArcIPv6ReachabilityProbe and -disable-features=...<ReArcStudy are
+  logged as removed and the probe still runs.
+- run_c_abi.py, the 17 kinds whose hosts ask for test switches (all a release engine runs), with
+  REARC_TEST_REQUIRE_TEST_SWITCHES=1 and the switch: 21 phases pass the strict audit; an
+  lsof -i -n -P sample every 2 s (89 samples) saw no socket except loopback
+  (engine/lsof-sample.log, security condition 5).
+Every launch asks for the test switches: without them a release engine drops the resolver rules
+and Chromium fetches clients2.google.com/time as it starts.
+
+Touches: rearc_launch_switches.h (new), rearc_engine_abi.mm, chrome/browser/BUILD.gn,
+net/dns/host_resolver_manager.cc.
+
+First applied: 2026-11-30 onto Chromium 159.0.8154.34, after tab/115.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+index 16a75a1de4..b670dcddc1 100644
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1736,6 +1736,7 @@ source_set("core") {
+       "rearc_bridge/rearc_abi_internal.h",
+       "rearc_bridge/rearc_engine_abi.h",
+       "rearc_bridge/rearc_engine_abi.mm",
++      "rearc_bridge/rearc_launch_switches.h",
+       "rearc_bridge/rearc_services_abi.cc",
+     ]
+   }
+diff --git a/chrome/browser/rearc_bridge/rearc_engine_abi.mm b/chrome/browser/rearc_bridge/rearc_engine_abi.mm
+index a7862b3d41..677631b308 100644
+--- a/chrome/browser/rearc_bridge/rearc_engine_abi.mm
++++ b/chrome/browser/rearc_bridge/rearc_engine_abi.mm
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/rearc_bridge/rearc_engine_abi.h"
++#include "chrome/browser/rearc_bridge/rearc_launch_switches.h"
+ 
+ #import <AppKit/AppKit.h>
+ 
+@@ -492,44 +493,7 @@ void FinishShutdown() {
+ // security or certificate checks, whoever launched the app. The test set is
+ // kept only after the host's ReArcEngineAllowTestSwitches (its self-test).
+ // Chromium reads "--name" and "-name" switches on macOS.
+-enum class LaunchSwitch { kKeep, kTest, kNever };
+-LaunchSwitch ClassifyLaunchSwitch(const std::string& arg) {
+-  std::string_view name(arg);
+-  if (name.starts_with("--")) {
+-    name.remove_prefix(2);
+-  } else if (name.starts_with("-")) {
+-    name.remove_prefix(1);
+-  } else {
+-    return LaunchSwitch::kKeep;
+-  }
+-  name = name.substr(0, name.find('='));
+-  static constexpr std::string_view kNever[] = {
+-      "remote-allow-origins", "no-sandbox", "disable-gpu-sandbox",
+-      "disable-web-security", "disable-site-isolation-trials", "js-flags",
+-      "renderer-cmd-prefix", "utility-cmd-prefix", "gpu-launcher",
+-      "browser-subprocess-path", "ignore-certificate-errors",
+-      "proxy-server", "proxy-pac-url", "unsafely-treat-insecure-origin-as-secure",
+-      "allow-running-insecure-content", "enable-automation",
+-      // Chromium 159: a stand-in for the system's screen sharing picker that
+-      // picks a browser window itself, and a local server as the source of
+-      // management policy.
+-      "use-fake-native-screen-capture-picker", "use-fake-dmserver",
+-      // Security IP-01: Chromium reads initial preferences (a per-user file
+-      // and /Library/Application Support/Chromium/Chromium Initial
+-      // Preferences, which seed a new profile's preferences and can name
+-      // extensions) only on a first run. ReArcEngineRun always passes
+-      // --no-first-run, so they are never read; this switch would undo that.
+-      "force-first-run"};
+-  static constexpr std::string_view kTest[] = {
+-      "load-extension", "disable-extensions-except", "host-resolver-rules",
+-      "ignore-certificate-errors-spki-list"};
+-  if (name.starts_with("remote-debugging-") ||
+-      std::ranges::find(kNever, name) != std::end(kNever)) {
+-    return LaunchSwitch::kNever;
+-  }
+-  return std::ranges::find(kTest, name) != std::end(kTest) ? LaunchSwitch::kTest
+-                                                           : LaunchSwitch::kKeep;
+-}
++// The rules themselves are in rearc_launch_switches.h (tested alone).
+ 
+ bool Terminate(void*) {
+   ABIPost(base::BindOnce([] {
+@@ -1104,6 +1068,8 @@ int ReArcEngineRun(int argc, const char* const* argv) {
+   }
+   std::vector<std::string> args;
+   bool profile = false;
++  bool no_ipv6_probe = false;
++  std::vector<std::string> dropped_test_switches;
+   // UseSCContentSharingPicker: a window or screen to share is chosen in the
+   // picker of macOS (rearc_display_capture.cc). Named here so a release does
+   // not depend on the field trial testing configuration having it on.
+@@ -1119,9 +1085,11 @@ int ReArcEngineRun(int argc, const char* const* argv) {
+     }
+ #if defined(NDEBUG)
+     const auto kind = rearc::ClassifyLaunchSwitch(arg);
+-    if (kind == rearc::LaunchSwitch::kNever ||
+-        (kind == rearc::LaunchSwitch::kTest && !a.allow_test_switches)) {
++    if (!rearc::ReleaseKeepsLaunchSwitch(kind, a.allow_test_switches)) {
+       LOG(WARNING) << "ReArc engine: ignoring launch switch " << arg.substr(0, arg.find('='));
++      if (kind == rearc::LaunchSwitch::kTest) {
++        dropped_test_switches.push_back(arg.substr(0, arg.find('=')));
++      }
+       continue;
+     }
+ #endif
+@@ -1132,8 +1100,32 @@ int ReArcEngineRun(int argc, const char* const* argv) {
+       enabled_features += "," + arg.substr(18);
+       continue;
+     }
++    // tab/117: the probe's feature is turned off only by the test switch below.
++    std::vector<std::string> removed;
++    arg = rearc::WithoutIPv6ProbeFeature(arg, &removed);
++    for (const auto& name : removed) {
++      LOG(WARNING) << "ReArc engine: ignoring disabled feature " << name;
++    }
++    if (rearc::LaunchSwitchName(arg) == rearc::kNoIPv6ProbeSwitch) {
++      no_ipv6_probe = true;
++      continue;
++    }
+     args.push_back(arg);
+   }
++  // tab/117 (security INCIDENT-2026-11-30): a test runner's launch that would
++  // drop a test switch stops here, before anything starts.
++  if (rearc::RefusesLaunch(dropped_test_switches, getenv(rearc::kRequireTestSwitchesEnv))) {
++    std::string names;
++    for (const auto& name : dropped_test_switches) {
++      names += " " + name;
++    }
++    LOG(ERROR) << "ReArc engine: refusing to start: test switch(es) dropped without "
++                  "ReArcEngineAllowTestSwitches:" << names;
++    return -REARC_INVALID_STATE;
++  }
++  if (no_ipv6_probe) {
++    rearc::DisableIPv6Probe(args);
++  }
+   args.push_back("--enable-features=" + enabled_features);
+   args.push_back("--no-startup-window");
+   args.push_back("--no-first-run");
+diff --git a/chrome/browser/rearc_bridge/rearc_launch_switches.h b/chrome/browser/rearc_bridge/rearc_launch_switches.h
+new file mode 100644
+index 0000000000..e44d63ab9d
+--- /dev/null
++++ b/chrome/browser/rearc_bridge/rearc_launch_switches.h
+@@ -0,0 +1,165 @@
++// Copyright 2026 The ReArc Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_REARC_BRIDGE_REARC_LAUNCH_SWITCHES_H_
++#define CHROME_BROWSER_REARC_BRIDGE_REARC_LAUNCH_SWITCHES_H_
++
++// The launch-switch rules of ReArcEngineRun (ABI 1.56 launch_switch_filter,
++// tab/117), with no Chromium dependency, so engine/tests/check_launch_switches.py
++// tests them by compiling this header alone: "dropped without the allow" is
++// shown without launching an engine (security
++// INCIDENT-2026-11-30-test-launch-egress.md).
++
++#include <algorithm>
++#include <cstddef>
++#include <iterator>
++#include <string>
++#include <string_view>
++#include <vector>
++
++namespace rearc {
++
++// tab/117: the feature host_resolver_manager.cc reads (its only reader), and
++// the test switch that turns it off.
++inline constexpr char kIPv6ProbeFeatureName[] = "ReArcIPv6ReachabilityProbe";
++inline constexpr char kNoIPv6ProbeSwitch[] = "rearc-test-no-ipv6-probe";
++// Set by a test runner: a launch that would drop a test switch is refused
++// before anything starts.
++inline constexpr char kRequireTestSwitchesEnv[] = "REARC_TEST_REQUIRE_TEST_SWITCHES";
++
++// A launch argument's switch name ("--name=v" and "-name=v" give "name"), or
++// empty when it is not a switch. Chromium reads both forms on macOS.
++inline std::string_view LaunchSwitchName(std::string_view name) {
++  if (name.starts_with("--")) {
++    name.remove_prefix(2);
++  } else if (name.starts_with("-")) {
++    name.remove_prefix(1);
++  } else {
++    return {};
++  }
++  return name.substr(0, name.find('='));
++}
++
++// Release (NDEBUG) engines drop switches that hand the profile to another
++// process, turn off the sandbox, web security or certificate checks, or write
++// secrets out, whoever launched the app (kNever). The test set (kTest) is kept
++// only after the host's ReArcEngineAllowTestSwitches (its self-test).
++enum class LaunchSwitch { kKeep, kTest, kNever };
++inline LaunchSwitch ClassifyLaunchSwitch(std::string_view arg) {
++  const std::string_view name = LaunchSwitchName(arg);
++  if (name.empty()) {
++    return LaunchSwitch::kKeep;
++  }
++  static constexpr std::string_view kNever[] = {
++      "remote-allow-origins", "no-sandbox", "disable-gpu-sandbox",
++      "disable-web-security", "disable-site-isolation-trials", "js-flags",
++      "renderer-cmd-prefix", "utility-cmd-prefix", "gpu-launcher",
++      "browser-subprocess-path", "ignore-certificate-errors",
++      "proxy-server", "proxy-pac-url", "unsafely-treat-insecure-origin-as-secure",
++      "allow-running-insecure-content", "enable-automation",
++      // Chromium 159: a stand-in for the system's screen sharing picker that
++      // picks a browser window itself, and a local server as the source of
++      // management policy.
++      "use-fake-native-screen-capture-picker", "use-fake-dmserver",
++      // Security IP-01: Chromium reads initial preferences (a per-user file
++      // and /Library/Application Support/Chromium/Chromium Initial
++      // Preferences, which seed a new profile's preferences and can name
++      // extensions) only on a first run. ReArcEngineRun always passes
++      // --no-first-run, so they are never read; this switch would undo that.
++      "force-first-run",
++      // tab/117 (security INCIDENT-2026-11-30): every TLS secret written to a
++      // file.
++      "ssl-key-log-file"};
++  static constexpr std::string_view kTest[] = {
++      "load-extension", "disable-extensions-except", "host-resolver-rules",
++      // Chromium 159 reads the deprecated --host-rules as --host-resolver-rules
++      // (network_context.cc), so it is a test switch too.
++      "host-rules", "ignore-certificate-errors-spki-list",
++      // tab/117 (security PRE-tab-117-no-ipv6-probe.md): test runs turn off
++      // the IPv6 reachability probe, so they make no outside connect attempt.
++      // Field-trial overrides could do the same (and more): test-only too.
++      kNoIPv6ProbeSwitch, "force-fieldtrials", "force-fieldtrial-params",
++      // tab/117 (security INCIDENT-2026-11-30): a net log records headers and
++      // cookies at "Everything"; the test runner reads one.
++      "log-net-log", "net-log-capture-mode"};
++  if (name.starts_with("remote-debugging-") ||
++      std::ranges::find(kNever, name) != std::end(kNever)) {
++    return LaunchSwitch::kNever;
++  }
++  return std::ranges::find(kTest, name) != std::end(kTest) ? LaunchSwitch::kTest
++                                                           : LaunchSwitch::kKeep;
++}
++
++// What a release engine does with a switch: never keeps kNever, keeps kTest
++// only after ReArcEngineAllowTestSwitches.
++inline bool ReleaseKeepsLaunchSwitch(LaunchSwitch kind, bool allow_test_switches) {
++  return kind == LaunchSwitch::kKeep ||
++         (kind == LaunchSwitch::kTest && allow_test_switches);
++}
++
++// A test runner that sets kRequireTestSwitchesEnv to "1" asks the engine to
++// refuse the launch, before anything starts, when it would drop a test switch:
++// a host that forgot the allow then fails instead of running with no resolver
++// rules (security INCIDENT-2026-11-30). It can only stop a launch.
++inline bool RefusesLaunch(const std::vector<std::string>& dropped_test_switches,
++                          const char* require_env) {
++  return !dropped_test_switches.empty() && require_env &&
++         std::string_view(require_env) == "1";
++}
++
++// ASCII whitespace, as base::TRIM_WHITESPACE trims it.
++inline constexpr char kAsciiWhitespace[] = " \t\n\v\f\r";
++
++// tab/117: the probe's feature is turned off only by the test switch. Every
++// --disable-features ("--" or "-") loses that name, with or without a "<trial"
++// suffix, test run or not. Other arguments are returned unchanged; removed
++// names are appended to `removed`.
++inline std::string WithoutIPv6ProbeFeature(const std::string& arg,
++                                           std::vector<std::string>* removed) {
++  const size_t eq = arg.find('=');
++  if (LaunchSwitchName(arg) != "disable-features" || eq == std::string::npos) {
++    return arg;
++  }
++  std::string kept;
++  std::string_view rest = std::string_view(arg).substr(eq + 1);
++  while (true) {
++    const size_t comma = rest.find(',');
++    std::string_view name = rest.substr(0, comma);
++    // The whitespace Chromium trims around each entry (SplitFeatureListString,
++    // base::TRIM_WHITESPACE): "\nReArcIPv6ReachabilityProbe" is that feature.
++    const size_t first = name.find_first_not_of(kAsciiWhitespace);
++    name = first == std::string_view::npos ? std::string_view() : name.substr(first);
++    const size_t last = name.find_last_not_of(kAsciiWhitespace);
++    name = last == std::string_view::npos ? std::string_view() : name.substr(0, last + 1);
++    if (!name.empty()) {
++      if (name.substr(0, name.find('<')) == kIPv6ProbeFeatureName) {
++        removed->emplace_back(name);
++      } else {
++        kept += (kept.empty() ? "" : ",") + std::string(name);
++      }
++    }
++    if (comma == std::string_view::npos) {
++      break;
++    }
++    rest.remove_prefix(comma + 1);
++  }
++  return arg.substr(0, eq + 1) + kept;
++}
++
++// tab/117: with the test switch kept, the probe's feature joins the last
++// --disable-features (Chromium reads the last one), or a new one.
++inline void DisableIPv6Probe(std::vector<std::string>& args) {
++  auto last = std::find_if(args.rbegin(), args.rend(), [](const std::string& s) {
++    return LaunchSwitchName(s) == "disable-features" && s.find('=') != std::string::npos;
++  });
++  if (last != args.rend()) {
++    *last += (last->back() == '=' ? "" : ",") + std::string(kIPv6ProbeFeatureName);
++  } else {
++    args.push_back(std::string("--disable-features=") + kIPv6ProbeFeatureName);
++  }
++}
++
++}  // namespace rearc
++
++#endif  // CHROME_BROWSER_REARC_BRIDGE_REARC_LAUNCH_SWITCHES_H_
+diff --git a/net/dns/host_resolver_manager.cc b/net/dns/host_resolver_manager.cc
+index f848fce787..d778c0b6cc 100644
+--- a/net/dns/host_resolver_manager.cc
++++ b/net/dns/host_resolver_manager.cc
+@@ -156,6 +156,14 @@ const size_t kMaxHostLength = 4096;
+ // cached.
+ const int kIPv6ProbePeriodMs = 1000;
+ 
++// ReArc tab/117 (security PRE-tab-117-no-ipv6-probe.md): engine test runs turn
++// the probe off (the bridge disables this feature only for its test switch
++// --rearc-test-no-ipv6-probe, kept only after ReArcEngineAllowTestSwitches),
++// so a test makes no outside connect attempt. Read only by
++// StartIPv6ReachabilityCheck. On by default; a shipped launch cannot turn it
++// off.
++BASE_FEATURE(kReArcIPv6ReachabilityProbe, base::FEATURE_ENABLED_BY_DEFAULT);
++
+ // Google DNS address used for IPv6 probes.
+ const uint8_t kIPv6ProbeAddress[] = {0x20, 0x01, 0x48, 0x60, 0x48, 0x60,
+                                      0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+@@ -1582,6 +1590,12 @@ int HostResolverManager::StartIPv6ReachabilityCheck(
+   CHECK(target_network_ == handles::kInvalidNetworkHandle ||
+         target_network == handles::kInvalidNetworkHandle);
+ 
++  // ReArc tab/117: no probe socket at all. IPv6 is taken as reachable
++  // (last_ipv6_probe_result_ keeps its default, true).
++  if (!base::FeatureList::IsEnabled(kReArcIPv6ReachabilityProbe)) {
++    return OK;
++  }
++
+   if (target_network != handles::kInvalidNetworkHandle) {
+     // TODO(crbug.com/519138300): Start caching results for non-default
+     // networks. Until then, we don't run the probe because we have no way to

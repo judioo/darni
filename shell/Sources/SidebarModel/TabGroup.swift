@@ -82,16 +82,23 @@ public struct TabGroup: Identifiable, Equatable, Codable {
     /// In order. Group tabs are `today` tabs: closing one removes it from
     /// the group, and it never auto-archives while it is in a group.
     public var tabs: [Tab]
+    /// An extension's group (tab/116; security PRE-extension-tab-groups.md): the ID of the
+    /// extension that created it. Kept locally, never synced: the group and its tabs make no sync
+    /// record of any kind until the person hands it over (shares it into another space or pins
+    /// it), which clears this for good. nil: the person's own group.
+    public var extensionOwnerID: String?
 
-    public init(id: UUID = UUID(), profileID: Profile.ID, name: String = "", color: TabGroupColor = .grey, tabs: [Tab] = []) {
+    public init(id: UUID = UUID(), profileID: Profile.ID, name: String = "", color: TabGroupColor = .grey, tabs: [Tab] = [],
+                extensionOwnerID: String? = nil) {
         self.id = id
         self.profileID = profileID
         self.name = name
         self.color = color
         self.tabs = tabs
+        self.extensionOwnerID = extensionOwnerID
     }
 
-    enum CodingKeys: String, CodingKey { case id, profileID, name, color, tabs }
+    enum CodingKeys: String, CodingKey { case id, profileID, name, color, tabs, extensionOwnerID }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -100,6 +107,7 @@ public struct TabGroup: Identifiable, Equatable, Codable {
         name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
         color = try c.decodeIfPresent(TabGroupColor.self, forKey: .color) ?? .grey
         tabs = TabGroup.normalized(try c.decodeIfPresent([Tab].self, forKey: .tabs) ?? [])
+        extensionOwnerID = try c.decodeIfPresent(String.self, forKey: .extensionOwnerID)
     }
 
     /// The name, or what an unnamed group is called ("3 Tabs").

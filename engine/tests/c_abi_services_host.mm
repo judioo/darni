@@ -99,11 +99,15 @@ static void ready(void*,uint64_t profile) {
  assert(ReArcTabSetPictureInPicture(tab,true)==REARC_UNSUPPORTED);
  assert(ReArcTabMediaAction(tab,3)==REARC_INVALID_STATE);
  assert(ReArcTabMediaAction(tab,5)==REARC_OK);
- window=[[NSWindow alloc]initWithContentRect:NSMakeRect(0,0,800,600)
- styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
+ // Off screen: a borderless window far off every screen, transparent, ordered behind; it still
+ // draws, so the snapshots have pixels.
+ window=[[NSWindow alloc]initWithContentRect:NSMakeRect(-20000,-20000,800,600)
+ styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
+ window.alphaValue=0;window.ignoresMouseEvents=YES;window.hasShadow=NO;window.excludedFromWindowsMenu=YES;
+ window.collectionBehavior=NSWindowCollectionBehaviorStationary|NSWindowCollectionBehaviorIgnoresCycle|NSWindowCollectionBehaviorTransient;
  assert(ReArcWindowRegister(1,(__bridge void*)window)==REARC_OK);
  assert(ReArcViewAttach(tab,1,800,600,1,&attachment)==REARC_OK);
- [window.contentView addSubview:(__bridge NSView*)attachment.native_view];[window makeKeyAndOrderFront:nil];
+ [window.contentView addSubview:(__bridge NSView*)attachment.native_view];[window orderBack:nil];
  assert(ReArcViewSetVisible(tab,attachment.attachment_id,true)==REARC_OK);
  ReArcScriptScope scopes[]={{"127.0.0.1","/test",false,1},{"127.0.0.1","/test",false,1}};
  ReArcScript entries[]={
@@ -114,6 +118,10 @@ static void ready(void*,uint64_t profile) {
  assert(ReArcTabSetScripts(tab,entries,2,installed,nullptr)==REARC_BUSY);
 }
 int main(int argc,const char** argv){@autoreleasepool{
+ // Off screen (agent integration chip, 2026-12-01): no Dock tile, no menu bar, never the active app,
+ // so the kind runs with nobody at the screen.
+ {ProcessSerialNumber process={0,kCurrentProcess};TransformProcessType(&process,kProcessTransformToUIElementApplication);}
+
  setbuf(stdout,nullptr);port=atoi(getenv("REARC_TEST_PORT"));
  ReArcCallbacks callbacks{ready,tab_event,nullptr,nullptr};
  ReArcEngineSetServiceCallback(service,nullptr);

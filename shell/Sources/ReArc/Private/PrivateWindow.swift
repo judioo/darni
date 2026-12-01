@@ -85,7 +85,7 @@ extension BrowserViewModel {
 
     /// The private window that is the key window, if any.
     var keyPrivateWindow: PrivateWindowModel? {
-        guard let key = NSApp.keyWindow else { return nil }
+        guard !privateWindows.isEmpty, let key = keyWindowProvider() else { return nil }
         return privateWindows.values.first { $0.hostWindow === key }
     }
 
@@ -122,6 +122,10 @@ struct PrivateWindowView: View {
                 .readerOverlay(model, tabID: window.id, engine: window.engine)
         }
         .frame(minWidth: 480, minHeight: 360)
+        // DB-01: an extension allowed in Incognito debugs this window's page (its engine's shell ID is the window's).
+        .overlay(alignment: .top) {
+            DebuggerMarkerLayer(model: model, tabIDs: [window.id], toolbarHeight: 36, cornerRadius: 0)
+        }
         .background(Color.purple.opacity(0.08))
         .background(PrivateWindowReader(window: window))
         .navigationTitle(window.title)

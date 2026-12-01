@@ -85,7 +85,7 @@ static void check_page() {
       NSString* tag = @"";
       if (pages[index_].starts_with("chrome://history")) {
         tag = @"history-app";
-        body = @"const {loadTimeData}=await import('chrome://resources/js/load_time_data.js'); if(loadTimeData.getBoolean('isHistoryClustersEnabled'))throw Error('browser-less Journeys'); const {BrowserProxyImpl}=await import('/browser_proxy.js'); const r=await BrowserProxyImpl.getInstance().handler.queryHistory('',100,null,true,false); if(!r.results)throw Error('history query');";
+        body = @"const {loadTimeData}=await import('chrome://resources/js/load_time_data.js'); if(loadTimeData.getBoolean('isHistoryClustersEnabled'))throw Error('browser-less Journeys'); const {BrowserProxyImpl}=await import('/browser_proxy.js'); const r=await BrowserProxyImpl.getInstance().handler.queryHistory('',100,null,null,true,false,[]); if(!r.results)throw Error('history query');";
       } else if (pages[index_].starts_with("chrome://downloads")) {
         tag = @"downloads-manager";
         body = @"await node.loaded_.promise; if(!Array.isArray(node.items_))throw Error('download list');";

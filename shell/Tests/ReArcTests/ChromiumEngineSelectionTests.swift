@@ -230,6 +230,25 @@ final class ReleaseLaunchSecurityTests: XCTestCase {
         XCTAssertTrue(ChromiumLaunchArguments.isPlainProfileDirectory("Profile 3"))
     }
 
+    /// Security INCIDENT-2026-11-30: the engine's own filter is the second layer; in a shipped
+    /// bundle the shell already drops the host mapping, TLS key log and net log switches, in both
+    /// "=value" and separate-value forms and with one dash.
+    func testAShippedBundleDropsHostRulesKeyLogAndNetLog() {
+        let attacks = ["--host-rules=MAP * 10.0.0.1", "--host-rules", "MAP * 10.0.0.1",
+                       "--host-resolver-rules=MAP * 10.0.0.1", "-host-resolver-rules=MAP * 10.0.0.1",
+                       "--ssl-key-log-file=/tmp/keys", "--ssl-key-log-file", "/tmp/keys",
+                       "--log-net-log=/tmp/net.json", "--log-net-log", "/tmp/net.json", "--net-log-capture-mode=Everything"]
+        let result = ChromiumLaunchArguments.browserArguments(
+            ["ReArc"] + attacks + ["--profile-directory=Default"],
+            defaultUserDataDir: { "/Users/x/Library/Application Support/ReArc/Chromium" },
+            keychain: .system, isRelease: true, isShipped: true)
+        XCTAssertEqual(result, ["ReArc", "--profile-directory=Default",
+                                "--user-data-dir=/Users/x/Library/Application Support/ReArc/Chromium"])
+        for name in ["host-rules", "host-resolver-rules", "ssl-key-log-file", "log-net-log", "net-log-capture-mode"] {
+            XCTAssertFalse(result.contains { $0.contains(name) }, name)
+        }
+    }
+
     /// A shipped bundle given a data folder refuses to start rather than open the person's own data.
     func testAShippedBundleRefusesADataFolderOrProfileFolder() {
         XCTAssertNotNil(ShippedBuild.launchRefusal(arguments: ["ReArc"], environment: ["REARC_DATA_DIR": "/tmp/x"], shipped: true))

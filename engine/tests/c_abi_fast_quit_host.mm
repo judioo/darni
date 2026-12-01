@@ -24,7 +24,10 @@ static void done(void*,ReArcStatus s,bool c){
  if(mode==0){
   auto ms=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-started).count();
   printf("FAST QUIT %zu tabs closed in %lld ms\n",tabs.size(),(long long)ms);
-  assert(ms<1000);puts("FAST QUIT non-forced shutdown under 1 s PASS");
+  // 1 s on a release engine; a debug engine gets the runner's allowance (security PIN-159
+  // addendum 5: 10 s). The 1 s bound counts on release only.
+  const long long bound=getenv("REARC_FAST_QUIT_BOUND_MS")?atoll(getenv("REARC_FAST_QUIT_BOUND_MS")):1000;
+  assert(ms<bound);printf("FAST QUIT non-forced shutdown under %lld ms PASS\n",bound);
  }else puts("FAST QUIT forced retry after Stay PASS");
 }
 static void vetoed(void*,ReArcStatus s,bool c){

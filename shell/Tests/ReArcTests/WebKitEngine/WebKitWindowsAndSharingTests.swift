@@ -17,6 +17,9 @@ final class WebKitWindowsAndSharingTests: XCTestCase {
     private var scratch: URL!
 
     override func setUp() async throws {
+        // The WebKit pass is on the stores the app uses: a profile's is on disk
+        // (`WebKitProfileStores`). The ones a test opens a page in are removed in `tearDown`.
+        WebKitProfileStores.keepsProfilesOnDisk = true
         server = try WebKitFixtureServer()
         scratch = FileManager.default.temporaryDirectory.appendingPathComponent("rearc-webkit-windows-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
@@ -28,6 +31,7 @@ final class WebKitWindowsAndSharingTests: XCTestCase {
         for id in dataStores { try? await WKWebsiteDataStore.remove(forIdentifier: id) }
         dataStores = []
         try? FileManager.default.removeItem(at: scratch)
+        WebKitProfileStores.keepsProfilesOnDisk = false
     }
 
     private func wait(_ what: String, timeout: TimeInterval = 15, file: StaticString = #filePath, line: UInt = #line,

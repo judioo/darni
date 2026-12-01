@@ -15,6 +15,8 @@ struct TabRowView<Menu: View>: View {
     var isUnloaded = false
     /// Its video plays in the Picture in Picture window; the badge brings it back.
     var isInPictureInPicture = false
+    /// An extension's debugger is attached (DB-01): the tooltip names it.
+    var debuggerHelp: String? = nil
     /// Loading (a progress ring on the icon) or crashed (a warning glyph).
     var activity: TabActivity = .idle
     let onSelect: () -> Void
@@ -92,6 +94,14 @@ struct TabRowView<Menu: View>: View {
             }
             .contentShape(Rectangle())
             .help(tooltip)
+
+            if let debuggerHelp {
+                Image(systemName: DebuggerMarker.symbol)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(DebuggerMarker.color)
+                    .help(debuggerHelp)
+                    .accessibilityLabel(debuggerHelp)
+            }
 
             if isInPictureInPicture {
                 Button {

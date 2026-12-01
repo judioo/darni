@@ -219,14 +219,17 @@ extension SidebarStore {
         name: String = "",
         color: TabGroupColor? = nil,
         in spaceID: Space.ID? = nil,
-        containing tabIDs: [Tab.ID] = []
+        containing tabIDs: [Tab.ID] = [],
+        extensionOwnerID: String? = nil
     ) -> TabGroupReference? {
         let spaceID = spaceID ?? tabIDs.first.flatMap { spaceContaining(tabID: $0) } ?? activeSpaceID
         guard let space = listedSpace(withID: spaceID) else { return nil }
         let group = TabGroup(
             profileID: space.profileID,
             name: name.trimmingCharacters(in: .whitespacesAndNewlines),
-            color: color ?? TabGroupColor.next(after: tabGroupsByID.values.filter { $0.profileID == space.profileID }.map(\.color))
+            color: color ?? TabGroupColor.next(after: tabGroupsByID.values.filter { $0.profileID == space.profileID }.map(\.color)),
+            // tab/116: an extension's group is marked from the start, never unmarked even for a moment.
+            extensionOwnerID: extensionOwnerID
         )
         var section = ItemContainerKind.SpaceSection.unpinned
         var index = 0
@@ -270,7 +273,21 @@ extension SidebarStore {
         setSectionEntries(entries, for: section, spaceID: spaceID)
         expandedFolderIDs.insert(reference.id)
         notifyMutation(.insertItem(id: reference.id, spaceID: spaceID, container: section == .pinned ? .pinned : .unpinned, sortRank: reference.sortRank))
+        // An extension's group shared into a second space is the person's from now on.
+        handOverExtensionGroup(groupID)
         return .success(reference)
+    }
+
+    /// tab/116: the person shared an extension's group into another space or pinned it. It is
+    /// theirs for good: the extension's mark is cleared (so it syncs as any group from now on) and
+    /// `onExtensionGroupHandedOver` lets the shell remove it from the engine, so the extension can
+    /// no longer address it.
+    public func handOverExtensionGroup(_ groupID: TabGroup.ID) {
+        guard var group = tabGroupsByID[groupID], let owner = group.extensionOwnerID else { return }
+        group.extensionOwnerID = nil
+        writeTabGroup(group)
+        mutationJournal.record(.upsertItem(id: group.id))
+        onExtensionGroupHandedOver?(groupID, owner)
     }
 
     /// New Tab in Group: a tab at the end of the group's tabs. Not selected.

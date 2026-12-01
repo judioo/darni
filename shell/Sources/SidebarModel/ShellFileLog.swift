@@ -24,7 +24,7 @@ public enum ShellFileLog {
     }
 
     /// A test process: nothing is written to the person's real folders.
-    static let isTestProcess = NSClassFromString("XCTestCase") != nil
+    public static let isTestProcess = NSClassFromString("XCTestCase") != nil
         || ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
 }
 

@@ -1,6 +1,7 @@
 #import <AppKit/AppKit.h>
 #include "rearc_engine_abi.h"
 #include <assert.h>
+#include <dlfcn.h>
 #include <stdio.h>
 #include <unistd.h>
 #include <functional>
@@ -128,6 +129,39 @@ static void finish() {
   }, nullptr) == REARC_OK);
 }
 
+// tab/115 (extension_disable, ABI 1.80): Turn Off on the strip. dbg two still holds its first
+// session on the tab on screen: turning it off ends that session (a detach, reason 0); a second
+// call is OK and does nothing (the extension is still installed: an uninstall would be not_found);
+// no call turns one on; a component (Chromium's PDF viewer) is refused.
+static void turn_off_checks() {
+  const Seen* held = find(0, two_id, tab);
+  assert(held && !find(1, two_id, tab));
+  const size_t before = seen.size();
+  // Disable only by its shape: no call that turns an extension on is exported at all.
+  assert(!dlsym(RTLD_DEFAULT, "ReArcProfileSetExtensionEnabled") && !dlsym(RTLD_DEFAULT, "ReArcProfileEnableExtension"));
+  puts("DBG tab/115: the ABI has no call that turns an extension on PASS");
+  assert(ReArcProfileDisableExtension(profile, two_id.c_str()) == REARC_OK);
+  const uint64_t session = held->event.session_id;
+  after([] { return find(1, two_id, tab) != nullptr; }, [session, before] {
+    const Seen* gone = find(1, two_id, tab);
+    assert(gone->event.session_id == session && gone->event.detach_reason == 0);
+    puts("DBG tab/115: Turn Off disables the extension and its session ends (detach, reason 0) PASS");
+    const size_t after_off = seen.size();
+    assert(ReArcProfileDisableExtension(profile, two_id.c_str()) == REARC_OK);
+    later(1.0, [after_off, before] {
+      assert(seen.size() == after_off && after_off == before + 1);
+      puts("DBG tab/115: a second Turn Off is OK and does nothing; the extension is still installed (not not_found) PASS");
+      const ReArcStatus component = ReArcProfileDisableExtension(profile, "mhjfbmdgcfjbbpaeojofohoefgiehjai");
+      printf("DBG tab/115: the PDF viewer (a component) -> %d\n", component);
+      assert(component == REARC_INVALID_ARGUMENT);
+      assert(ReArcProfileDisableExtension(profile, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") == REARC_NOT_FOUND);
+      assert(ReArcProfileDisableExtension(987654, two_id.c_str()) == REARC_NOT_FOUND);
+      puts("DBG tab/115: a component is refused, an unknown extension or profile is not_found PASS");
+      finish();
+    });
+  });
+}
+
 static void check(NSString* raw) {
   NSDictionary* r = [NSJSONSerialization JSONObjectWithData:[raw dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
   assert([r isKindOfClass:NSDictionary.class]);
@@ -167,7 +201,11 @@ static void check(NSString* raw) {
   // 8: an unknown session.
   assert(ReArcDebuggerStop(987654321) == REARC_OK);
   puts("DBG ReArcDebuggerStop of an unknown session is OK and does nothing PASS");
-  finish();
+  if (ReArcEngineHasFeature("extension_disable")) {
+    turn_off_checks();
+  } else {
+    finish();
+  }
 }
 
 static void read_report(int tries = 0) {

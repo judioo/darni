@@ -663,7 +663,8 @@ final class ChromiumRuntime {
     /// sidePanel.open / close requests and options changes (ABI 1.47).
     var onSidePanelEvent: ((ChromiumSidePanelEvent) -> Void)?
     /// Every tab.closed, after the engine saw it.
-    var onTabClosed: ((ChromiumTabEvent) -> Void)?
+    /// A tab closed, with the engine object that showed it (its tab ID is already 0).
+    var onTabClosed: ((ChromiumTabEvent, ChromiumEngine) -> Void)?
     /// "Manage…" in the suggestions: Chromium's settings page for the product.
     var onAutofillSettings: ((URL, ChromiumEngine?) -> Void)?
     /// ReArc > Check Passwords for Leaks; applied to each persistent profile as it opens.
@@ -1496,7 +1497,7 @@ final class ChromiumRuntime {
         if event.kind == .closed {
             engines[event.tabID] = nil
             if engineTabIDs[engine.shellID] == event.tabID { engineTabIDs[engine.shellID] = nil }
-            onTabClosed?(event)
+            onTabClosed?(event, engine)
         }
     }
 

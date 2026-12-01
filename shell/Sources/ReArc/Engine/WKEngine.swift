@@ -288,11 +288,7 @@ final class WKEngine: NSObject, WebEngine {
     init(context: EngineProfileContext) {
         profileContext = context
         let configuration = WKWebViewConfiguration()
-        if context.isEphemeral {
-            configuration.websiteDataStore = .nonPersistent()
-        } else {
-            configuration.websiteDataStore = WKWebsiteDataStore(forIdentifier: context.websiteDataStoreIdentifier)
-        }
+        configuration.websiteDataStore = WebKitProfileStores.store(for: context)
         // Element.requestFullscreen(): WebKit runs its own fullscreen window over
         // the browser window and restores the page when it exits (Esc included).
         configuration.preferences.isElementFullscreenEnabled = true

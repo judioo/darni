@@ -6611,6 +6611,10 @@ enum SelfTestExtensionFixture {
     /// How long the front fixture runs after a click on its action.
     static let frontRun: TimeInterval = 15
     static let floodName = "ReArc selftest flood"
+    /// DB-01 and tab/114: attaches chrome.debugger, detaches, moves its tab (badge says each).
+    static let debuggerName = "ReArc selftest debugger"
+    /// tab/116: groups the clicked tab, then reads its group back (badge says each).
+    static let groupsName = "ReArc selftest groups"
     /// How many tabs the flood fixture asks for at once: over `ExtensionTabRate.limit`.
     static let floodBurst = ExtensionTabRate.limit + 5
     static let popupSize = CGSize(width: 320, height: 180)
@@ -6716,7 +6720,64 @@ enum SelfTestExtensionFixture {
           chrome.action.setBadgeText({text: made + '/' + (answers.length - made)});
         });
         """)
-        return [popup, click, front, flood]
+        // DB-01 (security PRE-debugger-sessions-and-extension-tabs.md): each click is one step and its
+        // badge says how it went. 1, 2: attach to the clicked tab (a1, a2); 3: detach and tabs.move to
+        // index 0 (m<index>); 4, 5: attach to and detach from the tab at /dbgsel-hidden (h, x); 6: attach
+        // to the clicked tab again (a6), for Turn Off. Its
+        // onDetach says the reason: dc for canceled_by_user (the host's Stop), dt otherwise.
+        let debugger = root.appendingPathComponent("debugger")
+        file(debugger, "manifest.json", """
+        {"name":"\(debuggerName)","version":"1.0","manifest_version":3,"background":{"service_worker":"bg.js"},
+         "permissions":["debugger","tabs"],"action":{"default_title":"\(debuggerName)"}}
+        """)
+        file(debugger, "bg.js", """
+        let clicks = 0;
+        chrome.debugger.onDetach.addListener((source, reason) => {
+          chrome.action.setBadgeText({text: reason === 'canceled_by_user' ? 'dc' : 'dt'});
+        });
+        const hidden = async () => (await chrome.tabs.query({})).find((t) => t.url && t.url.includes('/dbgsel-hidden'));
+        chrome.action.onClicked.addListener(async (tab) => {
+          clicks += 1;
+          try {
+            if (clicks <= 2) { await chrome.debugger.attach({tabId: tab.id}, '1.3'); chrome.action.setBadgeText({text: 'a' + clicks}); }
+            else if (clicks === 3) {
+              await chrome.debugger.detach({tabId: tab.id});
+              const moved = await chrome.tabs.move(tab.id, {index: 0});
+              chrome.action.setBadgeText({text: 'm' + moved.index});
+            } else if (clicks === 4) { await chrome.debugger.attach({tabId: (await hidden()).id}, '1.3'); chrome.action.setBadgeText({text: 'h'}); }
+            else if (clicks === 5) { await chrome.debugger.detach({tabId: (await hidden()).id}); chrome.action.setBadgeText({text: 'x'}); }
+            else { await chrome.debugger.attach({tabId: tab.id}, '1.3'); chrome.action.setBadgeText({text: 'a' + clicks}); }
+          } catch (e) { chrome.action.setBadgeText({text: 'e' + clicks}); }
+        });
+        """)
+        // tab/116 (security PRE-extension-tab-groups.md): each click is one step, its badge says how
+        // it went. 1: group the clicked tab, title "Agent", orange (g); 2: read the group's title:
+        // r when it is the person's "Person", n otherwise; 3: read it again: x when the group is gone
+        // for the extension (the person shared it), y when it can still be read.
+        let groups = root.appendingPathComponent("groups")
+        file(groups, "manifest.json", """
+        {"name":"\(groupsName)","version":"1.0","manifest_version":3,"background":{"service_worker":"bg.js"},
+         "permissions":["tabs","tabGroups"],"action":{"default_title":"\(groupsName)"}}
+        """)
+        file(groups, "bg.js", """
+        let clicks = 0, group = -1;
+        chrome.action.onClicked.addListener(async (tab) => {
+          clicks += 1;
+          try {
+            if (clicks === 1) {
+              group = await chrome.tabs.group({tabIds: [tab.id]});
+              await chrome.tabGroups.update(group, {title: 'Agent', color: 'orange'});
+              chrome.action.setBadgeText({text: 'g'});
+            } else if (clicks === 2) {
+              chrome.action.setBadgeText({text: (await chrome.tabGroups.get(group)).title === 'Person' ? 'r' : 'n'});
+            } else {
+              try { await chrome.tabGroups.get(group); chrome.action.setBadgeText({text: 'y'}); }
+              catch (e) { chrome.action.setBadgeText({text: 'x'}); }
+            }
+          } catch (e) { chrome.action.setBadgeText({text: 'e' + clicks}); }
+        });
+        """)
+        return [popup, click, front, flood, debugger, groups]
     }
 
     private static func png(_ size: Int) -> Data {
@@ -7350,6 +7411,191 @@ extension ChromiumSelfTest {
             + "tab (not focused) and \(finalHome) blank tab(s) in the first profile, \(finalOther) in the second (limit "
             + "\(ExtensionBlankTabs.limit)); the copy on screen opened none; the user's own switch worked; loop breaker not needed")
         try await extensionFloodChecks(model: model, store: store, shell: shell, host: host, tab: tab, engine: engine, base: base)
+        if runtime.capabilities.debuggerSessions {
+            try await debuggerMarkerChecks(model: model, store: store, tab: tab, engine: engine, base: base)
+        } else {
+            log("ABI-GAP debugger_sessions not advertised: nothing marks a tab an extension debugs (DB-01)")
+        }
+        if runtime.capabilities.extensionTabGroupsHost {
+            try await extensionTabGroupChecks(model: model, store: store, tab: tab, engine: engine)
+        } else {
+            log("ABI-GAP extension_tab_groups_host not advertised: an extension's tab group is not shown (tab/116)")
+        }
+    }
+
+    /// tab/116 (security PRE-extension-tab-groups.md), with the groups fixture and nobody at the
+    /// keyboard: the extension's group shows in the sidebar with its title and colour, marked as the
+    /// extension's and held from sync, and selects nothing; the person's rename reaches the
+    /// extension; sharing the group into another space ends the extension's reach. The tab is then
+    /// a plain tab again.
+    @MainActor
+    private func extensionTabGroupChecks(model: BrowserViewModel, store: SidebarStore, tab: Tab, engine: ChromiumEngine) async throws {
+        let controller = model.extensions
+        let name = SelfTestExtensionFixture.groupsName
+        func action() -> ExtensionActionItem? { controller.actions(for: engine).first { $0.name == name } }
+        func click(_ label: String, until finished: @escaping (String) -> Bool) async throws -> String {
+            guard let item = action() else { throw Failure(description: "extension groups: \(label): the fixture's action is gone") }
+            controller.run(item.id, for: engine, anchor: nil)
+            var badge = ""
+            try await waitAsync("extension groups: \(label): the fixture's badge", timeout: 20) {
+                controller.refresh(engine, scale: 2)
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                badge = action()?.badgeText ?? ""
+                return finished(badge)
+            }
+            return badge
+        }
+        model.selectTab(tab.id)
+        try await wait("extension groups: tab A shown", timeout: 15) { store.selectedTab?.id == tab.id && engine.leaseHolder?.window != nil }
+        try await waitAsync("extension groups: the fixture's action", timeout: 20) {
+            controller.refresh(engine, scale: 2)
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            return action() != nil
+        }
+        let fixtureID = try XUnwrap(action()?.id, "the groups fixture's ID")
+        let home = store.activeSpaceID
+
+        // 1. The extension's group in the sidebar: its title and colour, marked, held from sync, nothing selected.
+        try check(try await click("group", until: { $0 == "g" || $0.hasPrefix("e") }) == "g", "extension groups: tabs.group failed")
+        try await wait("extension groups: the group shown", timeout: 10) {
+            store.tabGroupID(holding: tab.id).flatMap { store.tabGroup(withID: $0) }?.name == "Agent"
+        }
+        let groupID = try XUnwrap(store.tabGroupID(holding: tab.id), "the group")
+        let group = try XUnwrap(store.tabGroup(withID: groupID), "the group")
+        try check(group.extensionOwnerID == fixtureID && group.color == .orange, "extension groups: not marked or not orange: \(group.color)")
+        try check(store.spaces(showingTabGroup: groupID).map(\.id) == [home], "extension groups: shown in other spaces")
+        try check(store.selectedTab?.id == tab.id && store.activeSpaceID == home, "extension groups: the group changed the selection")
+        let records = SidebarSyncProjection.extract(store.makeSnapshot())
+        try check(records[SyncRecordKind.tabGroup.recordName(for: groupID)] == nil, "extension groups: the group would sync")
+        log("PASS extension groups (1): the extension's group shows in its space with its title and colour, marked as its, held from sync, and selects nothing")
+
+        // 2. The person renames it: the extension reads the new title.
+        store.renameTabGroup(groupID, to: "Person")
+        try check(try await click("read the title", until: { $0 == "r" || $0 == "n" || $0.hasPrefix("e") }) == "r",
+                  "extension groups: the person's rename did not reach the extension")
+        log("PASS extension groups (2): the person's rename reaches the extension")
+
+        // 3. The person shares it into another space: the group is the person's, and the extension cannot address it.
+        let other = store.addSpace(name: "Groups shared", profileID: store.activeProfileID)
+        guard case .success = store.addTabGroup(groupID, to: other.id) else { throw Failure(description: "extension groups: sharing failed") }
+        try check(store.tabGroup(withID: groupID)?.extensionOwnerID == nil, "extension groups: still marked after sharing")
+        try check(try await click("read after sharing", until: { $0 == "x" || $0 == "y" || $0.hasPrefix("e") }) == "x",
+                  "extension groups: the extension can still read the group after the handover")
+        log("PASS extension groups (3): sharing the group into another space hands it over; the extension can no longer address it")
+
+        // Back to a plain tab, as the next steps expect.
+        _ = store.ungroupTabGroup(groupID, in: home)
+        _ = store.removeSpace(other.id)
+        model.selectTab(tab.id)
+        try await wait("extension groups: tab A a plain tab again", timeout: 10) { store.tabGroupID(holding: tab.id) == nil && store.selectedTab?.id == tab.id }
+    }
+
+    /// DB-01 (tab/112) and tabs.move (tab/114), with the debugger fixture and nobody at the keyboard:
+    /// an attach marks the tab (row, strip text, the local log); Stop ends it as Chrome's Cancel (the
+    /// fixture sees canceled_by_user) and the mark goes; a reattach shows it again at once with Turn
+    /// Off; tabs.move reorders and selects nothing; a tab in a space not on screen marks that space's
+    /// icon. The private window's mark needs the fixture allowed in Incognito: on screen QA until the
+    /// private window branch's page-toggle helper is here.
+    @MainActor
+    private func debuggerMarkerChecks(model: BrowserViewModel, store: SidebarStore, tab: Tab, engine: ChromiumEngine,
+                                      base: String) async throws {
+        let controller = model.extensions
+        let name = SelfTestExtensionFixture.debuggerName
+        func action() -> ExtensionActionItem? { controller.actions(for: engine).first { $0.name == name } }
+        func click(_ label: String, until finished: @escaping (String) -> Bool) async throws -> String {
+            guard let item = action() else { throw Failure(description: "debugger marker: \(label): the fixture's action is gone") }
+            controller.run(item.id, for: engine, anchor: nil)
+            var badge = ""
+            try await waitAsync("debugger marker: \(label): the fixture's badge", timeout: 20) {
+                controller.refresh(engine, scale: 2)
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                badge = action()?.badgeText ?? ""
+                return finished(badge)
+            }
+            return badge
+        }
+        model.selectTab(tab.id)
+        try await wait("debugger marker: tab A shown", timeout: 15) { store.selectedTab?.id == tab.id && engine.leaseHolder?.window != nil }
+        try await waitAsync("debugger marker: the fixture's action", timeout: 20) {
+            controller.refresh(engine, scale: 2)
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            return action() != nil
+        }
+        let fixtureID = try XUnwrap(action()?.id, "the debugger fixture's ID")
+        let selectedBefore = store.selectedTab?.id
+
+        // 1. Attach: the tab is marked, the strip names the fixture, the plain row hands over to the marked SwiftUI row.
+        try check(try await click("attach", until: { $0.hasPrefix("a") || $0.hasPrefix("e") }) == "a1", "debugger marker: the attach failed")
+        try await wait("debugger marker: the tab marked", timeout: 10) { model.debuggerSessions.isDebugged(tab.id) }
+        let sessions = model.controllingSessions(onTab: tab.id)
+        try check(sessions.map(\.extensionID) == [fixtureID] && DebuggerSessionText.strip(sessions) == "\(name) is controlling this tab",
+                  "debugger marker: the strip says '\(DebuggerSessionText.strip(sessions) ?? "nothing")'")
+        let row = PlainRowState.read(id: tab.id, model: model, spaceID: store.activeSpaceID, chrome: ThemeChromeColors(theme: .default, dark: false))
+        try check(row.needsHosting, "debugger marker: the plain row did not hand over to the marked row")
+        let logged = (try? String(contentsOf: RotatingLog.debuggerURL, encoding: .utf8)) ?? ""
+        try check(logged.contains("debugger attach extension=\(fixtureID)") && !logged.contains("http"),
+                  "debugger marker: the local log has no attach line, or an address")
+        log("PASS debugger marker (1): an extension's attach marks its tab ('\(DebuggerSessionText.strip(sessions) ?? "")'), its row, and the local log (no address)")
+
+        // 2. Stop: Chrome's Cancel; the fixture sees canceled_by_user; the mark goes on the detach.
+        model.stopDebugging(tab: tab.id)
+        try check(try await click("after Stop", until: { $0 == "dc" || $0 == "dt" }) == "dc", "debugger marker: Stop was not canceled_by_user")
+        try await wait("debugger marker: the mark gone after Stop", timeout: 10) { !model.debuggerSessions.isDebugged(tab.id) }
+        log("PASS debugger marker (2): Stop ends the session as Chrome's Cancel (the extension saw canceled_by_user) and the mark goes")
+
+        // 3. A reattach after Stop: marked again at once, and the strip offers Turn Off.
+        try check(try await click("reattach", until: { $0.hasPrefix("a2") || $0.hasPrefix("e") }) == "a2", "debugger marker: the reattach failed")
+        try await wait("debugger marker: the reattach marked", timeout: 10) { model.debuggerSessions.isDebugged(tab.id) }
+        try check(model.debuggerSessions.reattachedAfterStop(onTab: tab.id).map(\.extensionID) == [fixtureID],
+                  "debugger marker: no Turn Off after a reattach")
+        log("PASS debugger marker (3): after Stop a reattach is marked at once and the strip offers '\(DebuggerSessionText.turnOffLabel(model.controllingSessions(onTab: tab.id)[0]))'")
+
+        // 4. Detach and tabs.move to index 0: the host's yes, no selection change.
+        let moved = try await click("detach and move", until: { $0.hasPrefix("m") || $0.hasPrefix("e") })
+        try check(moved == "m0", "debugger marker: tabs.move answered '\(moved)'")
+        try await wait("debugger marker: the mark gone after the detach", timeout: 10) { !model.debuggerSessions.isDebugged(tab.id) }
+        try check(store.selectedTab?.id == selectedBefore, "debugger marker: the move changed the selection")
+        log("PASS tabs.move (tab/114): the extension's move was the host's to make (index 0) and selected nothing")
+
+        // 5. A tab in a space not on screen: that space's icon is marked.
+        let otherSpace = store.addSpace(name: "Debugger hidden", profileID: store.activeProfileID)
+        let homeSpace = store.activeSpaceID
+        let hiddenTab = store.addTab(kind: .today, title: "hidden", url: try XUnwrap(URL(string: "\(base)/dbgsel-hidden"), "url"), in: otherSpace.id)
+        model.selectSpace(otherSpace.id)
+        model.selectTab(hiddenTab.id)
+        let hiddenEngine = try XUnwrap(model.engineHost.engine(for: hiddenTab, profileID: model.profileID(for: hiddenTab)) as? ChromiumEngine, "engine")
+        try await wait("debugger marker: the hidden-space tab loaded", timeout: 20) { hiddenEngine.currentURL?.path == "/dbgsel-hidden" && !hiddenEngine.isLoading }
+        model.selectSpace(homeSpace)
+        model.selectTab(tab.id)
+        try await wait("debugger marker: back on tab A", timeout: 15) { store.selectedTab?.id == tab.id }
+        try check(try await click("attach in another space", until: { $0 == "h" || $0.hasPrefix("e") }) == "h", "debugger marker: hidden attach failed")
+        try await wait("debugger marker: the other space's icon marked", timeout: 10) { model.debuggedSpaceIDs.contains(otherSpace.id) }
+        try check(try await click("detach in another space", until: { $0 == "x" || $0.hasPrefix("e") }) == "x", "debugger marker: hidden detach failed")
+        try await wait("debugger marker: the other space's mark gone", timeout: 10) { !model.debuggedSpaceIDs.contains(otherSpace.id) }
+        model.deleteTab(hiddenTab.id)
+        _ = store.removeSpace(otherSpace.id)
+        log("PASS debugger marker (5): a session on a tab in a space not on screen marks that space's icon, and the mark goes on detach")
+
+        // 6. Turn Off (tab/115), last: the fixture attaches again (it was stopped before), the strip
+        // offers Turn Off, and Turn Off disables it in the session's profile; its session ends and its
+        // action leaves the toolbar. Turning it on again is the person's, in the extensions UI.
+        if runtime.capabilities.extensionDisable {
+            try check(try await click("reattach for Turn Off", until: { $0 == "a6" || $0.hasPrefix("e") }) == "a6",
+                      "debugger marker: the last attach failed")
+            try await wait("debugger marker: marked again", timeout: 10) { model.debuggerSessions.isDebugged(tab.id) }
+            let session = try XUnwrap(model.debuggerSessions.reattachedAfterStop(onTab: tab.id).first, "Turn Off offered")
+            model.turnOffDebuggingExtension(session)
+            try await wait("debugger marker: Turn Off ended the session", timeout: 10) { !model.debuggerSessions.isDebugged(tab.id) }
+            try await waitAsync("debugger marker: the turned-off fixture's action gone", timeout: 15) {
+                controller.refresh(engine, scale: 2)
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                return action() == nil
+            }
+            log("PASS debugger marker (6): Turn Off disables the extension in the session's profile; its session ends and its action leaves the toolbar")
+        } else {
+            log("ABI-GAP extension_disable not advertised: Turn Off opens the extension's page (tab/115)")
+        }
+        log("SKIP debugger marker (private window): the fixture is not allowed in Incognito here; on screen QA until the page-toggle helper is merged")
     }
 
     /// Security RC-2026.1122.1231 FX-02 and FX-01, with the flood fixture and

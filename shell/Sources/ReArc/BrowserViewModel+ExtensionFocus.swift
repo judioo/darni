@@ -19,6 +19,8 @@ extension BrowserViewModel {
     /// A key or a mouse button went down in one of Darni's windows.
     func noteUserInput(at now: Date = Date()) {
         extensionFocusGate.noteUserInput(at: now)
+        // Kept, not spent: other apps' commands wait for 2 s without input (`ScriptFocusRule`).
+        lastPersonInput = now
         // The user is at Darni: the next window opened behind while they are away bounces the Dock icon again.
         extensionWindowAttentionRequested = false
     }
@@ -62,6 +64,60 @@ extension BrowserViewModel {
     }
 
     // MARK: Windows an extension makes
+
+    /// Where `windows.create` by `extensionID` opens a tab instead of a Little
+    /// Darni window (`ExtensionTabPlacement.resolve`'s `windowTabSpace`): the
+    /// space on screen, when the extension's Open New Windows as Tabs is on and
+    /// a browser window has the keyboard. Nil while a Little Darni or a private
+    /// window has it: neither is a space, and a private window's pages are not
+    /// the profile's to add to.
+    func extensionWindowTabSpace(for extensionID: String) -> Space.ID? {
+        guard extensions.windowsAsTabs.isOn(extensionID), keyLittleArcID == nil, keyPrivateWindow == nil else { return nil }
+        return store.activeSpaceID
+    }
+
+    /// Puts a tab the shell just opened for `request` in `space` into the
+    /// extension window it belongs to (`ExtensionSpaceWindows`): a new one for
+    /// `windows.create`; the one `window` names (`tabs.create({windowId})`);
+    /// or, for the current window (`windowId` 0), the one holding the tab on
+    /// screen in `space`, as Chrome adds to the focused window. Otherwise it
+    /// is a tab of the space's own window.
+    func fileExtensionTab(_ tab: Tab.ID, for request: ExtensionTabRequest, in space: Space.ID, window: UUID?) {
+        if request.kind == .createWindow {
+            extensionSpaceWindows.open(tab: tab, in: space)
+        } else if let window, let named = extensionSpaceWindows.window(withID: window), named.space == space {
+            extensionSpaceWindows.add(tab: tab, to: named.id)
+        } else if request.windowID == 0, space == store.activeSpaceID, keyLittleArcID == nil, keyPrivateWindow == nil,
+                  let shown = store.selectedTab(inSpace: space)?.id, shown != tab,
+                  let current = extensionSpaceWindows.window(containing: shown), current.space == space {
+            extensionSpaceWindows.add(tab: tab, to: current.id)
+        }
+    }
+
+    /// A tab an extension's `windows.create` just made in the space on screen
+    /// (Open New Windows as Tabs, security merge review of dbdb0c55..f430d496): it
+    /// is selected only when the person's own key or click started it, as the
+    /// Little Darni window it replaces would have come forward (FX-02,
+    /// `ExtensionFocusGate.mayTakeSelection`). Otherwise it stays unselected: the
+    /// person's tab stays on screen, and the new tab is still the active tab of
+    /// the extension's own window (`ExtensionSpaceWindows`), as the engine needs.
+    @discardableResult
+    func extensionWindowTabShown(_ id: Tab.ID, at now: Date = Date()) -> ExtensionTabShowing {
+        guard store.tab(withID: id) != nil else { return .unavailable }
+        guard store.spaceContaining(tabID: id) == store.activeSpaceID, extensionFocusGate.mayTakeSelection(at: now) else {
+            return .inItsSpace(.noUserInput)
+        }
+        selectTab(id)
+        return .onScreen
+    }
+
+    /// Forgets the tabs that left the space of the extension window they were in.
+    func pruneExtensionSpaceWindows() {
+        guard !extensionSpaceWindows.windows.isEmpty else { return }
+        var windows = extensionSpaceWindows
+        windows.prune { store.spaceContaining(tabID: $0) }
+        if windows != extensionSpaceWindows { extensionSpaceWindows = windows }
+    }
 
     /// Shows the Little Darni window an extension made with `windows.create`
     /// (security RC-2026.1122.1231 FX-02). It is asked for like any other move

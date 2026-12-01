@@ -33,6 +33,10 @@ static void ready(void*,uint64_t p){
  next();
 }
 int main(int argc,const char** argv){@autoreleasepool{
+ // Off screen (agent integration chip, 2026-12-01): no Dock tile, no menu bar, never the active app,
+ // so the kind runs with nobody at the screen.
+ {ProcessSerialNumber process={0,kCurrentProcess};TransformProcessType(&process,kProcessTransformToUIElementApplication);}
+
  ReArcCallbacks c{ready,event,nullptr,nullptr};assert(ReArcEngineConfigure(1,&c,nullptr)==0);
  int r=ReArcEngineRun(argc,argv);assert(r==0&&stopped);return r;
 }}

@@ -14,6 +14,10 @@ final class WebKitEngineSmokeTests: XCTestCase {
     private var scratch: URL!
 
     override func setUp() async throws {
+        // The WebKit pass is on the stores the app uses: a profile's is on disk.
+        // Each is removed in `tearDown`, which gives the network process back
+        // what it took for it (`WebKitProfileStores`).
+        WebKitProfileStores.keepsProfilesOnDisk = true
         server = try WebKitFixtureServer()
         scratch = FileManager.default.temporaryDirectory.appendingPathComponent("rearc-webkit-tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
@@ -26,6 +30,7 @@ final class WebKitEngineSmokeTests: XCTestCase {
         for id in profiles { try? await WKWebsiteDataStore.remove(forIdentifier: id) }
         profiles = []
         try? FileManager.default.removeItem(at: scratch)
+        WebKitProfileStores.keepsProfilesOnDisk = false
     }
 
     /// A persistent profile's engine; its data store is removed in `tearDown`.
@@ -220,8 +225,12 @@ final class WebKitEngineSmokeTests: XCTestCase {
         engine.downloadCenter = downloads.webKit
         try await load(engine, "/a", title: "page A")
         engine.load(server.url("/file"))
-        try await wait("the download to finish") { downloads.records.first?.state == .complete }
+        // Any end, so that a download WebKit could not save fails here with its reason, not as a wait.
+        try await wait("the download to end") { downloads.records.first.map { $0.state != .inProgress } ?? false }
         let record = try XCTUnwrap(downloads.records.first)
+        XCTAssertEqual(record.state, .complete, "the download did not finish: interrupt reason \(record.interruptReason) "
+            + "(\(DownloadFormat.interruptReason(record.interruptReason))). When WebKit's network process cannot create the file, "
+            + "see `WebKitProfileStores`: too many on-disk data stores were made in this process and not removed")
         XCTAssertEqual(URL(fileURLWithPath: record.targetPath).lastPathComponent, "report.bin")
         XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: record.targetPath)).count, 4096)
         XCTAssertEqual(engine.webView.title, "page A", "the page that started the download stays")

@@ -23,19 +23,25 @@ final class ExtensionsController {
     var isAvailable = false
     private(set) var actionsByEngine: [ObjectIdentifier: [ExtensionActionItem]] = [:]
     private(set) var pins: ExtensionPins
+    /// Extensions whose new windows open as tabs in the space on screen.
+    private(set) var windowsAsTabs: ExtensionWindowsAsTabs
     /// The extension whose popup is open (its button stays highlighted).
     var openPopupExtensionID: String?
     /// Each window's extension side panel (`isOpen` for a button highlight).
     let sidePanels = ExtensionSidePanelController()
     @ObservationIgnored weak var backend: ExtensionToolbarBackend?
-    /// Pins live here (a scratch suite in the self-test).
+    /// Pins and Open New Windows as Tabs live here (a scratch suite in the self-test).
     @ObservationIgnored var defaults: UserDefaults {
-        didSet { pins = ExtensionPins.load(from: defaults) }
+        didSet {
+            pins = ExtensionPins.load(from: defaults)
+            windowsAsTabs = ExtensionWindowsAsTabs.load(from: defaults)
+        }
     }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         pins = ExtensionPins.load(from: defaults)
+        windowsAsTabs = ExtensionWindowsAsTabs.load(from: defaults)
     }
 
     func actions(for engine: (any WebEngine)?) -> [ExtensionActionItem] {
@@ -57,6 +63,14 @@ final class ExtensionsController {
     func name(of extensionID: String) -> String? {
         for items in actionsByEngine.values {
             if let item = items.first(where: { $0.id == extensionID }), !item.name.isEmpty { return item.name }
+        }
+        return nil
+    }
+
+    /// The extension's toolbar icon, when a tab has shown its action (the debugger strip shows it by the name).
+    func iconPNG(of extensionID: String) -> Data? {
+        for items in actionsByEngine.values {
+            if let png = items.first(where: { $0.id == extensionID })?.iconPNG { return png }
         }
         return nil
     }
@@ -90,6 +104,13 @@ final class ExtensionsController {
         if savesPins { pins.save(to: defaults) }
     }
 
+    /// The extension's menu item Open New Windows as Tabs.
+    func toggleWindowsAsTabs(_ extensionID: String) {
+        windowsAsTabs.toggle(extensionID)
+        if savesPins { windowsAsTabs.save(to: defaults) }
+    }
+
+    /// False for the site controls preview: its pins and switches are never written anywhere.
     @ObservationIgnored private var savesPins = true
 
     /// Pins that are never written anywhere (the site controls preview).

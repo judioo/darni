@@ -139,7 +139,7 @@ extension BrowserViewModel {
     func joinCommandBarTabGroup(_ tabID: Tab.ID) {
         guard let groupID = commandBarNewTabGroupID, let group = store.tabGroup(withID: groupID) else { return }
         commandBarNewTabGroupID = nil
-        guard store.moveItem(tabID, to: .tabGroup(groupID), index: group.tabs.count) else { return }
+        guard store.personsGroupEdit({ store.moveItem(tabID, to: .tabGroup(groupID), index: group.tabs.count) }) else { return }
         revealTabGroup(groupID)
     }
 
@@ -307,7 +307,8 @@ extension BrowserViewModel {
         _ action: @escaping () -> Void
     ) -> Bool {
         confirmEmptyingTabGroups(byTaking: ids, to: destination, closing: closing) { [weak self] emptied in
-            action()
+            // The person's own drag or menu choice (tab/116: only these reach an extension's group).
+            if let store = self?.store { store.personsGroupEdit { action() } } else { action() }
             self?.deleteTabGroupsLeftEmpty(emptied)
         }
     }
