@@ -3424,10 +3424,54 @@ final class ChromiumSelfTest {
             paths.append("window (⌃⌘F)")
         }
         try check(model.isSidebarVisible(in: model.store.keyWindowID) == sidebarBefore, "the sidebar did not come back")
-        engine.load(URL(string: "\(base)/a")!)
-        try await wait("tab A back on /a", timeout: 15) { engine.pageTitle == Self.titleA && !engine.isLoading }
         log("PASS HTML fullscreen (ABI 1.27): click -> requestFullscreen -> window native fullscreen, sidebar hidden; "
             + "left by \(paths.joined(separator: ", ")); window and sidebar restored each time")
+        try await fullscreenFocusChecks(model: model, window: window, engine: engine, button: button)
+        engine.load(URL(string: "\(base)/a")!)
+        try await wait("tab A back on /a", timeout: 15) { engine.pageTitle == Self.titleA && !engine.isLoading }
+    }
+
+    /// Fullscreen and focus, as Chrome has it (Chromium 159, SuppressFullscreenFromUnfocusedView, stable):
+    /// the request needs a person's activation and, on 159 and later, the tab's view to have focus when
+    /// it is made. A script with no activation is refused on every engine; a click whose request comes
+    /// after the tab's view lost focus is refused on 159 and granted on older engines (no such rule).
+    /// An extension's content script asking is the same page request, under the same rules.
+    @MainActor
+    private func fullscreenFocusChecks(model: BrowserViewModel, window: NSWindow, engine: ChromiumEngine, button: CGPoint) async throws {
+        let major = Int(String(cString: ReArcEngineVersion()).split(separator: ".").first ?? "") ?? 0
+        func outcome() async throws -> String {
+            try await wait("the fullscreen request answered", timeout: 10) { engine.pageTitle?.hasPrefix("fs-") == true && engine.pageTitle != "fs-ready" }
+            return engine.pageTitle ?? ""
+        }
+        func leaveIfGranted() async throws {
+            guard engine.pageTitle == "fs-on" || model.htmlFullscreen != nil else { return }
+            _ = try await engine.evaluate("document.exitFullscreen().then(function () { return true; })", in: .page)
+            try await wait("fullscreen left after the focus check", timeout: 10) {
+                model.htmlFullscreen == nil && !window.styleMask.contains(.fullScreen)
+            }
+        }
+        // 1. A script with no activation: refused everywhere.
+        _ = try await engine.evaluate("document.title = 'fs-ready'; document.documentElement.requestFullscreen().then("
+            + "function () { document.title = 'fs-on'; }, function (e) { document.title = 'fs-denied:' + e.message; }); true", in: .page)
+        let script = try await outcome()
+        try check(script.hasPrefix("fs-denied"), "a script's fullscreen request with no activation was granted ('\(script)')")
+        try await leaveIfGranted()
+        // 2. A person's click, then the tab's view loses focus before the page asks (it waits 400 ms;
+        //    the click's activation lasts 5 s).
+        _ = try await engine.evaluate("document.title = 'fs-ready'; document.getElementById('go').onclick = function () {"
+            + " setTimeout(function () { document.documentElement.requestFullscreen().then(function () { document.title = 'fs-on'; },"
+            + " function (e) { document.title = 'fs-denied:' + e.message; }); }, 400); }; true", in: .page)
+        focus(window)
+        click(window, engine: engine, at: button)
+        window.makeFirstResponder(nil)
+        let unfocused = try await outcome()
+        try await leaveIfGranted()
+        if major >= 159 {
+            try check(unfocused.hasPrefix("fs-denied"), "Chromium \(major): fullscreen granted to a tab whose view had no focus ('\(unfocused)')")
+        }
+        log("PASS fullscreen and focus (Chrome parity): a script with no activation is refused ('\(script)'); a click whose "
+            + "request came after the tab's view lost focus: '\(unfocused)' on Chromium \(major)"
+            + (major >= 159 ? " (refused: SuppressFullscreenFromUnfocusedView)" : " (granted: no such rule before 159)"))
     }
 
     /// The sidebar's back/forward/reload/stop and lock state act on the
