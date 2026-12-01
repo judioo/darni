@@ -1,0 +1,277 @@
+From: ReArc Authors
+Subject: [PATCH] security backport: Blink accessibility: guard AXBlockFlowData against null LayoutObject fragments
+
+Upstream a69eb6928 ("[a11y] Guard AXBlockFlowData against null LayoutObject fragments", main@{#1755953}).
+Upstream-Commit: a69eb6928cb8627598693a84156b07ce869116f3
+First Chrome builds with the fix: 158.0.8127.107/.108 (2026-12-01); no CVE published yet.
+It is on no 159 branch commit up to 159.0.8154.56 (security PIN-159 Addendum 11/12).
+
+A content-visibility: auto element that locks after layout can leave cached inline text boxes
+whose fragments have no LayoutObject; the block-flow iterator now checks before using them.
+
+The fix (ax_block_flow_iterator.cc) is unchanged: the same hunks, line offsets only. One
+conflict, in the unit test only (ax_inline_text_box_test.cc, not shipped): 159's include block
+lacks fragment_item.h, which the upstream context has; resolved to upstream's include lines
+(html_names.h, fragment_item.h, layout_block_flow.h). The added tests are upstream's.
+Drop this patch when the pin moves to a build that has the fix.
+
+Last rebased: 2026-12-02 onto Chromium 159.0.8154.56.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+diff --git a/third_party/blink/renderer/modules/accessibility/ax_block_flow_iterator.cc b/third_party/blink/renderer/modules/accessibility/ax_block_flow_iterator.cc
+index 94ae4cc80d..6e79626925 100644
+--- a/third_party/blink/renderer/modules/accessibility/ax_block_flow_iterator.cc
++++ b/third_party/blink/renderer/modules/accessibility/ax_block_flow_iterator.cc
+@@ -60,11 +60,15 @@ bool IncludeTrailingWhitespace(const String& text,
+     return false;
+   }
+ 
++  const LayoutObject* layout_object = item.GetLayoutObject();
++  if (!layout_object) {
++    return false;
++  }
++
+   if (item.Style().ShouldPreserveWhiteSpaces()) {
+     return false;
+   }
+ 
+-  const LayoutObject* layout_object = item.GetLayoutObject();
+   const OffsetMapping* mapping = OffsetMapping::GetFor(layout_object);
+   if (!mapping) {
+     return false;
+@@ -89,13 +93,16 @@ T MoveIndexToNeighbor(const bool forward, const T& index) {
+ LayoutText* AXBlockFlowData::GetFirstLetterPseudoLayoutText(
+     FragmentIndex index) const {
+   const FragmentItem* item = ItemAt(index);
+-  const auto it = layout_fragment_map_.find(item->GetLayoutObject());
++  const LayoutObject* layout_object = item->GetLayoutObject();
++  if (!layout_object) {
++    return nullptr;
++  }
++  const auto it = layout_fragment_map_.find(layout_object);
+   if (it == layout_fragment_map_.end() || it->value != index) {
+     return nullptr;
+   }
+ 
+-  const LayoutText* layout_text =
+-      DynamicTo<LayoutText>(item->GetLayoutObject());
++  const LayoutText* layout_text = DynamicTo<LayoutText>(layout_object);
+   if (!layout_text) {
+     return nullptr;
+   }
+@@ -177,17 +184,24 @@ AXBlockFlowData::Neighbor AXBlockFlowData::ComputeNeighborOnLine(
+             index = MoveIndexToNeighbor(forward, index)) {
+     switch (it->Type()) {
+       case FragmentItem::kText:
+-      case FragmentItem::kGeneratedText:
+-        if (!it->GetLayoutObject()) [[unlikely]] {
++      case FragmentItem::kGeneratedText: {
++        const LayoutObject* layout_object = it->GetLayoutObject();
++        if (!layout_object) {
+           // A generated text fragment item may not have a backing LayoutObject.
+-          // For regular text, we expect them to always have one.
+-          CHECK_EQ(it->Type(), FragmentItem::kGeneratedText);
+-        } else if (it->GetLayoutObject()->IsText()) {
++          // A regular text fragment item can also have its LayoutObject nulled
++          // when destroyed or moved before relayout (e.g. inside a
++          // display-locked subtree).
++          CHECK(it->Type() == FragmentItem::kGeneratedText ||
++                block_flow_container_->NeedsLayout());
++          break;
++        }
++        if (layout_object->IsText()) {
+           // TODO(accessibility): Investigate when an item can be text, but its
+           // LayoutObject is not marked as such.
+-          return std::make_pair(it->GetLayoutObject(), index);
++          return std::make_pair(layout_object, index);
+         }
+         break;
++      }
+ 
+       case FragmentItem::kLine:
+         return FailureReason::kAtLineBoundary;
+@@ -279,9 +293,9 @@ void AXBlockFlowData::ProcessBoxFragment(const PhysicalBoxFragment* fragment,
+   std::optional<wtf_size_t> current_outermost_line_index;
+   for (auto it = items->Items().begin(); it != items->Items().end();
+        it++, fragment_index++) {
+-    const LayoutObject* layout_object = it->GetLayoutObject();
+-    auto range_it = layout_fragment_map_.find(layout_object);
+-    if (range_it == layout_fragment_map_.end()) {
++    if (const LayoutObject* layout_object = it->GetLayoutObject()) {
++      // HashMap::insert() does not overwrite existing entries, so this records
++      // only the first fragment index for `layout_object`.
+       layout_fragment_map_.insert(layout_object, fragment_index);
+     }
+ 
+@@ -320,6 +334,9 @@ bool AXBlockFlowData::OnLine(const Line& line, wtf_size_t index) const {
+ 
+ const std::optional<wtf_size_t> AXBlockFlowData::FindFirstFragment(
+     const LayoutObject* layout_object) const {
++  if (!layout_object) {
++    return std::nullopt;
++  }
+   auto it = layout_fragment_map_.find(layout_object);
+   if (it != layout_fragment_map_.end()) {
+     return it->value;
+diff --git a/third_party/blink/renderer/modules/accessibility/ax_inline_text_box_test.cc b/third_party/blink/renderer/modules/accessibility/ax_inline_text_box_test.cc
+index 8c9beb45c1..8d88776e97 100644
+--- a/third_party/blink/renderer/modules/accessibility/ax_inline_text_box_test.cc
++++ b/third_party/blink/renderer/modules/accessibility/ax_inline_text_box_test.cc
+@@ -4,7 +4,10 @@
+ 
+ #include "third_party/blink/renderer/modules/accessibility/ax_inline_text_box.h"
+ 
++#include <memory>
++
+ #include "testing/gtest/include/gtest/gtest.h"
++#include "third_party/blink/renderer/core/display_lock/display_lock_context.h"
+ #include "third_party/blink/renderer/core/dom/abstract_range.h"
+ #include "third_party/blink/renderer/core/dom/range.h"
+ #include "third_party/blink/renderer/core/dom/text.h"
+@@ -14,6 +17,9 @@
+ #include "third_party/blink/renderer/core/editing/position.h"
+ #include "third_party/blink/renderer/core/highlight/highlight.h"
+ #include "third_party/blink/renderer/core/highlight/highlight_registry.h"
++#include "third_party/blink/renderer/core/html_names.h"
++#include "third_party/blink/renderer/core/layout/inline/fragment_item.h"
++#include "third_party/blink/renderer/core/layout/layout_block_flow.h"
+ #include "third_party/blink/renderer/modules/accessibility/ax_block_flow_iterator.h"
+ #include "third_party/blink/renderer/modules/accessibility/ax_object_cache_impl.h"
+ #include "third_party/blink/renderer/modules/accessibility/ax_range.h"
+@@ -918,6 +924,135 @@ TEST_F(AXInlineTextBoxTest, InlineBoxFragmentDoesNotJoinWrappedLines) {
+   EXPECT_EQ(" plus others here.", second_box->NextOnLine()->ComputedName());
+ }
+ 
++TEST_F(AXInlineTextBoxTest, DisplayLockAfterLayoutWithInlineMutation) {
++  ax_context_ = std::make_unique<AXContext>(GetDocument(), ui::kAXModeComplete);
++  SetBodyInnerHTML(R"HTML(
++    <div id="spacer" style="height: 0px;"></div>
++    <div id="turn" style="content-visibility: auto; contain-intrinsic-size: 1px 100px;">
++      <p id="para">Hello <span id="chip">citation</span> world</p>
++    </div>
++  )HTML");
++  // Run an extra lifecycle update so IntersectionObserver unlocks #turn.
++  GetDocument().View()->UpdateAllLifecyclePhasesForTest();
++
++  Element* turn = GetElementById("turn");
++  ASSERT_NE(nullptr, turn);
++  ASSERT_NE(nullptr, turn->GetDisplayLockContext());
++  ASSERT_FALSE(turn->GetDisplayLockContext()->IsLocked());
++
++  AXObject* ax_para = GetAXObjectByElementId("para");
++  ASSERT_NE(nullptr, ax_para);
++  ax_para->LoadInlineTextBoxes();
++  ASSERT_GE(ax_para->FirstChildIncludingIgnored()->ChildCountIncludingIgnored(),
++            1);
++
++  // Push #turn offscreen so content-visibility: auto locks it. The first
++  // lifecycle update lays out the new spacer height and computes #turn's
++  // viewport intersection. That observation is only delivered afterwards, so a
++  // second update is needed for the lock to take effect.
++  GetElementById("spacer")->setAttribute(html_names::kStyleAttr,
++                                         AtomicString("height: 30000px;"));
++  GetDocument().View()->UpdateAllLifecyclePhasesForTest();
++  GetDocument().View()->UpdateAllLifecyclePhasesForTest();
++  ASSERT_TRUE(turn->GetDisplayLockContext()->IsLocked());
++
++  // Remove an inline span inside the now-locked paragraph, nulling its
++  // FragmentItem's LayoutObject without re-laying out the paragraph.
++  GetElementById("chip")->remove();
++  GetDocument().View()->UpdateAllLifecyclePhasesForTest();
++
++  // Serializing surviving AXInlineTextBoxes in the display-locked block must
++  // skip the destroyed fragment item instead of crashing in AXBlockFlowData.
++  AXObject* locked_para = GetAXObjectByElementId("para");
++  ASSERT_NE(nullptr, locked_para);
++  int serialized_itb_count = 0;
++  {
++    ScopedFreezeAXCache freeze(locked_para->AXObjectCache());
++    for (AXObject* text_child : locked_para->ChildrenIncludingIgnored()) {
++      for (AXObject* itb : text_child->ChildrenIncludingIgnored()) {
++        ui::AXNodeData node_data;
++        itb->Serialize(&node_data, ui::kAXModeComplete);
++        ++serialized_itb_count;
++      }
++    }
++  }
++  EXPECT_GE(serialized_itb_count, 2);
++
++  // Scrolling back into view unlocks #turn and rebuilds clean inline text boxes
++  // reflecting the removed #chip span. As above, two lifecycle updates are
++  // needed: one to compute the new viewport intersection and one for the
++  // unlock to take effect.
++  GetElementById("spacer")->setAttribute(html_names::kStyleAttr,
++                                         AtomicString("height: 0px;"));
++  GetDocument().View()->UpdateAllLifecyclePhasesForTest();
++  GetDocument().View()->UpdateAllLifecyclePhasesForTest();
++  ASSERT_FALSE(turn->GetDisplayLockContext()->IsLocked());
++
++  AXObject* ax_para_unlocked = GetAXObjectByElementId("para");
++  ASSERT_NE(nullptr, ax_para_unlocked);
++  ax_para_unlocked->LoadInlineTextBoxes();
++  ASSERT_EQ(2, ax_para_unlocked->ChildCountIncludingIgnored());
++  EXPECT_EQ("Hello ",
++            ax_para_unlocked->ChildAtIncludingIgnored(0)->ComputedName());
++  EXPECT_EQ("world",
++            ax_para_unlocked->ChildAtIncludingIgnored(1)->ComputedName());
++}
++
++TEST_F(AXInlineTextBoxTest,
++       BlockFlowDataSkipsFragmentItemWithNullLayoutObject) {
++  SetBodyInnerHTML(R"HTML(
++    <p id="para">Hello <span id="chip">citation</span> world</p>
++  )HTML");
++
++  Element* para = GetElementById("para");
++  Element* chip = GetElementById("chip");
++  ASSERT_NE(nullptr, para);
++  ASSERT_NE(nullptr, chip);
++  auto* block_flow = DynamicTo<LayoutBlockFlow>(para->GetLayoutObject());
++  ASSERT_NE(nullptr, block_flow);
++  const LayoutObject* first_text = para->firstChild()->GetLayoutObject();
++  const LayoutObject* chip_text = chip->firstChild()->GetLayoutObject();
++  const LayoutObject* last_text = para->lastChild()->GetLayoutObject();
++  ASSERT_NE(nullptr, first_text);
++  ASSERT_NE(nullptr, chip_text);
++  ASSERT_NE(nullptr, last_text);
++
++  std::optional<wtf_size_t> chip_index =
++      MakeGarbageCollected<AXBlockFlowData>(block_flow)
++          ->FindFirstFragment(chip_text);
++  ASSERT_TRUE(chip_index.has_value());
++
++  // Removing #chip destroys its LayoutText (nulling its kText FragmentItem's
++  // LayoutObject) before the enclosing block flow is laid out again.
++  chip->remove();
++  ASSERT_TRUE(block_flow->NeedsLayout());
++
++  auto* data = MakeGarbageCollected<AXBlockFlowData>(block_flow);
++  EXPECT_EQ(std::nullopt, data->FindFirstFragment(nullptr));
++  std::optional<wtf_size_t> first_index = data->FindFirstFragment(first_text);
++  std::optional<wtf_size_t> last_index = data->FindFirstFragment(last_text);
++  ASSERT_TRUE(first_index.has_value());
++  ASSERT_TRUE(last_index.has_value());
++
++  AXBlockFlowData::Neighbor next =
++      data->ComputeNeighborOnLine(*first_index, /*forward=*/true);
++  auto* next_key = std::get_if<AXBlockFlowData::TextFragmentKey>(&next);
++  ASSERT_NE(nullptr, next_key);
++  EXPECT_EQ(last_text, next_key->first);
++  EXPECT_EQ(*last_index, next_key->second);
++
++  AXBlockFlowData::Neighbor prev =
++      data->ComputeNeighborOnLine(*last_index, /*forward=*/false);
++  auto* prev_key = std::get_if<AXBlockFlowData::TextFragmentKey>(&prev);
++  ASSERT_NE(nullptr, prev_key);
++  EXPECT_EQ(first_text, prev_key->first);
++  EXPECT_EQ(*first_index, prev_key->second);
++
++  // Reading text for a fragment item whose LayoutObject was nulled must not
++  // crash in IncludeTrailingWhitespace() or GetFirstLetterPseudoLayoutText().
++  EXPECT_EQ("citation", data->GetText(*chip_index));
++}
++
+ }  // namespace test
+ 
+ TEST_F(AccessibilityTest, LoadInlineTextBoxesCrashsOnAndroid) {

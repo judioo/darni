@@ -147,3 +147,8 @@ tab/116-extension-tab-groups-host.patch # P-TAB-001 ABI 1.81, bridge 0.94.0, fea
 # chrome/005-navigation-event-bridge.patch   # P-NAV-001 REQUIRED
 # chrome/006-native-pip-routing.patch        # P-PIP-001 NICE-TO-HAVE (video PiP landed as tab/048, embedded as tab/062)
 # components/001-space-storage-partition.patch # P-PROF-001 NICE-TO-HAVE
+security/015-crbug-579287132-no-selection-paint-in-resource-subtrees.patch # upstream 8a44651c0 (Chrome 158.0.8127.107/.108, 156.0.8078.129): no selection paint in SVG resource subtrees; PIN-159 Addendum 12
+security/016-crbug-590790196-ax-block-flow-null-fragment-guard.patch # upstream a69eb6928 (Chrome 158.0.8127.107/.108): AXBlockFlowData null fragment guard; unit-test include conflict resolved to upstream's lines
+security/017-crbug-569370395-webxr-swap-chain-context-loss-uaf.patch # upstream ae1450982 (Chrome 158.0.8127.107/.108): WebXR swap chain UAF on context loss
+security/018-crbug-571871625-xr-camera-update-helper-uaf.patch # upstream 5c6e37994 (Chrome 158.0.8127.107/.108, 156.0.8078.129): XRCameraUpdateHelper UAF
+security/019-crbug-577371305-external-vk-image-no-gl-for-pixmap.patch # upstream d4d9ca2aa (Chrome 156.0.8078.129): ExternalVkImageBacking no GL for a pixmap (Fuchsia only; carried so no exception)

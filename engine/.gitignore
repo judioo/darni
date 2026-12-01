@@ -6,6 +6,7 @@
 !/docs/
 !/scripts/
 !/tests/
+!/pin-fix-check/
 __pycache__/
 *.pyc
 *.log
