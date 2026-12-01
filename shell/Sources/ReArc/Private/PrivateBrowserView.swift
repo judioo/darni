@@ -2,32 +2,6 @@ import AppKit
 import SidebarModel
 import SwiftUI
 
-/// The private window's own look: the sidebar's rows, text and glyphs as in
-/// a browser window, on a purple theme no space has, with the glasses mark.
-enum PrivateWindowTheme {
-    /// A violet that reads as "private": washed thin in a light window, so
-    /// the sidebar is a tint and the glasses stand out on it, and deep in a
-    /// dark one, with light text.
-    static func theme(dark: Bool) -> SpaceTheme {
-        dark ? SpaceTheme(red: 0.21, green: 0.14, blue: 0.38, intensity: 1) : SpaceTheme(red: 0.47, green: 0.33, blue: 0.82, intensity: 0.45)
-    }
-
-    /// The glasses: a full purple on the light tint, a pale one on the dark.
-    static func mark(dark: Bool) -> Color {
-        dark ? Color(.sRGB, red: 0.80, green: 0.72, blue: 1.0) : Color(.sRGB, red: 0.45, green: 0.26, blue: 0.86)
-    }
-
-    private static let light = makeChrome(dark: false)
-    private static let dark = makeChrome(dark: true)
-
-    static func chrome(dark: Bool) -> ThemeChromeColors { dark ? Self.dark : light }
-
-    /// As a space's chrome is made (`ThemeChromeColors.sidebar`).
-    private static func makeChrome(dark: Bool) -> ThemeChromeColors {
-        ThemeChromeColors.sidebar(theme: theme(dark: dark), dark: dark)
-    }
-}
-
 /// A private window: a browser window of its own, as Arc's incognito window
 /// is. A sidebar with back, forward and reload, the address, the pinned
 /// extensions that are allowed in private windows and the window's private
@@ -37,14 +11,12 @@ enum PrivateWindowTheme {
 struct PrivateBrowserWindowView: View {
     let model: BrowserViewModel
     let window: PrivateWindowModel
-    @Environment(\.colorScheme) private var colorScheme
 
     static let minimumSize = CGSize(width: 640, height: 420)
     static let cardInset: CGFloat = 6
     static let cardRadius: CGFloat = 10
 
     var body: some View {
-        let dark = colorScheme == .dark
         let tab = window.selectedTab
         // A page in HTML fullscreen (a video) has the whole window: no sidebar, no inset.
         let pageFullscreen = (tab.engine as? PageFullscreenControlling)?.isPageFullscreen ?? false
@@ -58,8 +30,9 @@ struct PrivateBrowserWindowView: View {
         // The sidebar and card run up under the title bar, as in a browser window.
         .ignoresSafeArea(.container, edges: .top)
         .frame(minWidth: Self.minimumSize.width, maxWidth: .infinity, minHeight: Self.minimumSize.height, maxHeight: .infinity)
-        .background(ThemeLayerView(theme: PrivateWindowTheme.theme(dark: dark), dark: dark).ignoresSafeArea())
-        .environment(\.themeChrome, PrivateWindowTheme.chrome(dark: dark))
+        // The private theme, the same in light and dark appearance (`PrivateWindowTheme`).
+        .background(ThemeLayerView(theme: PrivateWindowTheme.theme, dark: true).ignoresSafeArea())
+        .privateWindowLook()
         .background(PrivateWindowReader(window: window))
         .background(WindowKeyObserver(onBecameKey: { model.privateWindowBecameKey(window.id) }, onClose: {}))
         // The traffic lights where a browser window has them, level with back, forward and
@@ -73,10 +46,12 @@ struct PrivateBrowserWindowView: View {
     private func page(_ tab: PrivateTab, fullscreen: Bool) -> some View {
         tab.engine.makeView()
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // No page yet: the theme's near-black and its line, not a blank page's white.
+            .overlay { if tab.isBlank { PrivateEmptyPageView(showsLine: !tab.engine.isLoading) } }
             .findBar(model.findBar, for: tab.engine)
             // The reader here loads no picture: its page is not this window's session.
             .readerOverlay(model, tabID: tab.id, engine: tab.engine)
-            .background(Color(nsColor: .windowBackgroundColor))
+            .background(Color(PrivateWindowTheme.page))
             .clipShape(RoundedRectangle(cornerRadius: fullscreen ? 0 : Self.cardRadius, style: .continuous))
             .shadow(color: .black.opacity(fullscreen ? 0 : 0.12), radius: 2, y: 0.5)
             .padding(.vertical, fullscreen ? 0 : Self.cardInset)
@@ -104,7 +79,7 @@ struct PrivateSidebarView: View {
             if let error = window.addressError {
                 Text(error)
                     .font(.system(size: 11))
-                    .foregroundStyle(.red)
+                    .foregroundStyle(Color(PrivateWindowTheme.error))
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 18)
                     .padding(.bottom, 6)
@@ -187,7 +162,8 @@ struct PrivateSidebarView: View {
                     .frame(width: 22, height: 22)
                     .accessibilityHidden(true)
             }
-            TextField(AddressFieldCopy.privateWindowPlaceholder, text: Bindable(window).addressText)
+            TextField(AddressFieldCopy.privateSidebarPlaceholder, text: Bindable(window).addressText,
+                      prompt: Text(AddressFieldCopy.privateSidebarPlaceholder).foregroundStyle(chrome.secondaryText))
                 .textFieldStyle(.plain)
                 .font(.system(size: 13))
                 .foregroundStyle(chrome.title)
@@ -226,11 +202,13 @@ struct PrivateSidebarView: View {
                     showsSiteControls = false
                 }
             }
+            // The eyes at the field's end: this window is private. The word is in the header under it.
+            PrivateAddressMark()
         }
         .padding(.leading, 4)
         .padding(.trailing, 5)
         .frame(height: 28)
-        .background(Color.primary.opacity(addressFocused ? 0.10 : 0.06), in: RoundedRectangle(cornerRadius: 8))
+        .background(PrivateWindowTheme.field(focused: addressFocused), in: RoundedRectangle(cornerRadius: 8))
         .padding(.horizontal, 10)
         .padding(.bottom, 8)
     }
@@ -259,9 +237,7 @@ struct PrivateSidebarView: View {
 
     private var privateHeader: some View {
         HStack(spacing: 7) {
-            Image(systemName: "eyeglasses")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(PrivateWindowTheme.mark(dark: chrome.isWindowDark))
+            PrivateMarkView(width: 18)
             Text("Private")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(chrome.secondaryText)

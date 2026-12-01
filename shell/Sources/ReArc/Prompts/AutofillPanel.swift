@@ -31,7 +31,16 @@ final class AutofillPanelPresenter: AutofillPanelPresenting {
             window.addChildWindow(panel, ordered: .above)
             parent = window
         }
+        Self.adoptAppearance(of: window, for: panel)
         panel.orderFront(nil)
+    }
+
+    /// The list is a window of its own, and a window follows the Mac's
+    /// appearance unless told: it takes its page's window's, so it is dark
+    /// under a private window (`PrivateWindowTheme`) and under a space set to
+    /// Dark on a light Mac, and follows the Mac again under a window that does.
+    static func adoptAppearance(of window: NSWindow, for panel: NSWindow) {
+        if panel.appearance?.name != window.appearance?.name { panel.appearance = window.appearance }
     }
 
     func hide(for prompts: PagePromptCenter) {

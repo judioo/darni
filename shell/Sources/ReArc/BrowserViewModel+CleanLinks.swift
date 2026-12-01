@@ -84,10 +84,13 @@ extension BrowserViewModel {
 enum AddressFieldCopy {
     static let littleArcPlaceholder = "Search or enter URL"
     static let privateWindowPlaceholder = "Search or enter address"
+    /// The private window's sidebar field is narrow, and the eyes are at its end:
+    /// the shorter words fit beside them.
+    static let privateSidebarPlaceholder = "Search or enter URL"
 
     static var placeholders: Set<String> {
         [CommandBarOverlay.placeholder(text: "", siteSearch: nil), CommandBarOverlay.peekPlaceholder, littleArcPlaceholder,
-         privateWindowPlaceholder]
+         privateWindowPlaceholder, privateSidebarPlaceholder]
     }
 
     /// The clean link for this key: ⌘C alone, in an address field whose text
@@ -107,6 +110,8 @@ enum AddressFieldCopy {
     }
 
     static func isAddressField(_ field: NSTextField) -> Bool {
-        field.placeholderString.map(placeholders.contains) ?? false
+        // A placeholder drawn in an ink of its own (a private window's, in its theme's grey)
+        // is an attributed one, and the field then has no plain placeholder.
+        (field.placeholderString ?? field.placeholderAttributedString?.string).map(placeholders.contains) ?? false
     }
 }
