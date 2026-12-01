@@ -197,8 +197,12 @@ final class EngineHost {
         Bundle.main.object(forInfoDictionaryKey: "OSAScriptingDefinition") as? String == "Darni.sdef"
     }
 
+    /// Tests say what the engine can do; nil asks the running engine.
+    var liveVideoSupportOverride: Bool?
+
     /// PiP video plays in shell views (Chromium `pip_embedded`, ABI 1.43).
     var supportsLiveVideo: Bool {
+        if let liveVideoSupportOverride { return liveVideoSupportOverride }
         #if REARC_CHROMIUM
         return ChromiumRuntime.running?.capabilities.pipEmbedded ?? false
         #else

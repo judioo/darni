@@ -250,7 +250,7 @@ final class Wave24ShellTests: XCTestCase {
             b = store.addTab(kind: .today, title: "News", url: URL(string: "https://news.test")!)
             store.selectTab(a.id)
         }
-        model.automaticPictureInPicture = true
+        model.videoLeaveMode = .pictureInPicture
         model.loadSelectedIfNeeded()
         model.mediaStateByTab[a.id] = WebMediaState(isPlaying: true, isAudible: true, canPictureInPicture: true)
         model.selectTab(b.id)
@@ -267,10 +267,10 @@ final class Wave24ShellTests: XCTestCase {
         XCTAssertTrue(model.autoPiPEnteredTabIDs.isEmpty)
 
         model.mediaStateByTab[a.id]?.isPictureInPicture = false
-        model.automaticPictureInPicture = false
+        model.videoLeaveMode = .controlsOnly
         model.selectTab(b.id)
-        XCTAssertTrue(model.autoPiPEnteredTabIDs.isEmpty, "the setting is off")
-        XCTAssertEqual(model.externalLinkDefaults.object(forKey: BrowserViewModel.automaticPictureInPictureKey) as? Bool, false)
+        XCTAssertTrue(model.autoPiPEnteredTabIDs.isEmpty, "the setting is Controls only")
+        XCTAssertEqual(VideoLeaveMode.stored(in: model.externalLinkDefaults), .controlsOnly)
     }
 
     func testTheSidebarBadgeFollowsTheTabsPiPState() {

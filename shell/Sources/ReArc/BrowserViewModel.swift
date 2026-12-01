@@ -105,18 +105,16 @@ final class BrowserViewModel {
     var liveVideoStills: [Tab.ID: NSImage] = [:]
     /// The row the sidebar list scrolls to (the media strip's go to tab).
     var sidebarRowReveal: SidebarReveal?
-    /// Tabs whose next PiP session was asked for in the floating panel ("Open Picture in Picture").
-    @ObservationIgnored var livePanelRequests: Set<Tab.ID> = []
-    /// ReArc > Video in Sidebar: a live video plays in the sidebar above its
-    /// strip instead of a floating panel (a ReArc addition; off by default,
-    /// since Arc shows only the strip).
-    var embedsVideoInSidebar = UserDefaults.standard.object(forKey: BrowserViewModel.embedsVideoInSidebarKey) as? Bool ?? false {
-        didSet {
-            externalLinkDefaults.set(embedsVideoInSidebar, forKey: Self.embedsVideoInSidebarKey)
-            for (id, placement) in livePlacements where placement != .minimized {
-                livePlacements[id] = embedsVideoInSidebar ? .sidebar : .panel
-            }
-        }
+    /// Where each tab's next PiP session was asked to show (the strip's Pop
+    /// Out and Show in Sidebar, the panel for a covered window).
+    @ObservationIgnored var livePlacementRequests: [Tab.ID: LiveVideoPlacement] = [:]
+    /// Settings › Advanced › When you leave a playing video: Picture in
+    /// Picture, the sidebar or the controls alone (`VideoLeaveMode`). It
+    /// decides only what leaving a tab does; a video already showing stays
+    /// where it is. It replaced Automatic Picture in Picture and Video in
+    /// Sidebar (`migrateVideoLeaveMode`).
+    var videoLeaveMode = VideoLeaveMode.load(from: .standard) {
+        didSet { if videoLeaveMode != oldValue { videoLeaveMode.save(to: externalLinkDefaults) } }
     }
     var tabMuteModel = TabMediaMuteModel()
     private(set) var windowOcclusionState: WindowOcclusionState = .visible
@@ -125,10 +123,6 @@ final class BrowserViewModel {
     @ObservationIgnored var autoPiPEnteredTabIDs: Set<Tab.ID> = []
     /// The tabs on screen at the last selection change (what "switched away" compares with).
     @ObservationIgnored var pipVisibleTabIDs: Set<Tab.ID> = []
-    /// ReArc > Automatic Picture in Picture (Arc's setting; on by default).
-    var automaticPictureInPicture = UserDefaults.standard.object(forKey: BrowserViewModel.automaticPictureInPictureKey) as? Bool ?? true {
-        didSet { externalLinkDefaults.set(automaticPictureInPicture, forKey: Self.automaticPictureInPictureKey) }
-    }
 
     // MARK: Settings window (wave 35)
 
@@ -1048,6 +1042,7 @@ final class BrowserViewModel {
         // The first launch with a card sets ReArc's start date.
         membershipCard.loadInBackground()
         locateOnePasswordAppIfPromptMayShow()
+        migrateVideoLeaveMode()
         loadSelectedIfNeeded()
         if wasDeferred { restoreLittleArcWindowsIfNeeded() }
         MainActor.assumeIsolated { livePanel.track() }
@@ -1697,7 +1692,8 @@ final class BrowserViewModel {
         for candidate in candidates {
             let state = mediaState(for: candidate.id)
             let hasVideo = state.isPlaying && state.canPictureInPicture && !state.isPictureInPicture
-            guard automaticPictureInPicture else { return }
+            // A covered window only ever gets a floating window: its sidebar is covered too.
+            guard effectiveVideoLeaveMode == .pictureInPicture else { return }
             let decision = AutoPiPPolicy.shouldAutoPiP(
                 host: candidate.url.host(),
                 occlusionState: windowOcclusionState,
@@ -1708,7 +1704,7 @@ final class BrowserViewModel {
             guard case .trigger = decision else { continue }
             guard autoPiPTriggeredThisOcclusion.insert(candidate.id).inserted else { continue }
             // The window is covered, so its sidebar cannot show the video: use the floating panel.
-            if engineHost.supportsLiveVideo { livePanelRequests.insert(candidate.id) }
+            if supportsSidebarVideo { livePlacementRequests[candidate.id] = .panel }
             engineHost.engine(for: candidate, profileID: profileID(for: candidate)).pictureInPicture()
         }
     }

@@ -27,9 +27,8 @@ final class MediaStripElsewhereTests: XCTestCase {
         )
         model.tabUnloadDefaults = UserDefaults(suiteName: "rearc-strip-\(UUID().uuidString)")!
         model.externalLinkDefaults = UserDefaults(suiteName: "rearc-strip-links-\(UUID().uuidString)")!
-        // The owner's settings: Automatic Picture in Picture on, Video in Sidebar off.
-        model.automaticPictureInPicture = true
-        model.embedsVideoInSidebar = false
+        // The owner's setting: Picture in Picture when you leave a playing video.
+        model.videoLeaveMode = .pictureInPicture
         return model
     }
 
@@ -131,7 +130,8 @@ final class MediaStripElsewhereTests: XCTestCase {
         let window = SidebarWindowID()
         f.model.store.registerWindow(window)
         f.model.openSidebarMode(for: window, restoring: .mini)
-        f.model.embedsVideoInSidebar = true
+        f.model.engineHost.liveVideoSupportOverride = true
+        f.model.videoLeaveMode = .sidebar
         f.model.selectSpace(f.playground.id)
         f.model.mediaStateByTab[f.video.id] = WebMediaState(isPlaying: true, canPictureInPicture: true, isPictureInPicture: true, hasLiveVideo: true)
         XCTAssertEqual(f.model.livePlacements[f.video.id], .sidebar)

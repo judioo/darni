@@ -664,16 +664,7 @@ struct MiniMediaColumn: View {
                               badge: info.isPlaying ? (info.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill") : "pause.fill",
                               badgeTint: nil, help: "\(info.title)\n\(info.location)\nClick to \(info.isPlaying ? "pause" : "play")",
                               action: { model.mediaTogglePlayPause(info.id) }) {
-                    Button("Back to Tab") { model.goToMediaTab(info.id) }
-                    Button(info.isPlaying ? "Pause" : "Play") { model.mediaTogglePlayPause(info.id) }
-                    if info.canPreviousTrack { Button("Previous Track") { model.mediaPreviousTrack(info.id) } }
-                    if info.canNextTrack { Button("Next Track") { model.mediaNextTrack(info.id) } }
-                    Button(info.isMuted ? "Unmute" : "Mute") { model.toggleMute(info.id) }
-                    if info.offersPictureInPicture {
-                        Button("Open Picture in Picture") { model.openPictureInPicture(info.id) }
-                    }
-                    Divider()
-                    Button("Close Mini Player") { model.closeMediaStrip(info.id) }
+                    MediaStripMenuItems(model: model, info: info)
                 }
                 .transition(MediaStackMotion.card(reduceMotion: reduceMotion))
             }

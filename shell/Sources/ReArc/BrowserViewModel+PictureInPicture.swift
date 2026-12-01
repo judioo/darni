@@ -1,10 +1,27 @@
 import AppKit
 import SidebarModel
 
-/// Picture in Picture, printing and PDF export commands, and Arc's automatic
-/// PiP when you switch away from a tab whose video plays.
+/// Picture in Picture, printing and PDF export commands, and what happens to
+/// a playing video when you switch away from its tab (`VideoLeaveMode`).
 extension BrowserViewModel {
-    static let automaticPictureInPictureKey = "ReArcAutomaticPictureInPicture"
+    // MARK: - When you leave a playing video
+
+    /// The engine can show a tab's video in a shell view (the sidebar card
+    /// and the shell's floating panel): Chromium `pip_embedded`.
+    var supportsSidebarVideo: Bool { engineHost.supportsLiveVideo }
+
+    /// The setting as it works now: the sidebar needs an engine that shows video there.
+    var effectiveVideoLeaveMode: VideoLeaveMode {
+        videoLeaveMode.effective(sidebarVideoAvailable: supportsSidebarVideo)
+    }
+
+    /// Once, when startup knows what the engine can do: the choice the two
+    /// old switches stood for becomes the stored one.
+    func migrateVideoLeaveMode() {
+        if let migrated = VideoLeaveMode.migrate(in: externalLinkDefaults, sidebarVideoAvailable: supportsSidebarVideo) {
+            videoLeaveMode = migrated
+        }
+    }
 
     // MARK: - Picture in Picture
 
@@ -34,9 +51,11 @@ extension BrowserViewModel {
         engine.setPictureInPicture(active)
     }
 
-    /// Arc's automatic PiP on a tab switch (`AutoPiPPolicy.tabSwitchPlan`):
-    /// the tab you left with a playing video, or in a call, goes into PiP,
-    /// and a tab put there this way comes back when you show it again.
+    /// A tab switch (`AutoPiPPolicy.tabSwitchPlan`): the tab you left with a
+    /// playing video, or in a call, goes into PiP unless the setting is
+    /// Controls only, and a tab put there this way comes back when you show
+    /// it again. Where the video then shows (a floating window or the
+    /// sidebar) is `reconcileLivePlacements`'s, from the same setting.
     func applyAutoPiPOnTabSwitch(now: Date = Date()) {
         let visible = visibleTabIDs
         let previous = pipVisibleTabIDs
@@ -55,8 +74,7 @@ extension BrowserViewModel {
             hosts: hosts,
             autoEntered: autoPiPEnteredTabIDs,
             inCall: Set(captureStateByTab.filter(\.value.isCapturingCallMedia).keys),
-            // Video in Sidebar implies entering on a switch away: that is how the video gets there.
-            isEnabled: automaticPictureInPicture || (embedsVideoInSidebar && engineHost.supportsLiveVideo),
+            isEnabled: effectiveVideoLeaveMode.showsVideo,
             settings: store.autoPiPPolicy,
             now: now
         )

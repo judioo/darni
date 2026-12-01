@@ -33,6 +33,7 @@ struct LivePlayerCard: View {
             MediaStripRow(model: model, info: info)
         }
         .clipShape(RoundedRectangle(cornerRadius: MediaStripMetrics.radius, style: .continuous))
+        .contextMenu { MediaStripMenuItems(model: model, info: info) }
         .background(MediaStripBackground())
         .animation(.spring(response: 0.3, dampingFraction: 0.9), value: height)
         .task(id: video?.overlayID) { await model.watchLiveVideo(info.id) }
@@ -122,11 +123,9 @@ struct LiveVideoControls: View {
                     case .sidebar:
                         overlayButton("pip.exit", help: "Open Picture in Picture") { model.popOutLiveVideo(tabID) }
                     case .panel:
-                        if model.embedsVideoInSidebar {
-                            overlayButton("sidebar.left", help: "Back to Sidebar") { model.dockLiveVideo(tabID) }
-                        } else {
-                            overlayButton("minus", help: "Minimize") { model.minimizeLiveVideo(tabID) }
-                        }
+                        // Both, whatever the setting: it decides only where a video starts.
+                        overlayButton("sidebar.left", help: VideoLeaveMode.sidebar.moveTitle) { model.dockLiveVideo(tabID) }
+                        overlayButton("minus", help: VideoLeaveMode.controlsOnly.moveTitle) { model.minimizeLiveVideo(tabID) }
                     }
                     overlayButton("xmark", help: "Close Player") { model.closeLiveVideo(tabID) }
                 }

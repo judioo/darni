@@ -5108,9 +5108,9 @@ extension ChromiumSelfTest {
     private func pictureInPictureChecks(model: BrowserViewModel, tab: Tab, engine: ChromiumEngine, other: Tab) async throws {
         // Off until step 2: the locked test session counts as fully occluded, and
         // the occlusion trigger would put the video in PiP as soon as it plays.
-        let automatic = model.automaticPictureInPicture
-        model.automaticPictureInPicture = false
-        defer { model.automaticPictureInPicture = automatic }
+        let leaveMode = model.videoLeaveMode
+        model.videoLeaveMode = .controlsOnly
+        defer { model.videoLeaveMode = leaveMode }
         model.selectTab(tab.id)
         engine.load(URL(string: "\(serverBase)/pip")!)
         try await wait("PiP fixture playing", timeout: 25) {
@@ -5144,7 +5144,7 @@ extension ChromiumSelfTest {
         }
 
         // 2. Automatic PiP: switching to another tab puts the playing video in PiP; coming back ends it.
-        model.automaticPictureInPicture = true
+        model.videoLeaveMode = .pictureInPicture
         model.selectTab(other.id)
         try await wait("automatic PiP on switching away", timeout: 10) {
             model.isPictureInPicture(tab.id) && model.autoPiPEnteredTabIDs.contains(tab.id) && engine.pageTitle == "pip-in"
@@ -5154,6 +5154,50 @@ extension ChromiumSelfTest {
             !model.isPictureInPicture(tab.id) && !model.autoPiPEnteredTabIDs.contains(tab.id) && engine.pageTitle == "pip-out"
         }
         var paths = ["command in and out", "automatic on switching away, back on return"]
+
+        // 2b. The setting's other choices, and one video moved from its strip (VideoLeaveMode).
+        model.videoLeaveMode = .controlsOnly
+        model.selectTab(other.id)
+        try await wait("Controls only: the strip for the tab left playing", timeout: 10) { model.mediaStrips(in: nil).contains(tab.id) }
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        try check(!model.isPictureInPicture(tab.id) && !model.autoPiPEnteredTabIDs.contains(tab.id) && engine.pageTitle != "pip-in",
+                  "Controls only put the video in Picture in Picture on leaving its tab ('\(engine.pageTitle ?? "")')")
+        try check(model.videoMoves(for: tab.id).contains(.pictureInPicture),
+                  "the strip offers no Pop Out for a playing video: \(model.videoMoves(for: tab.id))")
+        model.moveVideo(tab.id, to: .pictureInPicture)
+        try await wait("the strip's Pop Out", timeout: 10) {
+            model.videoPlace(of: tab.id) == .pictureInPicture && engine.pageTitle == "pip-in"
+        }
+        model.moveVideo(tab.id, to: .controlsOnly)
+        try await wait("the strip's Hide Video", timeout: 10) {
+            model.videoPlace(of: tab.id) == .controlsOnly && model.mediaStrips(in: nil).contains(tab.id)
+        }
+        model.moveVideo(tab.id, to: .pictureInPicture)
+        try await wait("Pop Out again after Hide Video", timeout: 10) {
+            model.videoPlace(of: tab.id) == .pictureInPicture && model.isPictureInPicture(tab.id)
+        }
+        model.selectTab(tab.id)
+        try await wait("a video popped out from its strip comes back when its tab is shown", timeout: 10) {
+            !model.isPictureInPicture(tab.id) && engine.pageTitle == "pip-out"
+        }
+        paths.append("Controls only: no PiP on leaving; the strip's Pop Out and Hide Video; back on return")
+        if !embedded {
+            // "In the sidebar" on an engine that cannot show video there is Picture in Picture.
+            model.videoLeaveMode = .sidebar
+            try check(model.effectiveVideoLeaveMode == .pictureInPicture && !model.videoMoves(for: tab.id).contains(.sidebar),
+                      "In the sidebar is in effect, or offered for one video, on an engine without sidebar video")
+            model.selectTab(other.id)
+            try await wait("In the sidebar without sidebar video: Picture in Picture on leaving", timeout: 10) {
+                model.isPictureInPicture(tab.id) && model.autoPiPEnteredTabIDs.contains(tab.id) && engine.pageTitle == "pip-in"
+            }
+            try check(model.livePlacements[tab.id] == nil, "a sidebar placement on an engine without sidebar video")
+            model.selectTab(tab.id)
+            try await wait("that Picture in Picture ends when the tab is shown again", timeout: 10) {
+                !model.isPictureInPicture(tab.id) && engine.pageTitle == "pip-out"
+            }
+            paths.append("In the sidebar without sidebar video: Picture in Picture")
+        }
+        model.videoLeaveMode = .pictureInPicture
 
         // 3. Back to tab (phase 2) from the overlay's button shows the tab again.
         model.selectTab(other.id)
@@ -6938,14 +6982,10 @@ extension ChromiumSelfTest {
     @MainActor
     private func liveVideoChecks(model: BrowserViewModel, store: SidebarStore, home: Tab, homeEngine: ChromiumEngine, other: Tab, window: NSWindow,
                                  path: String = "/pip") async throws {
-        let embeds = model.embedsVideoInSidebar, automatic = model.automaticPictureInPicture
-        model.embedsVideoInSidebar = true
-        // Video in Sidebar alone enters PiP on the switch away; no occlusion trigger.
-        model.automaticPictureInPicture = false
-        defer {
-            model.embedsVideoInSidebar = embeds
-            model.automaticPictureInPicture = automatic
-        }
+        // "In the sidebar" enters PiP on the switch away; it has no occlusion trigger.
+        let leaveMode = model.videoLeaveMode
+        model.videoLeaveMode = .sidebar
+        defer { model.videoLeaveMode = leaveMode }
         let (tab, engine) = try openFixtureTab(model, store, title: "Live video \(path)", path: path)
         try await wait("live video fixture playing", timeout: 25) {
             engine.pageTitle == "pip-playing" || engine.pageTitle?.hasPrefix("pip-err") == true
@@ -10631,13 +10671,9 @@ extension ChromiumSelfTest {
 
         // (5) The hidden tab's media strip stays through Picture in Picture: a floating panel that
         // presents black must not be the only player (build 677, hardware-decoded video).
-        let embeds = model.embedsVideoInSidebar, automatic = model.automaticPictureInPicture
-        model.embedsVideoInSidebar = false
-        model.automaticPictureInPicture = false
-        defer {
-            model.embedsVideoInSidebar = embeds
-            model.automaticPictureInPicture = automatic
-        }
+        let leaveMode = model.videoLeaveMode
+        model.videoLeaveMode = .controlsOnly
+        defer { model.videoLeaveMode = leaveMode }
         loadShellTab(model, tab, engine, URL(string: "\(serverBase)/pip")!)
         try await wait("PiP fixture playing for the strip", timeout: 25) { engine.pageTitle == "pip-playing" }
         try await wait("pip_available for the strip", timeout: 15) { model.mediaState(for: tab.id).canPictureInPicture }
@@ -10948,7 +10984,7 @@ extension ChromiumSelfTest {
     /// and another space shows the strip at the bottom of the sidebar, drawn,
     /// with its title and its space and folder;
     /// the strip's go to tab brings back the space, opens the folder and
-    /// selects the tab. With Automatic Picture in Picture on, the strip or a
+    /// selects the tab. With Picture in Picture on leaving a video, the strip or a
     /// panel really on screen shows it, never neither (MINI-PLAYER.md §3.2).
     /// No synthesized input: the strip's button is pressed through accessibility.
     @MainActor
@@ -10957,15 +10993,11 @@ extension ChromiumSelfTest {
             log("NOTE media strip in another space skipped: it needs the window on an unlocked screen")
             return
         }
-        let embeds = model.embedsVideoInSidebar, automatic = model.automaticPictureInPicture, sidebarShown = model.isSidebarVisible(in: model.store.keyWindowID)
-        model.embedsVideoInSidebar = false
-        // Off until (4): a covered or locked session's occlusion trigger opens the panel at once.
-        model.automaticPictureInPicture = false
+        let leaveMode = model.videoLeaveMode, sidebarShown = model.isSidebarVisible(in: model.store.keyWindowID)
+        // Controls only until (4): a covered or locked session's occlusion trigger opens the panel at once.
+        model.videoLeaveMode = .controlsOnly
         if !sidebarShown { model.toggleSidebar() }
-        defer {
-            model.embedsVideoInSidebar = embeds
-            model.automaticPictureInPicture = automatic
-        }
+        defer { model.videoLeaveMode = leaveMode }
         let homeSpace = store.activeSpaceID
         let mediaSpace = store.addSpace(name: "Strip Media", profileID: store.activeProfileID)
         let otherSpace = store.addSpace(name: "Strip Elsewhere", profileID: store.activeProfileID)
@@ -11060,8 +11092,8 @@ extension ChromiumSelfTest {
         try await wait("the strip leaves once its tab is on screen", timeout: 5) { stripElement() == nil }
         results.append("(3) Go to opened '\(folder.title)', selected the tab in '\(mediaSpace.name)' and showed its row")
 
-        // (4) The owner's settings: Automatic Picture in Picture on. The strip or a panel on screen shows the video.
-        model.automaticPictureInPicture = true
+        // (4) The owner's settings: Picture in Picture on leaving a video. The strip or a panel on screen shows the video.
+        model.videoLeaveMode = .pictureInPicture
         model.selectSpace(otherSpace.id)
         try await wait("space switch back to '\(otherSpace.name)'", timeout: 5) { store.activeSpaceID == otherSpace.id }
         try await Task.sleep(nanoseconds: 1_500_000_000)
@@ -11069,9 +11101,9 @@ extension ChromiumSelfTest {
         let panelShows = model.livePanelTabID == tab.id && model.livePanel.isShowing
             && model.livePanel.window?.screen == window.screen
         let stripShows = model.mediaStrips(in: store.keyWindowID).contains(tab.id) && stripElement() != nil
-        try check(panelShows || stripShows, "Automatic Picture in Picture on: neither a strip nor a panel on screen: "
+        try check(panelShows || stripShows, "Picture in Picture on leaving a video: neither a strip nor a panel on screen: "
                   + stripDiagnosis(model: model, tab: tab))
-        results.append("(4) with Automatic Picture in Picture on, " + (panelShows ? "the floating panel on screen shows it" : "the strip shows it")
+        results.append("(4) with Picture in Picture on leaving a video, " + (panelShows ? "the floating panel on screen shows it" : "the strip shows it")
                        + " (placement \(model.livePlacements[tab.id].map { "\($0)" } ?? "none"))")
 
         model.selectSpace(homeSpace)

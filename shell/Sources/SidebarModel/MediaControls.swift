@@ -103,9 +103,12 @@ public enum LiveVideoPlacement: String, Equatable, Codable, Sendable {
     /// The panel minimized into the strip; "Open Picture in Picture" brings it back.
     case minimized
 
-    /// The placement a new live video starts in.
-    public static func initial(embedsInSidebar: Bool, requestedPanel: Bool) -> LiveVideoPlacement {
-        embedsInSidebar && !requestedPanel ? .sidebar : .panel
+    /// The placement a new live video starts in: the one asked for this
+    /// video (the strip's Pop Out or Show in Sidebar, a covered window's
+    /// panel), else the setting's. Controls only starts no video by itself,
+    /// so one started by hand there gets the floating panel.
+    public static func initial(mode: VideoLeaveMode, requested: LiveVideoPlacement? = nil) -> LiveVideoPlacement {
+        requested ?? (mode == .sidebar ? .sidebar : .panel)
     }
 
     /// Where the video actually goes: a sidebar video needs a sidebar on screen.
@@ -115,8 +118,6 @@ public enum LiveVideoPlacement: String, Equatable, Codable, Sendable {
 
     /// The strip hides while the panel shows the video (Arc swaps them).
     public var suppressesStrip: Bool { self == .panel }
-    /// "Open Picture in Picture" in the strip (Arc `isBackToPIPButtonEnabled`).
-    public var offersBackToPiP: Bool { self == .minimized }
 }
 
 /// The live video card's size (MINI-PLAYER.md §5.2): the sidebar's width

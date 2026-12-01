@@ -6,9 +6,6 @@ import SidebarModel
 /// live PiP video goes (sidebar card, floating panel or minimized into its
 /// strip), and the strip and player buttons.
 extension BrowserViewModel {
-    /// A new key: the old one stored "on" from when that was the default.
-    static let embedsVideoInSidebarKey = "ReArcSidebarVideo"
-
     // MARK: - What shows
 
     /// The tabs a window has on screen: its focused space's selected tab, or every pane of its split.
@@ -125,7 +122,6 @@ extension BrowserViewModel {
         guard let tab = store.tab(withID: tabID) else { return nil }
         let media = mediaState(for: tabID)
         let video = liveVideo(for: tabID)
-        let placement = livePlacements[tabID]
         return MediaStripInfo(
             id: tabID,
             // Arc titles the strip with the tab as the sidebar names it (a
@@ -139,9 +135,51 @@ extension BrowserViewModel {
             isMuted: isUserMuted(tabID),
             canPreviousTrack: media.canPreviousTrack || video?.canSkipTracks.previous == true,
             canNextTrack: media.canNextTrack || video?.canSkipTracks.next == true,
-            offersPictureInPicture: placement?.offersBackToPiP == true
-                || (placement == nil && media.canPictureInPicture && !media.isPictureInPicture)
+            videoMoves: videoMoves(for: tabID)
         )
+    }
+
+    // MARK: - One video's place
+
+    /// Where the tab's video shows now, in the setting's terms.
+    func videoPlace(of tabID: Tab.ID) -> VideoLeaveMode {
+        VideoLeaveMode.current(isPictureInPicture: mediaState(for: tabID).isPictureInPicture, placement: livePlacements[tabID])
+    }
+
+    /// The places the strip offers to move this video to (Pop Out, Show in Sidebar, Hide Video).
+    func videoMoves(for tabID: Tab.ID) -> [VideoLeaveMode] {
+        let media = mediaState(for: tabID)
+        return VideoLeaveMode.moves(
+            from: videoPlace(of: tabID),
+            canShowVideo: media.canPictureInPicture || media.isPictureInPicture || livePlacements[tabID] != nil,
+            sidebarVideoAvailable: supportsSidebarVideo
+        )
+    }
+
+    /// Moves one video, whatever the setting says (the strip's menu and
+    /// buttons). A video shown this way for a tab that is off screen is as
+    /// one put there by leaving the tab: showing the tab brings it back.
+    func moveVideo(_ tabID: Tab.ID, to place: VideoLeaveMode) {
+        switch place {
+        case .controlsOnly:
+            if livePlacements[tabID] != nil {
+                // The session stays, so Pop Out and Show in Sidebar bring the same video back.
+                livePlacements[tabID] = .minimized
+            } else {
+                livePlacementRequests[tabID] = nil
+                setPictureInPicture(false, tabID: tabID)
+            }
+        case .pictureInPicture, .sidebar:
+            let placement: LiveVideoPlacement = place == .sidebar && supportsSidebarVideo ? .sidebar : .panel
+            if liveVideo(for: tabID) != nil {
+                livePlacements[tabID] = placement
+            } else {
+                guard liveEngine(for: tabID) != nil else { return }
+                if supportsSidebarVideo { livePlacementRequests[tabID] = placement }
+                setPictureInPicture(true, tabID: tabID)
+                if !visibleTabIDs.contains(tabID) { autoPiPEnteredTabIDs.insert(tabID) }
+            }
+        }
     }
 
     /// Where a strip's tab lives, so the strip says where to find it: its
@@ -168,16 +206,18 @@ extension BrowserViewModel {
         return parts.joined(separator: " › ")
     }
 
-    /// New live videos start in the sidebar (Video in Sidebar) or the panel;
-    /// a tab without one has no placement.
+    /// New live videos start where this video was asked to show, else where
+    /// the setting says (the sidebar, or the floating panel); a tab without
+    /// one has no placement.
     func reconcileLivePlacements() {
         for (id, media) in mediaStateByTab where media.hasLiveVideo && livePlacements[id] == nil {
-            let requested = livePanelRequests.remove(id) != nil
-            livePlacements[id] = .initial(embedsInSidebar: embedsVideoInSidebar, requestedPanel: requested)
+            livePlacements[id] = .initial(mode: effectiveVideoLeaveMode, requested: livePlacementRequests.removeValue(forKey: id))
         }
         for id in livePlacements.keys where mediaStateByTab[id]?.hasLiveVideo != true {
             livePlacements[id] = nil
         }
+        // A request for a tab that went away never applies to a later tab's video.
+        for id in livePlacementRequests.keys where mediaStateByTab[id] == nil { livePlacementRequests[id] = nil }
         for id in blankLiveVideos where livePlacements[id] == nil { blankLiveVideos.remove(id) }
         for id in liveVideoStills.keys where livePlacements[id] == nil { liveVideoStills[id] = nil }
     }
@@ -276,18 +316,9 @@ extension BrowserViewModel {
         mediaControls.dismiss(tabID)
     }
 
-    /// "Open Picture in Picture": a minimized panel comes back; otherwise the
-    /// video enters PiP in the floating panel.
-    func openPictureInPicture(_ tabID: Tab.ID) {
-        if liveVideo(for: tabID) != nil {
-            livePlacements[tabID] = .panel
-        } else if engineHost.supportsLiveVideo {
-            livePanelRequests.insert(tabID)
-            setPictureInPicture(true, tabID: tabID)
-        } else {
-            setPictureInPicture(true, tabID: tabID)
-        }
-    }
+    /// "Open Picture in Picture" (the strip's Pop Out): a minimized panel
+    /// comes back; otherwise the video enters PiP in a floating window.
+    func openPictureInPicture(_ tabID: Tab.ID) { moveVideo(tabID, to: .pictureInPicture) }
 
     // MARK: - Live video buttons
 

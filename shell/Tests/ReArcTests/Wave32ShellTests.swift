@@ -18,7 +18,7 @@ final class Wave32ShellTests: XCTestCase {
         )
         model.tabUnloadDefaults = UserDefaults(suiteName: "rearc-w32-\(UUID().uuidString)")!
         model.externalLinkDefaults = UserDefaults(suiteName: "rearc-w32-links-\(UUID().uuidString)")!
-        model.automaticPictureInPicture = false
+        model.videoLeaveMode = .controlsOnly
         return model
     }
 
@@ -81,8 +81,8 @@ final class Wave32ShellTests: XCTestCase {
             b = store.addTab(kind: .today, title: "News", url: URL(string: "https://news.test")!)
             store.selectTab(b.id)
         }
-        XCTAssertFalse(model.embedsVideoInSidebar, "Video in Sidebar is off by default, as in Arc")
-        model.embedsVideoInSidebar = true
+        model.engineHost.liveVideoSupportOverride = true
+        model.videoLeaveMode = .sidebar
         model.mediaStateByTab[a.id] = WebMediaState(isPlaying: true, canPictureInPicture: true, isPictureInPicture: true, hasLiveVideo: true)
         XCTAssertEqual(model.livePlacements[a.id], .sidebar)
         XCTAssertEqual(model.mediaStrips(in: nil), [a.id], "the sidebar card carries the strip row")
@@ -103,9 +103,9 @@ final class Wave32ShellTests: XCTestCase {
 
         model.mediaStateByTab[a.id]?.hasLiveVideo = false
         XCTAssertNil(model.livePlacements[a.id], "the session ended")
-        model.embedsVideoInSidebar = false
+        model.videoLeaveMode = .pictureInPicture
         model.mediaStateByTab[a.id]?.hasLiveVideo = true
         XCTAssertEqual(model.livePlacements[a.id], .panel, "Arc mode: the floating panel")
-        XCTAssertEqual(model.externalLinkDefaults.object(forKey: BrowserViewModel.embedsVideoInSidebarKey) as? Bool, false)
+        XCTAssertEqual(VideoLeaveMode.stored(in: model.externalLinkDefaults), .pictureInPicture)
     }
 }
