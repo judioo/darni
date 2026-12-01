@@ -312,6 +312,33 @@ final class ReleaseLaunchSecurityTests: XCTestCase {
         }
     }
 
+    /// Chromium 159 refuses fullscreen to a tab whose view has no focus
+    /// (`SuppressFullscreenFromUnfocusedView`, stable in 159; Chrome parity, security PIN-159
+    /// addendum 9). No Darni launch turns it off: not the shipped one, not a release or development
+    /// one, not the bench or the self-test (whose own `--disable-features` replaces the launch's),
+    /// and not a `--disable-features` naming it that argv carried (Chromium keeps the last one, the
+    /// launch's own).
+    func testNoLaunchTurnsOffTheFullscreenFocusRule() throws {
+        let rule = "SuppressFullscreenFromUnfocusedView"
+        for isShipped in [true, false] {
+            XCTAssertFalse(ChromiumLaunchArguments.disabledEngineFeatureNames(isShipped: isShipped).contains(rule))
+        }
+        XCTAssertFalse(ChromiumLaunchArguments.enabledEngineFeatureNames.contains(rule))
+        XCTAssertFalse(ChromiumLaunchArguments.selfTestAutofillFocusSwitch.contains(rule))
+        XCTAssertFalse(ChromiumLaunchArguments.selfTestFreezeSwitch.contains(rule))
+        for argv in [["ReArc"], ["ReArc", "--disable-features=\(rule)"], ["ReArc", "--disable-features=Other,\(rule)"]] {
+            for (isRelease, isShipped) in [(false, false), (true, false), (true, true)] {
+                let launch = ChromiumLaunchArguments.engineArguments(argv, defaultUserDataDir: { "/data" },
+                                                                     keychain: .system, isRelease: isRelease, isShipped: isShipped)
+                for arguments in [launch, ChromiumLaunchArguments.benchArguments(launch), ChromiumLaunchArguments.selfTestArguments(launch)] {
+                    let last = try XCTUnwrap(arguments.last { $0.hasPrefix("--disable-features=") })
+                    let features = last.dropFirst("--disable-features=".count).split(separator: ",").map { String($0.split(separator: "<")[0]) }
+                    XCTAssertFalse(features.contains(rule), "argv \(argv), release \(isRelease), shipped \(isShipped): \(last)")
+                }
+            }
+        }
+    }
+
     /// Chromium 159's testing config turns on `RemoveOldDownloadsFromHistory`, which deletes every
     /// finished download older than 90 days from the history. Darni keeps the whole download
     /// history, so every launch turns it off, in the one `--disable-features` Chromium keeps.
