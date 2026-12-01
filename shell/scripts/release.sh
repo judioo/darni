@@ -307,9 +307,13 @@ if [[ $VERIFY == 1 ]]; then
   # baseline is taken once, so a crash in the first attempt still fails (RC-0.1.0-564 S-10).
   CRASH_BASELINE="$DIST/crash-baseline.txt"
   rm -f "$CRASH_BASELINE"
+  # NA-03 (security RC-159-OPEN-CONDITIONS, ruling 12-01; COMES OUT WITH tab/119): check-launch
+  # matches a teardown watchdog dump against the known RecordStartupMetrics -> GetDefaultBrowser
+  # wait with this engine's own symbols (status 3: watchdog only, every new dump that wait).
   launch_check() {
     set +e
-    "$SHELL_DIR/scripts/check-launch.sh" --crash-baseline "$CRASH_BASELINE" "$APP" 2>&1 | tee -a "$DIST/check-launch.log"
+    NA03_DSYM="$OUT/Chromium Framework.dSYM" \
+      "$SHELL_DIR/scripts/check-launch.sh" --crash-baseline "$CRASH_BASELINE" "$APP" 2>&1 | tee -a "$DIST/check-launch.log"
     local status=${PIPESTATUS[0]}
     set -e
     return "$status"
@@ -317,12 +321,20 @@ if [[ $VERIFY == 1 ]]; then
   : >"$DIST/check-launch.log"
   launch_status=0
   launch_check || launch_status=$?
-  if [[ $launch_status == 2 ]]; then
+  if [[ $launch_status == 2 || $launch_status == 3 ]]; then
     echo "==> launch check: teardown watchdog only; RETRYING once" | tee -a "$DIST/check-launch.log"
     LAUNCH_RETRIED=1
     launch_status=0
     launch_check || launch_status=$?
+    # The retry hit the same NA-03 wait again, and only that: accepted on the match (once).
+    if [[ $launch_status == 3 ]]; then
+      echo "==> launch check: the retry matched NA-03 again; ACCEPTED on the match (see na03-accepted-dumps.txt)" \
+        | tee -a "$DIST/check-launch.log"
+      launch_status=0
+    fi
   fi
+  # Every NA-03 dump the check matched, for the RC evidence.
+  grep "NA-03 dump matched" "$DIST/check-launch.log" >"$DIST/na03-accepted-dumps.txt" 2>/dev/null || true
   [[ $launch_status == 0 ]] || die "launch check failed (log $DIST/check-launch.log)"
   LOG="$DIST/selftest-release.log"
   # One throwaway folder for the run: the self-test's data folder and step 15b's fixture host.
