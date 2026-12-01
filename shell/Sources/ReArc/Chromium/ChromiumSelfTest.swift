@@ -422,6 +422,9 @@ final class ChromiumSelfTest {
             log("ABI-GAP profiles not advertised: every shell profile shares the startup profile")
         }
 
+        // 15b. OpenAI's native host behind its switch (security PRE-openai-native-host.md, self-test step).
+        try await openAIHostChecks(engine: engine)
+
         // 16. The real shell: browser windows, split view, peek, Little Arc, private
         //     windows and zoom commands through BrowserViewModel; closing every
         //     window leaves the app running.
@@ -445,6 +448,134 @@ final class ChromiumSelfTest {
         // 19. Blocking at a cold launch (security CB-02): another process, a restored tab on
         //     the blocking fixture. After everything that needs this window in front.
         try await contentBlockingColdLaunchChecks()
+    }
+
+    /// 15b. OpenAI's native host. The fixture with the ChatGPT extension's ID is unpacked, so Darni
+    /// does not count it as installed from the Web Store and writes nothing for it. The step then
+    /// writes the manifest for a fixture host past that one check, to show the engine's side: off,
+    /// no answer; on, the fixture host answers; another extension cannot reach it; off again, no
+    /// answer. The fixture host is this step's own ad-hoc binary (never OpenAI's): the pinned
+    /// signer refuses it, and only an unshipped bundle's test requirement (its cdhash) admits it.
+    private func openAIHostChecks(engine: ChromiumEngine) async throws {
+        let host = PinnedNativeHost.openAI
+        guard let data = runtime.userDataDir else { return log("SKIP OpenAI host: the run has no user data folder") }
+        guard !ShippedBuild.current else { return log("SKIP OpenAI host: a shipped bundle has no test requirement") }
+        let fm = FileManager.default
+        let made = fm.temporaryDirectory.appendingPathComponent("rearc-selftest-native-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: made, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: made) }
+        let root = URL(fileURLWithPath: PinnedNativeHosts.FileFacts.live.resolve(made.path) ?? made.path, isDirectory: true)
+        let home = root.appendingPathComponent("home", isDirectory: true)
+        let version = home.appendingPathComponent(".codex/plugins/chatgpt/1.0.0", isDirectory: true)
+        let sources = root.appendingPathComponent("sources", isDirectory: true)
+        for folder in [version, sources] {
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+        }
+        var walk = version
+        while walk.path.count >= root.path.count { chmod(walk.path, 0o755); walk.deleteLastPathComponent() }
+        try fm.createSymbolicLink(atPath: version.deletingLastPathComponent().appendingPathComponent("latest").path,
+                                  withDestinationPath: "1.0.0")
+        // The fixture host: answers one message with {"pong":true} (13 bytes, the length first, little-endian).
+        let source = root.appendingPathComponent("host.c")
+        try Data(#"""
+        #include <stdio.h>
+        #include <unistd.h>
+        int main(void) {
+          unsigned char length[4];
+          if (read(0, length, 4) != 4) return 1;
+          const char answer[] = "{"pong":true}";
+          unsigned int n = sizeof(answer) - 1;
+          unsigned char out[4] = {n & 255, (n >> 8) & 255, (n >> 16) & 255, n >> 24};
+          write(1, out, 4);
+          write(1, answer, n);
+          return 0;
+        }
+        """#.utf8).write(to: source)
+        let helper = version.appendingPathComponent("extension-host")
+        func tool(_ path: String, _ arguments: [String]) -> Bool {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: path)
+            process.arguments = arguments
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            guard (try? process.run()) != nil else { return false }
+            process.waitUntilExit()
+            return process.terminationStatus == 0
+        }
+        guard tool("/usr/bin/xcrun", ["clang", "-o", helper.path, source.path]),
+              tool("/usr/bin/codesign", ["--force", "--sign", "-", "--options", "runtime", helper.path]) else {
+            return log("SKIP OpenAI host: no compiler on this Mac for the fixture host (xcrun clang)")
+        }
+        chmod(helper.path, 0o755)
+        let manifest = sources.appendingPathComponent(host.manifestName)
+        try JSONSerialization.data(withJSONObject: ["name": host.hostName, "type": "stdio",
+                                                    "path": version.deletingLastPathComponent().appendingPathComponent("latest/extension-host").path,
+                                                    "allowed_origins": [host.origin, "chrome-extension://odlomjlbamekndcpllcnffbgeohgkmjh/"]])
+            .write(to: manifest)
+        chmod(manifest.path, 0o644)
+        var code: SecStaticCode?
+        var information: CFDictionary?
+        guard SecStaticCodeCreateWithPath(helper as CFURL, [], &code) == errSecSuccess, let code,
+              SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &information) == errSecSuccess,
+              let unique = (information as? [String: Any])?[kSecCodeInfoUnique as String] as? Data else {
+            throw Failure(description: "OpenAI host: the fixture host has no cdhash")
+        }
+        let testRequirement = host.requirement(testRequirement: "cdhash H\"" + unique.map { String(format: "%02x", $0) }.joined() + "\"")
+        // The test folder is under /private/var/folders, which the shipped list refuses.
+        let forbidden = ["/tmp", "/Volumes"]
+        let fixture = { PinnedNativeHosts.manifest(for: host, sources: [sources], home: home.path, requirement: testRequirement, forbidden: forbidden) }
+        var sent = 0
+        func send(_ id: String) async throws -> String {
+            sent += 1
+            let mark = "?n=\(sent)"
+            engine.load(URL(string: "chrome-extension://\(id)/native.html\(mark)")!)
+            try await wait("the native messaging page \(sent) answered", timeout: 15) {
+                engine.currentURL?.query == "n=\(sent)" && (engine.pageTitle?.hasPrefix("native-error") == true
+                                                           || engine.pageTitle?.hasPrefix("native-answer") == true)
+            }
+            return engine.pageTitle ?? ""
+        }
+        let pong = #"native-answer:{"pong":true}"#
+        let copy = data.appendingPathComponent("\(ChromiumNativeMessagingHosts.directoryName)/\(host.manifestName)")
+
+        // 0. The pinned signer refuses the ad-hoc fixture host; an unpacked copy with the ID is not from the Web Store.
+        let pinned = PinnedNativeHosts.manifest(for: host, sources: [sources], home: home.path, requirement: host.signerRequirement,
+                                                forbidden: forbidden)
+        guard case .failure(.wrongSigner) = pinned else { throw Failure(description: "OpenAI host: the pinned signer took an ad-hoc binary: \(pinned)") }
+        try check(!PinnedNativeHosts.isInstalledFromWebStore(host, userDataDir: data),
+                  "the unpacked fixture with the ChatGPT extension's ID counted as installed from the Web Store")
+        let unpacked = PinnedNativeHosts.apply(host, enabled: true, userDataDir: data, installedFromWebStore: false, manifest: fixture)
+        try check(unpacked == .unavailable(.notFromWebStore) && !fm.fileExists(atPath: copy.path), "the switch with only an unpacked copy: \(unpacked)")
+        let notHonoured = try await send(host.extensionID)
+        try check(notHonoured.hasPrefix("native-error"), "an unpacked copy with the ChatGPT extension's ID reached the host: '\(notHonoured)'")
+        log("PASS OpenAI host (0): the pinned signer refuses an ad-hoc host; an unpacked extension with the ChatGPT ID is not "
+            + "counted as from the Web Store, nothing is written, and its connectNative fails")
+
+        // 1. Off: no manifest, no answer.
+        let off = PinnedNativeHosts.apply(host, enabled: false, userDataDir: data, installedFromWebStore: true, manifest: fixture)
+        try check(off == .off && !fm.fileExists(atPath: copy.path), "switch off wrote a manifest: \(off)")
+        let whileOff = try await send(host.extensionID)
+        try check(whileOff.hasPrefix("native-error"), "with the switch off the host answered: '\(whileOff)'")
+        log("PASS OpenAI host (1): off, connectNative fails ('\(whileOff)')")
+
+        // 2. On, with the test requirement of an unshipped bundle: the fixture host answers.
+        let on = PinnedNativeHosts.apply(host, enabled: true, userDataDir: data, installedFromWebStore: true, manifest: fixture)
+        try check(on == .on(helper: helper.path), "switch on with the fixture host: \(on)")
+        let answered = try await send(host.extensionID)
+        try check(answered == pong, "the fixture host did not answer: '\(answered)'")
+        log("PASS OpenAI host (2): on, Darni's manifest names the fixture host (latest resolved, Chrome origin only) and it answers '\(answered)'")
+
+        // 3. Another extension ID is refused.
+        let other = try await send(SelfTestExtensionFixture.nativeOtherID)
+        try check(other.hasPrefix("native-error"), "another extension reached the host: '\(other)'")
+        log("PASS OpenAI host (3): another extension cannot connect ('\(other)')")
+
+        // 4. Off again: the manifest goes, and a new connectNative fails.
+        let offAgain = PinnedNativeHosts.apply(host, enabled: false, userDataDir: data, installedFromWebStore: true, manifest: fixture)
+        try check(offAgain == .off && !fm.fileExists(atPath: copy.path), "switch off left Darni's manifest: \(offAgain)")
+        let afterOff = try await send(host.extensionID)
+        try check(afterOff.hasPrefix("native-error"), "after the switch went off the host still answered: '\(afterOff)'")
+        log("PASS OpenAI host (4): off removes the manifest and a new connectNative fails ('\(afterOff)')")
     }
 
     // MARK: Script evaluation
@@ -6618,6 +6749,15 @@ enum SelfTestExtensionFixture {
     /// How many tabs the flood fixture asks for at once: over `ExtensionTabRate.limit`.
     static let floodBurst = ExtensionTabRate.limit + 5
     static let popupSize = CGSize(width: 320, height: 180)
+    /// The ChatGPT extension's public key, read from its CRX header (public): an unpacked copy gets
+    /// its ID, `PinnedNativeHost.openAI.extensionID`, and carries none of its code.
+    static let chatGPTKey = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAr5M/DZ28sAuOnk9v8C2IPTLNEZ0F0pv9qwRzMAbGbE0NB6I6T+wS6Na2n0sbQOK98iezN2FX26dsBWMELXtf4YCETdRiFSBOnNhZObZdrxeTTrhk1AhKA/Id5vgDWfSZ3Q+9BjBWHYK9yuTGo3PMK/yOW/CH6cSn07btvn7Aq+t+KrAwGOJewCN7gGojOrshJs/YwdxwxpUnb7s6QbFGkPKg9G6as4y4ipQ8fiQHRAcKm+mUK/CoCVSL+c4Yog0CSJqEEaruOeh8CgM4V0LX4kw5rs/4THAvTwtYRsW0n3faVR7uGj1eadsWuKciQHxpRMI9I4EE7yuaxavv3Agf6QIDAQAB"
+    /// Native messaging fixtures: one with the ChatGPT extension's ID, one with any other.
+    static let nativeName = "ReArc selftest native"
+    static let nativeOtherName = "ReArc selftest native other"
+    /// A test-only key for the other fixture, so its ID is known (`nativeOtherID`).
+    static let nativeOtherKey = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEApEK4qVy5GOEsL/MD+HuUXPyNZJQZKdFsFiXGiIoAXEuSzhnVPGs75KzMpOC8yvsQPUt6kfECh1eGNrHyfdYsAVGeBih677SkO/kfzb3XEcrgTzemAacExLvnr0HLEtJygAPWKIi9Gophv+hhzvj0UrzYz6gRAlSF+bVafn5EbHRlv5nnjZ88FH/LZ9v3EwqmZXf+TuZa5VgOiB4ycNmBilbLAwW4Tla76UkXjTJks3OAvRaxAmRrrF4aUgHhH1546Z29n0MRWPqYxer8J998nZdwe+0HmyxzkZVym+SCFStfwKDr+GNFPt4jepxYIBKUOXJyvVDLKm1Z2GQ3uBBfoQIDAQAB"
+    static let nativeOtherID = "menbioahjnfomikmnopaikphnfpjgfei"
 
     /// Writes the fixtures into a fresh temp directory; their paths for `--load-extension`.
     /// The name is random and the directory owner-only, so it cannot be prepared or found
@@ -6777,7 +6917,22 @@ enum SelfTestExtensionFixture {
           } catch (e) { chrome.action.setBadgeText({text: 'e' + clicks}); }
         });
         """)
-        return [popup, click, front, flood, debugger, groups]
+        // OpenAI's native host (security PRE-openai-native-host.md): a page that sends one message to
+        // the host and puts the answer, or the error, in its title.
+        let native = root.appendingPathComponent("native"), nativeOther = root.appendingPathComponent("native-other")
+        for (dir, name, key) in [(native, nativeName, chatGPTKey), (nativeOther, nativeOtherName, nativeOtherKey)] {
+            file(dir, "manifest.json", """
+            {"name":"\(name)","version":"1.0","manifest_version":3,"permissions":["nativeMessaging"],"key":"\(key)"}
+            """)
+            file(dir, "native.html", "<!doctype html><title>native-waiting</title><script src=\"native.js\"></script>")
+            file(dir, "native.js", """
+            chrome.runtime.sendNativeMessage('\(PinnedNativeHost.openAI.hostName)', {ping: location.search}, (answer) => {
+              const error = chrome.runtime.lastError;
+              document.title = 'native-' + (error ? 'error:' + error.message : 'answer:' + JSON.stringify(answer));
+            });
+            """)
+        }
+        return [popup, click, front, flood, debugger, groups, native, nativeOther]
     }
 
     private static func png(_ size: Int) -> Data {

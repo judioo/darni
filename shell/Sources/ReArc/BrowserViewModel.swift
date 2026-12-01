@@ -334,6 +334,8 @@ final class BrowserViewModel {
     @ObservationIgnored var turnOffExtension: ((_ extensionID: String, _ engineProfileID: UInt64) -> ExtensionTurnOffResult)?
     /// DB-01's local log (`RotatingLog.debuggerURL`); nil writes nothing (tests).
     @ObservationIgnored var debuggerLog: ((String) -> Void)? = nil
+    /// Settings › Advanced: one switch per pinned native host (OpenAI's); empty when this run has none.
+    @ObservationIgnored var pinnedNativeHosts: [PinnedNativeHostController] = []
     /// The Dock icon has bounced for them since the user was last at Darni.
     @ObservationIgnored var extensionWindowAttentionRequested = false
     /// Whether Darni is the active app, and the Dock icon's single bounce

@@ -112,7 +112,7 @@ public enum ExtensionInventoryReader {
 
     /// Chromium 120+ keeps `disable_reasons` (empty or absent: enabled);
     /// older profiles kept `state` (1 enabled, 0 disabled).
-    static func isEnabled(_ entry: [String: Any]) -> Bool {
+    public static func isEnabled(_ entry: [String: Any]) -> Bool {
         if let reasons = entry["disable_reasons"] as? [Any] { return reasons.isEmpty }
         if let reasons = entry["disable_reasons"] as? Int { return reasons == 0 }
         if let state = entry["state"] as? Int { return state == 1 }

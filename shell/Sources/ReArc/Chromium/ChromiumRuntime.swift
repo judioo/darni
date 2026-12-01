@@ -730,6 +730,9 @@ final class ChromiumRuntime {
     private var nextWindowID: UInt64 = 1
     /// Shell Tab/peek/Little Arc UUIDs to session-local engine tab IDs.
     private(set) var engineTabIDs: [UUID: UInt64] = [:]
+    /// The pinned native hosts' switches for this run (Settings › Advanced); empty when this run
+    /// may not write them (`run`).
+    private(set) var pinnedNativeHosts: [PinnedNativeHostController] = []
 
     // Profile registry (C-ABI.md "Profiles"). Engine profile IDs are session-local.
     private enum ProfileState {
@@ -792,6 +795,19 @@ final class ChromiumRuntime {
                 let hosts = ChromiumNativeMessagingHosts.mirror(into: userDataDir)
                 if !hosts.isEmpty { ChromiumLog.info("native messaging hosts from Arc/Chrome: \(hosts.joined(separator: ", "))") }
                 onePasswordHelperPath = ChromiumNativeMessagingHosts.copiedHostPath(named: OnePasswordConnection.hostName, in: userDataDir)
+            }
+            // The pinned hosts (security PRE-openai-native-host.md): the person's switch on their own
+            // data, or the QA override on an unshipped bundle. Before the engine reads the folder.
+            for host in PinnedNativeHost.all {
+                let qaOverride = host.qaOverride()
+                guard qaOverride || ChromiumNativeMessagingHosts.runs(testSwitches: testSwitches, userDataDir: userDataDir) else { continue }
+                let controller = PinnedNativeHostController(host: host, userDataDir: userDataDir,
+                                                            mode: qaOverride ? .qaOverride : .preference,
+                                                            requirement: host.requirement())
+                controller.log = { ChromiumLog.info($0) }
+                controller.recheck()
+                controller.watchSources()
+                pinnedNativeHosts.append(controller)
             }
         }
         if let url = storageMapURL { storageMap = ChromiumProfileStorageMap.load(from: url) }
