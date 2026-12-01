@@ -124,6 +124,11 @@ if [[ $DMG == 1 ]]; then
   # (security NA-01). The tree is the one the out dir was built from.
   python3 -I "$REPO/engine/scripts/check_disabled_features_exist.py" --src "$OUT/../.." \
     || die "a feature the shell turns off is not defined in the engine's tree (security NA-01); fix the list in ChromiumLaunchArguments.swift"
+  # Every feature named on a command line (the shell's, the test runner's, the bridge's) and its
+  # parameters, on the same tree. The floor stops a reader that quietly reads fewer names
+  # (engine/tests/test_check_feature_names.py keeps it honest).
+  python3 -I "$REPO/engine/tests/check_feature_names.py" --src "$OUT/../.." --min-names 60 \
+    || die "a feature name the engine is given is not defined in its tree, or the check read too few names"
   # Safe Browsing needs a real Google API key in the engine (RELEASE.md, "Safe Browsing key").
   key_gate=()
   [[ $ALLOW_NO_SAFE_BROWSING == 0 ]] || key_gate+=(--allow-no-safe-browsing)

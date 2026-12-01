@@ -10,9 +10,13 @@ engine/chromium/src or a Blink runtime feature that has a base feature of its na
 (runtime_enabled_features.json5). A parameter given with a feature (`Name:param/value`) must be a string in the
 file that defines the feature's parameters.
 
-Usage: check_feature_names.py [--also NAME ...] [--markdown]
-  --also      more names to look up (features the shell relies on by their default)
-  --markdown  print a table (name, where it is passed, where it is defined, default)
+Usage: check_feature_names.py [--src DIR] [--min-names N] [--also NAME ...] [--markdown]
+  --src        the engine tree (chromium/src); default engine/chromium/src. release.sh passes the
+               tree of the out dir it bundles.
+  --min-names  fail unless at least N names were read: a reader that stops matching the shell's
+               lists (as the `: [String]` annotation once did, silently) finds fewer
+  --also       more names to look up (features the shell relies on by their default)
+  --markdown   print a table (name, where it is passed, where it is defined, default)
 Reads files only: no build, no launch, nothing written. Run it at every pin move."""
 import argparse
 import re
@@ -131,10 +135,15 @@ def definition(name):
 
 
 def main():
+    global SRC, BRIDGE_RUN
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--src", type=Path, default=SRC)
+    parser.add_argument("--min-names", type=int, default=0)
     parser.add_argument("--also", nargs="*", default=[])
     parser.add_argument("--markdown", action="store_true")
     args = parser.parse_args()
+    SRC = args.src.resolve()
+    BRIDGE_RUN = SRC / "chrome/browser/rearc_bridge/rearc_engine_abi.mm"
     swift = SHELL_ARGUMENTS.read_text()
     runner = RUNNER.read_text()
     names = shell_names(swift)
@@ -146,6 +155,10 @@ def main():
         names.setdefault(name, []).extend(where)
     for name in args.also:
         names.setdefault(name, []).append("relied on by default")
+    if len(names) < args.min_names:
+        print(f"check_feature_names: FAIL: read {len(names)} feature names, fewer than {args.min_names}: "
+              "the reader no longer matches the shell's or the runner's lists", file=sys.stderr)
+        return 1
     params = parameters([swift, runner])
     missing = []
     rows = []
