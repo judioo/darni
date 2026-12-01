@@ -4873,6 +4873,32 @@ extension ChromiumSelfTest {
             try check(model.readerButtonState(for: tab, engine: engine) != .showing, "reader: a reader is open before it was asked for")
             model.detectReaderArticle(for: tab, engine: engine)
             try await wait("the reader button on an article") { model.readerButtonState(for: tab, engine: engine) == .available }
+            // The button after ⌘R, and after an unload and a reopening (1615 clips: it was
+            // missing until View › Show Reader was chosen): every load is asked afresh, and
+            // the button stays while the page loads.
+            engine.reload()
+            let sawReload = await eventually(timeout: 3) { engine.isLoading }
+            await model.lookForReaderArticle(forPage: tab.id, engine: engine)
+            try check(model.readerButtonState(for: tab, engine: engine) == .available, "reader: the button went away while the article reloaded")
+            try await wait("the article reloaded") { !engine.isLoading && engine.pageTitle?.contains(Fixture.articleTitle) == true }
+            await model.keepLookingForReaderArticle(forPage: tab.id, engine: engine)
+            try check(model.readerButtonState(for: tab, engine: engine) == .available && !model.reader.wantsLook(for: tab.id, url: engine.currentURL),
+                      "reader: no button after a reload (\(model.reader.availability(for: tab.id, url: engine.currentURL)))")
+            var reopened = "not exercised (no tab_discard)"
+            if runtime.capabilities.tabDiscard {
+                model.unloadTab(tab.id)
+                try await wait("the article's tab unloaded", timeout: 10) { engine.isDiscarded && model.isTabUnloaded(tab.id) }
+                try check(model.reader.wantsLook(for: tab.id, url: engine.currentURL), "reader: the unloaded page's answer was kept for the page to come")
+                model.selectTab(tab.id)
+                try await wait("the article loaded again", timeout: 20) {
+                    !engine.isDiscarded && !engine.isLoading && !model.isTabUnloaded(tab.id) && engine.pageTitle?.contains(Fixture.articleTitle) == true
+                }
+                await model.keepLookingForReaderArticle(forPage: tab.id, engine: engine)
+                try check(model.readerButtonState(for: tab, engine: engine) == .available && !model.reader.wantsLook(for: tab.id, url: engine.currentURL),
+                          "reader: no button after an unload and a reopening (\(model.reader.availability(for: tab.id, url: engine.currentURL)))")
+                reopened = "there"
+            }
+            log("PASS reader button: there after a reload (reload seen loading: \(sawReload)), and after an unload and a reopening: \(reopened)")
             try check(menuItem?.shownTitle == "Show Reader" && menuItem?.isEnabledNow == true,
                       "reader: View > Show Reader is \(menuItem?.shownTitle ?? "missing"), enabled \(menuItem?.isEnabledNow ?? false)")
             try check(model.readerImageMode(for: tab, engine: engine) == .loadedByPage, "reader: an ordinary tab's reader has pictures off")

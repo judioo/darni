@@ -61,11 +61,39 @@ extension BrowserViewModel {
         readerPage(in: window).map { reader.isShowing($0.id) } == true ? "Hide Reader" : "Show Reader"
     }
 
-    /// Asks a page that finished loading whether it looks like an article (the address field asks for the page it shows).
+    /// Asks a page that finished loading whether it looks like an article, without waiting for the answer.
     func detectReaderArticle(forPage id: UUID, engine: any WebEngine) {
-        guard let evaluator = engine as? any ReaderScriptEvaluating, !engine.isLoading, !engine.isCrashed,
-              let url = engine.currentURL, reader.availability(for: id, url: url) == .unknown else { return }
-        Task { @MainActor [reader] in await reader.detect(tabID: id, url: url, engine: evaluator) }
+        Task { @MainActor [weak self] in await self?.lookForReaderArticle(forPage: id, engine: engine) }
+    }
+
+    /// One look at a page. A page that is loading, or was unloaded, is not asked: what is
+    /// known of it was the document before (`ReaderCenter.pageReloading`), and the page is
+    /// asked when it has loaded. So every load is looked at afresh: a reload, and a tab
+    /// opened again after an unload.
+    @MainActor
+    func lookForReaderArticle(forPage id: UUID, engine: any WebEngine) async {
+        guard let evaluator = engine as? any ReaderScriptEvaluating else { return }
+        if engine.isLoading || (engine as? TabDiscarding)?.isDiscarded == true { return reader.pageReloading(tabID: id) }
+        guard !engine.isCrashed, let url = engine.currentURL, reader.wantsLook(for: id, url: url) else { return }
+        await reader.detect(tabID: id, url: url, engine: evaluator, retryAfter: reader.lookRetry)
+    }
+
+    /// The address field's look, for the page it shows: `lookForReaderArticle`, and again
+    /// after each of `pauses` while nothing has been learned (the page answered none of a
+    /// look's asks). Before, a page too busy to say was never asked again: it had no button
+    /// until its tab went somewhere else, though View › Show Reader opened its reader.
+    /// It ends when the page has answered, loads again, or its task is cancelled (the
+    /// button's page changed).
+    @MainActor
+    func keepLookingForReaderArticle(forPage id: UUID, engine: any WebEngine,
+                                     pauses: [Duration] = ReaderScripts.lookAgainAfter) async {
+        await lookForReaderArticle(forPage: id, engine: engine)
+        for pause in pauses {
+            guard !Task.isCancelled, !engine.isLoading, reader.wantsLook(for: id, url: engine.currentURL) else { return }
+            try? await Task.sleep(for: pause)
+            guard !Task.isCancelled else { return }
+            await lookForReaderArticle(forPage: id, engine: engine)
+        }
     }
 
     func detectReaderArticle(for tab: Tab, engine: any WebEngine) {

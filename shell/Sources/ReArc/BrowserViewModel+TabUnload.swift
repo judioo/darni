@@ -101,6 +101,8 @@ extension BrowserViewModel {
         switch discarding.discard() {
         case .discarded:
             unloadedTabIDs.remove(tabID)
+            // The page is gone: the reader's answer for it is asked again when the tab loads.
+            reader.pageReloading(tabID: tabID)
             return unloaded()
         case .refusedForNow where attempt < discardRetryDelays.count:
             DispatchQueue.main.asyncAfter(deadline: .now() + discardRetryDelays[attempt]) { [weak self, weak engine] in

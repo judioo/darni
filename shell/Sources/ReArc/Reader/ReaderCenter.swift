@@ -44,6 +44,13 @@ final class ReaderCenter {
     private(set) var staged: [UUID: Session] = [:]
     /// The last answer for each tab, with the address it was given for.
     private var answers: [UUID: (url: URL, state: Availability)] = [:]
+    /// Tabs whose "article" is from before their page last loaded (a reload, a tab opened
+    /// again after an unload). It stays on show, so the button does not blink, and the
+    /// page is asked again once it has loaded (`wantsLook`).
+    @ObservationIgnored private var stale: Set<UUID> = []
+    /// One number for each look at a tab's page. A look that is no longer the tab's latest
+    /// (its page loaded again, was unloaded or went meanwhile) notes nothing.
+    @ObservationIgnored private var looks: [UUID: Int] = [:]
     /// Tabs whose article is being extracted now.
     private(set) var opening: Set<UUID> = []
     @ObservationIgnored private let store: ReaderAppearanceStore
@@ -70,32 +77,72 @@ final class ReaderCenter {
         return answer.state
     }
 
-    /// Asks the page once per address. A page still building itself when it
-    /// finished loading is asked a second time a moment later. A page too busy
-    /// to answer in time (a heavy long read just after loading) is not taken
-    /// for "not an article": it is asked again with a longer wait, and if it
-    /// never answers its address stays unknown, so the next look asks again.
+    /// How long a look waits before it asks a page again (a test shortens it).
+    @ObservationIgnored var lookRetry: Duration = .seconds(2)
+
+    /// Whether the page is to be asked: nothing is known of this address, or what is known
+    /// is from before the page last loaded. False while it is being asked.
+    func wantsLook(for tabID: UUID, url: URL?) -> Bool {
+        guard let url, ReaderURLPolicy.isReadable(url) else { return false }
+        guard let answer = answers[tabID], answer.url == url else { return true }
+        return stale.contains(tabID)
+    }
+
+    /// The tab's page is loading again, or was unloaded: what was known was the document
+    /// before. An "article" stays on show until the page that comes has answered; anything
+    /// else is forgotten, so a page judged before it had built itself is judged again. A
+    /// look still running was the old document's and notes nothing.
+    ///
+    /// Before this an address was asked once for as long as its tab showed it: after an
+    /// unload and after ⌘R the answer was whatever the last look had left (1615 clips: an
+    /// article with no button until View › Show Reader was chosen).
+    func pageReloading(tabID: UUID) {
+        looks[tabID, default: 0] += 1
+        guard let answer = answers[tabID] else { return }
+        if answer.state == .article {
+            stale.insert(tabID)
+        } else {
+            answers[tabID] = nil
+            stale.remove(tabID)
+        }
+    }
+
+    /// One look: asks the page whether it is an article. A page still building itself when
+    /// it finished loading is asked a second time a moment later. A page too busy to answer
+    /// in time (a heavy long read just after loading) is not taken for "not an article": it
+    /// is asked again with a longer wait, and if it never answers its address stays unknown
+    /// (`wantsLook`), so the next look asks again (`BrowserViewModel.keepLookingForReaderArticle`).
+    /// A page known as an article from before it loaded again keeps that until it says no.
     @MainActor
     func detect(tabID: UUID, url: URL, engine: any ReaderScriptEvaluating,
                 retryAfter delay: Duration = .seconds(2)) async {
-        guard ReaderURLPolicy.isReadable(url), availability(for: tabID, url: url) == .unknown else { return }
-        answers[tabID] = (url, .checking)
+        guard wantsLook(for: tabID, url: url) else { return }
+        let look = (looks[tabID] ?? 0) + 1
+        looks[tabID] = look
+        let known = stale.remove(tabID) != nil && answers[tabID]?.url == url && answers[tabID]?.state == .article
+        if !known { answers[tabID] = (url, .checking) }
+        // Still the tab's latest look, at the address it was begun for.
+        @MainActor func current() -> Bool { looks[tabID] == look && answers[tabID]?.url == url }
         var answer = await probe(engine, timeoutMS: ReaderScripts.detectionTimeoutMS)
         var asked = 1
         // A "no" is asked once more; a page that did not answer, up to twice more.
-        while answer != .article, !Task.isCancelled, delay > .zero,
+        while answer != .article, !Task.isCancelled, delay > .zero, current(),
               asked < (answer == .noAnswer ? ReaderScripts.detectionMaxAsks : 2) {
             try? await Task.sleep(for: delay)
-            guard !Task.isCancelled, answers[tabID]?.url == url else { break }
+            guard !Task.isCancelled, current() else { break }
             answer = await probe(engine, timeoutMS: ReaderScripts.detectionRetryTimeoutMS)
             asked += 1
         }
-        // The tab moved on while the page was asked: the answer is for a page no longer shown.
-        guard answers[tabID]?.url == url else { return }
+        // The tab moved on or loaded again while the page was asked: the answer is for a page no longer shown.
+        guard current() else { return }
         switch answer {
-        case .article: answers[tabID] = (url, .article)
-        case .notArticle: answers[tabID] = Task.isCancelled ? nil : (url, .notArticle)
-        case .noAnswer: answers[tabID] = nil
+        case .article:
+            answers[tabID] = (url, .article)
+        case .notArticle where !Task.isCancelled:
+            answers[tabID] = (url, .notArticle)
+        case .notArticle, .noAnswer:
+            // Nothing learned: an article known from before stays, to be asked again; else the address is unknown.
+            if known { stale.insert(tabID) } else { answers[tabID] = nil }
         }
     }
 
@@ -108,8 +155,34 @@ final class ReaderCenter {
     @MainActor
     private func probe(_ engine: any ReaderScriptEvaluating, timeoutMS: UInt32) async -> DetectionAnswer {
         guard let source = try? ReaderScripts.detection() else { return .notArticle }
-        guard let json = try? await engine.evaluateReaderScript(source, timeoutMS: timeoutMS) else { return .noAnswer }
+        guard let json = await Self.answer(of: engine, to: source, timeoutMS: timeoutMS) else { return .noAnswer }
         return ReaderExtraction.looksLikeArticle(json: json) ? .article : .notArticle
+    }
+
+    /// The engine's answer to a script; nil when it failed, timed out, or never came back
+    /// at all. An engine dropped with a script still running (an unloaded tab's) may never
+    /// answer, and a look must end: `grace` after the engine's own time limit it does.
+    @MainActor
+    static func answer(of engine: any ReaderScriptEvaluating, to source: String, timeoutMS: UInt32,
+                       grace: Duration = .seconds(2)) async -> String? {
+        let once = OneAnswer()
+        return await withCheckedContinuation { (continuation: CheckedContinuation<String?, Never>) in
+            once.continuation = continuation
+            Task { @MainActor in once.give(try? await engine.evaluateReaderScript(source, timeoutMS: timeoutMS)) }
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(Int(timeoutMS)) + grace)
+                once.give(nil)
+            }
+        }
+    }
+
+    /// Resumes its continuation once, with whichever answer comes first.
+    private final class OneAnswer {
+        var continuation: CheckedContinuation<String?, Never>?
+        func give(_ value: String?) {
+            continuation?.resume(returning: value)
+            continuation = nil
+        }
     }
 
     // MARK: Open and close
@@ -179,11 +252,13 @@ final class ReaderCenter {
             article = try ReaderExtraction.article(json: json, pageURL: url, images: images)
         } catch ReaderExtractionError.noArticle {
             answers[tabID] = (url, .notArticle)
+            stale.remove(tabID)
             throw OpenError.noArticle
         } catch {
             throw OpenError.failed
         }
         answers[tabID] = (url, .article)
+        stale.remove(tabID)
         let session = makeSession(article, tabID: tabID, onLink: onLink)
         staged[tabID] = session
         await pageDrawn(session.page)
@@ -280,6 +355,9 @@ final class ReaderCenter {
         close(tabID: tabID)
         if let waiting = staged.removeValue(forKey: tabID) { discard(waiting) }
         answers[tabID] = nil
+        stale.remove(tabID)
+        // Not reset: a look still running must not match a later one's number.
+        looks[tabID, default: 0] += 1
         opening.remove(tabID)
     }
 }

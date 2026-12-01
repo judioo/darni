@@ -20,8 +20,11 @@ enum ReaderScripts {
     static let detectionTimeoutMS: UInt32 = 3000
     /// A page that did not answer in time is asked again with this long.
     static let detectionRetryTimeoutMS: UInt32 = 8000
-    /// The most times one address is asked when it does not answer.
+    /// The most times one address is asked in one look when it does not answer.
     static let detectionMaxAsks = 3
+    /// A page that answered none of a look's asks is looked at again after each of these,
+    /// while it is the page shown (`BrowserViewModel.keepLookingForReaderArticle`).
+    static let lookAgainAfter: [Duration] = [.seconds(4), .seconds(10), .seconds(20)]
     static let extractionTimeoutMS: UInt32 = 12000
     /// Readability gives up on a document with more elements than this.
     static let maxElements = 40_000
