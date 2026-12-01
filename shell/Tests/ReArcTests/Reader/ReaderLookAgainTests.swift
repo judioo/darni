@@ -301,6 +301,51 @@ final class ReaderLookAgainTests: XCTestCase {
         XCTAssertEqual(engine.asked, ReaderScripts.detectionMaxAsks)
     }
 
+    /// The button's task restarts mid-look (its page's key changed: a commit flips the address or
+    /// the loading flag; 12-01, the 159 RC self-test). The cancelled look learns nothing, and the
+    /// new task waits for it instead of finding the page "checking" and giving up, then asks the
+    /// page itself: what a person sees is decided.
+    func testANewLookWaitsForTheLookItsTaskCancelledThenAsks() async throws {
+        let (model, tab, engine) = makeModel()
+        engine.then = Self.no
+        engine.holds = true
+        let first = Task { @MainActor in await model.keepLookingForReaderArticle(forPage: tab.id, engine: engine, pauses: []) }
+        try await wait("the first look asking the page") { engine.waiting == 1 }
+        XCTAssertEqual(model.reader.availability(for: tab.id, url: url), .checking)
+        first.cancel()
+        let second = Task { @MainActor in await model.keepLookingForReaderArticle(forPage: tab.id, engine: engine, pauses: []) }
+        try await Task.sleep(nanoseconds: 30_000_000)
+        engine.holds = false
+        engine.release()
+        await first.value
+        await second.value
+        XCTAssertEqual(model.reader.availability(for: tab.id, url: url), .notArticle)
+        XCTAssertEqual(model.readerButtonState(for: tab, engine: engine), .hidden)
+        XCTAssertGreaterThan(engine.asked, 1, "the new look asked the page itself")
+    }
+
+    /// The wait ends with its own task, and at its limit.
+    func testWaitingForALookInProgressEndsWithItsTaskAndAtItsLimit() async throws {
+        let (model, tab, engine) = makeModel()
+        engine.holds = true
+        let first = Task { @MainActor in await model.keepLookingForReaderArticle(forPage: tab.id, engine: engine, pauses: []) }
+        try await wait("the first look asking the page") { engine.waiting == 1 }
+        let started = Date()
+        let waiting = Task { @MainActor in await model.waitForLookInProgress(forPage: tab.id, engine: engine) }
+        try await Task.sleep(nanoseconds: 30_000_000)
+        waiting.cancel()
+        await waiting.value
+        XCTAssertLessThan(Date().timeIntervalSince(started), 2, "a cancelled wait ends at once")
+        let bounded = Date()
+        await model.waitForLookInProgress(forPage: tab.id, engine: engine, limit: .milliseconds(100))
+        XCTAssertLessThan(Date().timeIntervalSince(bounded), 2, "the wait ends at its limit")
+        XCTAssertGreaterThan(BrowserViewModel.checkingWaitLimit, .seconds(20))
+        XCTAssertLessThan(BrowserViewModel.checkingWaitLimit, .seconds(60))
+        first.cancel()
+        engine.release()
+        await first.value
+    }
+
     func testThePausesBetweenLooksAreSecondsNotMinutes() {
         XCTAssertFalse(ReaderScripts.lookAgainAfter.isEmpty)
         XCTAssertLessThanOrEqual(ReaderScripts.lookAgainAfter[0], .seconds(5))

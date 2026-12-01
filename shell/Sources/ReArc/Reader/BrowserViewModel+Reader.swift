@@ -84,15 +84,41 @@ extension BrowserViewModel {
     /// until its tab went somewhere else, though View › Show Reader opened its reader.
     /// It ends when the page has answered, loads again, or its task is cancelled (the
     /// button's page changed).
+    ///
+    /// The button's task restarts when its page's key changes (a commit flips the address or the
+    /// loading flag), which cancels a look still asking the page. That look then learns nothing,
+    /// and before, the new task found the page "checking" and gave up at once: the page stayed
+    /// unknown, with no button decided, until its key changed again (12-01, the 159 RC
+    /// self-test). So a look first waits for one another task began, then asks itself if that
+    /// one learned nothing. The wait ends with this task, and at `checkingWaitLimit`.
     @MainActor
     func keepLookingForReaderArticle(forPage id: UUID, engine: any WebEngine,
                                      pauses: [Duration] = ReaderScripts.lookAgainAfter) async {
+        await waitForLookInProgress(forPage: id, engine: engine)
         await lookForReaderArticle(forPage: id, engine: engine)
         for pause in pauses {
             guard !Task.isCancelled, !engine.isLoading, reader.wantsLook(for: id, url: engine.currentURL) else { return }
             try? await Task.sleep(for: pause)
             guard !Task.isCancelled else { return }
             await lookForReaderArticle(forPage: id, engine: engine)
+        }
+    }
+
+    /// The longest one look can take: its first ask and the asks after it, each with its time limit,
+    /// its grace and the pause before it (`ReaderCenter.detect`), with room to spare.
+    static var checkingWaitLimit: Duration {
+        let first = Duration.milliseconds(Int(ReaderScripts.detectionTimeoutMS)) + .seconds(2)
+        let again = Duration.milliseconds(Int(ReaderScripts.detectionRetryTimeoutMS)) + .seconds(4)
+        return first + again * (ReaderScripts.detectionMaxAsks - 1) + .seconds(5)
+    }
+
+    /// Waits while another look is asking this page at its address (`ReaderCenter.Availability.checking`).
+    @MainActor
+    func waitForLookInProgress(forPage id: UUID, engine: any WebEngine, limit: Duration = BrowserViewModel.checkingWaitLimit) async {
+        let clock = ContinuousClock(), deadline = clock.now + limit
+        while !Task.isCancelled, clock.now < deadline,
+              reader.availability(for: id, url: engine.currentURL) == .checking {
+            try? await Task.sleep(for: .milliseconds(50))
         }
     }
 
