@@ -295,7 +295,7 @@ final class ChromiumSelfTest {
             hostScope: [BoostHostRule(host: "127.0.0.1", hostMatch: .exact, pathPrefix: "/boost", schemes: ["http"])],
             css: "body { background: rgb(1, 2, 3) !important; }",
             cssRules: [BoostCSSRule(id: "bg", css: "body { background: rgb(1, 2, 3) !important; }")],
-            js: "globalThis.rearcBoostSecret = 'isolated'; document.documentElement.dataset.rearcBoost = 'js';",
+            js: "globalThis.rearcBoostSecret = 'isolated'; document.documentElement.dataset.boostRan = 'js';",
             scriptUserEnabled: true
         )
         let installsBefore = engine.boostInstallCount
@@ -310,6 +310,31 @@ final class ChromiumSelfTest {
         let boostTitle = engine.pageTitle ?? ""
         try check(boostTitle == "boost-ok:js:rgb(1, 2, 3):isolated", "boost title '\(boostTitle)'")
         log("PASS boost JS + CSS applied in an isolated world: '\(boostTitle)'")
+        // Security FP-01 (engine tab/111): what the engine does for a boost leaves no name of
+        // Darni's in the page. The page's own world looks at every element: no attribute name,
+        // attribute value or ID with "rearc" or "darni" in it (an ID is an attribute), and the
+        // boost's CSS is in one <style> that has no attribute at all. The boost's own script
+        // writes `data-boost-ran`, which the fixture page waits for: a name of the test's.
+        let marks = try await engine.evaluate("""
+        (function () {
+          var bad = /rearc|darni/i, found = [], boosts = 0;
+          var all = document.querySelectorAll('*');
+          for (var i = 0; i < all.length; i++) {
+            var el = all[i];
+            for (var j = 0; j < el.attributes.length; j++) {
+              var a = el.attributes[j];
+              if (bad.test(a.name) || bad.test(a.value)) found.push(el.nodeName + ' ' + a.name + '=' + a.value);
+            }
+            if (el.nodeName === 'STYLE' && el.textContent.replace(/ /g, '').indexOf('rgb(1,2,3)') >= 0) {
+              boosts++;
+              if (el.attributes.length) found.push('the boost <style> has ' + el.attributes.length + ' attribute(s)');
+            }
+          }
+          return boosts + '|' + found.join(' ; ');
+        })()
+        """, in: .page) as? String ?? "?"
+        try check(marks == "1|", "boost markers (security FP-01): the page finds '\(marks)', not one <style> with the boost's CSS and no attribute, and no attribute or ID with rearc or darni in it")
+        log("PASS boost leaves no Darni name in the page (security FP-01): its CSS is one <style> with no attribute or ID, and no element has an attribute name, value or ID with 'rearc' or 'darni' in it")
 
         // 6. Back / forward.
         try await wait("canGoBack") { engine.canGoBack }
@@ -587,7 +612,7 @@ final class ChromiumSelfTest {
         (function(){ return {
           secret: typeof rearcBoostSecret === 'undefined' ? null : rearcBoostSecret,
           pageFunction: typeof check,
-          marker: document.documentElement.dataset.rearcBoost || null
+          marker: document.documentElement.dataset.boostRan || null
         }; })()
         """
         let boostWorld = try await engine.evaluate(probe, in: .boost(Self.boostPackageID)) as? [String: Any]
@@ -5213,6 +5238,10 @@ extension ChromiumSelfTest {
             let loadingAfter = try await pageText(engine, "Array.prototype.map.call(document.querySelectorAll('[loading]'), function (e) { return e.id + '=' + e.getAttribute('loading'); }).join(' ')")
             try check(before == after && loadingBefore == loadingAfter && !after.contains("darni"),
                       "reader lazy pictures: the page is not as it was (loading attributes \(loadingBefore) -> \(loadingAfter))")
+            // The page's whole record, nothing left out. Until engine tab/111 (security FP-01) the
+            // engine's boost-style refresh rewrote `data-rearc-abi-plan` on <html> in any tab with
+            // a script plan, at its own times; a script plan writes no name into the page now, so
+            // this step also fails if one comes back.
             let seen = try await pageText(engine, "window.lazySeen.slice().sort().join(' ')")
             let expected = ["lazy-src", "lazy-picture", "lazy-other"].flatMap { ["\($0):loading:lazy>lazy", "\($0):loading:eager>lazy"] }
                 + ["lazy-srcset:loading:LAZY>LAZY", "lazy-srcset:loading:eager>LAZY"]
@@ -8097,6 +8126,11 @@ extension ChromiumSelfTest {
             try await wait("peek page shown in its card", timeout: 20) {
                 peek.attachmentID != nil && peek.pageTitle == title && !peek.isLoading && peek.leaseHolder?.window === window
             }
+            // The card's cover takes clicks until the page has drawn (at the latest
+            // `settledGrace` after the load ends), then fades: click the page only
+            // once it is uncovered, as a person would.
+            try await wait("the Peek's page is uncovered", timeout: 10) { model.peekCover.isLifted && model.peekCoverPhase == .clear }
+            try await Task.sleep(nanoseconds: UInt64((PeekMotion.coverFadeDuration + 0.1) * 1_000_000_000))
             return (session, peek)
         }
         /// Follows the /links page's ordinary link to /a with a click on the
