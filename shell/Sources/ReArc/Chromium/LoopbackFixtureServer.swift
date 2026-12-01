@@ -116,6 +116,15 @@ final class LoopbackFixtureServer {
         });
         </script></body></html>
         """,
+        // The debugger marker step (DB-01): a tab in a space not on screen and a private tab, each a
+        // plain page an extension can attach to (an unserved address showed Chromium's error page,
+        // which no debugger may attach to; 159 run 7, 2026-12-01).
+        "/dbgsel-hidden": """
+        <!doctype html><html><head><title>dbgsel-hidden</title></head><body>debugger target in another space</body></html>
+        """,
+        "/dbgsel-private": """
+        <!doctype html><html><head><title>dbgsel-private</title></head><body>debugger target in a private window</body></html>
+        """,
         "/swipe-b": """
         <!doctype html><html><head><title>swipe-b</title></head><body style="margin:0;font:32px -apple-system">
         <x-app style="display:block;height:100vh"></x-app><script>
