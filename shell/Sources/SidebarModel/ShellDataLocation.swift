@@ -99,6 +99,14 @@ public enum ShellDataLocation {
         return support.appendingPathComponent("ReArc", isDirectory: true)
     }
 
+    /// The same folder, or one inside the other, links followed first: a data folder that
+    /// overlaps a protected one is refused (`VerifyCopyData`, `ReleaseVerificationDataDir`).
+    public static func overlaps(_ a: URL, _ b: URL) -> Bool {
+        let x = a.standardizedFileURL.resolvingSymlinksInPath().path, y = b.standardizedFileURL.resolvingSymlinksInPath().path
+        func inside(_ inner: String, _ outer: String) -> Bool { inner == outer || inner.hasPrefix(outer.hasSuffix("/") ? outer : outer + "/") }
+        return inside(x, y) || inside(y, x)
+    }
+
     /// The root `REARC_DATA_DIR` gives, else the person's. Arguments are not
     /// looked at: `place` decides for a launch.
     public static func root(environment: [String: String], honoursOverride: Bool = !ShippedBuild.current) -> URL {
@@ -308,17 +316,10 @@ public enum VerifyCopyData {
                 named.append(rest[index + 1])
             }
         }
-        for dir in named where overlaps(URL(fileURLWithPath: (dir as NSString).expandingTildeInPath, isDirectory: true), personRoot) {
+        for dir in named where ShellDataLocation.overlaps(URL(fileURLWithPath: (dir as NSString).expandingTildeInPath, isDirectory: true), personRoot) {
             return "a verify copy (\(BundleIdentity.verifyIdentifier)) runs on the mock keychain and never opens the person's data folder "
                 + "\(personRoot.path); give it a throwaway folder"
         }
         return nil
-    }
-
-    /// The same folder, or one inside the other; links are followed first.
-    static func overlaps(_ a: URL, _ b: URL) -> Bool {
-        let x = a.standardizedFileURL.resolvingSymlinksInPath().path, y = b.standardizedFileURL.resolvingSymlinksInPath().path
-        func inside(_ inner: String, _ outer: String) -> Bool { inner == outer || inner.hasPrefix(outer.hasSuffix("/") ? outer : outer + "/") }
-        return inside(x, y) || inside(y, x)
     }
 }
