@@ -118,4 +118,35 @@ final class SelfTestDefaultsWatchTests: XCTestCase {
         XCTAssertEqual(watch.watchedWrites, 0)
         XCTAssertTrue(try XCTUnwrap(watch.finish()).contains("AutomaticPictureInPicture"))
     }
+
+    /// security/PRE-verify-bundle-identifier.md, 8: the watch names the person's domain outright.
+    /// "The bundle's own identifier" is another domain in a verify copy.
+    func testThePersonsDomainIsWatchedInEveryCopy() {
+        XCTAssertEqual(SelfTestDefaultsWatch.personDomain, "com.rearc.browser")
+        for identifier in ["com.rearc.browser", "com.rearc.browser.verify", "com.example.other", "", nil] as [String?] {
+            XCTAssertEqual(SelfTestDefaultsWatch.personTarget(bundleIdentifier: identifier).domain, "com.rearc.browser", identifier ?? "nil")
+        }
+        // The product's identifier: the standard store is that domain. Any other copy: a store
+        // opened on the person's domain, never its own standard one.
+        XCTAssertTrue(SelfTestDefaultsWatch.personTarget(bundleIdentifier: "com.rearc.browser").store === UserDefaults.standard)
+        XCTAssertFalse(SelfTestDefaultsWatch.personTarget(bundleIdentifier: "com.rearc.browser.verify").store === UserDefaults.standard)
+    }
+
+    func testAVerifyCopysOwnDomainIsNamedAndNotJudged() {
+        XCTAssertNil(SelfTestDefaultsWatch.ownDomain(bundleIdentifier: "com.rearc.browser"))
+        XCTAssertNil(SelfTestDefaultsWatch.ownDomain(bundleIdentifier: nil))
+        XCTAssertEqual(SelfTestDefaultsWatch.ownDomain(bundleIdentifier: "com.rearc.browser.verify"), "com.rearc.browser.verify")
+        // A verify copy: its own store is written (AppKit, Sparkle); the person's is not.
+        let own = UserDefaults(suiteName: scratchDomain)!
+        let watch = SelfTestDefaultsWatch(watched: person, domain: personDomain, ownDomain: "com.rearc.browser.verify")
+        own.set("1 2 3 4", forKey: "NSWindow Frame main")
+        XCTAssertNil(watch.finish(), "a write to the copy's own domain is not a write to the person's")
+        XCTAssertEqual(watch.watchedWrites, 0)
+        XCTAssertTrue(watch.summary.hasPrefix("\(personDomain!): 0 write(s) seen, no key changed"), watch.summary)
+        XCTAssertTrue(watch.summary.contains("this copy's own domain com.rearc.browser.verify, which is not judged"), watch.summary)
+        // And the person's domain is still judged in such a copy.
+        let judged = SelfTestDefaultsWatch(watched: person, domain: personDomain, ownDomain: "com.rearc.browser.verify")
+        person.set(false, forKey: "AutomaticPictureInPicture")
+        XCTAssertNotNil(judged.finish())
+    }
 }
