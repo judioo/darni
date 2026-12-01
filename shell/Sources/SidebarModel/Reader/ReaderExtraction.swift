@@ -96,24 +96,30 @@ public enum ReaderExtraction {
         sanitiser.limits = limits
         let output = sanitiser.sanitise(content)
 
+        // The header says the title once, without the site's name after it; the article does
+        // not say it again (`ReaderTidy`).
+        let host = displayHost(of: pageURL)
+        let siteName = plain(object["siteName"], limit: maxSiteNameLength)
+        let title = plain(object["title"], limit: maxTitleLength).map { ReaderTidy.headline($0, siteName: siteName, host: host) }
+        let body = title.map { ReaderTidy.withoutRepeatedHeadline(output.nodes, title: $0) } ?? output.nodes
+
         var text = ""
-        for node in output.nodes { node.appendText(to: &text) }
+        for node in body { node.appendText(to: &text) }
         guard text.unicodeScalars.lazy.filter({ !$0.properties.isWhitespace }).prefix(minimumCharacters).count >= minimumCharacters
         else { throw ReaderExtractionError.noArticle }
         let count = wordCount(of: text)
 
-        let host = displayHost(of: pageURL)
         let direction = (object["dir"] as? String)?.lowercased()
         return ReaderArticle(
             sourceURL: pageURL,
-            title: plain(object["title"], limit: maxTitleLength) ?? host,
+            title: title ?? host,
             byline: plain(object["byline"], limit: maxBylineLength),
-            siteName: plain(object["siteName"], limit: maxSiteNameLength) ?? host,
+            siteName: siteName ?? host,
             language: language(object["lang"]),
             isRightToLeft: direction == "rtl",
             wordCount: count.words + count.cjk,
             readingMinutes: readingMinutes(words: count.words, cjkCharacters: count.cjk),
-            body: output.nodes,
+            body: body,
             imagesShown: output.imagesShown,
             imagesWithheld: output.imagesWithheld,
             imagesOff: images == .off

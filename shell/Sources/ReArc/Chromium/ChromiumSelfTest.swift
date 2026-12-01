@@ -1390,6 +1390,28 @@ final class ChromiumSelfTest {
         try await wait("the new window closed by its close button") { shell.browserWindowCount == 1 }
         try await checkPageStayed(engineA, in: first, lease: leaseBefore, registeredWindows: windowsBefore,
                                   after: "a new window closed by its close button")
+        // ⌘W in a new, empty window closes the window (1615 clips: it did nothing, and only
+        // ⇧⌘W closed it). In the first window, which shows tab A, ⌘W stays the tab's.
+        guard let fourth = shell.openBrowserWindow() else { throw Failure(description: "New Window opened nothing") }
+        let fourthID = shell.sidebarWindowID(of: fourth), firstID = shell.sidebarWindowID(of: first)
+        // The model's own key window: ⌘W must not be sent while the first window, with tab A, is still the key one.
+        try await wait("a new window for ⌘W, key") {
+            shell.browserWindowCount == 2 && fourth.isVisible && fourthID != nil && store.keyWindowID == fourthID
+        }
+        try check(model.selectedItemID(in: fourthID) == nil && model.closeShortcutClosesWindow(in: fourthID)
+                    && model.closeTabMenuTitle == "Close Window",
+                  "the new window is not one ⌘W closes (selected \(String(describing: model.selectedItemID(in: fourthID))), "
+                    + "menu \(model.closeTabMenuTitle))")
+        let tabsBefore = store.displayTabs().map(\.id)
+        Timer.scheduledTimer(withTimeInterval: 0.05, repeats: false) { _ in MainActor.assumeIsolated { model.closeSelectedTab() } }
+        try await wait("⌘W closed the empty window") { shell.browserWindowCount == 1 && !fourth.isVisible }
+        try check(store.displayTabs().map(\.id) == tabsBefore && store.tab(withID: tabA.id) != nil, "⌘W on the empty window closed a tab")
+        try await wait("the first window key again with tab A") { store.keyWindowID == firstID && model.selectedTab(in: firstID)?.id == tabA.id }
+        try check(!model.closeShortcutClosesWindow(in: firstID) && model.closeTabMenuTitle != "Close Window",
+                  "⌘W would close the window that shows tab A")
+        try await checkPageStayed(engineA, in: first, lease: leaseBefore, registeredWindows: windowsBefore,
+                                  after: "⌘W closed a new, empty window")
+        log("PASS ⌘W in a new, empty window closes the window; in the window that shows a tab it stays the tab's")
         log("PASS New Window: starts with nothing selected; tab A stays in window 1 on lease \(leaseBefore) while new windows open "
             + "and close (closed from here, by the close button, and two closed with the next opened in the same turn); "
             + "no closed window registered with the engine (\(windowsBefore)); one live attachment throughout; app still running")
@@ -4873,6 +4895,32 @@ extension ChromiumSelfTest {
             try check(model.readerButtonState(for: tab, engine: engine) != .showing, "reader: a reader is open before it was asked for")
             model.detectReaderArticle(for: tab, engine: engine)
             try await wait("the reader button on an article") { model.readerButtonState(for: tab, engine: engine) == .available }
+            // The button after ⌘R, and after an unload and a reopening (1615 clips: it was
+            // missing until View › Show Reader was chosen): every load is asked afresh, and
+            // the button stays while the page loads.
+            engine.reload()
+            let sawReload = await eventually(timeout: 3) { engine.isLoading }
+            await model.lookForReaderArticle(forPage: tab.id, engine: engine)
+            try check(model.readerButtonState(for: tab, engine: engine) == .available, "reader: the button went away while the article reloaded")
+            try await wait("the article reloaded") { !engine.isLoading && engine.pageTitle?.contains(Fixture.articleTitle) == true }
+            await model.keepLookingForReaderArticle(forPage: tab.id, engine: engine)
+            try check(model.readerButtonState(for: tab, engine: engine) == .available && !model.reader.wantsLook(for: tab.id, url: engine.currentURL),
+                      "reader: no button after a reload (\(model.reader.availability(for: tab.id, url: engine.currentURL)))")
+            var reopened = "not exercised (no tab_discard)"
+            if runtime.capabilities.tabDiscard {
+                model.unloadTab(tab.id)
+                try await wait("the article's tab unloaded", timeout: 10) { engine.isDiscarded && model.isTabUnloaded(tab.id) }
+                try check(model.reader.wantsLook(for: tab.id, url: engine.currentURL), "reader: the unloaded page's answer was kept for the page to come")
+                model.selectTab(tab.id)
+                try await wait("the article loaded again", timeout: 20) {
+                    !engine.isDiscarded && !engine.isLoading && !model.isTabUnloaded(tab.id) && engine.pageTitle?.contains(Fixture.articleTitle) == true
+                }
+                await model.keepLookingForReaderArticle(forPage: tab.id, engine: engine)
+                try check(model.readerButtonState(for: tab, engine: engine) == .available && !model.reader.wantsLook(for: tab.id, url: engine.currentURL),
+                          "reader: no button after an unload and a reopening (\(model.reader.availability(for: tab.id, url: engine.currentURL)))")
+                reopened = "there"
+            }
+            log("PASS reader button: there after a reload (reload seen loading: \(sawReload)), and after an unload and a reopening: \(reopened)")
             try check(menuItem?.shownTitle == "Show Reader" && menuItem?.isEnabledNow == true,
                       "reader: View > Show Reader is \(menuItem?.shownTitle ?? "missing"), enabled \(menuItem?.isEnabledNow ?? false)")
             try check(model.readerImageMode(for: tab, engine: engine) == .loadedByPage, "reader: an ordinary tab's reader has pictures off")
@@ -4891,6 +4939,8 @@ extension ChromiumSelfTest {
             // that is covered or minimised gives "notInView", and the reader then shows at once.
             log("reader: shown once its page was drawn (\(model.reader.session(for: tab.id)?.page.drawn.map { "\($0)" } ?? "not drawn"))")
             try check(model.reader.session(for: tab.id)?.page.drawn != nil, "reader: it was shown before its page counted as drawn")
+            try check(model.reader.session(for: tab.id)?.page.hasContent == true && model.reader.session(for: tab.id)?.page.drawn != .never,
+                      "reader: it was shown with no article laid out in its page")
             try check(article.title == Fixture.articleTitle && article.byline == Fixture.articleByline && article.siteName == Fixture.articleSite,
                       "reader: title [\(article.title)] byline [\(article.byline ?? "none")] site [\(article.siteName)]")
             try check(article.imagesShown == 1 && article.imagesWithheld == 0,
@@ -6403,6 +6453,9 @@ extension ChromiumSelfTest {
         try await wait("the Task Manager lists the shown tab", timeout: 10) { stack() != nil }
         guard let shownStack = stack() else { throw Failure(description: "no stack for the shown tab") }
         try check(manager.canUnload(shownStack), "the Task Manager's Unload is off for the tab on screen")
+        // No white page before the window goes blank (1615 clips): the page stops being
+        // drawn before its view is detached.
+        let hiddenBefore = ChromiumHostView.pagesHiddenBeforeLeaving, drawnBefore = ChromiumHostView.pagesDetachedWhileDrawn
         manager.unload(shownStack)
 
         // Blank at once: nothing selected, and no tab of the three counts as on screen.
@@ -6415,6 +6468,10 @@ extension ChromiumSelfTest {
                     && model.isTabUnloaded(shown.id)
             }
             try check(engine(of: shown) === shownEngine, "the discard dropped the engine")
+            try check(ChromiumHostView.pagesHiddenBeforeLeaving == hiddenBefore + 1 && ChromiumHostView.pagesDetachedWhileDrawn == drawnBefore,
+                      "the unloaded page was detached while it was still drawn (hidden first: "
+                        + "\(ChromiumHostView.pagesHiddenBeforeLeaving - hiddenBefore), detached while drawn: "
+                        + "\(ChromiumHostView.pagesDetachedWhileDrawn - drawnBefore))")
         } else {
             try await wait("the shown tab's engine dropped", timeout: 10) { engine(of: shown) == nil && model.isTabUnloaded(shown.id) }
         }
@@ -6436,8 +6493,23 @@ extension ChromiumSelfTest {
                   "the other loaded tab: attached \(loadedEngine.attachmentID != nil) loading \(loadedEngine.isLoading) "
                     + "generation \(generationBefore) -> \(loadedEngine.contentGeneration) same document \(sameDocument)")
 
-        // Choosing the tab shows it and loads it again.
+        // Choosing the tab shows it and loads it again. No white page before it comes back
+        // (1615 clips): its view is in the window but not drawn until the page has drawn.
+        let paintsBefore = shownEngine.firstPaintsReported
+        let chosen = ProcessInfo.processInfo.systemUptime
         model.selectTab(shown.id)
+        let heldBack = model.isPageReturning(shown.id)
+        if runtime.capabilities.tabDiscard, shownEngine.reportsFirstPaint(of: shownEngine.currentURL) {
+            try check(heldBack, "the page coming back from an unload is drawn before it has drawn anything")
+        }
+        if heldBack {
+            try await wait("the returning page to be drawn", timeout: 20) { !model.isPageReturning(shown.id) }
+            let lift = model.pageReturnLifts[shown.id]
+            log(String(format: "unload: the returning page was held back for %.2f s and shown by %@ (%d paint reports)",
+                       ProcessInfo.processInfo.systemUptime - chosen, lift.map { "\($0)" } ?? "its end",
+                       shownEngine.firstPaintsReported - paintsBefore))
+            try check(lift == .painted, "the returning page was shown by \(lift.map { "\($0)" } ?? "its end"), not by its first paint")
+        }
         if runtime.capabilities.tabDiscard {
             try await wait("the unloaded tab restored when chosen", timeout: 20) {
                 !shownEngine.isDiscarded && shownEngine.attachmentID != nil && !shownEngine.isLoading && !model.isTabUnloaded(shown.id)
@@ -6449,6 +6521,15 @@ extension ChromiumSelfTest {
             }
         }
         try check(store.selectedItemID == shown.id, "choosing the unloaded tab did not select it")
+        // Keep from Auto-Archive: the clock mark is on the row at rest, with no pointer on it
+        // (1615 clips: only the row under the pointer drew it).
+        model.toggleKeepFromAutoArchive([loaded.id])
+        try check(store.isKeptFromAutoArchive(loaded.id), "Keep from Auto-Archive did not keep the tab")
+        let marked = await eventually(timeout: 5) { self.sidebarKeepMark(loaded.id) != nil && self.sidebarKeepMark(loaded.id) != .missing }
+        try check(marked, "the kept tab's row shows no clock mark at rest (\(String(describing: sidebarKeepMark(loaded.id))))")
+        // The row of the tab on screen may be live (the pointer on it): only its plain drawing is read.
+        try check(sidebarKeepMark(shown.id) != .atRest, "a tab that is not kept shows the clock mark")
+        log("PASS Keep from Auto-Archive: the kept row draws its clock mark (\(sidebarKeepMark(loaded.id).map { "\($0)" } ?? "?")), a row that is not kept draws none")
         log("PASS unload the shown tab from the Task Manager: the window went blank (nothing selected), the page's view left "
             + "the window and the page was \(runtime.capabilities.tabDiscard ? "discarded in place" : "dropped"), the tab under it "
             + "got no engine, the other loaded tab kept its document off screen, the history says Task Manager, and choosing "
@@ -8338,8 +8419,16 @@ extension ChromiumSelfTest {
         try check(store.selectedItemID == selectedBefore, "the click that closed the Peek also reached the sidebar")
 
         (_, peek) = try await openPeek(from: tabA)
+        // The card keeps its surface until the page is gone (1615 clips: one white card frame
+        // when a Peek closed): the page's view stops being drawn before it is detached.
+        let hiddenBefore = ChromiumHostView.pagesHiddenBeforeLeaving, drawnBefore = ChromiumHostView.pagesDetachedWhileDrawn
         press("\u{1b}", keyCode: 53, [], in: window, model: model, delivery: .direct)
         try await wait("Esc closes the Peek") { model.peekSession == nil && runtime.liveLeaseCount(forTab: peek.tabID) == 0 }
+        try check(ChromiumHostView.pagesHiddenBeforeLeaving == hiddenBefore + 1 && ChromiumHostView.pagesDetachedWhileDrawn == drawnBefore,
+                  "the closing Peek's page was detached while it was still drawn (hidden first: "
+                    + "\(ChromiumHostView.pagesHiddenBeforeLeaving - hiddenBefore), detached while drawn: "
+                    + "\(ChromiumHostView.pagesDetachedWhileDrawn - drawnBefore))")
+        log("PASS Peek close: its page stopped being drawn before its view left the card")
 
         // The washed page beside the card, left- and right-clicked: the Peek
         // closes from the mouse-down and the page under it gets nothing.
@@ -9551,6 +9640,28 @@ extension ChromiumSelfTest {
 // MARK: Wave 34 pinned lifecycle (ARC-RECORDING-2026-11-06.md §4 item 3)
 
 extension ChromiumSelfTest {
+    /// How a tab's sidebar row draws its "Kept from Auto-Archive" mark; nil when the row is not on screen.
+    enum KeepMark: Equatable {
+        /// By the plain row, at rest.
+        case atRest
+        /// The pointer is on the row: the live SwiftUI row draws it, and the plain drawing is hidden.
+        case rowIsLive
+        case missing
+    }
+
+    @MainActor
+    func sidebarKeepMark(_ id: UUID) -> KeepMark? {
+        var stack: [NSView] = NSApp.windows.compactMap(\.contentView)
+        while let view = stack.popLast() {
+            if let cell = view as? SidebarPlainRowCell, cell.rowID == id, !cell.visibleRect.isEmpty {
+                if cell.showsKeepMarkForTesting { return .atRest }
+                return cell.isAccessibilityElement() ? .missing : .rowIsLive
+            }
+            stack.append(contentsOf: view.subviews)
+        }
+        return nil
+    }
+
     /// The plain sidebar cell drawing `id` on screen in `window`, as a screen rect.
     @MainActor
     private func sidebarRowFrame(_ id: UUID, in window: NSWindow) -> NSRect? {

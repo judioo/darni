@@ -22,6 +22,8 @@ final class ReaderPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     var onLink: ((URL, Bool) -> Void)?
     /// The document finished loading (tests wait on it).
     var onLoad: (() -> Void)?
+    /// The document's content is laid out (tests).
+    var onContent: (() -> Void)?
     /// What the page was denied, for tests: each cancelled navigation's URL.
     private(set) var cancelledNavigations: [URL] = []
     private var documentNavigation: WKNavigation?
@@ -30,26 +32,34 @@ final class ReaderPage: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     /// How the page came to count as drawn (`whenDrawn`).
     enum Drawn: Equatable {
-        /// Its document was laid out and a frame of it was made, in a window.
+        /// Its article was laid out and a frame of it was made, in a window.
         case frame
-        /// Its document loaded while nothing could draw it: the page was in no window, or in a
+        /// Its article was laid out while nothing could draw it: the page was in no window, or in a
         /// hidden view, or its window was not to be seen (closed, minimised, covered, off every screen).
         case notInView
-        /// Its document loaded in a window, and no frame was reported in `drawnGrace`.
+        /// Its article was laid out in a window, and no frame was reported in `frameLimit`.
         case grace
-        /// Its document had not loaded in `drawnLimit`.
-        case limit
+        /// It never had an article to draw: its document had not come in `drawnLimit`, or its web
+        /// process ended. A reader in this state is not shown (`ReaderCenter.open` fails).
+        case never
     }
 
-    /// Nil until the document Darni wrote has been drawn, or the wait for that is over.
+    /// Nil until the article has been drawn, or the wait for that is over.
     private(set) var drawn: Drawn?
+    /// The document Darni wrote is in the page, parsed and laid out, with the article in it.
+    /// Nothing counts as drawn before this (but `never`): the reader is not shown without content.
+    private(set) var hasContent = false
     private var drawnWaiters: [() -> Void] = []
     /// One per document: a wait that belongs to an earlier document ends nothing.
     private var documentGeneration = 0
-    /// The longest wait for a frame once the document has loaded.
+    /// How often a page that has its content but has reported no frame looks whether it can still draw.
     static let drawnGrace: TimeInterval = 0.25
-    /// The longest wait for the document to load at all; a test may shorten its own page's.
-    var drawnLimit: TimeInterval = 1
+    /// The longest wait for a frame once the content is there, in a window that is in view.
+    var frameLimit: TimeInterval = 1.5
+    /// The longest wait for the document to have content at all; a test may shorten its own page's.
+    /// The tab's page stays in view meanwhile, so this can be long: a web process started while
+    /// the Mac is busy took over two seconds (1615 clips, a photo story on Medium).
+    var drawnLimit: TimeInterval = 10
 
     /// The world the appearance attributes are set from. Content JavaScript
     /// stays off; this is the app's own call (`applyAppearance`).
@@ -89,32 +99,45 @@ final class ReaderPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     /// Loads HTML as the reader's document (tests load hostile HTML straight in).
     func loadDocument(_ html: String) {
         hasDocument = false
+        hasContent = false
         drawn = nil
         documentGeneration += 1
         documentNavigation = webView.loadHTMLString(html, baseURL: nil)
-        endDrawnWait(after: drawnLimit, as: .limit)
+        endDrawnWait(after: drawnLimit, as: .never)
     }
 
     // MARK: Drawn
 
-    /// Returns once the document has been drawn, so the reader can be shown
-    /// with its article in it and never as an empty page (seen on build 1549:
-    /// the reader's first frame was its bare background, near white).
+    /// Returns once the article has been drawn, so the reader can be shown with
+    /// its article in it and never as an empty page.
     ///
     /// A web view draws nothing until its web process has loaded the document,
     /// laid it out and made a frame. So the reader's page is put in the window
-    /// unseen first (`ReaderCenter.staged`), and this waits for that frame: two
-    /// turns of the page's own animation clock after the document has loaded,
-    /// asked from the app's own content world (content JavaScript stays off).
-    /// The first turn comes before the frame that draws the document, the
-    /// second after it.
+    /// unseen first (`ReaderCenter.staged`), and this waits for two things, both
+    /// asked from the app's own content world (content JavaScript stays off):
     ///
-    /// The wait always ends: at once when nothing can draw the page now
-    /// (`canDraw`: a test's page in no window, a tab that is not on screen;
-    /// WebKit makes no frame then, so there is none to wait for), `drawnGrace`
-    /// after the document loaded if no frame is reported, and `drawnLimit`
-    /// after loading began if the document never loads. Then the reader shows
-    /// as it is, on its own background (`ReaderPalette`), never on white.
+    /// 1. The content: the document is parsed and its column has a height
+    ///    (`contentSource`). It is asked when the document is committed, not when
+    ///    it has finished loading: a document finishes loading when its last
+    ///    picture has come, which for a photo story is seconds after its text.
+    /// 2. The frame: two turns of the page's own animation clock after that. The
+    ///    first turn comes before the frame that draws the article, the second
+    ///    after it.
+    ///
+    /// No clock alone makes a page count as drawn. Seen on build 1549 and again
+    /// on 1615 (a Medium story): the reader showed its bare background, the first
+    /// time because it was shown as soon as it was made, the second because a
+    /// one-second limit ended the wait while the document was still on its way.
+    /// Now the wait ends in one of these ways:
+    ///
+    /// - `frame`: the content, then its frame.
+    /// - `notInView`: the content, and nothing can draw the page now (`canDraw`:
+    ///   a test's page in no window, a tab that is not on screen; WebKit makes no
+    ///   frame then, so there is none to wait for).
+    /// - `grace`: the content, in view, and no frame reported in `frameLimit`.
+    ///   The article is laid out, so the reader shows; this is not expected on screen.
+    /// - `never`: no content in `drawnLimit`, or the page's web process ended.
+    ///   The reader is not shown and the tab's page stays (`ReaderCenter.open`).
     @MainActor
     func whenDrawn() async {
         guard drawn == nil else { return }
@@ -135,6 +158,8 @@ final class ReaderPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         let generation = documentGeneration
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self, self.documentGeneration == generation else { return }
+            // Content that came in time is shown however late its frame is reported.
+            if how == .never, self.hasContent { return }
             self.markDrawn(how)
         }
     }
@@ -147,9 +172,35 @@ final class ReaderPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         return !webView.isHiddenOrHasHiddenAncestor
     }
 
-    /// The document has loaded: wait for a frame of it.
-    private func awaitFirstFrame() {
-        guard drawn == nil else { return }
+    /// Answers true once the document is parsed and its column is laid out with a height:
+    /// the article is there to draw. Reading the column's box makes the page lay it out.
+    static let contentSource = """
+        if (document.readyState === "loading") {
+          await new Promise(function (done) { document.addEventListener("DOMContentLoaded", done, {once: true}); });
+        }
+        var column = document.querySelector("main") || document.body;
+        return !!column && column.getBoundingClientRect().height > 0 && (column.textContent || "").trim().length > 0;
+        """
+
+    /// The document is in the page (committed), or has finished loading: ask for its content.
+    /// A document that has finished loading has all the content it will ever have, so it
+    /// counts whatever it answers (a test's document may have no text at all).
+    private func awaitContent(finishedLoading: Bool) {
+        guard drawn == nil, !hasContent else { return }
+        let generation = documentGeneration
+        webView.callAsyncJavaScript(Self.contentSource, arguments: [:], in: nil, in: Self.appearanceWorld) { [weak self] result in
+            guard let self, self.documentGeneration == generation else { return }
+            var there = false
+            if case .success(let value) = result { there = (value as? Bool) == true }
+            if there || finishedLoading { self.contentArrived() }
+        }
+    }
+
+    /// The article is laid out: wait for a frame of it.
+    private func contentArrived() {
+        guard drawn == nil, !hasContent else { return }
+        hasContent = true
+        onContent?()
         guard canDraw else { return markDrawn(.notInView) }
         let generation = documentGeneration
         let twoFrames = "await new Promise(function (done) { requestAnimationFrame(function () { requestAnimationFrame(done); }); }); return true;"
@@ -157,7 +208,18 @@ final class ReaderPage: NSObject, WKNavigationDelegate, WKUIDelegate {
             guard let self, self.documentGeneration == generation, case .success = result else { return }
             self.markDrawn(.frame)
         }
-        endDrawnWait(after: Self.drawnGrace, as: .grace)
+        awaitFrame(since: Date(), generation: generation)
+    }
+
+    /// While the frame is awaited: a page that can no longer draw (its window was covered or
+    /// minimised meanwhile) stops waiting, and so does one whose frame is `frameLimit` late.
+    private func awaitFrame(since start: Date, generation: Int) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.drawnGrace) { [weak self] in
+            guard let self, self.documentGeneration == generation, self.drawn == nil else { return }
+            if !self.canDraw { return self.markDrawn(.notInView) }
+            if Date().timeIntervalSince(start) >= self.frameLimit { return self.markDrawn(.grace) }
+            self.awaitFrame(since: start, generation: generation)
+        }
     }
 
     /// A changed setting: the root element's attributes change in place, with
@@ -325,11 +387,22 @@ final class ReaderPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         decisionHandler(navigationResponse.response.url?.absoluteString == "about:blank" ? .allow : .cancel)
     }
 
+    /// The document is in the page: its text is there well before its last picture has loaded.
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        guard navigation === documentNavigation else { return }
+        awaitContent(finishedLoading: false)
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard navigation === documentNavigation else { return }
         hasDocument = true
         onLoad?()
-        awaitFirstFrame()
+        awaitContent(finishedLoading: true)
+    }
+
+    /// The page's web process ended: there will be no article to draw.
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        markDrawn(.never)
     }
 
     func webView(_ webView: WKWebView, didReceive challenge: URLAuthenticationChallenge,

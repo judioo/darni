@@ -11,6 +11,30 @@ protocol FirstPaintReporting: AnyObject {
     func reportsFirstPaint(of url: URL?) -> Bool
 }
 
+/// Engines whose page is drawn into the window by another process (Chromium:
+/// the GPU process, through a layer the page's view hosts).
+///
+/// When such a page is taken out of its window, two things change on screen:
+/// the engine hears that the page is hidden and the GPU process lets go of
+/// its picture, and the window takes the page's view out and draws what
+/// comes instead (a Peek's closing card, the blank window after an unload).
+/// They are two processes' changes and nothing orders them: for a frame or
+/// two the page's view could still be in the window with its picture gone,
+/// and what is under the picture is the engine's own white. Seen on 1615:
+/// one white card frame when a Peek closed, two white frames before an
+/// unloaded tab's window went blank.
+///
+/// So the shell first stops drawing the page, in a change of its own that
+/// reaches the screen before the engine is told anything: what was behind the
+/// page shows (the Peek card's surface, the page card's fill), which is what
+/// the window is about to show anyway. Then the page is taken out as before.
+protocol PageLeaveHiding: AnyObject {
+    /// Stops drawing the page where it is shown, now. Call it before the
+    /// change that takes the page out of its window, in the same turn. A page
+    /// that stays after all is drawn again a moment later.
+    func hidePageBeforeItLeaves()
+}
+
 /// How the Chromium engine learns of a document's first paint with no engine
 /// event for it: it asks the document's paint timing from the isolated editor
 /// world, a few times a second, until an entry is there. Chromium adds the

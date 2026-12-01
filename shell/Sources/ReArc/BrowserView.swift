@@ -625,6 +625,7 @@ struct BrowserView: View {
                 DevToolsInTabLayout(layout: inTab.layout, view: inTab.view) {
                     engine.makeView()
                         .id(tab.id)
+                        .pageReturnVeil(model, tabID: tab.id)
                         .pageStatus(engine.activity) { engine.reload() }
                         .findBar(model.findBar, for: engine)
                         .readerOverlay(model, tabID: tab.id, engine: engine)
@@ -634,6 +635,7 @@ struct BrowserView: View {
                 DevToolsDockedLayout(model: model, tabID: tab.id, frontend: frontend) {
                     engine.makeView()
                         .id(tab.id)
+                        .pageReturnVeil(model, tabID: tab.id)
                         .pageStatus(engine.activity) { engine.reload() }
                         .findBar(model.findBar, for: engine)
                         .readerOverlay(model, tabID: tab.id, engine: engine)
@@ -642,6 +644,7 @@ struct BrowserView: View {
             } else {
                 engine.makeView()
                     .id(tab.id)
+                    .pageReturnVeil(model, tabID: tab.id)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .pageStatus(engine.activity) { engine.reload() }
                     .findBar(model.findBar, for: engine)
