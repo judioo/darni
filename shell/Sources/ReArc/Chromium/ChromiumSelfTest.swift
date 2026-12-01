@@ -405,6 +405,7 @@ final class ChromiumSelfTest {
         // 12c. Downloads (ABI 1.17) into a temporary policy directory, through the tray's controller.
         if capabilities.downloads {
             try await downloadChecks(engine: engine, base: base)
+            try await pendingLoadRedirectChecks(engine: engine, base: base)
         } else {
             log("ABI-GAP downloads not advertised (ABI minor \(capabilities.abiMinorVersion.map(String.init) ?? "absent") < 17): the tray shows WebKit downloads only")
         }
@@ -997,6 +998,48 @@ final class ChromiumSelfTest {
         log("PASS find in page (ABI 1.16, FindBarModel on the attached tab): 'needle' -> \(steps.joined(separator: " -> ")) "
             + "(backward wrap); match case -> 2; '\(noMatches)' for a missing word; terminals \(terminals.map { "\($0)" }); "
             + "FindNext without a session -> invalid_state, empty text -> invalid_argument")
+    }
+
+    // MARK: A load that redirects and ends with no page (PendingLoadTracker)
+
+    /// Security should-fix (2026-12-01): a load the shell asked for that redirects and then ends with
+    /// no page (a 204, a download) is no longer pending once main-frame loading ends, and the address
+    /// is back on the page still shown; it used to keep the address asked for (a trusted URL that
+    /// open-redirects to a download).
+    @MainActor
+    private func pendingLoadRedirectChecks(engine: ChromiumEngine, base: String) async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rearc-selftest-redirect-downloads-\(UUID().uuidString)", isDirectory: true)
+        let controller = DownloadsController(fileURL: directory.appendingPathComponent("Downloads.json"))
+        controller.setDirectory(directory)
+        let backend = ChromiumDownloadBackend(runtime: runtime, controller: controller)
+        backend.install()
+        defer {
+            runtime.onDownloadEvent = nil
+            runtime.onDownloadEvents = nil
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let shown = try XUnwrap(URL(string: "\(base)/a"), "url")
+        engine.load(shown)
+        try await wait("redirect step: page A shown", timeout: 15) {
+            engine.pageTitle == Self.titleA && !engine.isLoading && !engine.hasPendingLoad && engine.currentURL == shown
+        }
+        var outcomes: [String] = []
+        for (label, path) in [("a 204", "/redirect/no-content"), ("a download", "/redirect/download")] {
+            let asked = try XUnwrap(URL(string: "\(base)\(path)"), "url")
+            engine.load(asked)
+            try check(engine.hasPendingLoad && engine.currentURL == asked, "redirect to \(label): the load is not pending at first")
+            try await wait("redirect to \(label): the load ended", timeout: 15) { !engine.hasPendingLoad && !engine.isLoading }
+            try check(engine.currentURL == shown, "redirect to \(label): the address is \(engine.currentURL?.absoluteString ?? "nil"), not the page shown \(shown)")
+            try check(engine.pageTitle == Self.titleA, "redirect to \(label): the page shown changed to '\(engine.pageTitle ?? "")'")
+            outcomes.append("\(label): not pending, address back on /a")
+        }
+        try await wait("the redirected download in the tray", timeout: 15) {
+            controller.list.records.contains { $0.state == .complete }
+        }
+        for record in controller.list.records { controller.perform(.remove, on: record.id) }
+        log("PASS a load that redirects and ends with no page (PendingLoadTracker): " + outcomes.joined(separator: "; ")
+            + "; the download saved to the step's own folder")
     }
 
     // MARK: Downloads (ABI 1.17)
