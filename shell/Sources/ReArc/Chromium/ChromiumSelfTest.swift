@@ -6431,6 +6431,9 @@ extension ChromiumSelfTest {
         try await wait("the Task Manager lists the shown tab", timeout: 10) { stack() != nil }
         guard let shownStack = stack() else { throw Failure(description: "no stack for the shown tab") }
         try check(manager.canUnload(shownStack), "the Task Manager's Unload is off for the tab on screen")
+        // No white page before the window goes blank (1615 clips): the page stops being
+        // drawn before its view is detached.
+        let hiddenBefore = ChromiumHostView.pagesHiddenBeforeLeaving, drawnBefore = ChromiumHostView.pagesDetachedWhileDrawn
         manager.unload(shownStack)
 
         // Blank at once: nothing selected, and no tab of the three counts as on screen.
@@ -6443,6 +6446,10 @@ extension ChromiumSelfTest {
                     && model.isTabUnloaded(shown.id)
             }
             try check(engine(of: shown) === shownEngine, "the discard dropped the engine")
+            try check(ChromiumHostView.pagesHiddenBeforeLeaving == hiddenBefore + 1 && ChromiumHostView.pagesDetachedWhileDrawn == drawnBefore,
+                      "the unloaded page was detached while it was still drawn (hidden first: "
+                        + "\(ChromiumHostView.pagesHiddenBeforeLeaving - hiddenBefore), detached while drawn: "
+                        + "\(ChromiumHostView.pagesDetachedWhileDrawn - drawnBefore))")
         } else {
             try await wait("the shown tab's engine dropped", timeout: 10) { engine(of: shown) == nil && model.isTabUnloaded(shown.id) }
         }
@@ -6464,8 +6471,23 @@ extension ChromiumSelfTest {
                   "the other loaded tab: attached \(loadedEngine.attachmentID != nil) loading \(loadedEngine.isLoading) "
                     + "generation \(generationBefore) -> \(loadedEngine.contentGeneration) same document \(sameDocument)")
 
-        // Choosing the tab shows it and loads it again.
+        // Choosing the tab shows it and loads it again. No white page before it comes back
+        // (1615 clips): its view is in the window but not drawn until the page has drawn.
+        let paintsBefore = shownEngine.firstPaintsReported
+        let chosen = ProcessInfo.processInfo.systemUptime
         model.selectTab(shown.id)
+        let heldBack = model.isPageReturning(shown.id)
+        if runtime.capabilities.tabDiscard, shownEngine.reportsFirstPaint(of: shownEngine.currentURL) {
+            try check(heldBack, "the page coming back from an unload is drawn before it has drawn anything")
+        }
+        if heldBack {
+            try await wait("the returning page to be drawn", timeout: 20) { !model.isPageReturning(shown.id) }
+            let lift = model.pageReturnLifts[shown.id]
+            log(String(format: "unload: the returning page was held back for %.2f s and shown by %@ (%d paint reports)",
+                       ProcessInfo.processInfo.systemUptime - chosen, lift.map { "\($0)" } ?? "its end",
+                       shownEngine.firstPaintsReported - paintsBefore))
+            try check(lift == .painted, "the returning page was shown by \(lift.map { "\($0)" } ?? "its end"), not by its first paint")
+        }
         if runtime.capabilities.tabDiscard {
             try await wait("the unloaded tab restored when chosen", timeout: 20) {
                 !shownEngine.isDiscarded && shownEngine.attachmentID != nil && !shownEngine.isLoading && !model.isTabUnloaded(shown.id)
@@ -8366,8 +8388,16 @@ extension ChromiumSelfTest {
         try check(store.selectedItemID == selectedBefore, "the click that closed the Peek also reached the sidebar")
 
         (_, peek) = try await openPeek(from: tabA)
+        // The card keeps its surface until the page is gone (1615 clips: one white card frame
+        // when a Peek closed): the page's view stops being drawn before it is detached.
+        let hiddenBefore = ChromiumHostView.pagesHiddenBeforeLeaving, drawnBefore = ChromiumHostView.pagesDetachedWhileDrawn
         press("\u{1b}", keyCode: 53, [], in: window, model: model, delivery: .direct)
         try await wait("Esc closes the Peek") { model.peekSession == nil && runtime.liveLeaseCount(forTab: peek.tabID) == 0 }
+        try check(ChromiumHostView.pagesHiddenBeforeLeaving == hiddenBefore + 1 && ChromiumHostView.pagesDetachedWhileDrawn == drawnBefore,
+                  "the closing Peek's page was detached while it was still drawn (hidden first: "
+                    + "\(ChromiumHostView.pagesHiddenBeforeLeaving - hiddenBefore), detached while drawn: "
+                    + "\(ChromiumHostView.pagesDetachedWhileDrawn - drawnBefore))")
+        log("PASS Peek close: its page stopped being drawn before its view left the card")
 
         // The washed page beside the card, left- and right-clicked: the Peek
         // closes from the mouse-down and the page under it gets nothing.

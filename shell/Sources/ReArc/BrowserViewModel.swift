@@ -722,6 +722,12 @@ final class BrowserViewModel {
     @ObservationIgnored var peekCoverClock: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     /// The NSWindow the Peek opened in: only its keys (Esc) reach it.
     @ObservationIgnored weak var peekHostWindow: NSWindow?
+    /// Tabs whose page is coming back after an unload and has drawn nothing yet: the page
+    /// is not drawn until it has (`BrowserViewModel+PageReturn`).
+    var pagesReturning: Set<Tab.ID> = []
+    @ObservationIgnored var pageReturns: [Tab.ID: PageReturn] = [:]
+    /// Why each tab's last return ended, for tests and the self-test.
+    @ObservationIgnored var pageReturnLifts: [Tab.ID: PeekPageCover.Lift] = [:]
     /// The mouse-up of a click the Peek took (`handlePeekMouse`).
     @ObservationIgnored var peekSwallowsMouseUp: NSEvent.EventType?
     var focusedLittleArcID: LittleArcWindow.ID?
@@ -1223,6 +1229,7 @@ final class BrowserViewModel {
 
     func releaseEngine(for id: Tab.ID) {
         reader.forget(tabID: id)
+        endPageReturn(id)
         faviconObservedEngines[id] = nil
         titleObservedEngines[id] = nil
         observedPageTitles[id] = nil
@@ -1420,7 +1427,7 @@ final class BrowserViewModel {
         scheduleTransientWarmup()
         library.closeStale { [unowned self] in selectedItemID(in: $0) }
         applyAutoPiPOnTabSwitch()
-        noteVisibleTabsShown()
+        let backFromUnload = noteVisibleTabsShown()
         TabThumbnails.shared.tabShown(in: self)
         if store.selectedEaselRef != nil { return }
         if let split = activeSplit {
@@ -1444,6 +1451,8 @@ final class BrowserViewModel {
         if engine.currentURL != tab.url {
             engine.load(tab.url)
         }
+        // Its page comes back after an unload: not drawn until it has drawn something.
+        if backFromUnload.contains(tab.id) { beginPageReturn(tab.id, engine: engine) }
         (engine as? PageZoomRefreshing)?.refreshZoomFactor()
         wireMediaObserver(for: tab)
         syncBoosts(for: tab)
@@ -1794,6 +1803,9 @@ final class BrowserViewModel {
     /// or moved into a tab just goes.
     func dismissPeek(animated: Bool = true) {
         guard let session = peekSession else { return }
+        // The card keeps its surface until the page is gone: the page stops being drawn
+        // first, so no frame shows its view without its picture (`PageLeaveHiding`).
+        (peekEngine as? PageLeaveHiding)?.hidePageBeforeItLeaves()
         endPeekCover()
         engineHost.removeEphemeral(id: session.engineID, profileID: session.profileID)
         peekSession = nil

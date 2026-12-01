@@ -50,6 +50,14 @@ extension BrowserViewModel {
         guard let tab = store.tab(withID: id) else { return }
         let profile = profileID(for: tab)
         guard let engine = engineHost.engine(forTabID: id, profileID: profile) else { return }
+        // The page stops being drawn before its window goes blank: no frame shows its view
+        // with its picture already gone (`PageLeaveHiding`; two white frames on 1615).
+        if isTabInAWindow(id) {
+            // A pane of a split takes the whole split off screen: every pane's page goes.
+            let leaving = store.splitContaining(tabID: id)?.split.tabs.map(\.id) ?? [id]
+            for tabID in leaving { (liveEngine(for: tabID) as? PageLeaveHiding)?.hidePageBeforeItLeaves() }
+        }
+        endPageReturn(id)
         if !store.showBlank(inWindowsShowing: id).isEmpty {
             // What follows a change of selection (the Library's stale section, auto PiP, the
             // tabs still on screen); with nothing selected it loads nothing.
@@ -163,15 +171,20 @@ extension BrowserViewModel {
     /// The tabs on screen were just shown: they are active now, no longer
     /// unloaded, and not frozen. The engine thaws a page it shows by itself;
     /// the shell says so too, and does nothing else for a thaw: it holds no
-    /// list of things a frozen page wanted, and loads nothing.
-    func noteVisibleTabsShown(at date: Date = Date()) {
+    /// list of things a frozen page wanted, and loads nothing. Returns the tabs
+    /// that were unloaded until now: their pages are coming back.
+    @discardableResult
+    func noteVisibleTabsShown(at date: Date = Date()) -> Set<Tab.ID> {
+        var backFromUnload: Set<Tab.ID> = []
         for id in visibleTabIDs {
             tabLastShown[id] = date
+            if isTabUnloaded(id) { backFromUnload.insert(id) }
             unloadedTabIDs.remove(id)
             thawTab(id, reason: .shown)
             // The history keeps it only if the tab was unloaded.
             taskManager.noteTabControl(.loaded, sidebarID: id.uuidString, cause: .shown)
         }
+        return backFromUnload
     }
 
     /// Ends the tab's freeze request, if its engine holds one. A request the
