@@ -3544,11 +3544,20 @@ final class ChromiumSelfTest {
         try await optionCommandClickChecks(model: model, store: store, tab: tab, engine: engine, base: base, window: window)
 
         // Air Traffic Control: a rule sends a link from another app to a Little Arc in the profile.
+        // The rules and the destination are the person's: this step writes them to a scratch domain,
+        // puts the values back there, and then the person's defaults store is back untouched (a
+        // re-saved copy of the rules changed the person's com.rearc.browser key, 159 run 6).
         let savedRouting = model.linkRouting
         let savedDestination = model.externalLinkDestination
+        let savedLinkDefaults = model.externalLinkDefaults
+        let linkScratchName = "darni-selftest-links-\(UUID().uuidString)"
+        guard let linkScratch = UserDefaults(suiteName: linkScratchName) else { throw Failure(description: "no scratch defaults for Air Traffic Control") }
+        model.externalLinkDefaults = linkScratch
         defer {
             model.linkRouting = savedRouting
             model.externalLinkDestination = savedDestination
+            model.externalLinkDefaults = savedLinkDefaults
+            linkScratch.removePersistentDomain(forName: linkScratchName)
         }
         model.externalLinkDestination = .activeSpace
         model.linkRouting = LinkRoutingState(rules: [
@@ -8362,6 +8371,17 @@ extension ChromiumSelfTest {
         let controller = model.extensions
         let name = SelfTestExtensionFixture.debuggerName
         func action() -> ExtensionActionItem? { controller.actions(for: engine).first { $0.name == name } }
+        /// Reads the fixture's badge until `finished`, with no click (the badge an event set).
+        func badge(_ label: String, until finished: @escaping (String) -> Bool) async throws -> String {
+            var badge = ""
+            try await waitAsync("debugger marker: \(label): the fixture's badge", timeout: 20) {
+                controller.refresh(engine, scale: 2)
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                badge = action()?.badgeText ?? ""
+                return finished(badge)
+            }
+            return badge
+        }
         func click(_ label: String, until finished: @escaping (String) -> Bool) async throws -> String {
             guard let item = action() else { throw Failure(description: "debugger marker: \(label): the fixture's action is gone") }
             controller.run(item.id, for: engine, anchor: nil)
@@ -8399,7 +8419,9 @@ extension ChromiumSelfTest {
 
         // 2. Stop: Chrome's Cancel; the fixture sees canceled_by_user; the mark goes on the detach.
         model.stopDebugging(tab: tab.id)
-        try check(try await click("after Stop", until: { $0 == "dc" || $0 == "dt" }) == "dc", "debugger marker: Stop was not canceled_by_user")
+        // Read, not clicked: a click here would be the fixture's second attach, whose "a2" hides
+        // onDetach's "dc" (159 run 6, 2026-12-01). Step 3's click is that attach.
+        try check(try await badge("after Stop", until: { $0 == "dc" || $0 == "dt" }) == "dc", "debugger marker: Stop was not canceled_by_user")
         try await wait("debugger marker: the mark gone after Stop", timeout: 10) { !model.debuggerSessions.isDebugged(tab.id) }
         log("PASS debugger marker (2): Stop ends the session as Chrome's Cancel (the extension saw canceled_by_user) and the mark goes")
 
@@ -8440,7 +8462,9 @@ extension ChromiumSelfTest {
         // allowed in Incognito as a person allows it, debugs a private tab; that tab's row in the
         // private window's list is marked and its page has the strip; Stop ends it. Allowing it
         // reloads the fixture, so its next click attaches to the clicked tab again ("a1").
+        var privateStepRan = false
         if runtime.capabilities.extensionCurrentWindowIncognito {
+            privateStepRan = true
             let privateWindow = model.openPrivateWindow(url: try XUnwrap(URL(string: "\(base)/dbgsel-private"), "url"))
             guard let privateEngine = privateWindow.engine as? ChromiumEngine else {
                 throw Failure(description: "debugger marker: the private window's engine is not Chromium")
@@ -8495,9 +8519,12 @@ extension ChromiumSelfTest {
         // offers Turn Off, and Turn Off disables it in the session's profile; its session ends and its
         // action leaves the toolbar. Turning it on again is the person's, in the extensions UI.
         if runtime.capabilities.extensionDisable {
-            // "a6" in order; "a1" when step 5b's Allow in Incognito reloaded the fixture (its count restarts).
             let last = try await click("reattach for Turn Off", until: { $0.hasPrefix("a") || $0.hasPrefix("e") })
-            try check(last == "a6" || last == "a1", "debugger marker: the last attach failed ('\(last)')")
+            // Click 6 ("a6") in order. After step 5b one more click came first (on the private tab), and
+            // Allow in Incognito may have reloaded the fixture, restarting its count: "a2" if it did,
+            // "a7" if not.
+            let expected: Set<String> = privateStepRan ? ["a2", "a7"] : ["a6"]
+            try check(expected.contains(last), "debugger marker: the last attach failed ('\(last)', expected \(expected.sorted()))")
             try await wait("debugger marker: marked again", timeout: 10) { model.debuggerSessions.isDebugged(tab.id) }
             let session = try XUnwrap(model.debuggerSessions.reattachedAfterStop(onTab: tab.id).first, "Turn Off offered")
             model.turnOffDebuggingExtension(session)
