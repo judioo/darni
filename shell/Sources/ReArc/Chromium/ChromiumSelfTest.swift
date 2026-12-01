@@ -8154,7 +8154,9 @@ extension ChromiumSelfTest {
         // 4. A browser window's commands are off here.
         _ = privateEngine.focusPage()
         let selected = model.store.selectedTab
-        key("s", 1, [.command, .shift])
+        // As a keyboard sends ⇧⌘S: the shifted character ("S"), which is what AppKit's key
+        // equivalents match on. A lowercase "s" with the shift flag reads as ⌘S to AppKit.
+        key("S", 1, [.command, .shift])
         key("d", 2)
         try await Task.sleep(nanoseconds: 900_000_000)
         try check(model.sidebarMode(in: browserID) == browserMode, "⇧⌘S in the private window changed the browser window's sidebar mode")
