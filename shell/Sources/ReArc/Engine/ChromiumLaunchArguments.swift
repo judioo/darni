@@ -82,9 +82,19 @@ enum ChromiumLaunchArguments {
     ///   asks, and no navigation throttle is added. The answer an earlier build stored in a
     ///   profile (`aim_eligibility_service.aim_eligibility_response`) stays and is never read;
     ///   an older build asks again, as it always did.
+    /// - `TopChromeWebUISharedRenderer` (security DM-01, security/FINDING-DM-01-dark-mode-webui-profile.md),
+    ///   from the testing config since Chromium 159 (off by
+    ///   default in Chromium): with it, Chromium's own window WebUIs (the WebUI toolbar, the
+    ///   omnibox popup, the default-browser dialog) live in a separate in-memory profile whose
+    ///   preferences lack the website dark mode one, and overlay tab/105 reads that preference
+    ///   from the page's own profile on every navigation commit: in such a page the engine stops
+    ///   on a CHECK (seen in the 159 engine run headless, 2026-12-01). Off, those WebUIs use the
+    ///   person's profile, as on 156. The profile is in memory only, so nothing on disk changes.
+    ///   tab/105's own fix comes with the next engine build; remove this then, after a check.
     /// - The engine's AI features, `noAIEngineFeatureNames` (security NA-01).
     static let disabledEngineFeatureNames: [String] = ["SafeBrowsingLocalListsUseSBv5", "LazyBrowserInterfaceBroker", "PreemptiveSodaDownload",
-                                                       "RemoveOldDownloadsFromHistory", "TriggerNetworkDataMigration"]
+                                                       "RemoveOldDownloadsFromHistory", "TriggerNetworkDataMigration",
+                                                       "TopChromeWebUISharedRenderer"]
         + noAIEngineFeatureNames
     /// Darni ships no AI, so every launch, shipped or not, turns off the engine's AI features:
     /// the list and the ruling are security's, `security/NA-01-no-ai-engine-features.md`

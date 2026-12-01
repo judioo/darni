@@ -44,7 +44,7 @@ class ReadersSeeEveryNameTests(unittest.TestCase):
     def test_check_feature_names_reads_every_listed_name(self):
         read = set(names.shell_names(self.text))
         listed = every_listed_name(self.text)
-        self.assertGreaterEqual(len(listed), 55, "the shell's lists: 51 off, 4 on")
+        self.assertGreaterEqual(len(listed), 55, "the shell's lists: 52 off, 4 on")
         self.assertEqual(listed - read, set(), "names in the shell's lists that check_feature_names.py does not read")
 
     def test_check_disabled_features_exist_reads_every_off_name(self):
@@ -52,8 +52,9 @@ class ReadersSeeEveryNameTests(unittest.TestCase):
         self.assertIn("AIPromptAPI", off)
         self.assertIn("ClientSideDetectionImageEmbeddingMatch", off)
         self.assertIn("KeychainKeyProviderUserDataDirProtection", off)
+        self.assertIn("TopChromeWebUISharedRenderer", off)  # security DM-01
         self.assertNotIn("OptimizationHints", off)
-        self.assertGreaterEqual(len(off), 51)
+        self.assertGreaterEqual(len(off), 52)
         self.assertTrue(off <= set(names.shell_names(self.text)), "the two readers disagree")
 
     def test_both_readers_take_annotated_and_plain_lists(self):

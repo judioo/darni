@@ -266,7 +266,7 @@ final class ReleaseLaunchSecurityTests: XCTestCase {
         // Then the engine's AI features (security NA-01; testEveryLaunchTurnsOffTheEnginesAIFeatures
         // checks that list), AimEnabled and AimUrlNavigationFetchEnabled among them.
         let shipped = "--disable-features=SafeBrowsingLocalListsUseSBv5,LazyBrowserInterfaceBroker,PreemptiveSodaDownload,"
-            + "RemoveOldDownloadsFromHistory,TriggerNetworkDataMigration,"
+            + "RemoveOldDownloadsFromHistory,TriggerNetworkDataMigration,TopChromeWebUISharedRenderer,"
             + ChromiumLaunchArguments.noAIEngineFeatureNames.joined(separator: ",")
         XCTAssertTrue(feature.contains("PrepopulatedEnginesMigration") && feature.contains("ApplySearchEngineTypeMigration"))
         XCTAssertEqual(ChromiumLaunchArguments.disabledEngineFeatures, shipped)
@@ -311,6 +311,33 @@ final class ReleaseLaunchSecurityTests: XCTestCase {
         for gone in ["ReduceAcceptLanguage", "ReduceAcceptLanguageHTTP"] {
             XCTAssertFalse(ChromiumLaunchArguments.enabledEngineFeatures.contains(gone))
             XCTAssertFalse(ChromiumLaunchArguments.selfTestFreezeSwitch.contains(gone))
+        }
+    }
+
+    /// Security DM-01: Chromium 159's separate profile for its window WebUIs lacks a preference overlay tab/105
+    /// reads on every navigation commit, so a page in it stops the engine on a CHECK. Until
+    /// tab/105 is fixed, `TopChromeWebUISharedRenderer` (on in the testing config) is in the last
+    /// `--disable-features` of every launch: shipped, verification and development, the bench and
+    /// the self-test, whatever argv carried, and in no `--enable-features`.
+    func testEveryLaunchKeepsChromesWindowWebUIsInThePersonsProfile() throws {
+        let feature = "TopChromeWebUISharedRenderer"
+        for isShipped in [true, false] {
+            XCTAssertTrue(ChromiumLaunchArguments.disabledEngineFeatureNames(isShipped: isShipped).contains(feature))
+        }
+        XCTAssertFalse((ChromiumLaunchArguments.persistedProfileFeatureNames + ChromiumLaunchArguments.enabledEngineFeatureNames).contains(feature))
+        for argv in [["ReArc"], ["ReArc", "--disable-features=Other"], ["ReArc", "--enable-features=\(feature)"]] {
+            for (isRelease, isShipped) in [(false, false), (true, false), (true, true)] {
+                let launch = ChromiumLaunchArguments.engineArguments(argv, defaultUserDataDir: { "/data" },
+                                                                     keychain: .system, isRelease: isRelease, isShipped: isShipped)
+                for arguments in [launch, ChromiumLaunchArguments.benchArguments(launch), ChromiumLaunchArguments.selfTestArguments(launch)] {
+                    let last = try XCTUnwrap(arguments.last { $0.hasPrefix("--disable-features=") })
+                    let off = last.dropFirst("--disable-features=".count).split(separator: ",").map { String($0.split(separator: "<")[0]) }
+                    XCTAssertTrue(off.contains(feature), "argv \(argv), release \(isRelease), shipped \(isShipped): \(last)")
+                    if let on = arguments.last(where: { $0.hasPrefix("--enable-features=") }) {
+                        XCTAssertFalse(on.split(separator: ",").contains { $0.hasPrefix(feature) }, "argv \(argv), release \(isRelease): \(on)")
+                    }
+                }
+            }
         }
     }
 

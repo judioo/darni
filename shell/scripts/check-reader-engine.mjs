@@ -101,7 +101,13 @@ const browser = spawn(args.chromium, [
   "--remote-debugging-port=0", "--remote-allow-origins=*", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost",
   // The photo pages are judged as laid out (a photo is large on the page): a window's size, as a tab has.
   "--window-size=1280,900",
-  "--disable-background-networking", "--disable-component-update", "--disable-sync", "about:blank",
+  "--disable-background-networking", "--disable-component-update", "--disable-sync",
+  // Security DM-01: on the 159 engine, overlay tab/105 stops the engine on a CHECK when one of Chromium's
+  // window WebUIs (here headless Chromium's own) commits a navigation in the separate WebUI profile that
+  // TopChromeWebUISharedRenderer (testing config) makes. Darni turns the feature off in every launch
+  // (ChromiumLaunchArguments.disabledEngineFeatureNames); this launch is plain Chromium.app, so it says so too.
+  "--disable-features=TopChromeWebUISharedRenderer",
+  "about:blank",
 ], { stdio: "ignore", env: { ...process.env, BREAKPAD_DUMP_LOCATION: join(args.profile, "crashes") } });
 let exitCode = 1;
 try {
