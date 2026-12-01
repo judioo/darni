@@ -38,6 +38,9 @@ final class SidebarPlainRowCell: NSView {
     private let token = NSTextField(labelWithString: "")
     private let title = NSTextField(labelWithString: "")
     private let unread = CALayer()
+    /// "Keep from Auto-Archive": `TabRowView`'s clock mark, drawn here so a kept
+    /// row shows it at rest and not only while the pointer makes the row live.
+    private let keepMark = NSImageView()
     /// The bar beside a tab group's tab, in the group's colour. On the cell
     /// itself, under the hosted row, so it stays while the row is live.
     private let groupBar = CALayer()
@@ -75,7 +78,12 @@ final class SidebarPlainRowCell: NSView {
         unread.cornerRadius = 3
         content.layer?.addSublayer(unread)
 
-        for view in [fill, content, icon, tokenBadge, token, title] as [NSView] { view.setAccessibilityElement(false) }
+        keepMark.image = AutoArchiveKeepMark.image
+        keepMark.imageScaling = .scaleNone
+        keepMark.isHidden = true
+        content.addSubview(keepMark)
+
+        for view in [fill, content, icon, tokenBadge, token, title, keepMark] as [NSView] { view.setAccessibilityElement(false) }
         registerForDraggedTypes([.string, .URL, .fileURL])
     }
 
@@ -172,6 +180,8 @@ final class SidebarPlainRowCell: NSView {
             }
             unread.backgroundColor = NSColor.controlAccentColor.cgColor
             unread.isHidden = !state.isUnread
+            keepMark.contentTintColor = NSColor(chrome.secondaryText).withAlphaComponent(AutoArchiveKeepMark.opacity)
+            keepMark.isHidden = !state.showsKeepMark
             groupBar.backgroundColor = state.groupColor.map { NSColor($0.color(dark: chrome.isDark)).cgColor }
             groupBar.isHidden = state.groupColor == nil
             fill.selectedColor = NSColor(chrome.rowSelected).cgColor
@@ -249,10 +259,16 @@ final class SidebarPlainRowCell: NSView {
         let titleX = iconX + size + SidebarMetrics.iconToText
         let trailing = highlight.maxX - 8
         let dot: CGFloat = state.isUnread ? 6 + SidebarMetrics.iconToText : 0
+        // The keep mark sits at the row's trailing edge, where the hosted row
+        // draws it, and the title ends before it.
+        let markSize = keepMark.image?.size ?? .zero
+        let mark: CGFloat = state.showsKeepMark ? ceil(markSize.width) + SidebarMetrics.iconToText : 0
+        keepMark.frame = NSRect(x: trailing - ceil(markSize.width), y: (midY - markSize.height / 2).rounded(),
+                                width: ceil(markSize.width), height: ceil(markSize.height))
         // The cell measures the current font and string; the field's cached
         // intrinsic size could still be the default 13 pt font's and cut titles short.
         let natural = ceil(title.cell?.cellSize.width ?? title.intrinsicContentSize.width)
-        let titleWidth = max(0, min(natural, trailing - titleX - dot))
+        let titleWidth = max(0, min(natural, trailing - titleX - dot - mark))
         let titleHeight = ceil(title.intrinsicContentSize.height)
         title.frame = NSRect(x: titleX, y: (midY - titleHeight / 2).rounded(), width: titleWidth, height: titleHeight)
         CATransaction.begin()
@@ -271,6 +287,11 @@ final class SidebarPlainRowCell: NSView {
         }
         CATransaction.commit()
     }
+
+    /// For tests: whether the keep mark is drawn at rest, and where the mark and the title are.
+    var showsKeepMarkForTesting: Bool { !keepMark.isHidden && !content.isHidden }
+    var keepMarkFrameForTesting: NSRect { keepMark.frame }
+    var titleFrameForTesting: NSRect { title.frame }
 
     // MARK: Hosting the SwiftUI row
 
@@ -452,7 +473,9 @@ final class SidebarPlainRowCell: NSView {
     override func isAccessibilityElement() -> Bool { hosting == nil && rowID != nil }
     override func accessibilityRole() -> NSAccessibility.Role? { .button }
     override func accessibilityLabel() -> String? {
-        state.isUnread ? "\(state.title), Unread" : state.title
+        var label = state.isUnread ? "\(state.title), Unread" : state.title
+        if state.isKeptFromAutoArchive { label += ", \(AutoArchiveKeepChoice.indicatorHelp)" }
+        return label
     }
     override func accessibilityValue() -> Any? {
         kind == .folder ? (state.isExpanded ? "expanded" : "collapsed") : nil
@@ -478,6 +501,8 @@ struct PlainRowState: Equatable {
     var isUnread = false
     var isExpanded = false
     var holdsOpenTabs = false
+    /// A Today tab marked "Keep from Auto-Archive".
+    var isKeptFromAutoArchive = false
     /// The tab is in a tab group of this colour.
     var groupColor: TabGroupColor?
     /// Drawn at mini width (⇧⌘S).
@@ -506,6 +531,7 @@ struct PlainRowState: Equatable {
             state.isSelected = model.store.isSelected(tab.id, inSpace: spaceID, in: window)
             state.isUnloaded = model.isTabUnloaded(tab.id)
             state.isUnread = tab.isUnread
+            state.isKeptFromAutoArchive = model.store.isKeptFromAutoArchive(tab.id)
             state.groupColor = model.store.tabGroupColor(holding: tab.id)
             state.needsHosting = model.tabActivity(tab.id) != .idle
                 || model.showsAudibleIndicator(for: tab.id)
@@ -532,7 +558,27 @@ struct PlainRowState: Equatable {
             && a.isUnloaded == b.isUnloaded && a.isUnread == b.isUnread && a.isExpanded == b.isExpanded
             && a.holdsOpenTabs == b.holdsOpenTabs && a.groupColor == b.groupColor && a.isMini == b.isMini
             && a.needsHosting == b.needsHosting && a.chrome == b.chrome
+            && a.isKeptFromAutoArchive == b.isKeptFromAutoArchive
     }
+
+    /// The clock mark is drawn: a kept tab at full width. The mini column
+    /// (⇧⌘S) has the icon alone, as it has no title.
+    var showsKeepMark: Bool { isKeptFromAutoArchive && !isMini }
+}
+
+/// The "Kept from Auto-Archive" mark, the same in the plain row and in the
+/// live SwiftUI row over it: small and quieter than the buttons beside it.
+enum AutoArchiveKeepMark {
+    static let pointSize: CGFloat = 10
+    static let opacity: CGFloat = 0.7
+
+    /// A template image, tinted by its view.
+    static let image: NSImage? = {
+        let image = NSImage(systemSymbolName: AutoArchiveKeepChoice.indicatorSymbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: pointSize, weight: .medium))
+        image?.isTemplate = true
+        return image
+    }()
 }
 
 /// The row's highlight: the selected fill with its small shadow, or the

@@ -99,9 +99,9 @@ struct TabRowView<Menu: View>: View {
             // under the pointer, so its tooltip can be read.
             if isKeptFromAutoArchive, rename == nil {
                 Image(systemName: AutoArchiveKeepChoice.indicatorSymbol)
-                    .font(.system(size: 10, weight: .medium))
+                    .font(.system(size: AutoArchiveKeepMark.pointSize, weight: .medium))
                     .foregroundStyle(chrome.secondaryText)
-                    .opacity(0.7)
+                    .opacity(AutoArchiveKeepMark.opacity)
                     .help(AutoArchiveKeepChoice.indicatorHelp)
                     .accessibilityLabel(AutoArchiveKeepChoice.indicatorHelp)
             }
