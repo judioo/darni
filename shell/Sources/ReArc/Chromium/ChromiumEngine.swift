@@ -345,6 +345,7 @@ final class ChromiumEngine: WebEngine, NavigationCommitReporting, FirstPaintRepo
                 currentURL = url
                 committedURL = url
             }
+            pendingLoad = nil
             lastError = nil
             if !event.isSameDocument {
                 // A new document means a live renderer: the crash is over
@@ -364,6 +365,14 @@ final class ChromiumEngine: WebEngine, NavigationCommitReporting, FirstPaintRepo
         case .failed:
             guard event.isMainFrame else { return }
             resumeCommitWaiters(throwing: nil)
+            // The pending load ended here, unless this is an older load a newer one replaced.
+            let failedURL = event.url.flatMap(URL.init(string:))
+            if pendingLoad != nil, failedURL == nil || failedURL == pendingLoad {
+                pendingLoad = nil
+                // Ended with no page (stopped, a download, 204): the address goes back to the page
+                // still shown. Another failure commits an error page for the address next.
+                if event.errorCode == ChromiumTabEvent.netErrorAborted { navigationVetoed() }
+            }
             guard event.errorCode != ChromiumTabEvent.netErrorAborted else { return }
             lastError = "\(event.errorText ?? "net error") (\(event.errorCode))"
         case .discarded, .discardCleared:
@@ -546,13 +555,20 @@ final class ChromiumEngine: WebEngine, NavigationCommitReporting, FirstPaintRepo
 
     // MARK: Navigation
 
+    /// The load asked for last, until its main frame commits, it fails, or a "Leave site?" keeps
+    /// the page (`hasPendingLoad`).
+    private(set) var pendingLoad: URL?
+    var hasPendingLoad: Bool { pendingLoad != nil }
+
     func load(_ url: URL) {
         currentURL = url
+        pendingLoad = url
         enqueueNavigation { [weak self] in self?.navigateNow(url) }
     }
 
     func loadPageLink(_ url: URL) {
         currentURL = url
+        pendingLoad = url
         enqueueNavigation { [weak self] in self?.navigateNow(url, transition: 1) }
     }
 
@@ -565,6 +581,8 @@ final class ChromiumEngine: WebEngine, NavigationCommitReporting, FirstPaintRepo
     func stopLoading() {
         guard tabID != 0 else { return }
         command("stop") { ReArcTabStop($0) }
+        // The load asked for ends with no page: the address goes back to the page still shown.
+        if pendingLoad != nil { navigationVetoed() }
     }
 
     func goBack() {
@@ -1668,6 +1686,7 @@ extension ChromiumEngine: PageClosing {
     /// Stay on a navigation's "Leave site?": the page never left, so the URL
     /// (set when the navigation was requested) and the sidebar tab go back to it.
     private func navigationVetoed() {
+        pendingLoad = nil
         guard let committed = committedURL, currentURL != committed else { return }
         currentURL = committed
         onNavigationCommit?(committed, pageTitle)
