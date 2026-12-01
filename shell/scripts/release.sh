@@ -276,7 +276,13 @@ if [[ $QA == 1 && $VERIFY == 0 ]]; then
   REARC_RELEASE_VERIFICATION=1 timeout 60 "$APP/Contents/MacOS/ReArc" --rearc-launch-probe="$PROBE_DIR/result" \
     --user-data-dir="$PROBE_DIR/profile" >"$DIST/qa-launch-probe.log" 2>&1 || probe_status=$?
   probe_result="$(cat "$PROBE_DIR/result" 2>/dev/null || true)"
-  rm -rf "$PROBE_DIR"
+  # The engine's after-exit processes (its crash handler, the code-sign clone cleanup) can still
+  # write in the profile for a moment after the app returns; an early rm -rf then failed with
+  # "Directory not empty" and stopped the script (build 1675, 2026-12-01). Wait up to 10 s for
+  # every process naming the probe folder to end, then remove it, retrying a few times.
+  for _ in $(seq 1 100); do pgrep -f "$PROBE_DIR" >/dev/null || break; sleep 0.1; done
+  for _ in 1 2 3 4 5; do rm -rf "$PROBE_DIR" 2>/dev/null && break; sleep 1; done
+  [[ ! -e $PROBE_DIR ]] || echo "==> NOTE: could not remove the probe folder $PROBE_DIR" >&2
   [[ $probe_status == 0 && $probe_result == *"ready=1"* ]] \
     || die "the --qa bundle does not start (status $probe_status, result '${probe_result}', log $DIST/qa-launch-probe.log); check REARC_ICLOUD_ENVIRONMENT against the profile"
   echo "==> --qa bundle starts (launch probe passed)"
