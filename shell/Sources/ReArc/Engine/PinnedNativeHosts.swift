@@ -539,3 +539,51 @@ final class PinnedNativeHostController {
         }
     }
 }
+
+/// Step 15b's fixture host (security MERGE-openai-native-host.md): built and signed ad hoc by
+/// scripts/release/selftest-openai-host.sh outside Darni, before the self-test starts, in the
+/// run's own throwaway folder beside the self-test's data folder. Darni compiles and writes no
+/// executable, and changes no quarantine attribute. Only an unshipped bundle's self-test reads it.
+enum SelfTestOpenAIFixture {
+    /// The fixture's home folder (it holds `.codex/plugins/chatgpt/1.0.0/extension-host`).
+    static let homeVariable = "REARC_SELFTEST_OPENAI_HOST_HOME"
+    static let hostPath = ".codex/plugins/chatgpt/1.0.0/extension-host"
+
+    /// The home folder the launcher named; nil for a shipped bundle, whatever the environment says.
+    static func home(environment: [String: String], shipped: Bool) -> String? {
+        guard !shipped, let home = environment[homeVariable], !home.isEmpty else { return nil }
+        return home
+    }
+
+    /// Nil when `host` may be used; else why not. It must be a regular file (not a link), owned by
+    /// `owner`, writable by no group or other, without a quarantine attribute, and inside `runFolder`
+    /// (the folder that holds this run's data folder), which must not be the temporary or home
+    /// folder itself.
+    static func problem(host: URL, runFolder: URL, owner: uid_t = getuid(),
+                        temporary: URL = FileManager.default.temporaryDirectory,
+                        home: URL = FileManager.default.homeDirectoryForCurrentUser) -> String? {
+        func real(_ url: URL) -> String? {
+            guard let resolved = realpath(url.path, nil) else { return nil }
+            defer { free(resolved) }
+            return String(cString: resolved)
+        }
+        guard let run = real(runFolder) else { return "the run's folder \(runFolder.path) does not exist" }
+        if run == real(temporary) || run == real(home) || run == "/" {
+            return "the run's folder is \(run), not a throwaway folder of its own"
+        }
+        var status = stat()
+        guard lstat(host.path, &status) == 0 else { return "the fixture host \(host.path) does not exist" }
+        if (status.st_mode & S_IFMT) == S_IFLNK { return "the fixture host \(host.path) is a symbolic link" }
+        guard (status.st_mode & S_IFMT) == S_IFREG else { return "the fixture host \(host.path) is not a regular file" }
+        guard status.st_uid == owner else { return "the fixture host is owned by uid \(status.st_uid), not \(owner)" }
+        guard status.st_mode & (S_IWGRP | S_IWOTH) == 0 else {
+            return "the fixture host is writable by its group or others (mode \(String(status.st_mode & 0o7777, radix: 8)))"
+        }
+        guard status.st_mode & S_IXUSR != 0 else { return "the fixture host is not executable" }
+        guard let path = real(host), path.hasPrefix(run + "/") else { return "the fixture host is not inside the run's folder \(run)" }
+        if getxattr(host.path, "com.apple.quarantine", nil, 0, 0, XATTR_NOFOLLOW) >= 0 {
+            return "the fixture host is quarantined; Gatekeeper would ask a person"
+        }
+        return nil
+    }
+}

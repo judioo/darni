@@ -415,6 +415,65 @@ final class PinnedNativeHostTests: XCTestCase {
         XCTAssertEqual(Array(reply.prefix(4)), [13, 0, 0, 0])
         XCTAssertEqual(String(decoding: reply.dropFirst(4), as: UTF8.self), #"{"pong":true}"#)
     }
+
+    // MARK: Step 15b's fixture host (security MERGE-openai-native-host.md, conditions 2 and 3)
+
+    func testAShippedBundleIgnoresTheFixtureHome() {
+        let environment = [SelfTestOpenAIFixture.homeVariable: "/private/var/folders/x/run/fixture/home"]
+        XCTAssertNil(SelfTestOpenAIFixture.home(environment: environment, shipped: true))
+        XCTAssertEqual(SelfTestOpenAIFixture.home(environment: environment, shipped: false), "/private/var/folders/x/run/fixture/home")
+        XCTAssertNil(SelfTestOpenAIFixture.home(environment: [:], shipped: false))
+        XCTAssertNil(SelfTestOpenAIFixture.home(environment: [SelfTestOpenAIFixture.homeVariable: ""], shipped: false))
+    }
+
+    func testTheFixtureHostChecksRefuseEveryMiss() throws {
+        let fm = FileManager.default
+        let run = root.appendingPathComponent("run", isDirectory: true)
+        let host = run.appendingPathComponent("fixture/home/\(SelfTestOpenAIFixture.hostPath)")
+        try fm.createDirectory(at: host.deletingLastPathComponent(), withIntermediateDirectories: true)
+        func reset() throws {
+            try? fm.removeItem(at: host)
+            try Data("#!/bin/sh\n".utf8).write(to: host)
+            try chmod(0o755, host.path)
+        }
+        try reset()
+        XCTAssertNil(SelfTestOpenAIFixture.problem(host: host, runFolder: run))
+        // A symbolic link, even to a good file.
+        let target = run.appendingPathComponent("target")
+        try Data("#!/bin/sh\n".utf8).write(to: target)
+        try chmod(0o755, target.path)
+        try fm.removeItem(at: host)
+        try fm.createSymbolicLink(at: host, withDestinationURL: target)
+        XCTAssertNotNil(SelfTestOpenAIFixture.problem(host: host, runFolder: run)?.range(of: "symbolic link"))
+        // Group- or other-writable.
+        for mode: mode_t in [0o775, 0o757] {
+            try reset()
+            try chmod(mode, host.path)
+            XCTAssertNotNil(SelfTestOpenAIFixture.problem(host: host, runFolder: run)?.range(of: "writable"), String(mode, radix: 8))
+        }
+        // Not executable, not there, not a regular file.
+        try reset()
+        try chmod(0o644, host.path)
+        XCTAssertNotNil(SelfTestOpenAIFixture.problem(host: host, runFolder: run))
+        try fm.removeItem(at: host)
+        XCTAssertNotNil(SelfTestOpenAIFixture.problem(host: host, runFolder: run))
+        try fm.createDirectory(at: host, withIntermediateDirectories: false)
+        XCTAssertNotNil(SelfTestOpenAIFixture.problem(host: host, runFolder: run)?.range(of: "regular file"))
+        try fm.removeItem(at: host)
+        // Another owner.
+        try reset()
+        XCTAssertNotNil(SelfTestOpenAIFixture.problem(host: host, runFolder: run, owner: getuid() + 1)?.range(of: "owned"))
+        // Outside the run's folder, or a run folder that is the temporary or home folder itself.
+        let beside = root.appendingPathComponent("run2", isDirectory: true)
+        try fm.createDirectory(at: beside, withIntermediateDirectories: true)
+        XCTAssertNotNil(SelfTestOpenAIFixture.problem(host: host, runFolder: beside)?.range(of: "not inside"))
+        XCTAssertNotNil(SelfTestOpenAIFixture.problem(host: host, runFolder: run, temporary: run)?.range(of: "throwaway"))
+        XCTAssertNotNil(SelfTestOpenAIFixture.problem(host: host, runFolder: run, home: run)?.range(of: "throwaway"))
+        // Quarantined (the attribute is set here, by the test; nothing in Darni sets or clears it).
+        let value = "0083;00000000;Test;"
+        XCTAssertEqual(setxattr(host.path, "com.apple.quarantine", value, value.utf8.count, 0, 0), 0)
+        XCTAssertNotNil(SelfTestOpenAIFixture.problem(host: host, runFolder: run)?.range(of: "quarantined"))
+    }
 }
 
 private extension Result {

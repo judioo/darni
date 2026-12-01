@@ -7,9 +7,12 @@
 # Usage: scripts/release/selftest-openai-host.sh DIR
 #   Makes DIR/home/.codex/plugins/chatgpt/1.0.0/extension-host (ad hoc signed, hardened runtime)
 #   with DIR/home/.codex/plugins/chatgpt/latest -> 1.0.0, as an install lays it out, and prints
-#   "<home folder><TAB><cdhash>". The self-test takes them as REARC_SELFTEST_OPENAI_HOST_HOME and
-#   REARC_SELFTEST_OPENAI_HOST_CDHASH, checks the file is not quarantined and has that cdhash, and
-#   pins the cdhash as the unshipped bundle's test requirement. The caller removes DIR.
+#   "<home folder><TAB><cdhash>" (the cdhash for the log). DIR belongs inside the run's throwaway
+#   folder, beside the self-test's data folder. The self-test takes only the home folder
+#   (REARC_SELFTEST_OPENAI_HOST_HOME, read by an unshipped bundle alone), checks the file (regular,
+#   the person's, not group- or other-writable, inside the run's folder, not quarantined) and reads
+#   its cdhash itself for the test requirement (security MERGE-openai-native-host.md). The caller
+#   removes DIR.
 set -euo pipefail
 die() { echo "selftest-openai-host: $*" >&2; exit 1; }
 [[ $# == 1 && -d $1 ]] || die "usage: $0 DIR (an existing folder)"

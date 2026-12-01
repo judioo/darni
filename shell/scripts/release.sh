@@ -315,15 +315,19 @@ if [[ $VERIFY == 1 ]]; then
   fi
   [[ $launch_status == 0 ]] || die "launch check failed (log $DIST/check-launch.log)"
   LOG="$DIST/selftest-release.log"
-  PROFILE="$(mktemp -d "${TMPDIR:-/tmp}/rearc-release-selftest.XXXXXX")"
+  # One throwaway folder for the run: the self-test's data folder and step 15b's fixture host.
+  RUN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/rearc-release-selftest.XXXXXX")"
+  PROFILE="$RUN_DIR/profile"
+  mkdir "$PROFILE" "$RUN_DIR/fixture"
   echo "==> self-test, real Keychain (log: $LOG, watchdog ${SELFTEST_TIMEOUT}s)"
   t0=$SECONDS
-  # Step 15b's fixture host, built here and not by Darni (whose files are quarantined, so
-  # Gatekeeper would ask a person): its folder and cdhash go to the self-test.
-  FIXTURE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/rearc-selftest-fixture.XXXXXX")"
-  IFS=$'\t' read -r FIXTURE_HOME FIXTURE_CDHASH < <("$LIVE_SHELL/scripts/release/selftest-openai-host.sh" "$FIXTURE_DIR") \
+  # Step 15b's fixture host, built and signed here and not by Darni (whose files are quarantined,
+  # so Gatekeeper would ask a person). The self-test gets only its folder; it reads the cdhash
+  # from the file itself (security MERGE-openai-native-host.md).
+  IFS=$'\t' read -r FIXTURE_HOME FIXTURE_CDHASH < <("$LIVE_SHELL/scripts/release/selftest-openai-host.sh" "$RUN_DIR/fixture") \
     || die "the self-test's OpenAI host fixture did not build (scripts/release/selftest-openai-host.sh)"
-  REARC_SELFTEST_OPENAI_HOST_HOME="$FIXTURE_HOME" REARC_SELFTEST_OPENAI_HOST_CDHASH="$FIXTURE_CDHASH" \
+  echo "==> self-test fixture host: cdhash $FIXTURE_CDHASH"
+  REARC_SELFTEST_OPENAI_HOST_HOME="$FIXTURE_HOME" \
     REARC_RELEASE_VERIFICATION=1 MallocNanoZone=0 "$APP/Contents/MacOS/ReArc" --rearc-selftest --user-data-dir="$PROFILE" >"$LOG" 2>&1 &
   pid=$!
   while kill -0 "$pid" 2>/dev/null && (( SECONDS - t0 < SELFTEST_TIMEOUT )); do sleep 1; done
@@ -336,7 +340,7 @@ if [[ $VERIFY == 1 ]]; then
   fi
   set +e; wait "$pid"; status=$?; set -e
   echo "exit status: $status (${SECONDS}s total, $((SECONDS - t0))s self-test)" >>"$LOG"
-  rm -rf "$FIXTURE_DIR"
+  rm -rf "$RUN_DIR/fixture"
   grep -E "^\[selftest|SELFTEST|ABI-GAP" "$LOG" | tail -n 20 || true
   [[ $status == 0 ]] || die "self-test failed with status $status (log $LOG)"
   echo "==> self-test passed in $((SECONDS - t0))s"
