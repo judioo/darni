@@ -166,7 +166,13 @@ struct ThemeChromeColors: Equatable {
     /// the sidebar's backdrop in the window's appearance (`backdrop`, by
     /// default the theme's own), so each clears its contrast floor.
     init(theme: SpaceTheme, dark: Bool, windowDark: Bool? = nil, backdrop: SidebarBackdrop? = nil) {
-        let roles = SpaceThemeRoles(theme: theme)
+        self.init(roles: SpaceThemeRoles(theme: theme), theme: theme, dark: dark, windowDark: windowDark, backdrop: backdrop)
+    }
+
+    /// The same from roles given outright, for a theme whose roles are its
+    /// own and not derived from its colour (a private window's greys,
+    /// `PrivateWindowTheme`). `theme` is then what the sidebar is drawn on.
+    init(roles: SpaceThemeRoles, theme: SpaceTheme, dark: Bool, windowDark: Bool? = nil, backdrop: SidebarBackdrop? = nil) {
         let semantic = roles.semantic(dark: dark)
         let backdrop = backdrop ?? SidebarBackdrop(theme: theme, dark: windowDark ?? dark)
         let chrome = roles.chrome(dark: dark).legible(on: backdrop, lightInk: dark)
@@ -201,7 +207,8 @@ struct ThemeChromeColors: Equatable {
 
     /// A sidebar's colours on `theme` in a window of that appearance: the inks
     /// fitted to the theme's own backdrop. A space's (`SpaceThemeColorCache`)
-    /// and a private window's (`PrivateWindowTheme`) are made this way.
+    /// are made this way; a private window's the same way from roles of its
+    /// own (`PrivateWindowTheme.chrome`).
     static func sidebar(theme: SpaceTheme, dark: Bool) -> ThemeChromeColors {
         let backdrop = SidebarBackdrop(theme: theme, dark: dark)
         return ThemeChromeColors(theme: theme, dark: backdrop.prefersLightInk, windowDark: dark, backdrop: backdrop)
@@ -210,8 +217,9 @@ struct ThemeChromeColors: Equatable {
     static let fallback = ThemeChromeColors(theme: .arcDefault, dark: false)
     private static let fallbackDark = ThemeChromeColors(theme: .arcDefault, dark: true)
 
-    /// For a window that shows a page outside any space (a Little ReArc, a
-    /// private window): the default theme in the window's appearance. Such a
+    /// For a window that shows a page outside any space (a Little ReArc; a
+    /// private window has a theme of its own, `PrivateWindowTheme`): the
+    /// default theme in the window's appearance. Such a
     /// window sets no `themeChrome`, and `fallback` is light whatever the
     /// appearance, so the page's themed cards (`PromptCardChrome`) would be
     /// light cards in a dark window.

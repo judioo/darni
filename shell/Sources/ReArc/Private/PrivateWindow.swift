@@ -451,7 +451,6 @@ extension BrowserViewModel {
 struct PrivateWindowView: View {
     @Bindable var model: BrowserViewModel
     let window: PrivateWindowModel
-    @Environment(\.colorScheme) private var colorScheme
     @FocusState private var addressFocused: Bool
 
     var body: some View {
@@ -459,15 +458,15 @@ struct PrivateWindowView: View {
             header
             Divider()
             window.engine.makeView()
-                // No space here: the page's cards take the default theme in this window's appearance.
-                .environment(\.themeChrome, .outsideSpaces(dark: colorScheme == .dark))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .findBar(model.findBar, for: window.engine)
                 // The reader here loads no picture: its page is not this window's session.
                 .readerOverlay(model, tabID: window.selectedTabID, engine: window.engine)
         }
         .frame(minWidth: 480, minHeight: 360)
-        .background(Color.purple.opacity(0.08))
+        // The private theme, as the window with a sidebar has it: the page's cards take it too.
+        .background(Color(PrivateWindowTheme.charcoal))
+        .privateWindowLook()
         .background(PrivateWindowReader(window: window))
         .background(WindowKeyObserver(onBecameKey: { model.privateWindowBecameKey(window.id) }, onClose: {}))
         .navigationTitle(window.title)
@@ -481,10 +480,6 @@ struct PrivateWindowView: View {
 
     private var header: some View {
         HStack(spacing: 8) {
-            Label("Private", systemImage: "eyeglasses")
-                .labelStyle(.iconOnly)
-                .foregroundStyle(.purple)
-                .help("Private window: cookies and site data are discarded when it closes")
             Button { window.engine.goBack() } label: { Image(systemName: "chevron.left") }
                 .disabled(!window.engine.canGoBack)
             Button { window.engine.goForward() } label: { Image(systemName: "chevron.right") }
@@ -493,22 +488,34 @@ struct PrivateWindowView: View {
             // Site information, as at the start of the address in the main window: what the
             // site may do in this private session (its rules end with the session).
             if let site = SiteControlCenter.site(for: window.engine.currentURL) {
-                SiteInfoButton(model: model, engine: window.engine, site: site, ink: .secondary, showsPanelLinks: false)
+                SiteInfoButton(model: model, engine: window.engine, site: site, ink: chrome.secondaryText, showsPanelLinks: false)
             }
-            TextField(AddressFieldCopy.privateWindowPlaceholder, text: Bindable(window).addressText)
-                .textFieldStyle(.roundedBorder)
-                .focused($addressFocused)
-                .onSubmit {
-                    window.submitAddress(
-                        schemes: model.engineHost.navigationSchemes,
-                        provider: model.commandBarServices.searchProvider(for: model.settingsProfileID(for: window.parentProfileID))
-                    )
-                }
-            ReaderAddressButton(model: model, pageID: window.selectedTabID, engine: window.engine)
+            // The address in the theme's field, the word and the eyes at its end.
+            HStack(spacing: 4) {
+                TextField(AddressFieldCopy.privateWindowPlaceholder, text: Bindable(window).addressText,
+                          prompt: Text(AddressFieldCopy.privateWindowPlaceholder).foregroundStyle(chrome.secondaryText))
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 13))
+                    .foregroundStyle(chrome.title)
+                    .focused($addressFocused)
+                    .accessibilityLabel("Address")
+                    .onSubmit {
+                        window.submitAddress(
+                            schemes: model.engineHost.navigationSchemes,
+                            provider: model.commandBarServices.searchProvider(for: model.settingsProfileID(for: window.parentProfileID))
+                        )
+                    }
+                PrivateAddressMark(showsLabel: true)
+            }
+            .padding(.leading, 9)
+            .padding(.trailing, 5)
+            .frame(height: 28)
+            .background(PrivateWindowTheme.field(focused: addressFocused), in: RoundedRectangle(cornerRadius: 8))
+            ReaderAddressButton(model: model, pageID: window.selectedTabID, engine: window.engine, ink: chrome.secondaryText)
             if let error = window.addressError {
                 Text(error)
                     .font(.caption)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(Color(PrivateWindowTheme.error))
             }
             if !PageZoom.isDefault(window.engine.zoomFactor) {
                 Button("\(PageZoom.percent(window.engine.zoomFactor))%") { window.engine.setZoomFactor(1.0) }
@@ -517,10 +524,14 @@ struct PrivateWindowView: View {
             }
         }
         .buttonStyle(.borderless)
+        .foregroundStyle(chrome.glyph)
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(.bar)
+        .background(Color(PrivateWindowTheme.charcoal))
     }
+
+    /// This view sets the theme for what is under it, so it reads the theme itself.
+    private var chrome: ThemeChromeColors { PrivateWindowTheme.chrome }
 }
 
 /// Records the NSWindow hosting a private window, for key-window commands

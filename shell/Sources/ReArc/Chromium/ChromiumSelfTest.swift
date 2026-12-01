@@ -1687,6 +1687,7 @@ final class ChromiumSelfTest {
         try await privateWindowSizeAndTabsChecks(model: model, shell: shell, privateWindow: privateWindow, privateEngine: privateEngine, base: base)
         try await privateWindowKeyRoutingChecks(model: model, shell: shell, privateWindow: privateWindow, privateEngine: privateEngine,
                                                 browser: first)
+        try await privateWindowLookChecks(model: model, shell: shell, privateWindow: privateWindow, privateEngine: privateEngine)
         let privateProfileID = privateEngine.engineProfileID
         var events: [String] = []
         runtime.onProfileEvent = { events.append($0) }
@@ -7723,6 +7724,75 @@ extension ChromiumSelfTest {
             + "\(shownWidth.map { "\(Int($0)) pt" } ?? "?") wide beside it, wider without it) and the browser window kept its sidebar, lights and page width; "
             + "⌘L brought a hidden sidebar back for the address; ⌘T opened a private tab and ⌘W closed that tab, not the window; "
             + "⇧⌘S and ⌘D changed nothing in the browser window")
+    }
+
+    // MARK: A private window's look (owner, 2026-12-01)
+
+    /// A private window is charcoal and grey with light writing, whatever the
+    /// Mac's appearance and the spaces' colours (`PrivateWindowTheme`). On the
+    /// window the caller opened, showing a page:
+    ///
+    /// 1. Its window is in dark appearance.
+    /// 2. Its sidebar is drawn a dark grey, with no colour of its own.
+    /// 3. The eyes are in its address field, and in no browser window.
+    /// 4. A tab with no page shows the theme's near-black and its line, not a
+    ///    blank page's white; back on the tab with a page, the line is gone.
+    ///
+    /// The colours are read from the window's own drawing. Read by eye at the
+    /// break as well: the menus, the popovers and an extension's popup.
+    @MainActor
+    private func privateWindowLookChecks(model: BrowserViewModel, shell: ChromiumShell, privateWindow: PrivateWindowModel,
+                                         privateEngine: ChromiumEngine) async throws {
+        guard let host = privateWindow.hostWindow, let content = host.contentView else {
+            throw Failure(description: "private window has no NSWindow")
+        }
+        /// The colour drawn at a point of the window's content (top-left origin).
+        func drawn(_ x: CGFloat, _ y: CGFloat) -> SpaceColor? {
+            guard let rep = content.bitmapImageRepForCachingDisplay(in: content.bounds) else { return nil }
+            content.cacheDisplay(in: content.bounds, to: rep)
+            let scale = CGFloat(rep.pixelsWide) / max(content.bounds.width, 1)
+            guard let color = rep.colorAt(x: Int(x * scale), y: Int(y * scale))?.usingColorSpace(.sRGB) else { return nil }
+            return SpaceColor(red: color.redComponent, green: color.greenComponent, blue: color.blueComponent)
+        }
+        func line() -> Bool { accessibilityElement(in: host, labelled: PrivateEmptyPageView.line) != nil }
+        let mac = SystemAppearance.isSystemDark ? "dark" : "light"
+
+        // 1. The appearance.
+        try check(host.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua,
+                  "the private window is not in dark appearance (the Mac is \(mac))")
+
+        // 2. The sidebar, clear of its rows: its left edge, half way down.
+        let size = content.bounds.size
+        guard let sidebar = drawn(3, size.height / 2) else { throw Failure(description: "the private window's drawing could not be read") }
+        try check(PrivateWindowTheme.isCharcoal(sidebar), "the private sidebar is drawn \(sidebar.hex), not a dark grey (the Mac is \(mac))")
+
+        // 3. The eyes.
+        try await wait("the eyes in the private window's address field") {
+            accessibilityElement(in: host, labelled: PrivateAddressMark.accessibilityLabel) != nil
+        }
+        let strays = shell.browserWindows.filter { accessibilityElement(in: $0, labelled: PrivateAddressMark.accessibilityLabel) != nil }
+        try check(strays.isEmpty, "\(strays.count) browser window(s) show the private mark")
+        try check(!line(), "the empty page's line is over a private tab that shows a page")
+
+        // 4. A tab with no page.
+        let first = privateWindow.selectedTabID
+        model.newPrivateTab(in: privateWindow)
+        let blank = privateWindow.selectedTabID
+        try check(blank != first && privateWindow.selectedTab.isBlank, "⌘T in a private window opened no blank tab")
+        try await wait("the empty page's line on a private tab with no page") { line() }
+        // In the page's card, away from the centred line.
+        let pageX = SidebarMetrics.width + (size.width - SidebarMetrics.width) / 4
+        guard let empty = drawn(pageX, size.height / 4) else { throw Failure(description: "the private window's drawing could not be read") }
+        try check(PrivateWindowTheme.isCharcoal(empty), "a private tab with no page is drawn \(empty.hex) in the page's place, not the theme's near-black")
+        model.closePrivateTab(blank, in: privateWindow)
+        try await wait("the private tab with a page shown again, without the line", timeout: 15) {
+            privateWindow.selectedTabID == first && privateEngine.attachmentID != nil && privateEngine.leaseHolder?.window === host && !line()
+        }
+        try check(privateWindow.tabs.count == 1, "the blank private tab did not close")
+        log("PASS private window look: dark appearance on a \(mac) Mac; sidebar \(sidebar.hex); the eyes in its address field and in no "
+            + "browser window; a tab with no page drawn \(empty.hex) with \"\(PrivateEmptyPageView.line)\", gone with a page shown")
+        log("NOTE private window look, to check by eye: the tab row's menu, the site controls and site information popovers, an extension's popup "
+            + "and the page's own alert are dark with light text; nothing is purple or light")
     }
 
     // MARK: Extensions in a private window (owner, 2026-11-30)
