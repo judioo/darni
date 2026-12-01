@@ -1,0 +1,16 @@
+# The copies that keep the product's bundle identifier, com.rearc.browser.
+#
+# Every other copy made to be checked (release.sh --qa, the copy the launch check, the
+# self-test and the Safe Browsing list check run on) is com.rearc.browser.verify: its own
+# defaults domain, caches and saved state, the mock keychain, no provisioning profile
+# (scripts/release/verify-bundle.sh, security/PRE-verify-bundle-identifier.md).
+#
+# A copy on this list shares the person's com.rearc.browser defaults domain and reads the
+# real "ReArc Safe Storage" Keychain item. Add a line only with the security review's word.
+#
+# name            what keeps the identifier, and why
+shipped           release.sh's final bundle, the bundle it is signed from and the launch probe of that signature: what people get
+upgrade           check-upgrade.sh, check-upgrade-data.py and upgrade-bundles.sh: a profile of the previous release, whose cookies are under the real Safe Storage key
+rename-update     check-rename-update.sh: Sparkle finds the update inside an archive by its bundle identifier
+onscreen-check    applescript/onscreen-check.sh: Apple Events to the product, and its switch in the com.rearc.browser defaults
+cloudkit-dev      CloudKit steps: the iCloud entitlements need the App ID's profile; Development environment and an account that is not the owner's

@@ -146,28 +146,45 @@ class PerfCheckTests(Wiring):
         self.assertEqual(self.seen_by("measure"), [])
 
 
+# The app a bundle stub makes: a launch probe answers ready, anything else is the self-test.
+# Each notes the bundle identifier it ran under and the bundle's path ("probe-app ID PATH").
 BUNDLE = '''dist=""
 while [[ $# -gt 0 ]]; do [[ $1 == --dist ]] && dist="$2"; shift; done
 app="$dist/Darni.app/Contents"
 mkdir -p "$app/MacOS" "$app/Resources/Blocklists"
 plutil -create xml1 "$app/Info.plist"
+plutil -insert CFBundleIdentifier -string com.rearc.browser "$app/Info.plist"
 cat > "$app/MacOS/ReArc" <<'APP'
 #!/bin/bash
+bundle="$(cd "$(dirname "$0")/../.." && pwd)"
+id="$(plutil -extract CFBundleIdentifier raw "$bundle/Contents/Info.plist")"
+for arg in "$@"; do
+  if [[ $arg == --rearc-launch-probe=* ]]; then
+    echo "probe-app $id $bundle" >> "$STUB_CALLS"
+    [[ -z ${STUB_PROBE_RAISES:-} ]] || python3 -I "$STUB_ADD_WINDOW" "$DARNI_WINDOW_LIST_FILE" "$STUB_PROBE_RAISES"
+    [[ -n ${STUB_PROBE_FAILS:-} ]] || echo "ready=1 engine=chromium" > "${arg#*=}"
+    exit "${STUB_PROBE_EXIT:-0}"
+  fi
+done
+echo "selftest-app $id $bundle" >> "$STUB_CALLS"
 ''' + NOTE.format(what="selftest") + '''[[ -z ${STUB_SELFTEST_WRITES:-} ]] || echo "a line" >> "$STUB_SELFTEST_WRITES"
 [[ -z ${STUB_SELFTEST_RAISES:-} ]] || python3 -I "$STUB_ADD_WINDOW" "$DARNI_WINDOW_LIST_FILE" "$STUB_SELFTEST_RAISES"
 echo "selftest-arguments $*" >> "$STUB_CALLS"
 echo "selftest-environment ${REARC_SELFTEST_OPENAI_HOST_HOME:-}" >> "$STUB_CALLS"
-for word in "$@"; do [[ $word != --rearc-launch-probe=* ]] || echo "ready=1" > "${word#*=}"; done
 [[ -z ${STUB_SELFTEST_SAYS:-} ]] || echo "[selftest  1.00s] $STUB_SELFTEST_SAYS"
 echo "[selftest] passed"
 exit "${STUB_SELFTEST_STATUS:-0}"
 APP
 chmod +x "$app/MacOS/ReArc"
 '''
+# Notes the identifier and the path of the bundle a script was given as its last argument.
+APP_NOTE = '''app="${{@: -1}}"; echo "{what}-app $(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist") $app" >> "$STUB_CALLS"\n'''
 
 
-class ReleaseTests(Wiring):
-    """release.sh: the lock from the bundle build to the end of the checks, not for what follows."""
+class ReleaseHarness(Wiring):
+    """release.sh in a throwaway checkout: the bundle, signing and check scripts are stubs; the
+    verify copy's own script (release/verify-bundle.sh) is the real one, with a stub
+    lsregister and defaults and a throwaway home. (test_release_verify_copy.py uses it too.)"""
 
     def setUp(self):
         super().setUp()
@@ -186,13 +203,24 @@ class ReleaseTests(Wiring):
         add.write_text("import json, sys\nd = json.load(open(sys.argv[1]))\nd['windows'].append(json.loads(sys.argv[2]))\n"
                        "json.dump(d, open(sys.argv[1], 'w'))\n")
         self.env["STUB_ADD_WINDOW"] = str(add)
+        # The verify copy's own script (release/verify-bundle.sh) is the real one, with a stub
+        # lsregister and defaults and a throwaway home: its cleanup removes folders under HOME.
+        for name in ("verify-bundle.sh", "real-id-exceptions.txt"):
+            shutil.copy(SCRIPTS / "release" / name, self.scripts / "release" / name)
+        (self.scripts / "release" / "check-verify-bundle.py").write_text(
+            "import os, sys\nopen(os.environ['STUB_CALLS'], 'a').write('verify-check ' + sys.argv[1] + '\\n')\n")
+        for tool in ("lsregister", "defaults"):
+            stub(self.bin / tool, tool, 'echo "' + tool + '-call $*" >> "$STUB_CALLS"\n')
+        home = self.root / "home"
+        (home / "Library").mkdir(parents=True)
+        self.env.update(HOME=str(home), REARC_LSREGISTER=str(self.bin / "lsregister"))
         self.owner = self.root / "owner-data"
         self.env["DARNI_OWNER_DATA_FOLDER"] = str(self.owner)
         (self.scripts / "release" / "signing-env.sh").write_text('load_signing_env() { :; }\nrelease_identity() { printf "Test Identity"; }\n')
         stub(self.scripts / "bundle-chromium.sh", "bundle", BUNDLE)
         stub(self.scripts / "release" / "check-rename.sh", "rename-gate")
-        stub(self.scripts / "sign-release.sh", "sign")
-        stub(self.scripts / "check-launch.sh", "launch-check", 'echo "launch-check-look ${DARNI_PROMPT_WATCH:-none}" >> "$STUB_CALLS"\n'
+        stub(self.scripts / "sign-release.sh", "sign", APP_NOTE.format(what="sign"))
+        stub(self.scripts / "check-launch.sh", "launch-check", APP_NOTE.format(what="launch-check") + 'echo "launch-check-look ${DARNI_PROMPT_WATCH:-none}" >> "$STUB_CALLS"\n'
              '[[ -z ${STUB_LAUNCH_RAISES:-} ]] || python3 -I "$STUB_ADD_WINDOW" "$DARNI_WINDOW_LIST_FILE" "$STUB_LAUNCH_RAISES"\n'
              '[[ -z ${STUB_LAUNCH_FAILS:-} ]] || exit 1\n')
         # The self-test's fixture host (release/selftest-openai-host.sh): "<home folder><TAB><cdhash>".
@@ -224,6 +252,10 @@ class ReleaseTests(Wiring):
         return subprocess.run([str(self.scripts / "release.sh"), "--worktree", "--engine-out", str(self.engine), "--dist", str(self.dist),
                                *arguments], capture_output=True, text=True, env={**self.env, **env}, timeout=120)
 
+
+class ReleaseTests(ReleaseHarness):
+    """release.sh: the lock from the bundle build to the end of the checks, not for what follows."""
+
     def test_the_build_and_the_checks_hold_the_lock_and_the_shipped_signing_does_not(self):
         result = self.release()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -231,7 +263,8 @@ class ReleaseTests(Wiring):
         self.assertEqual(self.seen_by("bundle"), [held])
         self.assertEqual(self.seen_by("launch-check"), [held])
         self.assertEqual(self.seen_by("selftest"), [held])
-        self.assertEqual(self.seen_by("sign"), [held, free], "the bundle the checks run on, then the one that ships")
+        self.assertEqual(self.seen_by("sign"), [held, held, free], "the bundle that will ship, its verify copy for the checks, then the one that ships")
+        self.assertEqual(self.seen_by("lsregister"), [held], "the verify copy is unregistered while the lock is held")
         self.assertEqual(self.seen_by("rename-gate"), [held, free])
         self.assertEqual(self.seen_by("keychain-groups-gate"), [free], "once, on the bundle that ships")
         self.assertFalse(self.lock.exists())

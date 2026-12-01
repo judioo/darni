@@ -15,8 +15,9 @@ distribution.
 | Script | Does |
 |---|---|
 | `build-engine-release.sh` | Optimized non-component engine in `out/ReArc-release-arm64`. Same preflight as `engine/scripts/build.sh`; never touches `out/ReArc-dev-arm64`. `--gen-only` runs just `gn gen`. |
-| `release.sh` | End to end from a built release engine: release shell build from committed HEAD, bundle, version stamp, nested signing, dSYMs, LaunchServices launch check, real-Keychain self-test, optional `--dmg`. Output `shell/dist/release`. |
-| `release.sh` verification mode | The gates run on the bundle signed with `ReArcReleaseVerification` in its Info.plist: only that release bundle takes `REARC_RELEASE_VERIFICATION=1` with `--rearc-selftest` or `--rearc-launch-probe`, a throwaway `REARC_DATA_DIR` or a `--user-data-dir`. After the gates `release.sh` removes the key and signs the bundle again, so the bundle that is notarized and shipped refuses to start with `REARC_DATA_DIR` or `--user-data-dir` and has no self-test or probe (security RC-0.1.0-602 T-04, F-03). For test launches on a throwaway data dir, build with `release.sh --qa`, which keeps the key and refuses `--dmg`, `--appcast` and `--notarize`. `check-launch.sh`, `check-safe-browsing-lists.sh`, `check-upgrade.sh` and `check-upgrade-data.py` refuse a shipped bundle as the new build. The two upgrade checks launch a previous release of build 608 or earlier as it is (those honour `REARC_DATA_DIR`); a later, shipped previous release is copied, given the key and signed again with the release identity, and the copy runs instead. `release/upgrade-bundles.sh` holds that cut-off (`LAST_DATA_DIR_BUILD`) for both. Neither passes `REARC_RELEASE_VERIFICATION`: they use no self-test or probe. |
+| `release.sh` | End to end from a built release engine: release shell build from committed HEAD, bundle, version stamp, nested signing, dSYMs, a launch probe of the signature that ships, then the LaunchServices launch check and the self-test on a verify copy (below), optional `--dmg`. Output `shell/dist/release`. |
+| `release.sh` verification mode | The gates run on the bundle signed with `ReArcReleaseVerification` in its Info.plist: only that release bundle takes `REARC_RELEASE_VERIFICATION=1` with `--rearc-selftest` or `--rearc-launch-probe`, a throwaway `REARC_DATA_DIR` or a `--user-data-dir`. After the gates `release.sh` removes the key and signs the bundle again, so the bundle that is notarized and shipped refuses to start with `REARC_DATA_DIR` or `--user-data-dir` and has no self-test or probe (security RC-0.1.0-602 T-04, F-03). For test launches on a throwaway data dir, build with `release.sh --qa`, which keeps the key and refuses `--dmg`, `--appcast` and `--notarize`; a `--qa` bundle is a verify copy (below). `check-launch.sh`, `check-safe-browsing-lists.sh`, `check-upgrade.sh` and `check-upgrade-data.py` refuse a shipped bundle as the new build. The two upgrade checks launch a previous release of build 608 or earlier as it is (those honour `REARC_DATA_DIR`); a later, shipped previous release is copied, given the key and signed again with the release identity, and the copy runs instead. `release/upgrade-bundles.sh` holds that cut-off (`LAST_DATA_DIR_BUILD`) for both. Neither passes `REARC_RELEASE_VERIFICATION`: they use no self-test or probe. |
+| `release/verify-bundle.sh`, `release/check-verify-bundle.py` | The verify copy: see "Verify copies" below. |
 | `bundle-chromium.sh` | Unchanged behavior for dev bundles. New: `--engine-out DIR` (same as `REARC_CHROMIUM_OUT`), and a monolithic engine build is accepted, with no dylib closure outside the bundle. Its build guard blocks only on a `siso ninja` of the out dir being bundled, so a release build no longer blocks dev bundles. |
 | `sign-release.sh` | Inside-out signing of an assembled monolithic bundle with hardened runtime, secure timestamps and Chromium's per-role entitlements; verifies. |
 | `make-dmg.sh` | Signed UDZO DMG: app, Applications link, volume icon, branded Finder background. |
@@ -32,6 +33,50 @@ distribution.
 | `heavy-job.sh` | The lock for heavy jobs: one at a time on this Mac. `build-engine-release.sh` holds it for the build and `release.sh` from the bundle build to the end of its checks (step 5c); signing the shipped bundle, notarization and the DMG run without it. A job that finds it taken waits and prints the holder. `--status` shows the holder. See `docs/releases/README.md`, "Heavy jobs". |
 | `release/rc-tests.sh <commit> <build>` | The whole `swift test` suite, once per release candidate, in a throwaway worktree under the lock. Log in `shell/dist/rc-<build>/`, summary in `docs/releases/<build>/tests/SUMMARY.md`. |
 | `release/release-status.py <build>` | Which reviews of a candidate have reported, their verdicts, and which review branches are ahead of `main`. `--write` saves `docs/releases/<build>/STATUS.md`. |
+
+## Verify copies: `com.rearc.browser.verify`
+
+macOS keys an app's defaults domain, caches, saved state and privacy grants by its bundle
+identifier, and the engine finds its Safe Storage key in the Keychain by name. A test copy with
+the product's identifier, `com.rearc.browser`, therefore wrote the person's own defaults
+(Sparkle and AppKit do, whatever the data directory) and read their "ReArc Safe Storage" item.
+Since 2026-12-01 a copy made only to be checked has its own identifier,
+`com.rearc.browser.verify` (security/PRE-verify-bundle-identifier.md):
+
+| What | How |
+| --- | --- |
+| Which copies | `release.sh --qa` bundles, and `<dist>/verify/Darni.app`, the copy `release.sh` makes for the launch check, the self-test and the Safe Browsing list check and deletes afterwards. `bundle-chromium.sh --release` with `--selftest` or `--launch-check` too. Development (debug) bundles keep `com.rearc.browser`. |
+| What changes | Only the app's `CFBundleIdentifier` (`release/verify-bundle.sh stamp`, or `copy`, which leaves its source untouched). The engine framework and the helpers keep `com.rearc.browser.*`. Only a bundle in release verification mode can be stamped, and `sign-release.sh` refuses the identifier without it. |
+| Signature | `sign-release.sh` signs a verify copy with `release/entitlements/app.entitlements` alone: no provisioning profile, no iCloud entitlement, no application or team identifier, no keychain access group. Those belong to the App ID, and macOS refuses to start a copy whose identifier its profile does not name. `release/check-verify-bundle.py` reads the result back: the identifier, no profile, exactly that entitlement set, the nested identifiers. |
+| Keychain | The shell passes Chromium's `--use-mock-keychain` when, and only when, its bundle identifier is `com.rearc.browser.verify` (`ChromiumLaunchArguments.keychainMode`). No prompt for the person's item can appear and the item is never read. **The real Keychain path is therefore not in the self-test.** It is covered by the launch probe of the signature that ships, by the upgrade checks, by the keychain gate on the shipped bundle, and by the update check on a fresh account. Each release record says so. |
+| Data folder | A verify copy never opens the person's `~/Library/Application Support/ReArc`: its cookies and passwords are under the real key, which the mock keychain cannot read, and what a verify copy wrote there the person's Darni could not read back. Started without `REARC_DATA_DIR` it uses `~/Library/Application Support/com.rearc.browser.verify`; given the person's folder (`REARC_DATA_DIR` or `--user-data-dir`) it refuses to start. For the same reason a verify copy cannot be used on a copy of a real profile. |
+| iCloud | None: without its entitlements a verify copy cannot reach CloudKit. A step that needs CloudKit uses a copy with the product's identifier, the Development environment and an account that is not the owner's. |
+| Privacy grants (TCC) | A verify copy has none of the person's Darni's. The self-test reads what macOS already allows (`SelfTestPermissions`, preflight calls only) and skips a step that would need a new grant; it never asks. |
+| Default browser | A verify copy never offers itself as the default browser and never counts as it. |
+| After every run | `release/verify-bundle.sh cleanup APP`: unregisters the copy from LaunchServices (`lsregister -u`, by its path) and removes the `com.rearc.browser.verify` defaults domain, caches, saved state, HTTP storage, WebKit folder and default data folder. `release.sh`, `check-launch.sh` and `check-safe-browsing-lists.sh` do it themselves; after a manual run of a `--qa` bundle, run it by hand. |
+| The self-test's first lines | `bundle: …`, `keychain: …` and `TCC steps skipped: …`. Quote them in the release record. |
+
+The copies that keep `com.rearc.browser` are listed in `release/real-id-exceptions.txt`:
+
+| Name | Copy | Why |
+| --- | --- | --- |
+| `shipped` | `release.sh`'s final bundle, the bundle it is signed from, and the launch probe of that signature | What people get. |
+| `upgrade` | `check-upgrade.sh`, `check-upgrade-data.py`, `upgrade-bundles.sh` | A profile of the previous release is under the real Safe Storage key. |
+| `rename-update` | `check-rename-update.sh` | Sparkle finds the update inside an archive by its bundle identifier. |
+| `onscreen-check` | `applescript/onscreen-check.sh` | Apple Events to the product, and its switch in the `com.rearc.browser` defaults. |
+| `cloudkit-dev` | CloudKit steps | The iCloud entitlements need the App ID's profile. |
+
+`release.sh --qa --no-verify --no-probe` builds a `--qa` bundle without starting it at all (for a
+build made while the screen belongs to someone else); run `check-launch.sh` on it later.
+
+`release.sh --qa --real-id-for NAME` builds a `--qa` bundle with the product's identifier for
+`onscreen-check` or `cloudkit-dev`. Such a bundle shares the person's defaults domain and reads
+the real Safe Storage item: back up and compare the `com.rearc.browser` defaults around its
+runs. The scripts of the other exceptions refuse a verify copy.
+
+A release record names which checks ran on a verify copy (launch check, self-test, Safe
+Browsing lists) and which on the product's identifier (launch probe, upgrade checks, keychain
+gate, rename gate, update step).
 
 ## The rename: ReArc is Darni from build 1054
 
@@ -85,7 +130,7 @@ The gates, all without a launch:
 
 | Script | Checks |
 |---|---|
-| `release/check-rename.sh APP [--engine-out DIR] [--qa]` | Run by `release.sh` on every build, after bundling and again on the bundle as it ships. The bundle is `Darni.app` with `CFBundleName` and `SUBundleName` Darni, Info.plist's `CFBundleDisplayName` ReArc with `LSHasLocalizedDisplayName`, Darni as `CFBundleDisplayName` in every app `InfoPlist.strings`, and `MDItemKeywords` "Darni, ReArc". The bundle id, the helper and framework ids, the executable, `SUFeedURL`, `SUPublicEDKey`, the iCloud container and the blocklists URL in the executable are the values above. Without `--qa` the bundle must be a release bundle: `ReArcRelease` true, the feed URL present, and no `REARC_*` variable in `LSEnvironment` (the mark of an update test copy). `--qa` (passed for `release.sh --qa`) lets a test bundle lack the release marker or carry another feed URL. |
+| `release/check-rename.sh APP [--engine-out DIR] [--qa]` | Run by `release.sh` on every build, after bundling and again on the bundle as it ships. The bundle is `Darni.app` with `CFBundleName` and `SUBundleName` Darni, Info.plist's `CFBundleDisplayName` ReArc with `LSHasLocalizedDisplayName`, Darni as `CFBundleDisplayName` in every app `InfoPlist.strings`, and `MDItemKeywords` "Darni, ReArc". The bundle id, the helper and framework ids, the executable, `SUFeedURL`, `SUPublicEDKey`, the iCloud container and the blocklists URL in the executable are the values above. Without `--qa` the bundle must be a release bundle: `ReArcRelease` true, the feed URL present, and no `REARC_*` variable in `LSEnvironment` (the mark of an update test copy). `--qa` (passed for `release.sh --qa`) lets a test bundle lack the release marker or carry another feed URL, and lets its bundle id be the verify copy's, `com.rearc.browser.verify`, when it is in release verification mode. |
 | `release/check-safe-storage-name.py APP [--engine-out DIR]` | Called by `check-rename.sh`. `release/BRANDING` says `PRODUCT_SHORTNAME=ReArc`, the engine binary in the bundle holds "ReArc Safe Storage" and no other "<name> Safe Storage" except Chromium's "Endpoint Verification Safe Storage", and the header the engine build generated names the same service and account. |
 | `release/tests/test_sparkle_rename.py` | Sparkle 2.10.1's rule for finding the app in an update (`SUInstaller.m`), ported, on a DMG's layout: a ReArc install finds `Darni.app` by bundle id, an updated or new install by name, and a new bundle id is never found. With Sparkle's own `generate_appcast` and `BinaryDelta` and a throwaway key: one feed for archives of both names, the delta's name, and the delta applied to a host named `ReArc.app` and one named `Darni.app`. |
 

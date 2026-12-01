@@ -25,6 +25,12 @@
 #   Any other bundle must carry every group in release/shipped-keychain-groups.txt
 #   (release/check-keychain-groups.py; security review PK-01). Dropping a shipped group takes
 #   REARC_DROP_KEYCHAIN_GROUP and REARC_DROP_KEYCHAIN_GROUP_REASON, both.
+#   A verify copy (CFBundleIdentifier com.rearc.browser.verify, release/verify-bundle.sh) is
+#   signed under that identifier with release/entitlements/app.entitlements alone, whatever
+#   the iCloud settings say: no provisioning profile, no iCloud and no keychain access group,
+#   which are all tied to the App ID com.rearc.browser. The framework and helpers are signed
+#   as for any bundle. It must be in release verification mode
+#   (security/PRE-verify-bundle-identifier.md).
 # Environment wins over shell/signing.local.env, which is read the same way as by
 # bundle-chromium.sh.
 set -euo pipefail
@@ -54,6 +60,20 @@ TIMESTAMP=(--timestamp)
 
 PLIST="$APP/Contents/Info.plist"
 BUNDLE_ID="$(plutil -extract CFBundleIdentifier raw "$PLIST")"
+# The product's identifier, which nested code is named under in every copy, and the verify
+# copy's (release/verify-bundle.sh). Nothing else is a Darni.
+PRODUCT_ID="com.rearc.browser"
+VERIFY_ID="com.rearc.browser.verify"
+VERIFY_COPY=0
+if [[ $BUNDLE_ID == "$VERIFY_ID" ]]; then
+  VERIFY_COPY=1
+  [[ "$(plutil -extract ReArcReleaseVerification raw "$PLIST" 2>/dev/null || true)" == true ]] \
+    || die "$APP has the identifier $VERIFY_ID without release verification mode (ReArcReleaseVerification); a bundle that may ship is $PRODUCT_ID"
+  # Its profile, container and groups are the App ID's: none of them, whatever is configured.
+  REARC_ICLOUD_CONTAINER=""
+elif [[ $BUNDLE_ID != "$PRODUCT_ID" ]]; then
+  die "$APP has the identifier '$BUNDLE_ID': neither $PRODUCT_ID nor $VERIFY_ID"
+fi
 FRAMEWORK="$APP/Contents/Frameworks/Chromium Framework.framework"
 [[ -d $FRAMEWORK ]] || die "no Chromium Framework.framework in $APP"
 VERSION="$(readlink "$FRAMEWORK/Versions/Current")"
@@ -124,7 +144,8 @@ for helper in "$FW_DIR/Helpers/"*; do
     chrome_crashpad_handler|app_mode_loader)
       sign "$helper" --options "$FULL" ;;
     web_app_shortcut_copier)
-      sign "$helper" --options "$FULL" --identifier "$BUNDLE_ID.web_app_shortcut_copier" ;;
+      # Named under the product in a verify copy too: only the app's identifier changes.
+      sign "$helper" --options "$FULL" --identifier "$PRODUCT_ID.web_app_shortcut_copier" ;;
     *) die "unknown helper $name; add it to sign-release.sh with Chromium's options for it" ;;
   esac
 done
@@ -198,6 +219,10 @@ else
   # A bundle that may reach people: every group that has shipped, and only on the app itself.
   "${GROUPS_CHECK[@]}" gate "$APP" --record "$RELEASE_DIR/shipped-keychain-groups.txt" \
     || die "the keychain access groups are not those that have shipped (release/shipped-keychain-groups.txt)"
+fi
+if [[ $VERIFY_COPY == 1 ]]; then
+  # The exact entitlement set, no profile, and the framework's and helpers' own identifiers.
+  python3 -I "$RELEASE_DIR/check-verify-bundle.py" "$APP" || die "the signed bundle is not a sound verify copy"
 fi
 echo "==> ${#signed[@]} code objects signed; codesign --verify --deep --strict: pass"
 echo "==> Gatekeeper assessment (spctl -a -vv; needs Developer ID and notarization to pass):"

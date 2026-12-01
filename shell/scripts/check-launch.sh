@@ -11,6 +11,10 @@
 #   --crash-baseline FILE  crash reports that existed before; written when FILE is missing.
 #                          release.sh takes it once, so a crash from a first attempt still
 #                          fails a retry (security RC-0.1.0-564 S-10).
+# A verify copy (bundle identifier com.rearc.browser.verify, scripts/release/verify-bundle.sh)
+# is found by its path, as every bundle here, and when the check ends it is unregistered from
+# LaunchServices and its defaults domain is removed, so the person's `open` and links never
+# pick a stale copy (security/PRE-verify-bundle-identifier.md, 6 and 8).
 # Exit status: 0 pass; 2 when the only failure was the teardown watchdog after both probes
 # reached ready (the one case release.sh retries); 77 when a prompt window appeared while it ran
 # by itself (scripts/release/prompt-window-watch.py); 1 for anything else. Every process of a
@@ -35,6 +39,12 @@ if [[ "$(plutil -extract ReArcRelease raw "$plist" 2>/dev/null || true)" == true
   && "$(plutil -extract ReArcReleaseVerification raw "$plist" 2>/dev/null || true)" != true ]]; then
   echo "check-launch: $APP is a shipped release bundle, which has no verification mode; run this on the bundle release.sh is verifying" >&2
   exit 1
+fi
+bundle_id="$(plutil -extract CFBundleIdentifier raw "$plist" 2>/dev/null || true)"
+VERIFY_BUNDLE="$SHELL_DIR/scripts/release/verify-bundle.sh"
+if [[ $bundle_id == com.rearc.browser.verify ]]; then
+  trap '"$VERIFY_BUNDLE" cleanup "$APP" || true' EXIT
+  echo "check-launch: a verify copy ($bundle_id): mock keychain, its own defaults domain; unregistered when this ends"
 fi
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/rearc-launch-check.XXXXXX")"
 LINK="http://127.0.0.1:9/rearc-launch-check"

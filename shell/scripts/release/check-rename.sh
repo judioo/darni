@@ -26,7 +26,10 @@
 #   copy, check-rename-update.sh, which opens a data directory of its own).
 #   --qa   a test bundle that is never distributed may lack the release marker and may carry
 #          another SUFeedURL (REARC_APPCAST_URL, for a local update feed); everything else is
-#          still checked.
+#          still checked. Its bundle id may be com.rearc.browser.verify, the verify copy's
+#          (verify-bundle.sh), when it is in release verification mode; the helper and
+#          framework ids stay under com.rearc.browser all the same. Without --qa the id is
+#          com.rearc.browser and nothing else: what ships never is a verify copy.
 # Reads files only: no launch, no Keychain, no network.
 set -euo pipefail
 
@@ -34,6 +37,8 @@ NAME="Darni"
 # The file name of every copy updated from a ReArc build; Sparkle never renames it.
 OLD_FILE_NAME="ReArc"
 BUNDLE_ID="com.rearc.browser"
+# A copy made only to be checked (verify-bundle.sh); never what ships.
+VERIFY_ID="com.rearc.browser.verify"
 EXECUTABLE="ReArc"
 FEED_URL="https://rearc.imara.ae/updates/appcast.xml"
 BLOCKLISTS_URL="https://rearc.imara.ae/blocklists/latest.json"
@@ -83,7 +88,16 @@ done
 [[ $locales -gt 0 ]] || fail "no <locale>.lproj/InfoPlist.strings: an updated ReArc.app would show and be found as ReArc"
 
 # What must not move.
-expect CFBundleIdentifier "$BUNDLE_ID" "a new id is a new app to macOS, and Sparkle could not find the update"
+app_id="$(key "$PLIST" CFBundleIdentifier)"
+if [[ $QA == 1 && $app_id == "$VERIFY_ID" ]]; then
+  if [[ "$(key "$PLIST" ReArcReleaseVerification)" == true ]]; then
+    echo "check-rename: NOTE: --qa bundle with the verify copy's id $VERIFY_ID (its own defaults domain, mock keychain); never distribute it" >&2
+  else
+    fail "CFBundleIdentifier is '$VERIFY_ID' without ReArcReleaseVerification: a verify copy is always in release verification mode"
+  fi
+else
+  expect CFBundleIdentifier "$BUNDLE_ID" "a new id is a new app to macOS, and Sparkle could not find the update"
+fi
 expect CFBundleExecutable "$EXECUTABLE" "the scripts and crash reports name it"
 [[ -x "$APP/Contents/MacOS/$EXECUTABLE" ]] || fail "no executable at Contents/MacOS/$EXECUTABLE"
 release="$(key "$PLIST" ReArcRelease)"
@@ -146,4 +160,4 @@ storage=(python3 -I "$HERE/check-safe-storage-name.py" "$APP")
 "${storage[@]}" || failed=1
 
 [[ $failed == 0 ]] || { echo "check-rename: FAIL ($APP)" >&2; exit 1; }
-echo "check-rename: PASS ($APP): $NAME, id $BUNDLE_ID, feed, update key and Safe Storage name unchanged"
+echo "check-rename: PASS ($APP): $NAME, id $app_id, feed, update key and Safe Storage name unchanged"

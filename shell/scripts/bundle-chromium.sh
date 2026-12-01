@@ -19,6 +19,9 @@
 #   --launch-check      after assembling, launch the bundle through LaunchServices (`open`, no
 #                       engine argument, with and without a link) and check it reaches ready on
 #                       the Chromium path (scripts/check-launch.sh; throwaway profile).
+#                       With --release, --selftest or --launch-check makes the bundle a verify
+#                       copy: bundle id com.rearc.browser.verify, mock keychain, no iCloud
+#                       (release/verify-bundle.sh). Development bundles keep com.rearc.browser.
 #   REARC_CHROMIUM_OUT  engine output dir (default: engine/chromium/src/out/ReArc-dev-arm64);
 #   REARC_ENGINE_BRIDGE  public bridge header directory (for source-less worktrees).
 #   --engine-out DIR    the same, as an option. A monolithic (non-component) engine build such
@@ -79,7 +82,7 @@ while [[ $# -gt 0 ]]; do
     --selftest) SELFTEST=1 ;;
     --dev-mock-keychain) DEV_MOCK_KEYCHAIN=1 ;;
     --launch-check) LAUNCH_CHECK=1 ;;
-    -h|--help) sed -n '2,55p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,58p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 64 ;;
   esac
   shift
@@ -190,7 +193,14 @@ if [[ $CONFIG == release ]]; then
   # --selftest and --launch-check need the verification mode a shipped bundle lacks
   # (RC-0.1.0-602 T-04): such a bundle is for checking here, never for distribution.
   plutil -remove ReArcReleaseVerification "$PLIST" 2>/dev/null || true
-  if [[ $SELFTEST == 1 || $LAUNCH_CHECK == 1 ]]; then plutil -insert ReArcReleaseVerification -bool true "$PLIST"; fi
+  if [[ $SELFTEST == 1 || $LAUNCH_CHECK == 1 ]]; then
+    plutil -insert ReArcReleaseVerification -bool true "$PLIST"
+    # A release bundle made to be checked is a verify copy: com.rearc.browser.verify, its own
+    # defaults domain, the mock keychain, and so no iCloud and no profile, which are the App
+    # ID's (release/verify-bundle.sh, security/PRE-verify-bundle-identifier.md).
+    "$SHELL_DIR/scripts/release/verify-bundle.sh" stamp "$APP"
+    REARC_ICLOUD_CONTAINER=""
+  fi
 else
   plutil -remove ReArcRelease "$PLIST" 2>/dev/null || true
   plutil -remove ReArcReleaseVerification "$PLIST" 2>/dev/null || true
@@ -396,5 +406,7 @@ if [[ $SELFTEST == 1 ]]; then
   echo "exit status: $status" >>"$LOG"
   grep -E "^\[selftest|SELFTEST|ABI-GAP|^\[ReArc/Chromium\]" "$LOG" || true
   echo "==> self-test exit status $status"
+  # After a run of a verify copy (nothing for a bundle with the product's identifier).
+  "$SHELL_DIR/scripts/release/verify-bundle.sh" cleanup "$APP" || true
   exit "$status"
 fi

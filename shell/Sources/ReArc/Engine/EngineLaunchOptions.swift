@@ -223,7 +223,7 @@ struct EngineLaunchOptions: Equatable {
 /// resolved first, so a link to the real profile is refused like the profile itself.
 enum ReleaseVerificationDataDir {
     static func refusal(_ path: String) -> String? {
-        refusal(path, protectedRoots: [ShellDataLocation.root(environment: [:]), ShellDataLocation.root])
+        refusal(path, protectedRoots: [ShellDataLocation.personRoot, ShellDataLocation.root(environment: [:]), ShellDataLocation.root])
     }
 
     static func refusal(_ path: String, protectedRoots: [URL], fileManager: FileManager = .default) -> String? {

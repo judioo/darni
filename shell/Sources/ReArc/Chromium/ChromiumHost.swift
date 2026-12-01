@@ -34,6 +34,11 @@ enum ChromiumHost {
                 ChromiumLog.info(
                     "\(ChromiumLaunchArguments.devMockKeychainInfoKey) ignored: release builds always use the macOS Keychain"
                 )
+            case .verifyMock:
+                ChromiumLog.info(
+                    "VERIFY COPY (\(BundleIdentity.verifyIdentifier)): \(ChromiumLaunchArguments.mockKeychainSwitch) is on, so the "
+                        + "person's Safe Storage item is never read; cookies here are NOT protected by the macOS Keychain. Never ship this bundle."
+                )
             }
             let arguments = ChromiumLaunchArguments.engineArguments(
                 CommandLine.arguments,
@@ -80,6 +85,9 @@ enum ChromiumHost {
                     let (fixture, note) = SelfTestMutualTLS.start()
                     mutualTLS = fixture?.switches ?? []
                     test.mutualTLSNote = note
+                } else if keychain == .verifyMock {
+                    // The store is a debug engine's, and its fixture comes with a development bundle.
+                    test.mutualTLSNote = "a verify copy lists no client identities (the test store belongs to development bundles)"
                 } else {
                     test.mutualTLSNote = "the real-Keychain run lists no client identities"
                 }

@@ -53,6 +53,9 @@ final class ChromiumSelfTest {
     /// launch for blocking is a step of a run that already watches it.
     private let ownerData = SelfTestBlockingFixture.isColdLaunch(CommandLine.arguments) ? nil : SelfTestOwnerDataWatch()
 
+    /// What macOS already allows this run, read once and without asking (`SelfTestPermissions`).
+    private lazy var permissions = SelfTestPermissions.current()
+
     init(runtime: ChromiumRuntime) {
         self.runtime = runtime
     }
@@ -69,6 +72,13 @@ final class ChromiumSelfTest {
         // Every setting the run writes goes to a scratch domain; the person's own is watched.
         let defaultsWatch = SelfTestDefaultsWatch()
         Task { @MainActor in
+            // First, before any step: which copy this is, which keychain it reads, and what it
+            // will not ask macOS for (security/PRE-verify-bundle-identifier.md, "Tests and records").
+            for line in SelfTestIdentity.lines(bundleIdentifier: Bundle.main.bundleIdentifier, keychain: self.runtime.keychainMode,
+                                               safeStorageItem: self.runtime.capabilities.safeStorageKeychainItem,
+                                               permissions: self.permissions) {
+                self.log(line)
+            }
             do {
                 // Before any step: this launch's own files are in a folder of its own (QD-01).
                 if let problem = SelfTestOwnerDataWatch.rootProblem() { throw Failure(description: problem) }
@@ -174,14 +184,6 @@ final class ChromiumSelfTest {
         let capabilities = runtime.capabilities
         log("engine ABI \(ReArcEngineABIVersion()), bridge \(String(cString: ReArcEngineBridgeVersion())), Chromium \(String(cString: ReArcEngineVersion())), default profile \(runtime.defaultProfileID)")
         log("capabilities: \(capabilities.summary)")
-        switch runtime.keychainMode {
-        case .system:
-            log("keychain: macOS Keychain ('\(capabilities.safeStorageKeychainItem)')")
-        case .devMock:
-            log("keychain: MOCK (--use-mock-keychain, development bundle; cookies not Keychain-encrypted)")
-        case .devMockRefused:
-            log("keychain: macOS Keychain (mock keychain refused in a release build)")
-        }
         let features = ["native_view", "navigation", "navigation_extended", "media_session", "media_metadata_snapshot",
                         "favicon", "security_state", "user_scripts", "script_evaluation", "link_peek",
                         "snapshot_viewport", "snapshot_full_page", "pip_control", "pip_native",
@@ -299,7 +301,7 @@ final class ChromiumSelfTest {
             do {
                 try await wait("title event '\(Self.titleA)' after attach") { engine.pageTitle == Self.titleA }
             } catch {
-                if runtime.keychainMode != .devMock, capabilities.navigationExtended {
+                if !runtime.keychainMode.usesMockKeychain, capabilities.navigationExtended {
                     // Cookie access for http(s) waits for the Safe Storage key; data: needs no cookies.
                     log("KEYCHAIN-STALL first http load still loading (progress \(engine.loadProgress)) ~23 s after it started, "
                         + "while the cookie-free data: document committed. With the real macOS Keychain this matches the "
@@ -12916,7 +12918,7 @@ extension ChromiumSelfTest {
     /// started from a terminal inherits the terminal's Accessibility grant; a
     /// LaunchServices launch (`open`) is its own responsible process, and
     /// without a grant of its own macOS drops its posted clicks silently.
-    private var canPostSystemInput: Bool { CGPreflightPostEventAccess() }
+    private var canPostSystemInput: Bool { permissions.postsInput }
 
     private func systemInputNote(_ checks: String) -> String {
         "NOTE \(checks) skipped: this process may not post window-server input "

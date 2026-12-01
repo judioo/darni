@@ -74,10 +74,29 @@ public enum ShellDataLocation {
     /// moved it, or the launch is not the person's own.
     public static let isOverridden: Bool = place != .person
 
-    /// The user's own data root, whatever the environment says.
-    public static var defaultRoot: URL {
+    /// The data root of this copy when the environment names none: the person's own for the
+    /// product, a folder of its own for a verify copy.
+    public static var defaultRoot: URL { defaultRoot(bundleIdentifier: Bundle.main.bundleIdentifier) }
+
+    /// The person's own data root, `~/Library/Application Support/ReArc`, whatever copy runs
+    /// and whatever the environment says.
+    public static var personRoot: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("ReArc", isDirectory: true)
+    }
+
+    /// A verify copy (`BundleIdentity.verifyIdentifier`) runs on Chromium's mock keychain, so
+    /// it must never open the person's profile: it could not read their cookies and saved
+    /// passwords, and what it wrote there the person's Darni could not read back. Started
+    /// without a data folder (a double click, a reopen from System Settings) it uses
+    /// `~/Library/Application Support/com.rearc.browser.verify`, which
+    /// `scripts/release/verify-bundle.sh cleanup` removes.
+    public static func defaultRoot(bundleIdentifier: String?, applicationSupport: URL? = nil) -> URL {
+        let support = applicationSupport ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        if BundleIdentity.isVerifyCopy(bundleIdentifier: bundleIdentifier) {
+            return support.appendingPathComponent(BundleIdentity.verifyIdentifier, isDirectory: true)
+        }
+        return support.appendingPathComponent("ReArc", isDirectory: true)
     }
 
     /// The root `REARC_DATA_DIR` gives, else the person's. Arguments are not
@@ -251,5 +270,39 @@ public enum ShippedBuild {
             return "a shipped ReArc takes no --user-data-dir; use a bundle built with scripts/release.sh --qa for test launches"
         }
         return nil
+    }
+}
+
+/// What a verify copy refuses at launch (security/PRE-verify-bundle-identifier.md, 2): the
+/// person's own data folder, named through `REARC_DATA_DIR` or `--user-data-dir`. It runs on
+/// the mock keychain, and that folder's cookies and passwords are under the real key.
+public enum VerifyCopyData {
+    public static func launchRefusal(arguments: [String], environment: [String: String],
+                                     isVerifyCopy: Bool = BundleIdentity.isVerifyCopy,
+                                     personRoot: URL = ShellDataLocation.personRoot) -> String? {
+        guard isVerifyCopy else { return nil }
+        var named: [String] = []
+        if let dir = environment[ShellDataLocation.environmentKey], !dir.isEmpty { named.append(dir) }
+        let flag = "--user-data-dir"
+        let rest = Array(arguments.dropFirst())
+        for (index, argument) in rest.enumerated() {
+            if argument.hasPrefix(flag + "=") {
+                named.append(String(argument.dropFirst(flag.count + 1)))
+            } else if argument == flag, index + 1 < rest.count {
+                named.append(rest[index + 1])
+            }
+        }
+        for dir in named where overlaps(URL(fileURLWithPath: (dir as NSString).expandingTildeInPath, isDirectory: true), personRoot) {
+            return "a verify copy (\(BundleIdentity.verifyIdentifier)) runs on the mock keychain and never opens the person's data folder "
+                + "\(personRoot.path); give it a throwaway folder"
+        }
+        return nil
+    }
+
+    /// The same folder, or one inside the other; links are followed first.
+    static func overlaps(_ a: URL, _ b: URL) -> Bool {
+        let x = a.standardizedFileURL.resolvingSymlinksInPath().path, y = b.standardizedFileURL.resolvingSymlinksInPath().path
+        func inside(_ inner: String, _ outer: String) -> Bool { inner == outer || inner.hasPrefix(outer.hasSuffix("/") ? outer : outer + "/") }
+        return inside(x, y) || inside(y, x)
     }
 }

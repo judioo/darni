@@ -48,6 +48,11 @@ icloud_prepare() {
   local app="$1" bundle_id="$2" profile="$3" base="$4" out="$5"
   local container="$REARC_ICLOUD_CONTAINER"
   local environment="${REARC_ICLOUD_ENVIRONMENT:-Development}"
+  # A verify copy has no profile and no restricted entitlement: they are the App ID's, and
+  # macOS refuses a copy whose identifier its profile does not name
+  # (security/PRE-verify-bundle-identifier.md, 1).
+  [[ $bundle_id != com.rearc.browser.verify ]] \
+    || die "a verify copy (com.rearc.browser.verify) is never signed for iCloud or with a provisioning profile"
   [[ -n ${SIGN_IDENTITY:-} ]] || die "REARC_ICLOUD_CONTAINER needs REARC_SIGN_IDENTITY (an Apple Development identity); ad-hoc signatures cannot carry iCloud"
   [[ -n ${TEAM_ID:-} ]] || die "REARC_ICLOUD_CONTAINER needs REARC_TEAM_ID"
   [[ -n $profile ]] || die "REARC_ICLOUD_CONTAINER needs a provisioning profile path (see docs/ICLOUD-SETUP.md)"

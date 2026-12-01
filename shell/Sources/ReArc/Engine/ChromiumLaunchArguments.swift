@@ -11,6 +11,13 @@ import SidebarModel
 /// only by `scripts/bundle-chromium.sh --dev-mock-keychain`, which writes
 /// `ReArcDevUseMockKeychain` into a debug bundle's Info.plist, and is refused
 /// in release builds of the shell even if the key is present.
+///
+/// The one other case is a verify copy (`BundleIdentity.verifyIdentifier`,
+/// security/PRE-verify-bundle-identifier.md, 2): the "ReArc Safe Storage"
+/// item is found by name, not by bundle identifier, so a copy made to be
+/// checked would read the person's own item, and with its new identifier
+/// macOS would ask them for it. Such a copy always runs on the mock keychain.
+/// The product's identifier never does.
 enum ChromiumLaunchArguments {
     static let userDataDirFlag = ShellDataLocation.userDataDirFlag + "="
     static let profileDirectoryFlag = "--profile-directory="
@@ -300,6 +307,12 @@ enum ChromiumLaunchArguments {
         case devMock
         /// The bundle requested the mock keychain but this is a release build.
         case devMockRefused
+        /// A verify copy: always the mock keychain, in release builds too. It never reads the
+        /// person's Safe Storage item.
+        case verifyMock
+
+        /// Chromium runs with `--use-mock-keychain`.
+        var usesMockKeychain: Bool { self == .devMock || self == .verifyMock }
     }
 
     static var isDebugBuild: Bool {
@@ -310,7 +323,11 @@ enum ChromiumLaunchArguments {
         #endif
     }
 
-    static func keychainMode(infoDictionary: [String: Any]?, isDebugBuild: Bool) -> KeychainMode {
+    /// The bundle identifier decides first: a verify copy is on the mock keychain whatever
+    /// else its Info.plist says, and no other identifier gets it in a release build.
+    static func keychainMode(infoDictionary: [String: Any]?, isDebugBuild: Bool,
+                             bundleIdentifier: String? = Bundle.main.bundleIdentifier) -> KeychainMode {
+        if BundleIdentity.isVerifyCopy(bundleIdentifier: bundleIdentifier) { return .verifyMock }
         guard infoDictionary?[devMockKeychainInfoKey] as? Bool == true else { return .system }
         return isDebugBuild ? .devMock : .devMockRefused
     }
@@ -326,8 +343,12 @@ enum ChromiumLaunchArguments {
         if !result.contains(where: { $0.hasPrefix(userDataDirFlag) }) {
             result.append(userDataDirFlag + defaultUserDataDir())
         }
-        if keychain == .devMock, !result.contains(mockKeychainSwitch) {
-            result.append(mockKeychainSwitch)
+        if keychain.usesMockKeychain {
+            if !result.contains(mockKeychainSwitch) { result.append(mockKeychainSwitch) }
+        } else if isRelease {
+            // Release argv is filtered above, so the switch cannot arrive that way; this says
+            // it outright: a release bundle that is no verify copy never has it.
+            result.removeAll { $0 == mockKeychainSwitch }
         }
         return result
     }

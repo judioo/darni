@@ -148,6 +148,45 @@ final class ChromiumLaunchArgumentsTests: XCTestCase {
         XCTAssertEqual(dev.filter { $0 == mock }.count, 1)
     }
 
+    /// security/PRE-verify-bundle-identifier.md, 2: a verify copy never reads the person's Safe
+    /// Storage item, and the product's identifier never runs on the mock keychain. Both ways.
+    func testAVerifyCopyIsAlwaysOnTheMockKeychain() {
+        let verify = BundleIdentity.verifyIdentifier
+        for debug in [true, false] {
+            for info in [nil, [:], [key: true], [key: false], [ShippedBuild.releaseKey: true, ShippedBuild.verificationKey: true]] as [[String: Any]?] {
+                XCTAssertEqual(ChromiumLaunchArguments.keychainMode(infoDictionary: info, isDebugBuild: debug, bundleIdentifier: verify), .verifyMock)
+            }
+        }
+        XCTAssertTrue(ChromiumLaunchArguments.KeychainMode.verifyMock.usesMockKeychain)
+        for release in [true, false] {
+            let arguments = ChromiumLaunchArguments.engineArguments(["ReArc", "--rearc-selftest", "--user-data-dir=/tmp/p"],
+                                                                    defaultUserDataDir: { "/tmp/p" }, keychain: .verifyMock,
+                                                                    isRelease: release, isShipped: false)
+            XCTAssertEqual(arguments.filter { $0 == mock }.count, 1, "release \(release)")
+        }
+    }
+
+    func testTheProductsIdentifierNeverGetsTheMockKeychainInARelease() {
+        let release: [String: Any] = [ShippedBuild.releaseKey: true]
+        let verification: [String: Any] = [ShippedBuild.releaseKey: true, ShippedBuild.verificationKey: true]
+        for identifier in [BundleIdentity.productIdentifier, "com.rearc.browser.helper", "com.rearc.browser.verify.x", "com.example", nil] as [String?] {
+            for info in [release, verification, verification.merging([key: true]) { $1 }] {
+                let mode = ChromiumLaunchArguments.keychainMode(infoDictionary: info, isDebugBuild: false, bundleIdentifier: identifier)
+                XCTAssertFalse(mode.usesMockKeychain, "\(identifier ?? "nil") \(info.keys.sorted())")
+                // Even with the switch on its command line: a release keeps only profile choices.
+                for shipped in [true, false] {
+                    let arguments = ChromiumLaunchArguments.engineArguments(["ReArc", mock, "--user-data-dir=/tmp/p"],
+                                                                            defaultUserDataDir: { "/tmp/p" }, keychain: mode,
+                                                                            isRelease: true, isShipped: shipped)
+                    XCTAssertFalse(arguments.contains(mock), "\(identifier ?? "nil") shipped \(shipped)")
+                }
+            }
+        }
+        XCTAssertFalse(ChromiumLaunchArguments.KeychainMode.system.usesMockKeychain)
+        XCTAssertFalse(ChromiumLaunchArguments.KeychainMode.devMockRefused.usesMockKeychain)
+        XCTAssertTrue(ChromiumLaunchArguments.KeychainMode.devMock.usesMockKeychain)
+    }
+
     func testUserDataDirDefaultsUnlessSupplied() {
         let defaulted = ChromiumLaunchArguments.browserArguments(["ReArc"], defaultUserDataDir: { "/tmp/p" }, keychain: .system)
         XCTAssertEqual(defaulted, ["ReArc", "--user-data-dir=/tmp/p"])
