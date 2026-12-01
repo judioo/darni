@@ -220,5 +220,13 @@ final class ReaderEngineAnswerTests: XCTestCase {
         let labels = try photos("screen-reader-text")
         for label in Photos.screenReaderLabels { XCTAssertFalse(labels.body.contains(label), "\(label) in \(labels.body)") }
         for marker in Photos.seenMarkers { XCTAssertTrue(labels.body.contains(marker), "\(marker) in \(labels.body)") }
+
+        // A magazine's feature: no heading the page hides, no site's name after the title, the headline once.
+        let outline = try photos("outline-headings")
+        XCTAssertEqual(outline.article.title, Photos.title)
+        for heading in Photos.unseenHeadings { XCTAssertFalse(outline.body.contains(heading), "\(heading) in \(outline.body)") }
+        for heading in Photos.seenHeadings { XCTAssertTrue(outline.body.contains(heading), "\(heading) is not in \(outline.body)") }
+        XCTAssertFalse(outline.body.contains(">\(Photos.title)<"), outline.body)
+        assertInOrder([Photos.leadPicture, Photos.leadCaption, Photos.outlineDeck, Photos.outlineByline, String(Photos.text[0].prefix(40))], in: outline.body)
     }
 }

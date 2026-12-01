@@ -193,6 +193,16 @@ enum ReaderScripts {
     /// line of the article above each photo. An element with `display: none` is
     /// not this rule's: a page folds real text away like that.
     ///
+    /// **A heading the page does not show is left out** (`unseenHeading`): the
+    /// headings a page writes for its outline or for screen readers and hides in
+    /// its style sheet ("Authored by", "Article body copy" on Hakai's features;
+    /// 1615 clips). Readability kept them, and the reader printed them as
+    /// headings of the article. A heading counts as hidden when it, or a wrapper
+    /// that holds nothing else, is not displayed, is hidden by a style sheet's
+    /// rule, has no size to be read in (a font of size 0, a box cut to nothing),
+    /// or is pushed off the page. A see-through heading stays: a page fades its
+    /// headings in as they are scrolled to.
+    ///
     /// **The article's photos Readability left out are put back** (`putBackPhotos`).
     /// It scores blocks by their text, so a photo can fall out with no text
     /// around it: a lead photo beside the article's block (Hakai), a wide
@@ -252,6 +262,40 @@ enum ReaderScripts {
       return !inElement.call(element, "img").length && !inElement.call(element, "picture").length
         && !inElement.call(element, "video").length && !inElement.call(element, "iframe").length;
     }
+    // A heading the page does not show: one written for the document's outline or for screen
+    // readers ("Authored by" and "Article body copy" on a magazine's feature), hidden by any of
+    // the ways a style sheet hides a line. Asked of headings only, and of a short one that is
+    // text alone. A heading inside something folded away (a closed panel) is not this rule's:
+    // it is not hidden by itself, and it goes or stays with the text it heads.
+    var textOf = getter(Node.prototype, "textContent"), clientRects = Element.prototype.getClientRects;
+    function hides(element) {
+      var style = getComputedStyle(element);
+      if (!style) return false;
+      if (style.display === "none") return true;
+      // Hidden by a rule of its own, not with everything around it (Readability's own rule
+      // for an element's own style, here for a style sheet's too).
+      if (style.visibility === "hidden" || style.visibility === "collapse") {
+        var up = parentNode.call(element), above = isElement(up) ? getComputedStyle(up) : null;
+        if (!above || above.visibility === "visible") return true;
+      }
+      if (parseFloat(style.fontSize) === 0 || parseFloat(style.textIndent) <= -500) return true;
+      if (/^(inset\\(\\s*(50|100)%|circle\\(\\s*0(px|%)?[\\s)])/.test(style.clipPath || "")) return true;
+      // Laid out (something folded away has no box at all), and cut to nothing or far off the page.
+      if (!clientRects.call(element).length) return false;
+      var box = boundingRect.call(element);
+      if ((box.width <= 1 && style.overflowX !== "visible") || (box.height <= 1 && style.overflowY !== "visible")) return true;
+      return box.right < -500 || box.bottom + window.scrollY < -500;
+    }
+    function unseenHeading(element) {
+      if (!named(" h1 h2 h3 h4 h5 h6 ", element) && attribute.call(element, "role") !== "heading") return false;
+      var text = String(textOf.call(element) || "").trim();
+      if (!text || text.length > 160) return false;
+      if (inElement.call(element, "img").length || inElement.call(element, "picture").length) return false;
+      if (hides(element)) return true;
+      // A wrapper that holds the heading and nothing else may be what is hidden.
+      var up = parentNode.call(element);
+      return isElement(up) && !named(" body html ", up) && String(textOf.call(up) || "").trim() === text && hides(up);
+    }
     // Not drawn at all. Only asked of what is put back: a page folds real text away like this,
     // and Readability's own reading keeps it; in a photo's figure it is the other caption or
     // picture, for a narrower or wider window.
@@ -284,7 +328,7 @@ enum ReaderScripts {
           // one Readability removes as an empty placeholder: it gets the URL the page showed.
           if (!hasAttribute.call(copies[i], "src")) setAttribute.call(copies[i], "src", url);
         }
-        if (!named(UNSTYLED, live) && forScreenReadersOnly(live)) unseen.push(copies[i]);
+        if (!named(UNSTYLED, live) && (forScreenReadersOnly(live) || unseenHeading(live))) unseen.push(copies[i]);
       }
       remove(unseen);
       var article = parse(copy);
@@ -419,7 +463,7 @@ enum ReaderScripts {
           if (typeof shownAt[place] === "string" && !hasAttribute.call(to[i], "src")) setAttribute.call(to[i], "src", shownAt[place]);
           if (i === 0) continue;
           var isImage = String(localName.call(from[i])) === "img";
-          if (isImage ? notDrawn(from[i]) : !named(UNSTYLED, from[i]) && (notDrawn(from[i]) || forScreenReadersOnly(from[i]))) unseen.push(to[i]);
+          if (isImage ? notDrawn(from[i]) : !named(UNSTYLED, from[i]) && (notDrawn(from[i]) || forScreenReadersOnly(from[i]) || unseenHeading(from[i]))) unseen.push(to[i]);
         }
         remove(unseen);
         var holder = clone;

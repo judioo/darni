@@ -17,6 +17,9 @@ import Foundation
 /// - `notTheArticlesPath`: large pictures that are not the article's.
 /// - `declaredLeadPath`: a lead straight under `<body>`, which the page names in `og:image`.
 /// - `screenReaderTextPath`: the ways a page keeps text for screen readers alone.
+/// - `outlineHeadingsPath`: a magazine's feature whose sections each carry a
+///   heading for the outline that the style sheet hides, whose title names the
+///   site after a bar, and whose headline stands again in the article.
 enum ReaderPhotoFixture {
     static let leadBesidePath = "/reader/photos/lead-beside"
     static let wideFiguresPath = "/reader/photos/wide-figures"
@@ -24,7 +27,9 @@ enum ReaderPhotoFixture {
     static let notTheArticlesPath = "/reader/photos/not-the-articles"
     static let declaredLeadPath = "/reader/photos/declared-lead"
     static let screenReaderTextPath = "/reader/photos/screen-reader-text"
-    static let pages = [leadBesidePath, wideFiguresPath, bannerClassPath, notTheArticlesPath, declaredLeadPath, screenReaderTextPath]
+    static let outlineHeadingsPath = "/reader/photos/outline-headings"
+    static let pages = [leadBesidePath, wideFiguresPath, bannerClassPath, notTheArticlesPath, declaredLeadPath, screenReaderTextPath,
+                        outlineHeadingsPath]
 
     /// Every picture is under this path; its name gives its size: `/reader/photo/<name>-<width>x<height>.png`.
     static let picturePrefix = "/reader/photo/"
@@ -98,6 +103,7 @@ enum ReaderPhotoFixture {
         case notTheArticlesPath: html = notTheArticlesHTML
         case declaredLeadPath: html = declaredLeadHTML
         case screenReaderTextPath: html = screenReaderTextHTML
+        case outlineHeadingsPath: html = outlineHeadingsHTML
         default: return nil
         }
         return (Data(html.utf8), "text/html; charset=utf-8")
@@ -285,5 +291,69 @@ enum ReaderPhotoFixture {
     <p class="folded">folded-away-text: a page folds real text away like this, and it stays the article's.</p>
     <p>\(text[4])</p>
     </article><footer><p>Copyright \(site).</p></footer></body></html>
+    """
+
+    // MARK: Headings for the outline, the site's name in the title, the headline twice
+
+    /// Headings the page hides, each way a style sheet does it, each naming itself: never reader text.
+    static let unseenHeadings = ["Authored by", "Article body copy", "Pushed off the page", "Hidden by the sheet", "Without a size",
+                                 "In a hidden wrapper", "A role of heading"]
+    /// Headings the reader keeps: one everyone sees, one that is see-through until it is
+    /// scrolled to, and one folded away with its text.
+    static let seenHeadings = ["The last miller", "See-through until scrolled to", "Folded away with its text"]
+    static let outlineByline = "by A. Tidewater"
+    static let outlineDeck = "A mill that keeps the sea's hours, and the people who would not let it stop."
+
+    private static let outlineStyles = """
+    .singlepostthumb { display: block; width: 100%; } .maincontent { max-width: 1160px; margin: 0 auto; }
+    .outline { display: none; }
+    .assistive { height: 0; margin: 0; overflow: hidden; }
+    .offpage { text-indent: -9999px; white-space: nowrap; }
+    .sheet-hidden { visibility: hidden; }
+    .nosize { font-size: 0; }
+    .wrap-hidden { display: none; }
+    .reveal { opacity: 0; }
+    .folded { display: none; }
+    """
+
+    /// The lead-beside page again (`leadBesideHTML`), as the magazine's features really are:
+    ///
+    /// - The page's own title for itself (`og:title`) ends with a bar and the site's name.
+    /// - The site's header shows the story's headline in a bar of its own, so Readability
+    ///   takes that one for the title's double and leaves the article's own `<h1>` in.
+    /// - Each section starts with a heading written for the document's outline, which the
+    ///   style sheet hides. Readability has no style sheet: it kept them as the article's.
+    static let outlineHeadingsHTML = """
+    <!doctype html><html lang="en"><head><meta charset="utf-8"><title>\(title) | \(site)</title>
+    <meta property="og:site_name" content="\(site)"><meta property="og:title" content="\(title) | \(site)">
+    <style>body { margin: 0; font: 16px/1.5 Georgia, serif; } img { max-width: 100%; height: auto; }
+    \(outlineStyles)</style></head>
+    <body class="single">
+    <header class="mainnav"><h1 class="outline">\(site)</h1><section class="row"><a id="HomeLinkLogo" href="/"><img class="logo" src="\(logoPicture)" width="130" height="68" alt="\(site)"></a>
+    <h2 class="nowreading">\(title)</h2></section>
+    <nav><a href="/features">Features</a> <a href="/news">News</a></nav></header>
+    <main>
+    <img width="1280" height="640" src="\(leadPicture)" class="singlepostthumb wp-post-image" alt="The mill from the sea wall" decoding="async" fetchpriority="high">
+    <div class="post-thumbnail-caption">\(leadCaption)</div>
+    <article class="main container col4">
+    <header><h1>\(title)</h1><p class="excerpt">\(outlineDeck)</p></header>
+    <section class="credit"><h2 class="outline">Authored by</h2><p>\(outlineByline)</p></section>
+    <section class="maincontent singlepagecontainer"><h2 class="assistive">Article body copy</h2>
+    <p>\(text[0])</p>
+    <p>\(text[1])</p>
+    <h2>The last miller</h2>
+    <p>\(text[2])</p>
+    <h3 class="offpage">Pushed off the page</h3>
+    <h3 class="sheet-hidden">Hidden by the sheet</h3>
+    <h3 class="nosize">Without a size</h3>
+    <div class="wrap-hidden"><h3>In a hidden wrapper</h3></div>
+    <div class="outline" role="heading" aria-level="3">A role of heading</div>
+    <h3 class="reveal">See-through until scrolled to</h3>
+    <p>\(text[3])</p>
+    <div class="folded"><h3>Folded away with its text</h3><p>folded-away-text: a page folds real text away like this, heading and all, and it stays the article's.</p></div>
+    <p>\(text[4])</p>
+    </section></article>
+    </main>
+    <footer><p>Copyright \(site).</p></footer></body></html>
     """
 }
