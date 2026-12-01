@@ -24,6 +24,63 @@ that adds the entry, so write it as the last commit before the release, with
 Merged since the last release and not yet in a build. The next release's entry takes these
 lines and this section starts empty again.
 
+## Darni 2026.1201.1723 — 2026-12-01
+
+**New**
+- Darni now runs on Chromium 159 (159.0.8154.34), up from 156. You get Chromium's security fixes and web
+  platform updates from the three releases in between.
+- You can see when an extension is driving a tab. If an extension such as Claude in Chrome attaches
+  Chromium's page debugger to a tab, the page gets a coloured edge and a strip naming the extension,
+  with a Stop button. The tab's row and its space also get a mark, including in private windows. Stop
+  ends the session. Turn Off in the strip switches the extension off until you turn it on again in
+  Extensions.
+- Tab groups made by extensions show in the sidebar as Darni tab groups. You can rename them, recolour
+  them or move tabs out, and the extension is told. Only the extension that made a group can change it.
+  A group an extension made stays on this Mac and doesn't sync. If you share it into another space
+  or pin it, it becomes yours: the extension can no longer change it, and it syncs like your other
+  groups. After Darni restarts, an extension's group comes back as ordinary tabs.
+- ChatGPT for Chrome can work with the ChatGPT app. Turn on Settings › Advanced › "Allow the ChatGPT app
+  to use the ChatGPT extension" to let the ChatGPT and Codex apps on this Mac read and act on your pages
+  through the extension, and read your history and bookmarks, in every profile where it is installed,
+  including sites you're signed in to. What they read goes to OpenAI with your ChatGPT account. Darni
+  sets this up only for an app signed by OpenAI, and checks again when the app updates. That guards
+  against a wrong or damaged app, not against harmful software already running on your Mac. Only the
+  ChatGPT extension installed from the Chrome Web Store can use it. Off by default.
+- Private windows are charcoal and grey with white text, and carry Darni's eyes mark, so you can tell
+  them from your other windows at a glance.
+
+**Changed**
+- Chromium's built-in AI features are switched off: on-device AI models and their downloads, the AI
+  writing, summarising and translation tools that websites can call, Gemini in the browser, Help me
+  write, AI Mode and Lens, and AI-based predictions for permission prompts and the address bar. Darni
+  has no AI features of its own. Safe Browsing works from Google's lists of dangerous sites, as before.
+- Chromium 159 sends your full list of preferred languages to websites, as Chrome does.
+- In a private window, ⌘S hides and shows that window's own sidebar, and ⌘W closes the private tab you
+  are on, not the window. Commands that only make sense in your main browser are turned off while a
+  private window is in front.
+
+**Fixed**
+- The first private window you opened no longer showed an empty box under its address field. It was
+  macOS offering to fill in a code.
+- In a private window, an extension's popup now acts on that window's page, not on your main window.
+- When you ask for a page while another one is loading, the page you asked for last is the one you
+  get. If a load ends without a page (a download, or a redirect that goes nowhere), the address bar
+  shows the page on screen again.
+- Showing a tab no longer replaces a page you had just asked for with the tab's old page.
+- The reader shows an article once its layout is ready, and is cleaner. Its button comes back after a
+  reload.
+- No white flash when Peek closes or when a tab is unloaded.
+- The keep mark on tabs kept from auto-archive always shows.
+- ⌘W closes an empty window.
+
+**Known issues**
+- Going back from this build to an older Darni erases saved autofill addresses, payment cards and
+  custom search engines. Older builds can't read Chromium 159's copy of them. Your passwords, history,
+  bookmarks and tabs are kept.
+- Claude in Chrome and ChatGPT for Chrome work through their makers' servers with your accounts, as
+  they do in Chrome. Darni's settings don't change what they can reach. For agent work, consider a
+  separate profile or container space without your sign-ins.
+
 ## Darni 2026.1201.1615 — 2026-12-01
 
 **New**
