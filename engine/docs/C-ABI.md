@@ -203,7 +203,7 @@ Advertised features: `native_view`, `navigation`, `navigation_extended`, `media_
 `extension_windows` (1.36), `autofill_save_prompts` (1.37), `http_auth`
 (1.38), `link_open_requests` (1.39), `devtools` (1.40),
 `client_certificates` (1.41), `key_equivalent_events` (1.42),
-`pip_embedded` (1.43), `perf_metrics` (1.44), `early_window` (1.45),
+`pip_embedded` (1.43; `pip_embedded_in_view` since tab/118), `perf_metrics` (1.44), `early_window` (1.45),
 `media_capture` and `search_engines` (1.46) and `extension_side_panels`
 (1.47); later ones are named in their sections (`site_permissions` 1.67,
 `webauthn_prompts` 1.68, `display_capture` 1.70, `tab_freeze` 1.71, `tab_freeze_now` 1.74). `pip_control`, `pip_native`
@@ -1728,7 +1728,28 @@ entry):
 | 5 state | one coalesced event per task | `playback` 0 playing, 1 paused, 2 ended; `buttons` `REARC_VIDEO_OVERLAY_BUTTON_*`; `muted`, `microphone_muted`, `camera_on` |
 | 6 position | Chromium's media position | `duration` (−1 live), `position`, `rate` (seconds) |
 | 7 source title | | `title` (borrowed) |
-| 8 first frame | the first CALayer tree update after `shown` | — |
+| 8 first frame | the first CALayer tree update after `shown`. Not the moment a frame shows: viz sends layer parameters again only when they change, or every 10 s, so on a session that reuses its overlay this can come seconds after the picture. A host must not hide the view until it arrives. | — |
+
+**The picture is inside the view (`pip_embedded_in_view`, tab/118, bridge
+0.95.0, no signature change).** Before tab/118 the overlay's view was flipped.
+AppKit flips the layer of a flipped view, `ui::DisplayCALayerTree` adds a
+flipped layer of its own and puts the remote layer (a `CALayerHost` for the GPU
+process's tree) at that layer's origin, and the two flips cancelled: the remote
+layer started at the view's bottom-left corner. A `CALayerHost` draws its tree
+to the right and down the screen from its origin whatever is flipped above it
+(`preservesFlip` is off), so the picture lay wholly below the view, which
+showed its black background on screen in every host, from build 500 on, for
+every codec. The view is now unflipped, as Chromium's own hosts of a
+`DisplayCALayerTree` are. A host shows the view only on an engine that names
+this feature (Darni: `ChromiumCapabilities.pipEmbeddedInView`).
+
+`ReArcVideoOverlayReadPixel` cannot see this: it reads the overlay compositor's
+copy, which never passes through the view's layers, and it read the video for
+the three weeks the view was black. To check presentation, read the view's own
+layers (the `CALayerHost` under `view.layer` must start at the view's top-left
+corner with nothing hidden above it: the shell's `LiveVideoPresentation`, and
+the `pip_embedded` native host) or the screen (the shell self-test's
+`onScreenVideo`, with Screen Recording access).
 
 One overlay exists per tab controller and is reused across sessions; Chromium
 keeps one PiP session process-wide, so a second tab's PiP ends the first's
