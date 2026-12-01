@@ -1,0 +1,123 @@
+From: ReArc Authors
+Subject: [PATCH] P-TAB-001 an extension's new tab gets its window's size (bridge 0.93.0)
+
+A tab the host has never shown has no size (attachment_lease.cc sizes a view
+at its first attachment). An extension that opens its working tab unselected
+(OpenAI's ChatGPT extension: tabs.create({active:false})) got a page laid out
+at 0 x 0, and CDP Page.captureScreenshot of it timed out (agent integration
+QA, 2026-11-30). Ruling: security/PRE-debugger-sessions-and-extension-tabs.md.
+
+Now the tab that answers a tabs.create or windows.create request, if it has no
+size, gets the size of its window's active tab, else the calling tab's, else
+the focused window's active tab's (SizeExtensionTab in
+rearc_extension_windows.cc), as Chrome lays a new tab out at its window's
+size. Only that path sizes a tab. The page stays hidden: no visibilitychange,
+and it is drawn only when something captures it. The host's attachment sets
+the frame again when it shows the tab.
+
+No signature change, feature extension_tab_size, bridge 0.93.0. Nothing
+persisted.
+
+Tested: run_c_abi.py agent_compat with REARC_AGENT_VARIANT=openai, off screen,
+on the release engine: the session tab is 400 x 300 (its window's active tab),
+document.visibilityState "hidden" with no visibilitychange counted by the
+page, a CDP screenshot of it; the host's own never-shown tab stays 0 x 0.
+
+Touches: rearc_extension_windows.cc, rearc_engine_abi.{h,mm}.
+
+First applied: 2026-11-30 onto Chromium 159.0.8154.34, after tab/112. Built in
+out/ReArc-codecs-arm64 with tab/114: overlay 18f700cb66.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+diff --git a/chrome/browser/rearc_bridge/rearc_engine_abi.h b/chrome/browser/rearc_bridge/rearc_engine_abi.h
+index 1d71d6efba..886c8d4156 100644
+--- a/chrome/browser/rearc_bridge/rearc_engine_abi.h
++++ b/chrome/browser/rearc_bridge/rearc_engine_abi.h
+@@ -1386,6 +1386,14 @@ REARC_ENGINE_EXPORT ReArcStatus ReArcTabGetExtensionState(uint64_t tab_id, ReArc
+ // the engine. A group stays in one window and ends with its last tab; a tab
+ // that leaves its window (or the host's mapping) leaves its group. No new
+ // functions: the host shows grouped tabs as ordinary tabs.
++// extension_tab_size (tab/113, bridge 0.93.0; no signature change): a tab that
++// answers a tabs.create or windows.create request and has never been shown is
++// given the size of its window's active tab (else the calling tab's, else the
++// focused window's active tab's), as Chrome lays a new tab out at its window's
++// size, so the page has a normal layout and a capture of it (CDP
++// Page.captureScreenshot) has frames. Its page stays hidden: no
++// visibilitychange, and it is drawn only when captured. No other path sizes a
++// tab the host has not shown.
+ // kind: 0 tabs.create, 1 windows.create, 2 options page, 3 activate existing.
+ // phase: 0 request, 1 withdrawn. Borrowed strings during callback only.
+ // opener_tab_id and tab_id are bridge IDs. window_id=0 means current space.
+diff --git a/chrome/browser/rearc_bridge/rearc_engine_abi.mm b/chrome/browser/rearc_bridge/rearc_engine_abi.mm
+index 15a893bdce..eb64bfc1d4 100644
+--- a/chrome/browser/rearc_bridge/rearc_engine_abi.mm
++++ b/chrome/browser/rearc_bridge/rearc_engine_abi.mm
+@@ -999,6 +999,7 @@ bool ReArcEngineHasFeature(const char* feature) {
+          std::string(feature) == "extension_current_window_incognito" ||
+          std::string(feature) == "boost_styles_unmarked" ||
+          std::string(feature) == "debugger_sessions" ||
++         std::string(feature) == "extension_tab_size" ||
+          std::string(feature) == "extension_tab_groups" ||
+          std::string(feature) == "autofill_save_prompts" ||
+          std::string(feature) == "http_auth" ||
+diff --git a/chrome/browser/rearc_bridge/rearc_extension_windows.cc b/chrome/browser/rearc_bridge/rearc_extension_windows.cc
+index 719a39e465..2c6504b0ce 100644
+--- a/chrome/browser/rearc_bridge/rearc_extension_windows.cc
++++ b/chrome/browser/rearc_bridge/rearc_extension_windows.cc
+@@ -21,6 +21,7 @@
+ #include "chrome/browser/rearc_bridge/rearc_profile_registry.h"
+ #include "chrome/browser/rearc_bridge/tab_registry.h"
+ #include "content/public/browser/web_contents.h"
++#include "ui/gfx/geometry/rect.h"
+ #include "content/public/browser/web_contents_observer.h"
+ #include "content/public/browser/navigation_controller.h"
+ #include "content/public/browser/navigation_handle.h"
+@@ -509,6 +510,38 @@ void ReArcEngineSetExtensionTabRequestCallback(ReArcExtensionTabRequestCallback
+   ++rearc::epoch; rearc::host = cb; rearc::context = ctx;
+ }
+ namespace {
++// tab/113 (extension_tab_size, bridge 0.93.0): a tab the host has never shown
++// has no size (attachment_lease.cc sizes a view at its first attachment), so a
++// page an extension opens unselected is laid out at 0 x 0 and a capture of it
++// (CDP Page.captureScreenshot) never has a frame. Chrome lays a new tab out at
++// its window's size; here the tab answering an extension's tabs.create or
++// windows.create gets the size of its window's active tab, else of the tab the
++// call came from, else of the focused window's active tab. Only this path
++// sizes a tab. The page's visibility does not change: it stays hidden, with no
++// visibilitychange, and nothing is drawn unless something captures it. The
++// host's attachment sets the frame again when it shows the tab.
++void SizeExtensionTab(rearc::TabSession* s, uint64_t opener) {
++  content::WebContents* c = s ? s->web_contents() : nullptr;
++  if (!c || !c->GetSize().IsEmpty()) return;
++  auto size_of = [](uint64_t other) {
++    auto* o = rearc::TabRegistry::Get().FindSession(other);
++    return o && o->web_contents() ? o->web_contents()->GetSize() : gfx::Size();
++  };
++  auto active_in = [&](int window) {
++    for (const auto& [other, state] : rearc::States()) {
++      if (other != s->tab_id() && state.window == window && state.active) {
++        gfx::Size size = size_of(other);
++        if (!size.IsEmpty()) return size;
++      }
++    }
++    return gfx::Size();
++  };
++  auto own = rearc::States().find(s->tab_id());
++  gfx::Size size = own != rearc::States().end() ? active_in(own->second.window) : gfx::Size();
++  if (size.IsEmpty() && opener) size = size_of(opener);
++  if (size.IsEmpty() && rearc::focused_window) size = active_in(rearc::focused_window);
++  if (!size.IsEmpty()) c->Resize(gfx::Rect(size));
++}
+ ReArcStatus RespondCreation(uint64_t id, uint64_t tab, bool link, bool background = false) {
+   CHECK(pthread_main_np()); auto it = rearc::Requests().find(id); if (it == rearc::Requests().end() || static_cast<bool>(it->second.link) != link) return REARC_NOT_FOUND;
+   if (tab) {
+@@ -552,6 +585,8 @@ ReArcStatus RespondCreation(uint64_t id, uint64_t tab, bool link, bool backgroun
+     params.initiator_origin = url::Origin::Create(GURL("chrome-extension://" + it->second.extension));
+     params.source_site_instance = content::SiteInstance::CreateForURL(s->web_contents()->GetBrowserContext(),params.initiator_origin->GetURL());
+     s->web_contents()->GetController().LoadURLWithParams(params);
++    // tab/113: tabs.create and windows.create only (not the options page, not an activation).
++    if (it->second.event.kind == 0 || it->second.event.kind == 1) SizeExtensionTab(s, it->second.event.opener_tab_id);
+   }
+   rearc::Requests().erase(it);
+   rearc::ABIPost(base::BindOnce([](base::OnceCallback<void(content::WebContents*)> done, uint64_t tab) {
