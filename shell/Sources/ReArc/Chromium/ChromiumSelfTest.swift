@@ -56,6 +56,8 @@ final class ChromiumSelfTest {
             fflush(stdout)
             _exit(124)
         }
+        // Every setting the run writes goes to a scratch domain; the person's own is watched.
+        let defaultsWatch = SelfTestDefaultsWatch()
         Task { @MainActor in
             do {
                 if SelfTestBlockingFixture.isColdLaunch(CommandLine.arguments) {
@@ -66,6 +68,12 @@ final class ChromiumSelfTest {
             } catch {
                 self.failures.append(String(describing: error))
                 self.log("FAIL \(error)")
+            }
+            if let problem = defaultsWatch.finish() {
+                self.failures.append(problem)
+                self.log("FAIL settings: \(problem)")
+            } else {
+                self.log("PASS settings: \(defaultsWatch.summary)")
             }
             self.shutdown()
         }
@@ -1368,6 +1376,16 @@ final class ChromiumSelfTest {
             model.tabFreezeThreshold = .never
         }
         defer { sleepDefaults?.removePersistentDomain(forName: sleepDomain) }
+        // Every other setting the model saves (picture in picture, video in the sidebar, Peek,
+        // shortcuts, Warn Before Quitting, ...) goes to a scratch domain for the whole run: a step
+        // that changes one and puts it back never touches the person's store (SelfTestDefaultsWatch).
+        let settingsDomain = "darni-selftest-settings-\(UUID().uuidString)"
+        if let settingsDefaults = UserDefaults(suiteName: settingsDomain) {
+            model.externalLinkDefaults = settingsDefaults
+            // The toolbar's pins too (extensionChecks gives the controller a scratch of its own later).
+            model.extensions.defaults = settingsDefaults
+        }
+        defer { UserDefaults(suiteName: settingsDomain)?.removePersistentDomain(forName: settingsDomain) }
         // A temp session file: the user's window-session.json is never read or written.
         let sessionFile = shellData.appendingPathComponent("window-session.json")
         let shell = ChromiumShell(runtime: runtime, autosavesFrames: false, sessionFile: sessionFile)
@@ -6179,6 +6197,12 @@ extension ChromiumSelfTest {
             syncEngine: LocalSyncEngine(),
             faviconStore: FaviconStore(directory: nil)
         )
+        // Settings to a scratch domain for this run too (SelfTestDefaultsWatch).
+        let coldSettingsDomain = "darni-selftest-settings-\(UUID().uuidString)"
+        if let settingsDefaults = UserDefaults(suiteName: coldSettingsDomain) {
+            model.externalLinkDefaults = settingsDefaults
+        }
+        defer { UserDefaults(suiteName: coldSettingsDomain)?.removePersistentDomain(forName: coldSettingsDomain) }
         let shell = ChromiumShell(runtime: runtime, autosavesFrames: false, sessionFile: scratch.appendingPathComponent("window-session.json"))
         let shellStarted = Date()
         shell.start(model: model)
