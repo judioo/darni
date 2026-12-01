@@ -74,6 +74,10 @@ protocol WebEngine: AnyObject {
     var automaticPeekSourceURL: URL? { get set }
 
     func load(_ url: URL)
+    /// A load this engine was asked for (`load`, `loadPageLink`) that has not committed or ended
+    /// yet. It is newer than the tab's stored page, so showing the tab never replaces it
+    /// (`BrowserViewModel.loadStoredPageIfNeeded`).
+    var hasPendingLoad: Bool { get }
     /// A page-sourced context-menu navigation, never a typed visit.
     func loadPageLink(_ url: URL)
     /// `ignoringCache` is the hard reload (Shift+Cmd+R).
@@ -115,6 +119,8 @@ protocol WebEngine: AnyObject {
 }
 
 extension WebEngine {
+    /// Engines that do not track it (test engines): none pending.
+    var hasPendingLoad: Bool { false }
     func loadPageLink(_ url: URL) { load(url) }
     func reload() { reload(ignoringCache: false) }
 

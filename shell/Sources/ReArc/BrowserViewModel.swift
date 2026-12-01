@@ -1457,9 +1457,7 @@ final class BrowserViewModel {
                 let pid = profileID(for: tab)
                 let engine = engineHost.engine(for: tab, profileID: pid)
                 configureLinkPeek(on: engine, tab: tab)
-                if engine.currentURL != tab.url {
-                    engine.load(tab.url)
-                }
+                loadStoredPageIfNeeded(engine, for: tab)
                 wireMediaObserver(for: tab)
                 syncBoosts(for: tab)
             }
@@ -1469,9 +1467,7 @@ final class BrowserViewModel {
         markTabOpened(tab.id)
         let engine = engineHost.engine(for: tab, profileID: profileID(for: tab))
         configureLinkPeek(on: engine, tab: tab)
-        if engine.currentURL != tab.url {
-            engine.load(tab.url)
-        }
+        loadStoredPageIfNeeded(engine, for: tab)
         // Its page comes back after an unload: not drawn until it has drawn something.
         if backFromUnload.contains(tab.id) { beginPageReturn(tab.id, engine: engine) }
         (engine as? PageZoomRefreshing)?.refreshZoomFactor()
