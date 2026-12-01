@@ -433,9 +433,9 @@ struct PrivateWindowView: View {
                 .readerOverlay(model, tabID: window.selectedTabID, engine: window.engine)
         }
         .frame(minWidth: 480, minHeight: 360)
-        // DB-01: an extension allowed in Incognito debugs this window's page (its engine's shell ID is the window's).
+        // DB-01: an extension allowed in Incognito debugs this window's page (its engine's shell ID is its tab's).
         .overlay(alignment: .top) {
-            DebuggerMarkerLayer(model: model, tabIDs: [window.id], toolbarHeight: 36, cornerRadius: 0)
+            DebuggerMarkerLayer(model: model, tabIDs: [window.selectedTabID], toolbarHeight: 36, cornerRadius: 0)
         }
         .background(Color.purple.opacity(0.08))
         .background(PrivateWindowReader(window: window))

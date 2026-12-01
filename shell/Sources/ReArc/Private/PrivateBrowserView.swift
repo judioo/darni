@@ -76,6 +76,8 @@ struct PrivateBrowserWindowView: View {
             .findBar(model.findBar, for: tab.engine)
             // The reader here loads no picture: its page is not this window's session.
             .readerOverlay(model, tabID: tab.id, engine: tab.engine)
+            // DB-01: the page edge and strip with Stop when an extension debugs this tab.
+            .overlay(alignment: .top) { DebuggerMarkerLayer(model: model, tabIDs: [tab.id], cornerRadius: fullscreen ? 0 : Self.cardRadius) }
             .background(Color(nsColor: .windowBackgroundColor))
             .clipShape(RoundedRectangle(cornerRadius: fullscreen ? 0 : Self.cardRadius, style: .continuous))
             .shadow(color: .black.opacity(fullscreen ? 0 : 0.12), radius: 2, y: 0.5)
@@ -293,6 +295,9 @@ private struct PrivateTabRow: View {
             favicon: tab.isBlank ? nil : engine.faviconData.flatMap(NSImage.init(data:)),
             isSelected: window.selectedTabID == tab.id,
             showsAudibleIndicator: false,
+            // DB-01: an extension allowed in Incognito debugging this page marks its row, as in the sidebar
+            // (a private tab's id is its engine's shell id, which the debugger session names).
+            debuggerHelp: DebuggerSessionText.rowHelp(model.controllingSessions(onTab: tab.id)),
             activity: engine.activity,
             onSelect: { window.select(tab.id) },
             onClose: { model.closePrivateTab(tab.id, in: window) },

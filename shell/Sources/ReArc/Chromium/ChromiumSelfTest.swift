@@ -8428,12 +8428,68 @@ extension ChromiumSelfTest {
         _ = store.removeSpace(otherSpace.id)
         log("PASS debugger marker (5): a session on a tab in a space not on screen marks that space's icon, and the mark goes on detach")
 
+        // 5b. A private window (security DB-01, after main's full private window): the fixture,
+        // allowed in Incognito as a person allows it, debugs a private tab; that tab's row in the
+        // private window's list is marked and its page has the strip; Stop ends it. Allowing it
+        // reloads the fixture, so its next click attaches to the clicked tab again ("a1").
+        if runtime.capabilities.extensionCurrentWindowIncognito {
+            let privateWindow = model.openPrivateWindow(url: try XUnwrap(URL(string: "\(base)/dbgsel-private"), "url"))
+            guard let privateEngine = privateWindow.engine as? ChromiumEngine else {
+                throw Failure(description: "debugger marker: the private window's engine is not Chromium")
+            }
+            let privateTabID = privateWindow.selectedTabID
+            try await wait("debugger marker: the private tab loaded", timeout: 20) {
+                privateEngine.currentURL?.path == "/dbgsel-private" && !privateEngine.isLoading && privateEngine.attachmentID != nil
+            }
+            try check(privateEngine.shellID == privateTabID, "debugger marker: the private tab's id is not its engine's shell id")
+            (NSApp as NSObject).accessibilitySetValue(true, forAttribute: NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface"))
+            defer { (NSApp as NSObject).accessibilitySetValue(false, forAttribute: NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")) }
+            model.selectTab(tab.id)
+            model.openPageInNewTab(try XUnwrap(URL(string: "chrome://extensions/"), "url"), title: "Extensions")
+            guard let pageTab = store.selectedTab, pageTab.url.scheme == "chrome",
+                  let page = model.engineHost.engine(forTabID: pageTab.id, profileID: model.profileID(for: pageTab)) as? ChromiumEngine else {
+                throw Failure(description: "debugger marker: chrome://extensions did not open in a tab")
+            }
+            try await wait("debugger marker: chrome://extensions loaded", timeout: 20) { page.attachmentID != nil && !page.isLoading }
+            try await setPageToggle(named: "Developer mode", on: true, in: page)
+            page.load(try XUnwrap(URL(string: "chrome://extensions/?id=\(fixtureID)"), "url"))
+            try await setPageToggle(named: "Allow in Incognito", on: true, in: page)
+            try await waitAsync("debugger marker: the fixture in the private tab's list", timeout: 30) {
+                controller.refresh(privateEngine, scale: 2)
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                return controller.actions(for: privateEngine).contains { $0.id == fixtureID }
+            }
+            controller.run(fixtureID, for: privateEngine, anchor: nil)
+            try await wait("debugger marker: the private tab marked", timeout: 15) { model.debuggerSessions.isDebugged(privateTabID) }
+            let help = DebuggerSessionText.rowHelp(model.controllingSessions(onTab: privateTabID))
+            try check(help != nil && model.controllingSessions(onTab: privateTabID).map(\.extensionID) == [fixtureID],
+                      "debugger marker: the private tab's row is not marked: \(help ?? "no help")")
+            log("PASS debugger marker (5b): an extension allowed in Incognito debugging a private tab marks its row in the "
+                + "private window's list ('\(help ?? "")') and its page; the session names the private tab")
+            model.stopDebugging(tab: privateTabID)
+            try await wait("debugger marker: the private tab's mark gone after Stop", timeout: 10) { !model.debuggerSessions.isDebugged(privateTabID) }
+            try await setPageToggle(named: "Allow in Incognito", on: false, in: page)
+            model.deleteTab(pageTab.id)
+            model.closePrivateWindow(privateWindow)
+            model.selectTab(tab.id)
+            try await wait("debugger marker: back on tab A", timeout: 15) { store.selectedTab?.id == tab.id }
+            try await waitAsync("debugger marker: the fixture's action back", timeout: 20) {
+                controller.refresh(engine, scale: 2)
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                return action() != nil
+            }
+            log("PASS debugger marker (5b): Stop ends the private tab's session and its mark goes")
+        } else {
+            log("ABI-GAP extension_current_window_incognito not advertised: the private window's debugger mark is not checked")
+        }
+
         // 6. Turn Off (tab/115), last: the fixture attaches again (it was stopped before), the strip
         // offers Turn Off, and Turn Off disables it in the session's profile; its session ends and its
         // action leaves the toolbar. Turning it on again is the person's, in the extensions UI.
         if runtime.capabilities.extensionDisable {
-            try check(try await click("reattach for Turn Off", until: { $0 == "a6" || $0.hasPrefix("e") }) == "a6",
-                      "debugger marker: the last attach failed")
+            // "a6" in order; "a1" when step 5b's Allow in Incognito reloaded the fixture (its count restarts).
+            let last = try await click("reattach for Turn Off", until: { $0.hasPrefix("a") || $0.hasPrefix("e") })
+            try check(last == "a6" || last == "a1", "debugger marker: the last attach failed ('\(last)')")
             try await wait("debugger marker: marked again", timeout: 10) { model.debuggerSessions.isDebugged(tab.id) }
             let session = try XUnwrap(model.debuggerSessions.reattachedAfterStop(onTab: tab.id).first, "Turn Off offered")
             model.turnOffDebuggingExtension(session)
@@ -8447,7 +8503,6 @@ extension ChromiumSelfTest {
         } else {
             log("ABI-GAP extension_disable not advertised: Turn Off opens the extension's page (tab/115)")
         }
-        log("SKIP debugger marker (private window): the fixture is not allowed in Incognito here; on screen QA until the page-toggle helper is merged")
     }
 
     /// Security RC-2026.1122.1231 FX-02 and FX-01, with the flood fixture and
