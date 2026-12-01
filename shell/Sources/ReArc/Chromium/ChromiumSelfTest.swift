@@ -481,6 +481,9 @@ final class ChromiumSelfTest {
     /// no answer; on, the fixture host answers; another extension cannot reach it; off again, no
     /// answer. The fixture host is this step's own ad-hoc binary (never OpenAI's): the pinned
     /// signer refuses it, and only an unshipped bundle's test requirement (its cdhash) admits it.
+    /// On the main actor: the engine's extension action calls must come from the main thread
+    /// (rearc_extension_actions.cc checks it; run 3 on 2026-12-01 stopped there).
+    @MainActor
     private func openAIHostChecks(engine: ChromiumEngine) async throws {
         let host = PinnedNativeHost.openAI
         guard let data = runtime.userDataDir else { return log("SKIP OpenAI host: the run has no user data folder") }
