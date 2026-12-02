@@ -179,9 +179,12 @@ class ScreenRunGuardTests(unittest.TestCase):
         self.assertIn("CHECK before the self-test: input 60 s ago", self.log_text())
         self.assertEqual(self.phase(1), "build", "the self-test never started")
         self.assert_tree_gone(1)
+        # Attempt 2 starts from its beginning: it waits for "go" again (else it can be past its
+        # build before this test looks at it).
+        (self.dir / "go").unlink()
         self.set_state(AWAY.format(front=os.getpid()))
         self.reach_build(2)
-        self.wait_for("attempt 2's self-test", lambda: self.phase(2) == "selftest")
+        self.reach_selftest(2)
         self.finish(0)
 
     def test_the_gate_file_going_or_the_screen_locking_stops_the_run(self):
@@ -255,6 +258,8 @@ class SelfTestPostingTests(unittest.TestCase):
         default = text.split('PERSON_TYPES="${SCREEN_GUARD_PERSON_TYPES:-', 1)[1].split("}", 1)[0].split()
         for t in ("1", "2", "5", "6", "10", "12", "22"):
             self.assertIn(t, default)
+        # Only measured types: the self-test's session-tap click moves type 32 (run 5e, 12-02).
+        self.assertEqual(sorted(map(int, default)), [1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 22, 25, 26, 27])
 
 
 class ReleaseScreenCheckTests(unittest.TestCase):
