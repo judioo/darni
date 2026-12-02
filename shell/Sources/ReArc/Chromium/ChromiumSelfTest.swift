@@ -8972,13 +8972,21 @@ extension ChromiumSelfTest {
                 store.selectedTab?.id == tab.id && engine.leaseHolder?.window != nil
             }
         }
+        /// Whether the engine has made `page`'s tab and committed `path` in it. The shell's own
+        /// state is not enough: a new engine has its tab ID and the address it was asked for, and
+        /// is not loading, before the engine's `created` event (which `liveEngineTabs` counts) has
+        /// arrived, and the fixture finds tabs by their address in the engine.
+        func engineLoaded(_ page: ChromiumEngine, _ path: String) -> Bool {
+            page.tabID != 0 && runtime.liveEngineTabs[page.tabID] == page.engineProfileID
+                && page.committedURL?.path == path && page.currentURL?.path == path && !page.isLoading
+        }
         /// Loads `item` by showing it, and gives its engine tab.
         func load(_ item: Tab, path: String) async throws -> UInt64 {
             model.selectTab(item.id)
             var id: UInt64 = 0
             try await wait("tabs.remove: \(path) loaded", timeout: 20) {
                 guard let page = model.engineHost.engine(forTabID: item.id, profileID: model.profileID(for: item)) as? ChromiumEngine,
-                      page.currentURL?.path == path, !page.isLoading, page.tabID != 0 else { return false }
+                      engineLoaded(page, path) else { return false }
                 id = page.tabID
                 return true
             }
@@ -9023,7 +9031,7 @@ extension ChromiumSelfTest {
             back = store.displayTabs().first { $0.url.path == "/pk01-remove-today" }
             guard let back, let page = model.engineHost.engine(forTabID: back.id, profileID: model.profileID(for: back)) as? ChromiumEngine
             else { return false }
-            return page.currentURL?.path == "/pk01-remove-today" && !page.isLoading && page.tabID != 0
+            return engineLoaded(page, "/pk01-remove-today")
         }
         log("PASS PK-01 tabs.remove (1): an extension closed a Today tab and a pinned tab; the Today tab's row went to the archive "
             + "and ⇧⌘T brought it back, the pinned tab stayed unloaded, the tab on screen stayed, and the profile's engine tabs "
@@ -9039,7 +9047,8 @@ extension ChromiumSelfTest {
             var session: UInt64 = 0, closingTab: UInt64 = 0
             try await wait("tabs.remove: the private tabs loaded", timeout: 20) {
                 guard let first = privateWindow.tabs.first?.engine as? ChromiumEngine, let other = second.engine as? ChromiumEngine,
-                      other.currentURL?.path == "/pk01-remove-private", !other.isLoading, other.tabID != 0, first.tabID != 0 else { return false }
+                      engineLoaded(other, "/pk01-remove-private"), first.tabID != 0,
+                      runtime.liveEngineTabs[first.tabID] == first.engineProfileID else { return false }
                 session = other.engineProfileID
                 closingTab = other.tabID
                 return true
