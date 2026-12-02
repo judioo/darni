@@ -90,6 +90,15 @@ enum DebuggerStripMetrics {
     static func room(offersTurnOff: Bool) -> CGFloat { height(offersTurnOff: offersTurnOff) + gapBelow }
 }
 
+private extension View {
+    /// The strip's capsule: drawn as a toast is, with DB-01's edge colour. The strip's row and its Turn Off row both.
+    func debuggerCapsule() -> some View {
+        background(.regularMaterial, in: Capsule())
+            .overlay(Capsule().strokeBorder(DebuggerMarker.color.opacity(0.6), lineWidth: 1))
+            .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+    }
+}
+
 /// The strip: drawn as a toast is, with the extension's icon (its name is its
 /// own claim; the icon and, in the tooltip, its ID make it checkable) and
 /// Stop. Turn Off, for an extension that attached again after a Stop, is in a
@@ -131,9 +140,7 @@ struct DebuggerStrip: View {
         }
         .padding(.horizontal, 12)
         .frame(height: ShellToastView.height)
-        .background(.regularMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(DebuggerMarker.color.opacity(0.6), lineWidth: 1))
-        .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+        .debuggerCapsule()
     }
 
     /// Its own size whatever the strip's is: a long name runs on past the strip's trailing edge, under it.
@@ -147,9 +154,7 @@ struct DebuggerStrip: View {
         }
         .padding(.horizontal, 10)
         .frame(height: DebuggerStripMetrics.turnOffRowHeight)
-        .background(.regularMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(DebuggerMarker.color.opacity(0.6), lineWidth: 1))
-        .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+        .debuggerCapsule()
         .fixedSize()
     }
 }
