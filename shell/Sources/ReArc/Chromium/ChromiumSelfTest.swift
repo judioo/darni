@@ -7109,11 +7109,12 @@ extension ChromiumSelfTest {
     /// Throws when the screen cannot be read: a black player must not pass.
     @MainActor
     private func onScreenVideo(_ view: NSView, label: String) async throws -> String {
-        // The release bundle has no Screen Recording grant and the gate must not ask for one:
-        // without it the screen goes unchecked, said plainly in the log (the compositor's copy
+        // Only when the person running the self-test opted in (`SelfTestScreenCapture`): a capture
+        // can raise a screen-access prompt even with Screen Recording granted, and a screen run asks
+        // nothing. Otherwise the screen goes unchecked, said plainly in the log (the compositor's copy
         // alone passed on black in 677, so the release notes for a build say when this was skipped).
-        guard CGPreflightScreenCaptureAccess() else {
-            log("SCREEN NOT CHECKED: \(label): no Screen Recording access, so only the compositor's copy was read")
+        if let why = SelfTestScreenCapture.currentSkipReason() {
+            log("SCREEN NOT CHECKED: \(label): \(why), so only the compositor's copy was read")
             return "screen not checked"
         }
         guard let window = view.window else { throw Failure(description: "\(label): the video view is in no window") }
