@@ -87,6 +87,7 @@ final class BrowserViewModel {
     var mediaStateByTab: [Tab.ID: WebMediaState] = [:] {
         didSet {
             mediaControls.update(media: mediaStateByTab)
+            notePlaybackChanges(from: oldValue)
             reconcileLivePlacements()
         }
     }
@@ -105,30 +106,53 @@ final class BrowserViewModel {
     var liveVideoStills: [Tab.ID: NSImage] = [:]
     /// The row the sidebar list scrolls to (the media strip's go to tab).
     var sidebarRowReveal: SidebarReveal?
-    /// Tabs whose next PiP session was asked for in the floating panel ("Open Picture in Picture").
-    @ObservationIgnored var livePanelRequests: Set<Tab.ID> = []
-    /// ReArc > Video in Sidebar: a live video plays in the sidebar above its
-    /// strip instead of a floating panel (a ReArc addition; off by default,
-    /// since Arc shows only the strip).
-    var embedsVideoInSidebar = UserDefaults.standard.object(forKey: BrowserViewModel.embedsVideoInSidebarKey) as? Bool ?? false {
-        didSet {
-            externalLinkDefaults.set(embedsVideoInSidebar, forKey: Self.embedsVideoInSidebarKey)
-            for (id, placement) in livePlacements where placement != .minimized {
-                livePlacements[id] = embedsVideoInSidebar ? .sidebar : .panel
-            }
-        }
+    /// Live videos taken away from their player (the page went to another site): no
+    /// placement until the engine reports the session over (`endVideoOutsidePage`).
+    @ObservationIgnored var revokedLiveVideos: Set<Tab.ID> = []
+    /// The origin each tab's page had when its video left it (Picture in Picture began),
+    /// private tabs included, by the tab's id. A commit on another origin ends the video.
+    @ObservationIgnored var videoOrigins: [UUID: String] = [:]
+    /// Where each tab's next PiP session was asked to show (the strip's Pop
+    /// Out and Show in Sidebar, the panel for a covered window).
+    @ObservationIgnored var livePlacementRequests: [Tab.ID: LiveVideoPlacement] = [:]
+    /// Settings › Advanced › When you leave a playing video: Picture in
+    /// Picture, the sidebar or the controls alone (`VideoLeaveMode`). It
+    /// decides only what leaving a tab does; a video already showing stays
+    /// where it is. It replaced Automatic Picture in Picture and Video in
+    /// Sidebar (`migrateVideoLeaveMode`).
+    var videoLeaveMode = VideoLeaveMode.load(from: .standard) {
+        didSet { if videoLeaveMode != oldValue { videoLeaveMode.save(to: externalLinkDefaults) } }
     }
     var tabMuteModel = TabMediaMuteModel()
     private(set) var windowOcclusionState: WindowOcclusionState = .visible
     private var autoPiPTriggeredThisOcclusion: Set<Tab.ID> = []
     /// Tabs ReArc put in PiP on a tab switch; showing one again brings its video back.
     @ObservationIgnored var autoPiPEnteredTabIDs: Set<Tab.ID> = []
+    /// Tabs whose playback (or call) began after the person acted on that page, or
+    /// from Darni's own play button: only their video may leave the page by itself
+    /// (`AutoPiPPolicy.refusal`). Asked of the engine at each start (`PageActivationReporting`).
+    @ObservationIgnored var videosStartedByPerson: Set<Tab.ID> = []
+    /// Tabs the self-test (or a test) vouches for: its fixture video is silent and starts by
+    /// itself, so by the rule it never leaves its page, and the steps about what leaving then
+    /// does stand in for the sound and the person's start. Nothing in the app adds to it
+    /// (`VideoLeaveSourceRulesTests`).
+    @ObservationIgnored var vouchedVideos: Set<Tab.ID> = []
+    /// Tabs whose engine has been asked and has not answered yet: one question at a time per tab,
+    /// however fast a page starts and stops its media.
+    @ObservationIgnored var activationQuestionsPending: Set<Tab.ID> = []
+    /// Tabs the person just pressed play for in Darni's own controls: the playback that follows is theirs.
+    @ObservationIgnored var personPlayRequests: [Tab.ID: Date] = [:]
+    /// The person's last key, button or swipe in a Darni window: what "left the tab by
+    /// their own act" is measured from (`AutoPiPPolicy.personActWindow`).
+    @ObservationIgnored var lastPersonAct: Date?
+    /// Above 0 while a page, an extension or another app is changing what is on screen
+    /// (`asProgram`): a tab that leaves the screen then was not left by the person.
+    @ObservationIgnored var programActDepth = 0
+    /// The app's own startup migrates settings once the engine is known (`migrateVideoLeaveMode`).
+    /// A model a test or the self-test builds does not: it has no say over the person's settings.
+    @ObservationIgnored var migratesSettingsOnStartup = false
     /// The tabs on screen at the last selection change (what "switched away" compares with).
     @ObservationIgnored var pipVisibleTabIDs: Set<Tab.ID> = []
-    /// ReArc > Automatic Picture in Picture (Arc's setting; on by default).
-    var automaticPictureInPicture = UserDefaults.standard.object(forKey: BrowserViewModel.automaticPictureInPictureKey) as? Bool ?? true {
-        didSet { externalLinkDefaults.set(automaticPictureInPicture, forKey: Self.automaticPictureInPictureKey) }
-    }
 
     // MARK: Settings window (wave 35)
 
@@ -1048,6 +1072,7 @@ final class BrowserViewModel {
         // The first launch with a card sets ReArc's start date.
         membershipCard.loadInBackground()
         locateOnePasswordAppIfPromptMayShow()
+        if migratesSettingsOnStartup { migrateVideoLeaveMode() }
         loadSelectedIfNeeded()
         if wasDeferred { restoreLittleArcWindowsIfNeeded() }
         MainActor.assumeIsolated { livePanel.track() }
@@ -1586,6 +1611,7 @@ final class BrowserViewModel {
         let resolvedTitle = (title?.isEmpty == false) ? title : nil
         let fallback = store.tab(withID: tabID)?.title ?? url.host() ?? "Page"
         store.updateTab(tabID, title: resolvedTitle ?? fallback, url: url)
+        videoPageCommitted(tabID, url: url)
         noteTitleForTidy(tabID)
         // The new URL can change which boosts apply: this tab's now, the rest with the follow-up.
         if let tab = store.tab(withID: tabID) {
@@ -1620,7 +1646,10 @@ final class BrowserViewModel {
                 .removeDuplicates()
                 .receive(on: DispatchQueue.main)
                 .sink { [weak self] state in
+                    let wasInCall = self?.captureStateByTab[tab.id] != nil
                     self?.captureStateByTab[tab.id] = state.isInCall ? state : nil
+                    // A call that starts is asked what a playback that starts is: did the person act on this page?
+                    if state.isInCall, !wasInCall { self?.askWhetherPersonStarted(tab.id) }
                     self?.screenShareCaptureChanged(tab.id, live: state.isCapturingDisplay)
                 }
         }
@@ -1695,20 +1724,19 @@ final class BrowserViewModel {
             candidates = store.visibleSpaces.flatMap { store.displayTabs(in: $0.id) }
         }
         for candidate in candidates {
-            let state = mediaState(for: candidate.id)
-            let hasVideo = state.isPlaying && state.canPictureInPicture && !state.isPictureInPicture
-            guard automaticPictureInPicture else { return }
+            // A covered window only ever gets a floating window: its sidebar is covered too.
+            guard effectiveVideoLeaveMode == .pictureInPicture else { return }
             let decision = AutoPiPPolicy.shouldAutoPiP(
                 host: candidate.url.host(),
                 occlusionState: windowOcclusionState,
                 now: Date(),
-                hasPlayingVideo: hasVideo,
+                refusal: videoLeaveRefusal(for: candidate.id),
                 settings: store.autoPiPPolicy
             )
             guard case .trigger = decision else { continue }
             guard autoPiPTriggeredThisOcclusion.insert(candidate.id).inserted else { continue }
             // The window is covered, so its sidebar cannot show the video: use the floating panel.
-            if engineHost.supportsLiveVideo { livePanelRequests.insert(candidate.id) }
+            if supportsSidebarVideo { livePlacementRequests[candidate.id] = .panel }
             engineHost.engine(for: candidate, profileID: profileID(for: candidate)).pictureInPicture()
         }
     }
@@ -1726,6 +1754,7 @@ final class BrowserViewModel {
         ),
               let pid = profileID(forTabID: tabID),
               let engine = engineHost.engine(forTabID: tabID, profileID: pid) else { return }
+        notePersonPressedPlay(tabID)
         engine.togglePlayPause()
     }
 

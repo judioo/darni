@@ -622,8 +622,10 @@ PiP.
   `webkitSetPresentationMode` as fallback), which may want a recent user
   gesture. A sidebar row (and a favorite) in PiP shows a PiP badge.
   Clicking the row's badge brings the video back.
-- **Automatic PiP.** Arc's automatic Picture in Picture, on by default
-  (ReArc > Automatic Picture in Picture), saved in user defaults
+- **Automatic PiP.** Arc's automatic Picture in Picture, on by default.
+  Since 2026-12-01 it is one of three choices of Settings › Advanced › When
+  you leave a playing video (`VideoLeaveMode`: Picture in Picture, In the
+  sidebar, Controls only; MINI-PLAYER.md §5.6), saved in user defaults
   (`AutoPiPPolicy.tabSwitchPlan`). Switching away from a tab whose video
   plays puts it in PiP. Showing that tab again brings the video back. A
   PiP started by hand stays when you switch. Only one PiP window
@@ -807,19 +809,20 @@ on its minor and flag (`devtools`, `client_certificates`).
   `ChromiumEngine.liveVideo` exposes the shown one (`LiveVideoHandle`). The
   same view moves between hosts, and the video keeps its native frame rate
   while its tab is hidden.
-  - **Video in Sidebar** (ReArc > Video in Sidebar, on by default; a ReArc
-    addition the user asked for): the video sits in the sidebar above its
+  - **In the sidebar** (first the switch Video in Sidebar, now a choice of
+    "When you leave a playing video"; a ReArc addition the user asked for,
+    and only on an engine with `pip_embedded_in_view`): the video sits in the sidebar above its
     strip row in one 8 pt card, 16:9 at the sidebar's width (height from the
     video's aspect, clamped to 90–160 pt). Hover shows play/pause, back to tab,
-    pop out, close and a scrubber. A click on the video goes to the tab. With
-    the setting on, switching away from a playing video enters PiP even when
-    Automatic Picture in Picture is off, since that is how the video gets to
-    the sidebar. With the sidebar hidden, the video uses the panel.
-  - **Arc mode** (Video in Sidebar off): the video plays in a floating panel
-    (`LiveVideoPanelController`, a non-activating panel above other windows)
-    and its strip is hidden. The panel's minimize collapses it into the strip,
-    whose "Open Picture in Picture" pops it back out. A video popped out from
-    the sidebar gets a "Back to Sidebar" button instead of minimize.
+    pop out, close and a scrubber. A click on the video goes to the tab.
+    Switching away from a playing video enters PiP, since that is how the
+    video gets to the sidebar. With the sidebar hidden, the video uses the panel.
+  - **Picture in Picture** (Arc mode): the video plays in a floating panel
+    (`LiveVideoPanelController`, a non-activating panel above other windows);
+    its strip stays beside it. The panel's Hide Video (minimize) collapses it
+    into the strip, whose "Open Picture in Picture" pops it back out, and its
+    Show in Sidebar docks it. The strip's menu moves one video between the
+    three places whatever the setting says.
   - Close (×) ends PiP and pauses; the paused strip stays. Ending the media
     or closing the tab removes the video. Back to tab ends the session through
     the engine (PiP phase 2) and selects the tab.

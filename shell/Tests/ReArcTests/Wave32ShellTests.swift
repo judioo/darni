@@ -18,16 +18,30 @@ final class Wave32ShellTests: XCTestCase {
         )
         model.tabUnloadDefaults = UserDefaults(suiteName: "rearc-w32-\(UUID().uuidString)")!
         model.externalLinkDefaults = UserDefaults(suiteName: "rearc-w32-links-\(UUID().uuidString)")!
-        model.automaticPictureInPicture = false
+        model.videoLeaveMode = .controlsOnly
         return model
     }
 
     func testCapabilitiesGateEmbeddedVideoOnABI143WithPictureInPicture() {
         let all: (String) -> Bool = { _ in true }
-        XCTAssertFalse(ChromiumCapabilities(abiMinorVersion: 43, hasFeature: all).pipEmbedded,
-                       "off until the engine presents the embedded video on screen")
+        let saved = ChromiumCapabilities.hostsLiveVideo
+        defer { ChromiumCapabilities.hostsLiveVideo = saved }
+        // An engine whose embedded video is drawn below its view (every one before tab/118): off.
+        let before118: (String) -> Bool = { $0 != ChromiumCapabilities.pipEmbeddedInViewFeature }
+        ChromiumCapabilities.hostsLiveVideo = nil
+        XCTAssertFalse(ChromiumCapabilities(abiMinorVersion: 81, hasFeature: before118).pipEmbedded,
+                       "off until the engine presents the embedded video in its view")
+        XCTAssertFalse(ChromiumCapabilities(abiMinorVersion: 81, hasFeature: before118).pipEmbeddedInView)
+        XCTAssertTrue(ChromiumCapabilities(abiMinorVersion: 81, hasFeature: before118).summary.contains("pip_embedded=0"))
+        // The engine that says its picture lands in the view: on, with no defaults key.
+        let fixed = ChromiumCapabilities(abiMinorVersion: 81, hasFeature: all)
+        XCTAssertTrue(fixed.pipEmbedded && fixed.pipEmbeddedInView)
+        XCTAssertTrue(fixed.summary.contains("pip_embedded_in_view=1"))
+        // The defaults key overrides both ways: off for a fixed engine, on to work on one that is not.
+        ChromiumCapabilities.hostsLiveVideo = false
+        XCTAssertFalse(ChromiumCapabilities(abiMinorVersion: 81, hasFeature: all).pipEmbedded, "ReArcHostsLiveVideo NO")
         ChromiumCapabilities.hostsLiveVideo = true
-        defer { ChromiumCapabilities.hostsLiveVideo = false }
+        XCTAssertTrue(ChromiumCapabilities(abiMinorVersion: 81, hasFeature: before118).pipEmbedded, "ReArcHostsLiveVideo YES")
         XCTAssertFalse(ChromiumCapabilities(abiMinorVersion: 42, hasFeature: all).pipEmbedded)
         let current = ChromiumCapabilities(abiMinorVersion: 43, hasFeature: all)
         XCTAssertTrue(current.pipEmbedded)
@@ -81,8 +95,8 @@ final class Wave32ShellTests: XCTestCase {
             b = store.addTab(kind: .today, title: "News", url: URL(string: "https://news.test")!)
             store.selectTab(b.id)
         }
-        XCTAssertFalse(model.embedsVideoInSidebar, "Video in Sidebar is off by default, as in Arc")
-        model.embedsVideoInSidebar = true
+        model.engineHost.liveVideoSupportOverride = true
+        model.videoLeaveMode = .sidebar
         model.mediaStateByTab[a.id] = WebMediaState(isPlaying: true, canPictureInPicture: true, isPictureInPicture: true, hasLiveVideo: true)
         XCTAssertEqual(model.livePlacements[a.id], .sidebar)
         XCTAssertEqual(model.mediaStrips(in: nil), [a.id], "the sidebar card carries the strip row")
@@ -103,9 +117,9 @@ final class Wave32ShellTests: XCTestCase {
 
         model.mediaStateByTab[a.id]?.hasLiveVideo = false
         XCTAssertNil(model.livePlacements[a.id], "the session ended")
-        model.embedsVideoInSidebar = false
+        model.videoLeaveMode = .pictureInPicture
         model.mediaStateByTab[a.id]?.hasLiveVideo = true
         XCTAssertEqual(model.livePlacements[a.id], .panel, "Arc mode: the floating panel")
-        XCTAssertEqual(model.externalLinkDefaults.object(forKey: BrowserViewModel.embedsVideoInSidebarKey) as? Bool, false)
+        XCTAssertEqual(VideoLeaveMode.stored(in: model.externalLinkDefaults), .pictureInPicture)
     }
 }

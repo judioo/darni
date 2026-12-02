@@ -20,7 +20,7 @@ final class Wave33ShellTests: XCTestCase {
         )
         model.tabUnloadDefaults = UserDefaults(suiteName: "rearc-w33-\(UUID().uuidString)")!
         model.externalLinkDefaults = UserDefaults(suiteName: "rearc-w33-links-\(UUID().uuidString)")!
-        model.automaticPictureInPicture = false
+        model.videoLeaveMode = .controlsOnly
         return model
     }
 

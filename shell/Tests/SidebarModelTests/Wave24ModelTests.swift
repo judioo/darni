@@ -96,10 +96,12 @@ final class Wave24ModelTests: XCTestCase {
         from previous: Set<UUID>, to visible: Set<UUID>, media: [UUID: WebMediaState],
         autoEntered: Set<UUID> = [], enabled: Bool = true, settings: AutoPiPPolicyState = AutoPiPPolicyState()
     ) -> AutoPiPTabSwitchPlan {
+        // The person started every video here and left the tab themselves (`VideoLeaveRulesTests` has the refusals).
         AutoPiPPolicy.tabSwitchPlan(
             previouslyVisible: previous, nowVisible: visible, media: media,
             hosts: [a: "video.test", b: "news.test", c: "music.test"],
-            autoEntered: autoEntered, isEnabled: enabled, settings: settings, now: now
+            autoEntered: autoEntered, startedByPerson: Set(media.keys), mutedByPerson: [], leftByPerson: true,
+            isEnabled: enabled, settings: settings, now: now
         )
     }
 

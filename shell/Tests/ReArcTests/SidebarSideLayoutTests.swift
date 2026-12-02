@@ -20,7 +20,7 @@ final class SidebarSideLayoutTests: XCTestCase {
         )
         model.tabUnloadDefaults = UserDefaults(suiteName: "rearc-side-\(UUID().uuidString)")!
         model.externalLinkDefaults = UserDefaults(suiteName: "rearc-side-links-\(UUID().uuidString)")!
-        model.automaticPictureInPicture = false
+        model.videoLeaveMode = .controlsOnly
         return model
     }
 

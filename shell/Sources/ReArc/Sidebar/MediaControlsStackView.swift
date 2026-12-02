@@ -15,8 +15,35 @@ struct MediaStripInfo: Identifiable {
     let isMuted: Bool
     let canPreviousTrack: Bool
     let canNextTrack: Bool
+    /// Where else this video can show (`VideoLeaveMode.moves`): the strip's
+    /// Pop Out, Show in Sidebar and Hide Video.
+    let videoMoves: [VideoLeaveMode]
+
     /// "Open Picture in Picture": the panel was minimized, or the video can enter PiP.
-    let offersPictureInPicture: Bool
+    var offersPictureInPicture: Bool { videoMoves.contains(.pictureInPicture) }
+}
+
+/// A strip's menu (right-click): the tab, its transport, where its video
+/// shows, and close. The mini sidebar's media icon has the same one.
+struct MediaStripMenuItems: View {
+    let model: BrowserViewModel
+    let info: MediaStripInfo
+
+    var body: some View {
+        Button("Back to Tab") { model.goToMediaTab(info.id) }
+        Button(info.isPlaying ? "Pause" : "Play") { model.mediaTogglePlayPause(info.id) }
+        if info.canPreviousTrack { Button("Previous Track") { model.mediaPreviousTrack(info.id) } }
+        if info.canNextTrack { Button("Next Track") { model.mediaNextTrack(info.id) } }
+        Button(info.isMuted ? "Unmute" : "Mute") { model.toggleMute(info.id) }
+        if !info.videoMoves.isEmpty {
+            Divider()
+            ForEach(info.videoMoves, id: \.self) { place in
+                Button(place.moveTitle) { model.moveVideo(info.id, to: place) }
+            }
+        }
+        Divider()
+        Button("Close Mini Player") { model.closeMediaStrip(info.id) }
+    }
 }
 
 /// Arc's media strip tokens (MINI-PLAYER.md §2.1, §2.3).
@@ -205,6 +232,7 @@ struct MediaStripCard: View {
         }
         .background(MediaStripBackground())
         .onHover { isHovering = $0 }
+        .contextMenu { MediaStripMenuItems(model: model, info: info) }
         .help("\(info.title)\n\(info.location)")
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Media controls for \(info.title), in \(info.location)")
@@ -229,6 +257,12 @@ struct MediaStripCard: View {
             }
             .buttonStyle(.plain)
             .help("Back to Tab")
+            if info.videoMoves.contains(.sidebar) {
+                MediaStripButton(systemName: "sidebar.left", size: 11, help: VideoLeaveMode.sidebar.moveTitle) {
+                    model.moveVideo(info.id, to: .sidebar)
+                }
+                .frame(width: 24)
+            }
             if info.offersPictureInPicture {
                 // Two overlapping rectangles; the strip leaves while PiP is open.
                 MediaStripButton(systemName: "rectangle.on.rectangle", size: 11, help: "Open Picture in Picture") {

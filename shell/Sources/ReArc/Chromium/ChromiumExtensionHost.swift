@@ -527,13 +527,18 @@ final class ChromiumExtensionHost: ExtensionToolbarBackend {
             }
             // Back with nothing behind it returns to the link's tab (`TabOpeners`).
             if let sourceTab { model.tabOpeners.record(tab.id, openedBy: sourceTab) }
-            if placement.isActive, space != store.activeSpaceID { store.selectSpace(space) }
-            if case .split(let anchor) = placement, let split = store.splitTab(tab.id, with: anchor) {
-                store.selectSplit(split.id, focusTabID: tab.id)
-                model.loadSelectedIfNeeded()
-            } else if placement.isActive {
-                model.selectTab(tab.id)
+            let show = {
+                if placement.isActive, space != store.activeSpaceID { store.selectSpace(space) }
+                if case .split(let anchor) = placement, let split = store.splitTab(tab.id, with: anchor) {
+                    store.selectSplit(split.id, focusTabID: tab.id)
+                    model.loadSelectedIfNeeded()
+                } else if placement.isActive {
+                    model.selectTab(tab.id)
+                }
             }
+            // A link the person clicked is their act; a page opening a tab by itself is the page's,
+            // and the tab it takes the screen from keeps its video in its strip.
+            if event.userGesture { show() } else { model.asProgram(show) }
             reconcileWindows()
             runtime.respondLinkOpen(event.requestID, tab: tabID)
         }

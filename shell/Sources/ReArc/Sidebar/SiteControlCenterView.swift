@@ -54,7 +54,7 @@ extension BrowserViewModel {
             permissions: sitePermissions.entries(origin: site.origin, scope: engine.pagePrompts.permissionScope),
             permissionsInEngine: sitePermissionsLiveInEngine,
             autoPiP: AutoPiPPolicy.effectiveHostPreference(host: Self.autoPiPHost(site), settings: store.autoPiPPolicy, now: now),
-            autoPiPEnabled: automaticPictureInPicture,
+            autoPiPEnabled: effectiveVideoLeaveMode.showsVideo,
             now: now
         )
     }

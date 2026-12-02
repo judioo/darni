@@ -27,9 +27,8 @@ final class MediaStripElsewhereTests: XCTestCase {
         )
         model.tabUnloadDefaults = UserDefaults(suiteName: "rearc-strip-\(UUID().uuidString)")!
         model.externalLinkDefaults = UserDefaults(suiteName: "rearc-strip-links-\(UUID().uuidString)")!
-        // The owner's settings: Automatic Picture in Picture on, Video in Sidebar off.
-        model.automaticPictureInPicture = true
-        model.embedsVideoInSidebar = false
+        // The owner's setting: Picture in Picture when you leave a playing video.
+        model.videoLeaveMode = .pictureInPicture
         return model
     }
 
@@ -131,7 +130,8 @@ final class MediaStripElsewhereTests: XCTestCase {
         let window = SidebarWindowID()
         f.model.store.registerWindow(window)
         f.model.openSidebarMode(for: window, restoring: .mini)
-        f.model.embedsVideoInSidebar = true
+        f.model.engineHost.liveVideoSupportOverride = true
+        f.model.videoLeaveMode = .sidebar
         f.model.selectSpace(f.playground.id)
         f.model.mediaStateByTab[f.video.id] = WebMediaState(isPlaying: true, canPictureInPicture: true, isPictureInPicture: true, hasLiveVideo: true)
         XCTAssertEqual(f.model.livePlacements[f.video.id], .sidebar)
@@ -319,7 +319,9 @@ final class MediaStripElsewhereTests: XCTestCase {
         let external = NSRect(x: -1696, y: 1117, width: 5120, height: 1415)
         let screens = [main, external]
         let fresh = LiveVideoPanelController.frame(last: nil, naturalSize: CGSize(width: 1920, height: 1080), screens: screens, on: external)
-        XCTAssertEqual(fresh, NSRect(x: external.maxX - 336, y: external.minY + 16, width: 320, height: 180), "bottom right of the window's display")
+        // 320 x 180 of picture over Darni's own source line.
+        XCTAssertEqual(fresh, NSRect(x: external.maxX - 336, y: external.minY + 16, width: 320, height: 180 + LiveVideoPanelLayout.sourceLineHeight),
+                       "bottom right of the window's display")
 
         let onMain = NSRect(x: 1392, y: 16, width: 320, height: 180)
         XCTAssertEqual(LiveVideoPanelController.frame(last: onMain, naturalSize: nil, screens: screens, on: main), onMain,

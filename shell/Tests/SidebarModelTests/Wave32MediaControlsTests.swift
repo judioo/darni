@@ -67,14 +67,17 @@ final class Wave32MediaControlsTests: XCTestCase {
         XCTAssertTrue(LiveVideoPlacement.panel.suppressesStrip)
         XCTAssertEqual(model.strips(visibleTabIDs: [], suppressed: [a]), [])
         XCTAssertFalse(LiveVideoPlacement.minimized.suppressesStrip)
-        XCTAssertTrue(LiveVideoPlacement.minimized.offersBackToPiP)
-        XCTAssertFalse(LiveVideoPlacement.sidebar.offersBackToPiP)
+        // "Open Picture in Picture" in the strip (Arc `isBackToPIPButtonEnabled`): a minimized video can pop out again.
+        XCTAssertTrue(VideoLeaveMode.moves(from: .current(isPictureInPicture: true, placement: .minimized),
+                                           canShowVideo: true, sidebarVideoAvailable: true).contains(.pictureInPicture))
     }
 
     func testPlacementFollowsTheSettingAndNeedsAVisibleSidebar() {
-        XCTAssertEqual(LiveVideoPlacement.initial(embedsInSidebar: true, requestedPanel: false), .sidebar)
-        XCTAssertEqual(LiveVideoPlacement.initial(embedsInSidebar: false, requestedPanel: false), .panel, "Arc mode")
-        XCTAssertEqual(LiveVideoPlacement.initial(embedsInSidebar: true, requestedPanel: true), .panel, "Open Picture in Picture")
+        XCTAssertEqual(LiveVideoPlacement.initial(mode: .sidebar), .sidebar)
+        XCTAssertEqual(LiveVideoPlacement.initial(mode: .pictureInPicture), .panel, "Arc mode")
+        XCTAssertEqual(LiveVideoPlacement.initial(mode: .controlsOnly), .panel, "a video started by hand: the floating panel")
+        XCTAssertEqual(LiveVideoPlacement.initial(mode: .sidebar, requested: .panel), .panel, "Open Picture in Picture")
+        XCTAssertEqual(LiveVideoPlacement.initial(mode: .pictureInPicture, requested: .sidebar), .sidebar, "Show in Sidebar")
         XCTAssertEqual(LiveVideoPlacement.sidebar.effective(sidebarVisible: false), .panel)
         XCTAssertEqual(LiveVideoPlacement.minimized.effective(sidebarVisible: false), .minimized)
     }

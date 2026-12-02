@@ -23,7 +23,7 @@ final class Wave34ShellTests: XCTestCase {
             faviconStore: FaviconStore(directory: nil)
         )
         model.tabUnloadDefaults = UserDefaults(suiteName: "rearc-w34-\(UUID().uuidString)")!
-        model.automaticPictureInPicture = false
+        model.videoLeaveMode = .controlsOnly
         return model
     }
 

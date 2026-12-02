@@ -41,3 +41,100 @@ protocol LiveVideoHandle: AnyObject {
 protocol LiveVideoProviding: AnyObject {
     var liveVideo: (any LiveVideoHandle)? { get }
 }
+
+/// Where the engine's picture lands in a live video's view, read from the
+/// view's own layer tree: what the shell's layer presents, not the
+/// compositor's copy of it (`readPixel`).
+///
+/// Chromium shows a compositor's output through a `CALayerHost`: a layer
+/// with no size that stands for the GPU process's layer tree. That tree is
+/// drawn from the host layer's origin to the right and down the screen,
+/// whatever flips lie above the host (`preservesFlip` is off). So the
+/// picture covers the view only when the host's origin is the view's
+/// top-left corner. From 500 to 1615 it was the bottom-left one: the
+/// engine's view was flipped, AppKit flipped its layer for that, and
+/// Chromium's own flipped layer inside turned it back. The picture was drawn
+/// below the view, the view showed its black background, and the read-back,
+/// which never looks at these layers, went on seeing the video.
+enum LiveVideoPresentation: Equatable {
+    /// The remote layer starts at the view's top-left corner.
+    case inView
+    /// The remote layer starts elsewhere (points, in the view's layer): the
+    /// picture is drawn beside the view, which shows its own black.
+    case outsideView(origin: CGPoint, expected: CGPoint)
+    /// The remote layer, or a layer above it up to the window's, is hidden or
+    /// clear: the engine's own, or a host that keeps the view out of sight.
+    case hidden
+    /// No remote layer in the view: nothing presented yet, or the engine
+    /// draws another way (an IOSurface layer, software compositing).
+    case noRemoteLayer
+
+    /// The picture is on its way to the screen and cannot be seen in the view.
+    var losesThePicture: Bool {
+        switch self {
+        case .outsideView, .hidden: true
+        case .inView, .noRemoteLayer: false
+        }
+    }
+
+    static func of(_ view: NSView) -> LiveVideoPresentation {
+        guard let root = view.layer, let host = remoteLayer(in: root) else { return .noRemoteLayer }
+        var layer: CALayer? = host
+        while let current = layer {
+            if current.isHidden || current.opacity == 0 { return .hidden }
+            layer = current.superlayer
+        }
+        let origin = host.convert(CGPoint.zero, to: root)
+        // The root's coordinates run down the screen when the flips on it and above it leave one.
+        let expected = CGPoint(x: root.bounds.minX, y: root.contentsAreFlipped() ? root.bounds.minY : root.bounds.maxY)
+        let inView = abs(origin.x - expected.x) <= 0.5 && abs(origin.y - expected.y) <= 0.5
+        return inView ? .inView : .outsideView(origin: origin, expected: expected)
+    }
+
+    /// The picture's rect in the view's own coordinates: the view's size (the
+    /// size the engine composes at), drawn to the right and down the screen
+    /// from the remote layer's origin. Nil without a remote layer.
+    static func pictureFrame(in view: NSView) -> CGRect? {
+        guard let root = view.layer, let host = remoteLayer(in: root) else { return nil }
+        let origin = host.convert(CGPoint.zero, to: root)
+        let size = root.bounds.size
+        return root.contentsAreFlipped()
+            ? CGRect(origin: origin, size: size)
+            : CGRect(x: origin.x, y: origin.y - size.height, width: size.width, height: size.height)
+    }
+
+    /// Whether a page's picture can reach anything of Darni's: it must lie
+    /// inside the shell's own host view (the engine view's superview: the
+    /// sidebar card's or the panel's `LiveVideoContainerView`), and that view
+    /// must cut whatever goes past its bounds (security
+    /// PRE-video-leave-modes-tab-118.md §3). The engine decides where its
+    /// layers sit; the cut is the shell's and holds whatever the engine does.
+    enum Containment: Equatable {
+        /// The picture is inside the host, and the host cuts at its bounds.
+        case clippedInsideHost
+        /// The host cuts at its bounds, and the picture lies (partly) outside them: not seen, and misplaced.
+        case outsideHost(picture: CGRect, host: CGRect)
+        /// The host would let a picture past its bounds show.
+        case hostDoesNotClip
+        case noHost
+        case noRemoteLayer
+    }
+
+    static func containment(of view: NSView) -> Containment {
+        guard let host = view.superview else { return .noHost }
+        guard host.layer?.masksToBounds == true else { return .hostDoesNotClip }
+        guard let picture = pictureFrame(in: view) else { return .noRemoteLayer }
+        let inHost = view.convert(picture, to: host)
+        return host.bounds.insetBy(dx: -0.5, dy: -0.5).contains(inHost)
+            ? .clippedInsideHost : .outsideHost(picture: inHost, host: host.bounds)
+    }
+
+    /// The first `CALayerHost` under `layer`, depth first.
+    static func remoteLayer(in layer: CALayer) -> CALayer? {
+        if let hostClass = NSClassFromString("CALayerHost"), layer.isKind(of: hostClass) { return layer }
+        for sublayer in layer.sublayers ?? [] {
+            if let found = remoteLayer(in: sublayer) { return found }
+        }
+        return nil
+    }
+}

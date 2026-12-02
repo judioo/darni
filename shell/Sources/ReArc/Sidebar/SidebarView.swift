@@ -167,7 +167,11 @@ struct SidebarView: View {
             if !creating { model.beginSpaceCreation(in: window, origin: .overscroll) }
             return
         }
-        if id != model.space(in: window).id { model.selectSpace(id) }
+        if id != model.space(in: window).id {
+            // The swipe is the person's act, as a click on a space dot is (`isPersonsAct`).
+            model.notePersonAct()
+            model.selectSpace(id)
+        }
         guard creating else { return }
         pager.whenSettled { [model, pager] in
             if !pager.restsOnCreationPage { model.spaceCreation = nil }

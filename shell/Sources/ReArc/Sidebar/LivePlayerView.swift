@@ -19,9 +19,10 @@ struct LivePlayerCard: View {
             ZStack {
                 Color.black
                 if let video {
+                    // Shown at once, over the card's black. The engine's first-frame event is its first
+                    // layer update, which can come up to 10 s after the picture (viz sends unchanged
+                    // layer parameters again only that often): a card that waits for it is black until then.
                     LiveVideoHostView(video: video, owner: .sidebar)
-                        .opacity(video.hasFirstFrame ? 1 : 0)
-                        .animation(.easeOut(duration: 0.2), value: video.hasFirstFrame)
                     if model.blankLiveVideos.contains(info.id) {
                         LiveVideoStill(model: model, tabID: info.id)
                     }
@@ -30,9 +31,13 @@ struct LivePlayerCard: View {
             }
             .frame(height: CGFloat(height))
             .clipped()
+            // Darni's own line, outside the picture: where the video comes from.
+            VideoSourceLine(label: model.videoSourceLabel(for: info.id), onDark: false)
+                .frame(height: 18)
             MediaStripRow(model: model, info: info)
         }
         .clipShape(RoundedRectangle(cornerRadius: MediaStripMetrics.radius, style: .continuous))
+        .contextMenu { MediaStripMenuItems(model: model, info: info) }
         .background(MediaStripBackground())
         .animation(.spring(response: 0.3, dampingFraction: 0.9), value: height)
         .task(id: video?.overlayID) { await model.watchLiveVideo(info.id) }
@@ -122,11 +127,9 @@ struct LiveVideoControls: View {
                     case .sidebar:
                         overlayButton("pip.exit", help: "Open Picture in Picture") { model.popOutLiveVideo(tabID) }
                     case .panel:
-                        if model.embedsVideoInSidebar {
-                            overlayButton("sidebar.left", help: "Back to Sidebar") { model.dockLiveVideo(tabID) }
-                        } else {
-                            overlayButton("minus", help: "Minimize") { model.minimizeLiveVideo(tabID) }
-                        }
+                        // Both, whatever the setting: it decides only where a video starts.
+                        overlayButton("sidebar.left", help: VideoLeaveMode.sidebar.moveTitle) { model.dockLiveVideo(tabID) }
+                        overlayButton("minus", help: VideoLeaveMode.controlsOnly.moveTitle) { model.minimizeLiveVideo(tabID) }
                     }
                     overlayButton("xmark", help: "Close Player") { model.closeLiveVideo(tabID) }
                 }
@@ -250,6 +253,19 @@ final class LiveVideoContainerView: NSView {
     init(owner: LiveVideoHostView.Owner) {
         self.owner = owner
         super.init(frame: .zero)
+        // The engine's picture is cut to this view, whatever the engine does with its layers: a
+        // page's video never covers Darni's controls, the address field or anything outside its
+        // card (security PRE-video-leave-modes-tab-118.md §3). tab/118 changes where that layer sits.
+        wantsLayer = true
+        clipsToBounds = true
+        layer?.masksToBounds = true
+    }
+
+    /// AppKit makes a layer anew when the view moves between windows: it is cut again.
+    override func makeBackingLayer() -> CALayer {
+        let layer = super.makeBackingLayer()
+        layer.masksToBounds = true
+        return layer
     }
 
     @available(*, unavailable)
