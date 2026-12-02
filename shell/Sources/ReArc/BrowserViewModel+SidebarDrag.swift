@@ -89,9 +89,8 @@ extension BrowserViewModel {
     /// tab of another profile would change session with no question asked
     /// (`asksBeforeProfileDrop` refuses the move, so the strip refuses the drop).
     func canDropOnFavorites(_ id: UUID, of profileID: Profile.ID) -> Bool {
-        if let rows = draggedSelection(id) { return !favoritesRows(rows, of: profileID).isEmpty }
-        guard case .tab = store.entry(withID: id) else { return false }
-        return !store.crossesProfile([id], to: .favorites(profileID))
+        // One row or several: the same rule (`favoritesRows`).
+        !favoritesRows(draggedSelection(id) ?? [id], of: profileID).isEmpty
     }
 
     /// The dragged rows a favorites strip takes: its own profile's plain
@@ -100,6 +99,13 @@ extension BrowserViewModel {
     func favoritesRows(_ ids: [UUID], of profileID: Profile.ID) -> [UUID] {
         let tabs = store.entriesThatCanGo(ids, toFavoritesOf: profileID)
         return store.crossesProfile(tabs, to: .favorites(profileID)) ? [] : tabs
+    }
+
+    /// The dragged rows a section's end (`parent`) takes: a favorites strip's own rule
+    /// (`favoritesRows`), else what `parent` can hold (`SidebarStore.entriesThatCanGo`).
+    func draggedRows(_ ids: [UUID], thatCanGoInto parent: SidebarStore.ItemParent) -> [UUID] {
+        if case .favorites(let profileID) = parent { return favoritesRows(ids, of: profileID) }
+        return store.entriesThatCanGo(ids, into: parent)
     }
 
     // MARK: - The pointer over another window

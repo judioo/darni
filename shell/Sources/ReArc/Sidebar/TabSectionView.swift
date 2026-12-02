@@ -556,10 +556,7 @@ struct SectionEndDropZone: View {
         private func refuses(_ id: UUID?) -> Bool {
             guard let id else { return false }
             let model = zone.model, parent = model.store.resolvedParent(zone.destination)
-            if let rows = model.draggedSelection(id) {
-                if case .favorites(let profileID) = parent { return model.favoritesRows(rows, of: profileID).isEmpty }
-                return model.store.entriesThatCanGo(rows, into: parent).isEmpty
-            }
+            if let rows = model.draggedSelection(id) { return model.draggedRows(rows, thatCanGoInto: parent).isEmpty }
             guard case .favorites(let profileID) = parent else { return false }
             return model.store.crossesProfile([id], to: .favorites(profileID))
         }
@@ -594,8 +591,9 @@ struct SectionEndDropZone: View {
             let count = store.entries(in: store.resolvedParent(zone.destination)).filter { $0.id != dragged }.count
             withAnimation(.easeInOut(duration: 0.15)) {
                 if var selection = zone.model.draggedSelection(dragged) {
-                    if case .favorites(let profileID) = store.resolvedParent(zone.destination) {
-                        selection = zone.model.favoritesRows(selection, of: profileID)
+                    // A favorites strip takes its own rule's rows; any other end moves what it can (`moveEntries`).
+                    if case .favorites = store.resolvedParent(zone.destination) {
+                        selection = zone.model.draggedRows(selection, thatCanGoInto: store.resolvedParent(zone.destination))
                     }
                     zone.model.moveDraggedSelection(selection, appendingTo: zone.destination)
                 } else {
