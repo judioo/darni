@@ -70,6 +70,11 @@ enum Probe {
         } catch let error as GateClosed {
             _ = emit(["ok": false, "error": "\(error)"])
             return 75
+        } catch let error as ScreenNotChecked {
+            // Nothing was captured and no input was posted (a frame-timed key posts only after
+            // its capture has a frame): the harness records the card as not measured.
+            _ = emit(["ok": false, "screen_not_checked": error.reason, "error": "\(error)"])
+            return 1
         } catch {
             _ = emit(["ok": false, "error": "\(error)"])
             return 1
@@ -281,6 +286,7 @@ enum Probe {
 
     /// Records only the app's windows (an app filter on its display) to H.264 MP4.
     static func record(pid: pid_t, out: URL, seconds: Double, fps: Int, stopFile: String?) async throws -> [String: Any] {
+        try ScreenCaptureGate.require()
         let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
         guard let app = content.applications.first(where: { $0.processID == pid }) else { throw Failure("no app with pid \(pid) on screen") }
         let windows = WindowList.normal(pid: pid)
