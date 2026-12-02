@@ -353,8 +353,11 @@ extension BrowserViewModel {
         return selectedTab(in: window)?.id
     }
 
+    /// A drag of several rows offers no split zones: an edge of the page
+    /// takes one pane (owner, 2026-12-02: a drop refuses what it cannot take
+    /// whole; the rows stay where they were).
     func canDropToSplit(_ itemID: UUID, in window: SidebarWindowID?) -> Bool {
-        guard let anchor = splitDropAnchor(in: window) else { return false }
+        guard draggedSelection(itemID) == nil, let anchor = splitDropAnchor(in: window) else { return false }
         return store.canSplit(itemID, onto: anchor)
     }
 

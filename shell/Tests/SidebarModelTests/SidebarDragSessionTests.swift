@@ -86,8 +86,8 @@ final class SidebarDragSessionTests: XCTestCase {
         XCTAssertEqual(today(f.store, f.personal), [welcome] + ids + [news])
         XCTAssertEqual(today(f.store, f.engage), [f.engageTabs[1].id])
 
-        // Refused when the target is one of the rows: nothing moves.
-        XCTAssertEqual(f.store.moveEntries(ids, to: .beside(ids[0], after: true)), [])
+        // The target is one of the rows: the others gather around it, and here they already are.
+        XCTAssertEqual(f.store.moveEntries(ids, to: .beside(ids[0], after: true)), [ids[1]])
         XCTAssertEqual(today(f.store, f.personal), [welcome] + ids + [news])
     }
 

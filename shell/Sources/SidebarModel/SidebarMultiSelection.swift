@@ -65,6 +65,14 @@ public struct SidebarMultiSelection: Equatable, Sendable {
         anchor = id
     }
 
+    /// ⌃⇧-click: takes one row out, keeping the rest. The active row stays
+    /// (it is the page on show). The next ⇧-click's range starts at the
+    /// active row again if this row was the anchor.
+    public mutating func remove(_ id: UUID) {
+        guard id != activeID, others.remove(id) != nil else { return }
+        if anchor == id { anchor = nil }
+    }
+
     /// Drops the rows `keep` refuses (closed, archived, moved away).
     /// Returns the ids that left.
     @discardableResult

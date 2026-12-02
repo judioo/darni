@@ -60,7 +60,7 @@ enum SidebarDropPart { case before, middle, after }
 /// The sidebar's real drop targets driven with no screen: AppKit's dragging
 /// calls on the views SwiftUI's `onDrop` and the plain rows register, for
 /// sidebars laid out off screen, with a private pasteboard that holds what
-/// a sidebar drag holds. Used by `CrossWindowDragTests`.
+/// a sidebar drag holds. Used by `CrossWindowDragTests` and `SidebarMultiDragShellTests`.
 @MainActor
 protocol SidebarDropHarness: XCTestCase {
     /// Released in the test's tearDown.
@@ -171,5 +171,19 @@ extension SidebarDropHarness {
         let target = try XCTUnwrap(destination(in: host, at: point, for: board))
         XCTAssertFalse(target is SidebarPlainRowCell, "the row's SwiftUI drop target is under the drag")
         return target
+    }
+
+    /// What a drag of several rows puts on the pasteboard
+    /// (`SidebarMultiDrag`): the row under the pointer first, as one row's
+    /// drag holds it, then each other row as the sidebar's own type only.
+    func sidebarDrag(of ids: [UUID]) -> NSPasteboard {
+        let board = NSPasteboard(name: NSPasteboard.Name("rearc-multidrag-\(UUID().uuidString)"))
+        board.clearContents()
+        let first = NSPasteboardItem()
+        first.setString(ids[0].uuidString, forType: .string)
+        first.setData(Data(ids[0].uuidString.utf8), forType: SidebarDragPayload.pasteboardType)
+        board.writeObjects([first] + ids.dropFirst().map { SidebarDragPayload.pasteboardItem(for: $0) })
+        pasteboards.append(board)
+        return board
     }
 }

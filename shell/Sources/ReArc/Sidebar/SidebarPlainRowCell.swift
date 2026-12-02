@@ -319,6 +319,7 @@ final class SidebarPlainRowCell: NSView {
         guard hosting == nil, let controller, let rowID else { return }
         guard let root = controller.hostedRoot(for: rowID, cell: self) else { return }
         let view = SidebarCountingHostingView(rootView: root)
+        view.multiDragItems = { [weak controller] host, items in controller?.multiDragItems(in: host, original: items) }
         view.sizingOptions = []
         view.frame = bounds
         view.autoresizingMask = [.width, .height]
@@ -646,7 +647,27 @@ struct SidebarHostedRow: View {
 /// a live row (a tab playing a video) in a window behind otherwise only
 /// raised the window, so choosing that tab there needed a second click.
 final class SidebarCountingHostingView<Content: View>: NSHostingView<Content> {
+    /// The items of a drag of several rows (`SidebarListController.multiDragItems`),
+    /// given SwiftUI's own; nil keeps SwiftUI's.
+    var multiDragItems: ((NSView, [NSDraggingItem]) -> [NSDraggingItem]?)?
+
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    /// A row's `onDrag` begins its session here. A drag that carries the
+    /// window's selection gets one item per row, flying from their places
+    /// into a stack with the count (`SidebarMultiDragLayout`); a drag of one
+    /// row is SwiftUI's as before.
+    override func beginDraggingSession(with items: [NSDraggingItem], event: NSEvent, source: NSDraggingSource) -> NSDraggingSession {
+        guard let several = multiDragItems?(self, items) else {
+            return super.beginDraggingSession(with: items, event: event, source: source)
+        }
+        let session = super.beginDraggingSession(with: several, event: event, source: source)
+        session.draggingFormation = SidebarMultiDragLayout.formation
+        session.draggingLeaderIndex = 0
+        // Let go over nothing: each row flies back to its place, as in Finder.
+        session.animatesToStartingPositionsOnCancelOrFail = true
+        return session
+    }
 
     override func layout() {
         SidebarListCellCounters.layouts += 1

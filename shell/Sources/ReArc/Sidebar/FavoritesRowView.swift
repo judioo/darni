@@ -116,6 +116,11 @@ private struct FavoriteAreaDropDelegate: DropDelegate {
         let draggedTabID = draggedItem(info)
         defer { self.draggedTabID = nil; dropState = nil }
         if let draggedTabID {
+            // Several rows: their plain tabs, in order, after the last favorite.
+            if let rows = model.draggedSelection(draggedTabID) {
+                model.moveDraggedSelection(model.favoritesRows(rows, of: profileID), appendingTo: .favorites(profileID))
+                return true
+            }
             let count = model.store.favorites(in: profileID).filter { $0.id != draggedTabID }.count
             model.moveItem(draggedTabID, to: .favorites(profileID), index: count)
             return true
@@ -146,6 +151,7 @@ private struct FavoriteDropDelegate: DropDelegate {
     /// and only of the strip's own profile (`canDropOnFavorites`).
     private func accepts(_ info: DropInfo) -> Bool {
         guard let dragged = draggedItem(info), dragged != targetTab.id else { return false }
+        if let rows = model.draggedSelection(dragged) { return !rowsForTile(rows).isEmpty }
         guard let profileID = model.store.favoriteOwner(of: targetTab.id) else {
             if case .tab = model.store.entry(withID: dragged) { return true }
             return false
@@ -156,6 +162,15 @@ private struct FavoriteDropDelegate: DropDelegate {
     func validateDrop(info: DropInfo) -> Bool {
         SidebarDragPayload.noteOffered(info, in: window, model: model)
         return true
+    }
+
+    /// Of several dragged rows, those that land beside this tile: the plain
+    /// tabs of the strip's profile (the tile itself among them stays put and
+    /// the others gather around it).
+    private func rowsForTile(_ rows: [UUID]) -> [UUID] {
+        guard let profileID = model.store.favoriteOwner(of: targetTab.id) else { return [] }
+        let tabs = model.favoritesRows(rows, of: profileID)
+        return model.store.canDropEntries(tabs, beside: targetTab.id) ? tabs : []
     }
 
     private func position(_ info: DropInfo) -> SidebarDropPosition {
@@ -184,7 +199,11 @@ private struct FavoriteDropDelegate: DropDelegate {
         }
         guard accepts(info), let draggedTabID else { return false }
         withAnimation(.easeInOut(duration: 0.15)) {
-            model.moveItem(draggedTabID, relativeTo: targetTab.id, after: position(info) == .after)
+            if let rows = model.draggedSelection(draggedTabID) {
+                model.moveDraggedSelection(rowsForTile(rows), relativeTo: targetTab.id, after: position(info) == .after)
+            } else {
+                model.moveItem(draggedTabID, relativeTo: targetTab.id, after: position(info) == .after)
+            }
         }
         SidebarDropHaptics.dropped(moved: true)
         return true
