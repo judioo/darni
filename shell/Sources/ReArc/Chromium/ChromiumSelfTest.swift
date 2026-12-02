@@ -7179,6 +7179,9 @@ enum SelfTestExtensionFixture {
     static let debuggerName = "ReArc selftest debugger"
     /// tab/116: groups the clicked tab, then reads its group back (badge says each).
     static let groupsName = "ReArc selftest groups"
+    /// PK-01: closes every tab at a `/pk01-remove` address with tabs.remove; its badge says
+    /// "<click>:<tabs closed>" (`extensionTabsRemoveChecks`).
+    static let removeName = "ReArc selftest remove"
     /// How many tabs the flood fixture asks for at once: over `ExtensionTabRate.limit`.
     static let floodBurst = ExtensionTabRate.limit + 5
     static let popupSize = CGSize(width: 320, height: 180)
@@ -7392,6 +7395,32 @@ enum SelfTestExtensionFixture {
           } catch (e) { chrome.action.setBadgeText({text: 'e' + clicks}); }
         });
         """)
+        // PK-01 (security MERGE-ef8ecd29e..33ee8c8e3 condition 1): each click closes, with tabs.remove,
+        // every tab whose address has /pk01-remove, once the count has held for a moment (the shell
+        // tells the engine a tab's window after its page loads). Badge "<click>:<closed>".
+        let remove = root.appendingPathComponent("remove")
+        file(remove, "manifest.json", """
+        {"name":"\(removeName)","version":"1.0","manifest_version":3,"background":{"service_worker":"bg.js"},
+         "permissions":["tabs"],"action":{"default_title":"\(removeName)"}}
+        """)
+        file(remove, "bg.js", """
+        let n = 0;
+        const matching = async () => (await chrome.tabs.query({})).filter((t) => t.url && t.url.includes('/pk01-remove'));
+        chrome.action.onClicked.addListener(async () => {
+          const click = ++n;
+          try {
+            let found = [], last = -1;
+            for (let i = 0; i < 40; i++) {
+              found = await matching();
+              if (found.length > 0 && found.length === last) break;
+              last = found.length;
+              await new Promise((ok) => setTimeout(ok, 250));
+            }
+            await Promise.all(found.map((t) => chrome.tabs.remove(t.id)));
+            chrome.action.setBadgeText({text: click + ':' + found.length});
+          } catch (e) { chrome.action.setBadgeText({text: click + ':e'}); }
+        });
+        """)
         // OpenAI's native host (security PRE-openai-native-host.md): a page that sends one message to
         // the host and puts the answer, or the error, in its title.
         let native = root.appendingPathComponent("native"), nativeOther = root.appendingPathComponent("native-other")
@@ -7413,7 +7442,7 @@ enum SelfTestExtensionFixture {
             });
             """)
         }
-        return [popup, click, front, flood, debugger, groups, native, nativeOther]
+        return [popup, click, front, flood, debugger, groups, native, nativeOther, remove]
     }
 
     private static func png(_ size: Int) -> Data {
@@ -8904,6 +8933,174 @@ extension ChromiumSelfTest {
         } else {
             log("ABI-GAP extension_tab_groups_host not advertised: an extension's tab group is not shown (tab/116)")
         }
+        try await extensionTabsRemoveChecks(model: model, store: store, tab: tab, engine: engine, base: base)
+    }
+
+    /// PK-01 on screen (security MERGE-ef8ecd29e..33ee8c8e3, condition 1), with the remove fixture
+    /// and nobody at the keyboard. A page that closes without the shell asking stays closed (no
+    /// engine tab is made for it), and its row does what Chrome's and Arc's would:
+    ///
+    /// 1. An extension's tabs.remove (reason 0, which the shell did not ask for) on a Today tab and a
+    ///    pinned tab: the Today tab's row goes to the archive, and ⇧⌘T brings it back; the pinned tab
+    ///    stays, unloaded. The tab on screen stays.
+    /// 2. The same on a private tab (the fixture allowed in Incognito, as a person allows it): its
+    ///    row goes, and the window and its session stay.
+    /// 3. A Today tab whose page closes itself (window.close()): its row goes and it is not loaded again.
+    ///
+    /// Each checks the profile's engine tabs before and after: the closed ones are gone and none is new.
+    @MainActor
+    private func extensionTabsRemoveChecks(model: BrowserViewModel, store: SidebarStore, tab: Tab, engine: ChromiumEngine,
+                                           base: String) async throws {
+        let controller = model.extensions
+        let name = SelfTestExtensionFixture.removeName
+        func action() -> ExtensionActionItem? { controller.actions(for: engine).first { $0.name == name } }
+        func click(_ label: String, until finished: @escaping (String) -> Bool) async throws -> String {
+            guard let item = action() else { throw Failure(description: "tabs.remove: \(label): the fixture's action is gone") }
+            controller.run(item.id, for: engine, anchor: nil)
+            var badge = ""
+            try await waitAsync("tabs.remove: \(label): the fixture's badge", timeout: 30) {
+                controller.refresh(engine, scale: 2)
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                badge = action()?.badgeText ?? ""
+                return finished(badge)
+            }
+            return badge
+        }
+        func showMainTab(_ label: String) async throws {
+            model.selectTab(tab.id)
+            try await wait("tabs.remove: \(label): the first tab shown", timeout: 15) {
+                store.selectedTab?.id == tab.id && engine.leaseHolder?.window != nil
+            }
+        }
+        /// Loads `item` by showing it, and gives its engine tab.
+        func load(_ item: Tab, path: String) async throws -> UInt64 {
+            model.selectTab(item.id)
+            var id: UInt64 = 0
+            try await wait("tabs.remove: \(path) loaded", timeout: 20) {
+                guard let page = model.engineHost.engine(forTabID: item.id, profileID: model.profileID(for: item)) as? ChromiumEngine,
+                      page.currentURL?.path == path, !page.isLoading, page.tabID != 0 else { return false }
+                id = page.tabID
+                return true
+            }
+            return id
+        }
+        try await showMainTab("start")
+        try await waitAsync("tabs.remove: the fixture's action", timeout: 20) {
+            controller.refresh(engine, scale: 2)
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            return action() != nil
+        }
+        let profile = engine.engineProfileID
+
+        // 1. A Today tab and a pinned tab, both loaded, the first tab on screen.
+        let today = store.addTab(kind: .today, title: "pk01 today", url: try XUnwrap(URL(string: "\(base)/pk01-remove-today"), "url"))
+        let pinned = store.addTab(kind: .today, title: "pk01 pinned", url: try XUnwrap(URL(string: "\(base)/pk01-remove-pinned"), "url"))
+        try check(store.pinTab(pinned.id), "tabs.remove: the pinned tab could not be pinned")
+        let todayTab = try await load(today, path: "/pk01-remove-today")
+        let pinnedTab = try await load(pinned, path: "/pk01-remove-pinned")
+        try await showMainTab("before the remove")
+        let before = runtime.liveEngineTabs(inProfile: profile)
+        try check(before.contains(todayTab) && before.contains(pinnedTab), "tabs.remove: the profile's engine tabs \(before) lack \(todayTab), \(pinnedTab)")
+        let removed = try await click("Today and pinned", until: { $0.hasPrefix("1:") })
+        try check(removed == "1:2", "tabs.remove: the fixture closed '\(removed)' (expected 1:2)")
+        try await wait("tabs.remove: the Today tab's row gone and the pinned tab unloaded", timeout: 15) {
+            store.tab(withID: today.id) == nil && model.isTabUnloaded(pinned.id)
+        }
+        // Time for the views to be laid out again, which is when a closed tab used to be made again.
+        try await Task.sleep(nanoseconds: 700_000_000)
+        let after = runtime.liveEngineTabs(inProfile: profile)
+        try check(after == before.filter { $0 != todayTab && $0 != pinnedTab },
+                  "tabs.remove: the profile's engine tabs were \(before), are \(after): a closed one is left or one was made")
+        try check(store.archivedTabs.contains { $0.id == today.id }, "tabs.remove: the Today tab is not in the archive")
+        try check(store.tab(withID: pinned.id) != nil && store.kind(of: pinned.id) == .pinned
+                  && model.engineHost.engine(forTabID: pinned.id, profileID: model.profileID(for: pinned)) == nil,
+                  "tabs.remove: the pinned tab's row did not stay unloaded")
+        try check(store.selectedTab?.id == tab.id, "tabs.remove: the tab on screen changed to \(store.selectedTab?.title ?? "nothing")")
+        // ⇧⌘T: the Today tab back, with its page.
+        model.reopenClosedTab()
+        var back: Tab?
+        try await wait("tabs.remove: ⇧⌘T brought the Today tab back", timeout: 20) {
+            back = store.displayTabs().first { $0.url.path == "/pk01-remove-today" }
+            guard let back, let page = model.engineHost.engine(forTabID: back.id, profileID: model.profileID(for: back)) as? ChromiumEngine
+            else { return false }
+            return page.currentURL?.path == "/pk01-remove-today" && !page.isLoading && page.tabID != 0
+        }
+        log("PASS PK-01 tabs.remove (1): an extension closed a Today tab and a pinned tab; the Today tab's row went to the archive "
+            + "and ⇧⌘T brought it back, the pinned tab stayed unloaded, the tab on screen stayed, and the profile's engine tabs "
+            + "went from \(before.count) to \(after.count) with none made for the closed ones")
+        if let back { model.deleteTab(back.id) }
+        model.deleteTab(pinned.id)
+        try await showMainTab("after step 1")
+
+        // 2. A private tab: its row goes; the window and its session stay.
+        if runtime.capabilities.extensionCurrentWindowIncognito {
+            let privateWindow = model.openPrivateWindow(url: try XUnwrap(URL(string: "\(base)/a"), "url"))
+            let second = model.openPrivateTab(in: privateWindow, url: try XUnwrap(URL(string: "\(base)/pk01-remove-private"), "url"))
+            var session: UInt64 = 0, closingTab: UInt64 = 0
+            try await wait("tabs.remove: the private tabs loaded", timeout: 20) {
+                guard let first = privateWindow.tabs.first?.engine as? ChromiumEngine, let other = second.engine as? ChromiumEngine,
+                      other.currentURL?.path == "/pk01-remove-private", !other.isLoading, other.tabID != 0, first.tabID != 0 else { return false }
+                session = other.engineProfileID
+                closingTab = other.tabID
+                return true
+            }
+            let sessionBefore = runtime.liveEngineTabs(inProfile: session)
+            (NSApp as NSObject).accessibilitySetValue(true, forAttribute: NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface"))
+            defer { (NSApp as NSObject).accessibilitySetValue(false, forAttribute: NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")) }
+            try await showMainTab("for chrome://extensions")
+            let fixtureID = try XUnwrap(action()?.id, "the remove fixture's ID")
+            model.openPageInNewTab(try XUnwrap(URL(string: "chrome://extensions/"), "url"), title: "Extensions")
+            guard let pageTab = store.selectedTab, pageTab.url.scheme == "chrome",
+                  let page = model.engineHost.engine(forTabID: pageTab.id, profileID: model.profileID(for: pageTab)) as? ChromiumEngine else {
+                throw Failure(description: "tabs.remove: chrome://extensions did not open in a tab")
+            }
+            try await wait("tabs.remove: chrome://extensions loaded", timeout: 20) { page.attachmentID != nil && !page.isLoading }
+            try await setPageToggle(named: "Developer mode", on: true, in: page)
+            page.load(try XUnwrap(URL(string: "chrome://extensions/?id=\(fixtureID)"), "url"))
+            try await setPageToggle(named: "Allow in Incognito", on: true, in: page)
+            try await showMainTab("after Allow in Incognito")
+            try await waitAsync("tabs.remove: the fixture's action back", timeout: 20) {
+                controller.refresh(engine, scale: 2)
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                return action() != nil
+            }
+            // Allowing it reloads the fixture: its next click is its first ("1:1"), else its second.
+            let closed = try await click("private", until: { $0.hasSuffix(":1") || $0.hasSuffix(":e") || $0.hasSuffix(":0") })
+            try check(closed.hasSuffix(":1"), "tabs.remove: the fixture closed '\(closed)' in the private window (expected 1 tab)")
+            try await wait("tabs.remove: the private row gone", timeout: 15) { privateWindow.tab(withID: second.id) == nil }
+            try await Task.sleep(nanoseconds: 700_000_000)
+            let sessionAfter = runtime.liveEngineTabs(inProfile: session)
+            try check(model.privateWindows[privateWindow.id] != nil && privateWindow.tabs.count == 1,
+                      "tabs.remove: the private window closed, or kept \(privateWindow.tabs.count) tabs")
+            try check(sessionAfter == sessionBefore.filter { $0 != closingTab },
+                      "tabs.remove: the private session's engine tabs were \(sessionBefore), are \(sessionAfter)")
+            log("PASS PK-01 tabs.remove (2): an extension allowed in Incognito closed a private tab; its row went, the window and "
+                + "its session stayed, and the session's engine tabs went from \(sessionBefore) to \(sessionAfter)")
+            try await setPageToggle(named: "Allow in Incognito", on: false, in: page)
+            model.deleteTab(pageTab.id)
+            model.closePrivateWindow(privateWindow)
+            try await showMainTab("after step 2")
+        } else {
+            log("ABI-GAP extension_current_window_incognito not advertised: an extension's tabs.remove on a private tab is not checked")
+        }
+
+        // 3. A Today tab whose page closes itself.
+        let closing = store.addTab(kind: .today, title: "pk01 closes itself", url: try XUnwrap(URL(string: "\(base)/pk01-closes-itself"), "url"))
+        let closingTab = try await load(closing, path: "/pk01-closes-itself")
+        let beforeClose = runtime.liveEngineTabs(inProfile: profile)
+        if let page = model.engineHost.engine(forTabID: closing.id, profileID: model.profileID(for: closing)) as? ChromiumEngine {
+            _ = try? await page.evaluate("(setTimeout(() => window.close(), 100), true)", in: .page)
+        }
+        try await wait("tabs.remove: the row of the tab whose page closed itself gone", timeout: 15) { store.tab(withID: closing.id) == nil }
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        let afterClose = runtime.liveEngineTabs(inProfile: profile)
+        try check(afterClose == beforeClose.filter { $0 != closingTab },
+                  "PK-01: after a page closed itself the profile's engine tabs were \(beforeClose), are \(afterClose)")
+        try check(!store.displayTabs().contains { $0.url.path == "/pk01-closes-itself" } && store.archivedTabs.contains { $0.id == closing.id },
+                  "PK-01: the tab whose page closed itself came back, or is not in the archive")
+        log("PASS PK-01 self-closing page (3): a Today tab's window.close() took its row to the archive, and no engine tab was "
+            + "made or loaded for it (\(beforeClose.count) -> \(afterClose.count))")
+        try await showMainTab("after step 3")
     }
 
     /// tab/116 (security PRE-extension-tab-groups.md), with the groups fixture and nobody at the
