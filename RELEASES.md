@@ -24,6 +24,41 @@ that adds the entry, so write it as the last commit before the release, with
 Merged since the last release and not yet in a build. The next release's entry takes these
 lines and this section starts empty again.
 
+## Darni 2026.1203.1805 — 2026-12-03
+
+**New**
+- Video can play in the sidebar again. Since build 749 a video moved to the sidebar showed only a black
+  box, so sidebar video was switched off. The cause was in the engine, which drew the picture just
+  below its frame. That's fixed.
+- One setting for what happens when you leave a tab with a playing video: Settings › Advanced › "When
+  you leave a playing video", with Picture in Picture (the default), In the sidebar, or Controls only
+  (no video, just play, pause, skip and mute in the sidebar). The media strip's menu moves one video
+  between the same places: Pop Out, Show in Sidebar, Hide Video. This replaces the two earlier
+  switches, and your choice there carries over. A video only moves by itself when it plays with sound,
+  you started it, and you left its tab; a silent video that started on its own stays where it is. A
+  private tab's video only ever goes to a floating window, never to the sidebar.
+
+**Changed**
+- Seven more of Chromium's test features are off in every launch. Darni used none of them: password
+  sharing with a remote agent, a context hub, ambient autofill, on-device accessibility annotations
+  (a machine-learning model), the browser restarting itself on a schedule, and Gemini's hotkey.
+  On-device speech recognition, which can download a speech model, is now off with Chromium's other
+  AI features. Darni has no AI features of its own.
+- Compression dictionaries are used only over connections whose certificate chains to a publicly
+  known root, as in Chrome.
+- Darni no longer asks macOS for your default browser or default PDF app when it starts, so start and
+  quit never wait on those checks.
+
+**Fixed**
+- A page that closes itself, or is closed by an extension, no longer comes back as a blank tab. An
+  unpinned tab closed that way goes to the archive like any closed tab, and ⇧⌘T brings it back. Pinned
+  tabs, Favourites and tabs in a group stay in the sidebar, unloaded.
+- When you install or remove the ChatGPT extension, Darni connects it to the ChatGPT app (if you
+  turned that on) without a relaunch.
+- In the strip shown while an extension controls a tab, Stop always stays in the same place, and Turn
+  Off has its own row.
+- After you rename a tab group with Return, the keyboard stays on the group's row.
+
 ## Darni 2026.1202.1741 — 2026-12-02
 
 **New**
