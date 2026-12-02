@@ -122,7 +122,15 @@ tab/104, as the overlay has them.
 Chromium 159 (2026-11-29): GetPreferredColorScheme takes the profile (its
 call in OverrideWebPreferences is upstream's; this patch's lines follow it).
 
-Last rebased: 2026-11-29 onto Chromium 159.0.8154.34 (4deb883708).
+DM-01 (security FINDING-DM-01-dark-mode-webui-profile.md, PRE-next-engine-build-1203.md B,
+2026-12-02): OverrideWebPreferencesAfterNavigation reads kWebKitForceDarkModeEnabled from
+the profile GetProfileForWebPreferences(web_contents) gives (the user profile, the one
+upstream reads it from in that function), not from a profile derived from the WebContents'
+browser context. Chromium 159's in-memory TopChromeWebUIProfile (its window WebUIs, with
+TopChromeWebUISharedRenderer) does not register the preference, and GetBoolean there stopped
+the engine on a CHECK. One line; nothing else in the patch changes.
+
+Last rebased: 2026-12-02 onto Chromium 159.0.8154.56 (3ef1e2e701), amended in place.
 
 Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
 
@@ -153,7 +161,7 @@ index 08e83364a7..58586a74de 100644
  _ReArcEngineSetBlockedCountCallback
  _ReArcTabGetSitePermissions
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index 726e06ebfe..0c27d13af8 100644
+index 0f13e8b9da..d3f35d423d 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
 @@ -1768,6 +1768,8 @@ source_set("core") {
@@ -166,7 +174,7 @@ index 726e06ebfe..0c27d13af8 100644
        "rearc_bridge/rearc_webauthn.cc",
        "rearc_bridge/rearc_webauthn.h",
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
-index 46b299997e..2c7c29c13f 100644
+index 94430af422..329f21a6a6 100644
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
 @@ -9,6 +9,7 @@
@@ -177,7 +185,7 @@ index 46b299997e..2c7c29c13f 100644
  #endif
  
  #include <algorithm>
-@@ -4201,6 +4202,16 @@ GetPreferredColorScheme(const WebPreferences& web_prefs,
+@@ -4215,6 +4216,16 @@ GetPreferredColorScheme(const WebPreferences& web_prefs,
                : blink::mojom::PreferredColorScheme::kLight;
      }
    }
@@ -194,7 +202,7 @@ index 46b299997e..2c7c29c13f 100644
    return {preferred_color_scheme, preferred_root_scrollbar_color_scheme};
  }
  
-@@ -5073,6 +5084,11 @@ void ChromeContentBrowserClient::OverrideWebPreferences(
+@@ -5087,6 +5098,11 @@ void ChromeContentBrowserClient::OverrideWebPreferences(
        GetPreferredColorScheme(*web_prefs,
                                main_frame_site.GetSecurityPrincipal(),
                                web_contents, *profile);
@@ -206,7 +214,7 @@ index 46b299997e..2c7c29c13f 100644
  
    web_prefs->root_scrollbar_theme_color =
        GetRootScrollbarThemeColor(web_contents);
-@@ -5218,6 +5234,19 @@ bool ChromeContentBrowserClient::OverrideWebPreferencesAfterNavigation(
+@@ -5232,6 +5248,17 @@ bool ChromeContentBrowserClient::OverrideWebPreferencesAfterNavigation(
        web_prefs->preferred_root_scrollbar_color_scheme !=
            old_preferred_root_scrollbar_color_scheme;
  
@@ -216,9 +224,7 @@ index 46b299997e..2c7c29c13f 100644
 +  {
 +    const bool force_dark =
 +        rearc::WebsiteDarkModeApplies(web_contents) ||
-+        Profile::FromBrowserContext(web_contents->GetBrowserContext())
-+            ->GetPrefs()
-+            ->GetBoolean(prefs::kWebKitForceDarkModeEnabled);
++        profile->GetPrefs()->GetBoolean(prefs::kWebKitForceDarkModeEnabled);
 +    prefs_changed |= web_prefs->force_dark_mode_enabled != force_dark;
 +    web_prefs->force_dark_mode_enabled = force_dark;
 +  }
@@ -227,7 +233,7 @@ index 46b299997e..2c7c29c13f 100644
    if (auto* theme_client =
            night_mode::WebContentsThemeClient::FromWebContents(web_contents)) {
 diff --git a/chrome/browser/rearc_bridge/rearc_engine_abi.h b/chrome/browser/rearc_bridge/rearc_engine_abi.h
-index 50dfb3e310..6fc891387f 100644
+index f4138a83f7..2135599a0e 100644
 --- a/chrome/browser/rearc_bridge/rearc_engine_abi.h
 +++ b/chrome/browser/rearc_bridge/rearc_engine_abi.h
 @@ -42,7 +42,7 @@ enum {
@@ -239,7 +245,7 @@ index 50dfb3e310..6fc891387f 100644
  
  // kind: 0 created, 1 updated, 2 closed, 3 navigation committed, 4 failed.
  // ABI 1.25 adds kind 5 discarded, 6 discard cleared (also on state refresh).
-@@ -1599,6 +1599,49 @@ REARC_ENGINE_EXPORT ReArcStatus ReArcProfileGetPasswordLeakDetection(
+@@ -1601,6 +1601,49 @@ REARC_ENGINE_EXPORT ReArcStatus ReArcProfileGetPasswordLeakDetection(
  REARC_ENGINE_EXPORT ReArcStatus ReArcProfileSetPasswordLeakDetection(
      uint64_t profile_id, bool enabled);
  
@@ -290,10 +296,10 @@ index 50dfb3e310..6fc891387f 100644
  // microseconds on mach_absolute_time's clock (base::TimeTicks on macOS), the
  // clock of CACurrentMediaTime() and NSEvent.timestamp: host and engine times
 diff --git a/chrome/browser/rearc_bridge/rearc_engine_abi.mm b/chrome/browser/rearc_bridge/rearc_engine_abi.mm
-index d4f8c43571..c1bb2554a6 100644
+index a1541d8e72..34b1d06072 100644
 --- a/chrome/browser/rearc_bridge/rearc_engine_abi.mm
 +++ b/chrome/browser/rearc_bridge/rearc_engine_abi.mm
-@@ -996,6 +996,7 @@ bool ReArcEngineHasFeature(const char* feature) {
+@@ -1002,6 +1002,7 @@ bool ReArcEngineHasFeature(const char* feature) {
           std::string(feature) == "perf_metrics" ||
           std::string(feature) == "task_manager" ||
           std::string(feature) == "content_blocking" ||
