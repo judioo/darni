@@ -741,6 +741,9 @@ final class ChromiumRuntime {
     /// private tab that the engine was asked to make again).
     private(set) var liveEngineTabs: [UInt64: UInt64] = [:]
 
+    /// Tabs the shell asked the engine to force-close whose `tab.closed` has not come yet.
+    private var shellClosesInFlight: Set<UInt64> = []
+
     /// The live tabs of one engine profile, in order.
     func liveEngineTabs(inProfile profileID: UInt64) -> [UInt64] {
         liveEngineTabs.filter { $0.value == profileID }.keys.sorted()
@@ -1029,12 +1032,12 @@ final class ChromiumRuntime {
         }?.key
     }
 
-    /// The shell asked the engine to close the tabs of `key`'s profile: a quit
-    /// is in progress, or the profile's close is. Their `tab.closed` carries
-    /// reason 0, as an extension's `tabs.remove` does; this is what tells the
-    /// shell's own closes apart (`PageClose.requestedByShell`).
-    func isClosingTabs(of key: ChromiumProfileKey) -> Bool {
-        if isStopping { return true }
+    /// The shell asked the engine to close this tab: by itself (`forceCloseTab`), with
+    /// its profile (the profile's close is in progress), or with everything (a quit is).
+    /// Such a `tab.closed` carries reason 0, as an extension's `tabs.remove` does; this
+    /// is what tells the shell's own closes apart (`PageClose.requestedByShell`).
+    func shellAskedToClose(tab tabID: UInt64, of key: ChromiumProfileKey) -> Bool {
+        if isStopping || shellClosesInFlight.contains(tabID) { return true }
         if case .closing = profileStates[key] { return true }
         return false
     }
@@ -1417,6 +1420,7 @@ final class ChromiumRuntime {
         }) { ReArcTabClose(tabID, true, $1, $0) }
         if status == .rearcOK {
             tabClosesInFlight += 1
+            shellClosesInFlight.insert(tabID)
         } else if status != ReArcStatus(REARC_TAB_NOT_FOUND) {
             ChromiumLog.info("ReArcTabClose(\(tabID)) rejected: \(status.rearcName)")
         }
@@ -1503,6 +1507,8 @@ final class ChromiumRuntime {
         )
         if event.kind == .created { liveEngineTabs[event.tabID] = event.profileID }
         if event.kind == .closed { liveEngineTabs[event.tabID] = nil }
+        // Kept until the engine object has heard of the close (`ChromiumEngine.handle`).
+        defer { if event.kind == .closed { shellClosesInFlight.remove(event.tabID) } }
         if event.kind == .created, engines[event.tabID] == nil, takeExpectedExtensionPopup(event.tabID) {
             // An extension action popup (disposition 3, opener = the clicked tab): never a sidebar tab.
             if onExtensionPopupCreated?(event) != true {

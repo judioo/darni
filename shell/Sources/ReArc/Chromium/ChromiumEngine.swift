@@ -394,10 +394,10 @@ final class ChromiumEngine: WebEngine, NavigationCommitReporting, FirstPaintRepo
             if isDiscarded { isLoading = false }
         case .closed:
             // The shell's own closes are marked here, while what it asked for is still known:
-            // this page's close, its profile's, a quit. Reason 0 alone is also an extension's
-            // tabs.remove (`PageClose`).
+            // this page's close (with "Leave site?" or forced), its profile's, a quit. Reason 0
+            // alone is also an extension's tabs.remove (`PageClose`).
             let close = PageClose(reason: event.closedReason,
-                                  requestedByShell: pageCloseRequested || runtime.isClosingTabs(of: profileKey))
+                                  requestedByShell: pageCloseRequested || runtime.shellAskedToClose(tab: tabID, of: profileKey))
             ChromiumLog.info("tab \(tabID) closed (reason \(event.closedReason)) by \(close.who); "
                 + "\(role) page \(shellID.uuidString.prefix(8)) stays closed")
             tabLifetime.closed(close)

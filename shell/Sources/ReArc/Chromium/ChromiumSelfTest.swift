@@ -8188,13 +8188,13 @@ extension ChromiumSelfTest {
         try await wait("⌘T opened a private tab", timeout: 5) { privateWindow.tabs.count == tabs + 1 }
         try check(!model.isCommandBarPresented && model.store.displayTabs().map(\.id) == sidebarTabs,
                   "⌘T in the private window reached the browser window (command bar \(model.isCommandBarPresented))")
-        guard let openedEngine = privateWindow.engine as? ChromiumEngine, openedEngine !== privateEngine else {
-            throw Failure(description: "⌘T in the private window selected no new Chromium page")
-        }
+        // No reference to the new tab's engine is kept here: its tab closes when the shell lets the engine go.
         try await wait("the new private tab's engine tab", timeout: 10) {
-            openedEngine.tabID != 0 && runtime.liveEngineTabs[openedEngine.tabID] == sessionProfile
+            guard let opened = privateWindow.engine as? ChromiumEngine, opened !== privateEngine, opened.tabID != 0 else { return false }
+            return self.runtime.liveEngineTabs[opened.tabID] == sessionProfile
         }
-        let openedTab = openedEngine.tabID
+        let openedTab = (privateWindow.engine as? ChromiumEngine)?.tabID ?? 0
+        try check(openedTab != 0 && openedTab != privateEngine.tabID, "⌘T in the private window selected no new Chromium page")
         try check(runtime.liveEngineTabs(inProfile: sessionProfile) == (sessionTabs + [openedTab]).sorted(),
                   "after ⌘T the private session has engine tabs \(runtime.liveEngineTabs(inProfile: sessionProfile)), not "
                     + "\(sessionTabs) and the new tab \(openedTab)")
