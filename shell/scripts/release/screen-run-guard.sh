@@ -22,12 +22,27 @@
 # screen-run-guard.sh STEP (one argument, not an option): the check of point 3, for release.sh
 #   --screen-check "$SCREEN_RUN_CHECK" (needs the SCREEN_GUARD_* environment the guard exports).
 #
-# Input is a key press at any time (the self-test posts no key events), or any HID event while the
-# app in front is not the run's own bundle. The self-test posts its own mouse events through the
-# window server with its app in front; a mouse event of the owner's in that window, with nothing
-# else, cannot be told from them (the key rule and the front-app rule still hold there).
+# Input is (a) an event of any type in PERSON_TYPES, whatever is in front, by the HID system's
+# per-type idle times (CGEventSourceSecondsSinceLastEventType(.hidSystemState, type)), or (b) a
+# reset of IOHIDSystem's HIDIdleTime while the app in front is not the run's own bundle; a Little
+# Snitch alert in front is no exception (that input is the owner answering it).
 #
-# Test hooks: SCREEN_GUARD_PROBE (a command printing "hid_ms key_ms locked front_pid front_name"),
+# Measured 12-02 (scripts/release/screen-guard-measure.swift and screen-guard-sample.py, the owner
+# away, about 0.5 s resolution), what pointer events posted the self-test's ways do:
+#   posted at the HID tap (.cghidEventTap, .hidSystemState source), as the self-test did before:
+#     mouseMoved moves mouseMoved (5); left down/up move 1 and 2; left drags move 6.
+#   CGWarpMouseCursorPosition: no type moves.
+#   posted at the session tap (.cgSessionEventTap, .privateState source), as the self-test does
+#   now (ChromiumSelfTest.postSessionMouse): a mouseMoved, a left down and up, and a left down,
+#     3 drags and up move no type, and the window under the point still gets the click and every
+#     drag (2 runs, 14:55 and 14:58). HIDIdleTime is reset by them.
+# So the self-test's own clicks, drags and pointer moves move no per-type idle time, and every
+# type counts as the owner's, the self-test's own window in front included. They do reset
+# HIDIdleTime, hence (b) only while another app is in front. Not covered: an event of a type
+# outside PERSON_TYPES that moves no per-type idle time (none known).
+#
+# Test hooks: SCREEN_GUARD_PROBE (a command printing "hid_ms person_ms person_type locked front_pid
+# front_name"), SCREEN_GUARD_PERSON_TYPES,
 # SCREEN_GUARD_GATE (the gate file), SCREEN_GUARD_AWAY_SECS (180), SCREEN_GUARD_POLL (0.25),
 # SCREEN_GUARD_INPUT_MS (1500), SCREEN_GUARD_TERM_WAIT (10 s before SIGKILL), SCREEN_GUARD_WAIT_POLL (5).
 set -uo pipefail
@@ -38,29 +53,33 @@ POLL="${SCREEN_GUARD_POLL:-0.25}"
 INPUT_MS="${SCREEN_GUARD_INPUT_MS:-1500}"
 TERM_WAIT="${SCREEN_GUARD_TERM_WAIT:-10}"
 WAIT_POLL="${SCREEN_GUARD_WAIT_POLL:-5}"
+# Every input event type: mouse buttons, moves and drags (1-7, 25-27), keys (10-12), system keys
+# (14), scroll (22), tablet (23, 24), gestures and pressure (29-32, 34).
+PERSON_TYPES="${SCREEN_GUARD_PERSON_TYPES:-1 2 3 4 5 6 7 10 11 12 14 22 23 24 25 26 27 29 30 31 32 34}"
 SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 
 now() { date +%T; }
 
-# "hid_ms key_ms locked front_pid front_name": HID idle (any event), key idle (key down or modifier),
-# whether the screen is locked (1/0), and the app in front.
+# "hid_ms person_ms person_type locked front_pid front_name": HIDIdleTime; the idle time of the
+# newest event of a type in PERSON_TYPES and that type; whether the screen is locked (1/0); and the
+# app in front.
 probe() {
   if [[ -n ${SCREEN_GUARD_PROBE:-} ]]; then $SCREEN_GUARD_PROBE; return; fi
-  local hid key locked asn info fpid fname
+  local hid person locked asn info fpid fname
   hid=$(ioreg -c IOHIDSystem | awk '/HIDIdleTime/ {print int($NF/1000000); exit}')
-  key=$(python3 -I -c 'import ctypes
+  person=$(python3 -I -c 'import ctypes, sys
 cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
 f = cg.CGEventSourceSecondsSinceLastEventType
 f.restype = ctypes.c_double
 f.argtypes = [ctypes.c_int32, ctypes.c_uint32]
-print(int(min(f(1, 10), f(1, 12)) * 1000))')
+print(*min((int(f(1, int(t)) * 1000), t) for t in sys.argv[1:]))' $PERSON_TYPES)
   locked=0
   ioreg -n Root -d1 -a | plutil -extract IOConsoleUsers.0.CGSSessionScreenIsLocked raw - 2>/dev/null | grep -qx true && locked=1
   asn=$(lsappinfo front)
   info=$(lsappinfo info "$asn")
   fpid=$(sed -n 's/^ *pid = \([0-9]*\).*/\1/p' <<<"$info" | head -1)
   fname=$(sed -n '1s/^"\(.*\)" ASN:.*/\1/p' <<<"$info")
-  echo "${hid:-0} ${key:-0} $locked ${fpid:-0} ${fname:-?}"
+  echo "${hid:-0} ${person:-0 ?} $locked ${fpid:-0} ${fname:-?}"
 }
 
 exe_of() { ps -o comm= -p "$1" 2>/dev/null; }
@@ -68,8 +87,8 @@ exe_of() { ps -o comm= -p "$1" 2>/dev/null; }
 # The owner away, now: "ok" or why not. $1 = whether to require AWAY_SECS of idle (1), or only
 # no input within INPUT_MS (0, while the run is going).
 away_reason() {
-  local need_idle=$1 hid key locked fpid fname
-  read -r hid key locked fpid fname < <(probe)
+  local need_idle=$1 hid person ftype locked fpid fname
+  read -r hid person ftype locked fpid fname < <(probe)
   [[ -e $GATE ]] || { echo "no gate file"; return; }
   [[ $locked == 0 ]] || { echo "the screen is locked"; return; }
   case "$fname" in
@@ -78,7 +97,7 @@ away_reason() {
   esac
   if [[ $need_idle == 1 ]]; then
     (( hid >= AWAY_SECS * 1000 )) || { echo "input $((hid / 1000)) s ago"; return; }
-    (( key >= AWAY_SECS * 1000 )) || { echo "a key $((key / 1000)) s ago"; return; }
+    (( person >= AWAY_SECS * 1000 )) || { echo "event type $ftype $((person / 1000)) s ago"; return; }
   fi
   echo "ok idle $((hid / 1000)) s, front $fname"
 }
@@ -110,15 +129,14 @@ export SCREEN_GUARD_LOG="$LOG" SCREEN_GUARD_GATE="$GATE" SCREEN_GUARD_AWAY_SECS=
 
 # Input while the step runs: "" or what was seen. $1 = the attempt folder (the run's own bundle).
 input_seen() {
-  local hid key locked fpid fname fpath
-  read -r hid key locked fpid fname < <(probe)
+  local hid person ftype locked fpid fname
+  read -r hid person ftype locked fpid fname < <(probe)
   [[ -e $GATE ]] || { echo "the gate file is gone"; return; }
   [[ $locked == 0 ]] || { echo "the screen locked"; return; }
-  (( key < INPUT_MS )) && { echo "a key ${key} ms ago, $fname in front"; return; }
-  if (( hid < INPUT_MS )); then
-    fpath=$(exe_of "$fpid")
-    [[ $fpath == "$1/"* ]] && return          # the self-test's own clicks, its app in front
-    [[ $fname == "Little Snitch"* ]] && return  # an alert in front; left alone, never answered
+  (( person < INPUT_MS )) && { echo "event type $ftype ${person} ms ago (the self-test moves none), $fname in front"; return; }
+  # Any other HID event counts unless the run's own app is in front (the self-test's own clicks).
+  # A Little Snitch alert in front is no exception: input then is the owner answering it.
+  if (( hid < INPUT_MS )) && [[ $(exe_of "$fpid") != "$1/"* ]]; then
     echo "input ${hid} ms ago with $fname in front"
   fi
 }
