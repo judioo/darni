@@ -101,14 +101,8 @@ extension BrowserViewModel {
     /// person chooses it. A window that showed it goes blank and nothing is selected in its
     /// place (`SidebarStore.showBlank`): Darni never loads a tab by itself.
     private func unloadTabWhosePageClosed(_ id: Tab.ID) {
-        if !store.showBlank(inWindowsShowing: id).isEmpty {
-            // What follows a change of selection; with nothing selected it loads nothing.
-            loadSelectedIfNeeded()
-        }
-        releaseEngine(for: id)
-        unloadedTabIDs.insert(id)
-        tabsSleptByHand.remove(id)
-        taskManager.noteTabControl(.unloaded, sidebarID: id.uuidString, cause: .engine)
+        showBlankInWindowsShowing(id)
+        dropEngineAsUnloaded(id, cause: .engine)
     }
 
     /// Every page whose engine reports it closed, settled. After a quit or a
