@@ -10979,7 +10979,20 @@ extension ChromiumSelfTest {
     /// owner-away guard of a screen run (scripts/release/screen-run-guard.sh) counts every event
     /// there as a person's (measured 12-02; posted at the HID tap, each type's idle time moved).
     /// The self-test posts nothing at the HID tap.
-    private func postSessionMouse(_ type: CGEventType, at location: CGPoint) {
+    /// A down, drag or up is posted only onto one of the self-test's own windows: when the window
+    /// a mouse-down at `point` would hit is another app's (or none), nothing is posted, it is
+    /// logged and the step fails (`SelfTestPointerTarget`, security 12-02 19:30).
+    /// `point`: screen coordinates, AppKit's (origin at the bottom left of the main screen).
+    @MainActor
+    private func postSessionMouse(_ type: CGEventType, atScreen point: NSPoint) throws {
+        let topmost = NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: 0)
+        let own = Set(NSApp.windows.map(\.windowNumber))
+        if let why = SelfTestPointerTarget.refusal(type: type, at: point, topmost: topmost, ownWindows: own) {
+            log("POINTER REFUSED: \(why)")
+            throw Failure(description: "posted input: \(why)")
+        }
+        let top = NSScreen.screens.first?.frame.maxY ?? 0
+        let location = CGPoint(x: point.x, y: top - point.y)
         CGEvent(mouseEventSource: CGEventSource(stateID: .privateState), mouseType: type, mouseCursorPosition: location,
                 mouseButton: .left)?.post(tap: .cgSessionEventTap)
     }
@@ -10990,14 +11003,12 @@ extension ChromiumSelfTest {
     /// click after it jumps across the screen is dropped.
     @MainActor
     private func systemClick(atScreen point: NSPoint) async throws {
-        let top = NSScreen.screens.first?.frame.maxY ?? 0
-        let location = CGPoint(x: point.x, y: top - point.y)
         for _ in 0..<2 {
-            postSessionMouse(.mouseMoved, at: location)
+            try postSessionMouse(.mouseMoved, atScreen: point)
             try await Task.sleep(nanoseconds: 250_000_000)
         }
         for type in [CGEventType.leftMouseDown, .leftMouseUp] {
-            postSessionMouse(type, at: location)
+            try postSessionMouse(type, atScreen: point)
             try await Task.sleep(nanoseconds: 60_000_000)
         }
     }
@@ -11257,23 +11268,21 @@ extension ChromiumSelfTest {
     /// drag to begin and its drop target to settle before the release.
     @MainActor
     private func systemDrag(from start: NSPoint, to end: NSPoint) async throws {
-        let top = NSScreen.screens.first?.frame.maxY ?? 0
-        func flipped(_ point: NSPoint) -> CGPoint { CGPoint(x: point.x, y: top - point.y) }
-        func post(_ type: CGEventType, _ point: NSPoint) { postSessionMouse(type, at: flipped(point)) }
+        func post(_ type: CGEventType, _ point: NSPoint) throws { try postSessionMouse(type, atScreen: point) }
         for _ in 0..<2 {
-            post(.mouseMoved, start)
+            try post(.mouseMoved, start)
             try await Task.sleep(nanoseconds: 250_000_000)
         }
-        post(.leftMouseDown, start)
+        try post(.leftMouseDown, start)
         try await Task.sleep(nanoseconds: 150_000_000)
         let steps = 24
         for step in 1...steps {
             let t = CGFloat(step) / CGFloat(steps)
-            post(.leftMouseDragged, NSPoint(x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t))
+            try post(.leftMouseDragged, NSPoint(x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t))
             try await Task.sleep(nanoseconds: 30_000_000)
         }
         try await Task.sleep(nanoseconds: 400_000_000)
-        post(.leftMouseUp, end)
+        try post(.leftMouseUp, end)
         try await Task.sleep(nanoseconds: 300_000_000)
     }
 
