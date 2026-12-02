@@ -520,6 +520,80 @@ final class PinnedNativeHostTests: XCTestCase {
 
     // MARK: QA
 
+    /// Security MERGE-ef8ecd29e..33ee8c8e3, condition 3: the checks' `home`, `forbidden` and
+    /// `facts` overrides are for the tests and the self-test only. In the app's sources only
+    /// `ChromiumSelfTest` passes one, inside the OpenAI host step, after its shipped-bundle guard
+    /// (the self-test itself is refused in shipped and Preview bundles,
+    /// `EngineLaunchOptions.allowsVerification`). The launch's controller passes none, so it
+    /// takes the real home, the real forbidden places and the real file checks.
+    func testThePinnedHostOverridesArePassedOnlyByTheSelfTestBehindItsShippedGuard() throws {
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Sources")
+        let overrides = ["home:", "forbidden:", "facts:"]
+        let calls = ["PinnedNativeHostController(", "PinnedNativeHosts.manifest(", "PinnedNativeHosts.helperPath(",
+                     "PinnedNativeHosts.symlinkFolders("]
+
+        /// Each call's argument text (to its closing parenthesis), with its offset in `text`.
+        func callArguments(_ text: String) -> [(offset: Int, arguments: String)] {
+            var found: [(Int, String)] = []
+            for call in calls {
+                var start = text.startIndex
+                while let range = text.range(of: call, range: start ..< text.endIndex) {
+                    var depth = 1, index = range.upperBound
+                    while index < text.endIndex, depth > 0 {
+                        if text[index] == "(" { depth += 1 } else if text[index] == ")" { depth -= 1 }
+                        index = text.index(after: index)
+                    }
+                    found.append((text.distance(from: text.startIndex, to: range.lowerBound), String(text[range.upperBound ..< index])))
+                    start = range.upperBound
+                }
+            }
+            return found
+        }
+        func passesOverride(_ arguments: String) -> Bool { overrides.contains { arguments.contains($0) } }
+
+        let files = try XCTUnwrap(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
+            .compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" }
+        XCTAssertGreaterThan(files.count, 100, "the app's sources were found at \(sources.path)")
+        var selfTestCalls = 0
+        for file in files {
+            let name = file.lastPathComponent
+            // The checks' own file passes its parameters on; its defaults are checked below.
+            guard name != "PinnedNativeHosts.swift" else { continue }
+            let text = try String(contentsOf: file, encoding: .utf8)
+            let overriding = callArguments(text).filter { passesOverride($0.arguments) }
+            guard !overriding.isEmpty else { continue }
+            XCTAssertEqual(name, "ChromiumSelfTest.swift", "\(name) passes a pinned host override")
+            guard name == "ChromiumSelfTest.swift" else { continue }
+            // Inside the OpenAI host step, after its guard: from the function's line to its closing brace.
+            let start = try XCTUnwrap(text.range(of: "private func openAIHostChecks("), "the self-test's OpenAI host step")
+            let end = try XCTUnwrap(text.range(of: "\n    }\n", range: start.upperBound ..< text.endIndex))
+            let guardLine = try XCTUnwrap(text.range(of: "guard !ShippedBuild.current else", range: start.upperBound ..< end.lowerBound),
+                                          "the OpenAI host step's shipped-bundle guard")
+            let guardOffset = text.distance(from: text.startIndex, to: guardLine.lowerBound)
+            let endOffset = text.distance(from: text.startIndex, to: end.lowerBound)
+            for call in overriding {
+                XCTAssertTrue(call.offset > guardOffset && call.offset < endOffset,
+                              "an override passed outside the OpenAI host step, or before its guard: \(call.arguments.prefix(120))")
+            }
+            selfTestCalls += overriding.count
+        }
+        XCTAssertGreaterThan(selfTestCalls, 0, "the self-test's own calls were found (the scan reads the calls)")
+
+        // The defaults are the real ones, and the only other file builds no file checks of its own.
+        let checks = try String(contentsOf: sources.appendingPathComponent("ReArc/Engine/PinnedNativeHosts.swift"), encoding: .utf8)
+        XCTAssertTrue(checks.contains("home: String = NSHomeDirectory(), forbidden: [String] = PinnedNativeHosts.forbiddenPlaces"),
+                      "the controller's home and forbidden places default to the real ones")
+        XCTAssertTrue(checks.contains("facts: PinnedNativeHosts.FileFacts = .live) {"), "the controller's file checks default to the live ones")
+        XCTAssertEqual(checks.components(separatedBy: "FileFacts(").count - 1, 1, "only `FileFacts.live` is built in the app")
+        XCTAssertEqual(PinnedNativeHosts.forbiddenPlaces, ["/tmp", "/private", "/Volumes"])
+        // The launch's controller: no override.
+        let runtime = try String(contentsOf: sources.appendingPathComponent("ReArc/Chromium/ChromiumRuntime.swift"), encoding: .utf8)
+        let launch = callArguments(runtime).filter { $0.arguments.contains("userDataDir: userDataDir") }
+        XCTAssertEqual(launch.count, 1, "the launch's controller")
+        XCTAssertFalse(launch.contains { passesOverride($0.arguments) })
+    }
+
     func testAShippedBundleIgnoresTheQAOverrideAndTheTestRequirement() {
         let shipped: [String: Any] = [ShippedBuild.releaseKey: true]
         let verifying: [String: Any] = [ShippedBuild.releaseKey: true, ShippedBuild.verificationKey: true]
