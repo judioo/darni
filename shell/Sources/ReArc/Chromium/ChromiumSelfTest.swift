@@ -10799,21 +10799,31 @@ extension ChromiumSelfTest {
             + "(no Accessibility grant; run the self-test from a terminal, as bundle-chromium.sh and release.sh do)"
     }
 
+    /// Posts a pointer event through the window server at the session tap, from a private event
+    /// source: the window under the point gets it as from a mouse (SwiftUI buttons ignore clicks
+    /// posted to the app's queue), but the HID system's per-type idle times do not move, so the
+    /// owner-away guard of a screen run (scripts/release/screen-run-guard.sh) counts every event
+    /// there as a person's (measured 12-02; posted at the HID tap, each type's idle time moved).
+    /// The self-test posts nothing at the HID tap.
+    private func postSessionMouse(_ type: CGEventType, at location: CGPoint) {
+        CGEvent(mouseEventSource: CGEventSource(stateID: .privateState), mouseType: type, mouseCursorPosition: location,
+                mouseButton: .left)?.post(tap: .cgSessionEventTap)
+    }
+
     /// A left click through the window server at a screen point, as a mouse
-    /// gives it: SwiftUI buttons ignore clicks posted to the app's queue.
+    /// gives it (`postSessionMouse`).
     /// The pointer is moved there first and given time to settle: the first
     /// click after it jumps across the screen is dropped.
     @MainActor
     private func systemClick(atScreen point: NSPoint) async throws {
         let top = NSScreen.screens.first?.frame.maxY ?? 0
         let location = CGPoint(x: point.x, y: top - point.y)
-        let source = CGEventSource(stateID: .hidSystemState)
         for _ in 0..<2 {
-            CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: location, mouseButton: .left)?.post(tap: .cghidEventTap)
+            postSessionMouse(.mouseMoved, at: location)
             try await Task.sleep(nanoseconds: 250_000_000)
         }
         for type in [CGEventType.leftMouseDown, .leftMouseUp] {
-            CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: location, mouseButton: .left)?.post(tap: .cghidEventTap)
+            postSessionMouse(type, at: location)
             try await Task.sleep(nanoseconds: 60_000_000)
         }
     }
@@ -11079,10 +11089,7 @@ extension ChromiumSelfTest {
     private func systemDrag(from start: NSPoint, to end: NSPoint) async throws {
         let top = NSScreen.screens.first?.frame.maxY ?? 0
         func flipped(_ point: NSPoint) -> CGPoint { CGPoint(x: point.x, y: top - point.y) }
-        let source = CGEventSource(stateID: .hidSystemState)
-        func post(_ type: CGEventType, _ point: NSPoint) {
-            CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: flipped(point), mouseButton: .left)?.post(tap: .cghidEventTap)
-        }
+        func post(_ type: CGEventType, _ point: NSPoint) { postSessionMouse(type, at: flipped(point)) }
         for _ in 0..<2 {
             post(.mouseMoved, start)
             try await Task.sleep(nanoseconds: 250_000_000)

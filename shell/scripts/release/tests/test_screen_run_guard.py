@@ -16,8 +16,9 @@ import unittest
 
 GUARD = Path(__file__).resolve().parents[1] / "screen-run-guard.sh"
 RELEASE = Path(__file__).resolve().parents[2] / "release.sh"
+SELFTEST = Path(__file__).resolve().parents[3] / "Sources/ReArc/Chromium/ChromiumSelfTest.swift"
 
-AWAY = "200000 200000 0 {front} Terminal"   # 200 s idle, unlocked
+AWAY = "200000 200000 5 0 {front} Terminal"   # 200 s idle (any type, and the self-test's never-posted types), unlocked
 STEP = r"""#!/bin/bash
 # A release.sh in miniature. $1 = the test's folder.
 T=$1; D=$SCREEN_RUN_DIR
@@ -128,7 +129,7 @@ class ScreenRunGuardTests(unittest.TestCase):
     def test_input_during_the_build_stops_the_whole_tree_and_the_step_starts_again_after_3_idle_minutes(self):
         self.reach_build(1)
         bundle = self.pids(1)[2]   # the LaunchServices-like bundle process, not our child
-        self.set_state(f"100 200000 0 {os.getpid()} Telegram")
+        self.set_state(f"100 200000 5 0 {os.getpid()} Telegram")
         self.wait_for("the stop", lambda: "STOPPED attempt 1" in self.log_text())
         self.assert_tree_gone(1)
         self.assertFalse(alive(bundle), "the bundle started outside the tree is stopped too")
@@ -136,7 +137,7 @@ class ScreenRunGuardTests(unittest.TestCase):
         self.assertIn("STOP attempt 1: input 100 ms ago with Telegram in front", log)
         self.assertNotIn("STILL RUNNING", log)
         # 10 s of idle is not 3 minutes: no new attempt.
-        self.set_state(f"10000 200000 0 {os.getpid()} Telegram")
+        self.set_state(f"10000 200000 5 0 {os.getpid()} Telegram")
         self.wait_for("the wait", lambda: "WAITING: input 10 s ago" in self.log_text())
         time.sleep(0.5)
         self.assertFalse((self.work / "attempt-2").exists(), "resumed before 3 idle minutes")
@@ -149,22 +150,20 @@ class ScreenRunGuardTests(unittest.TestCase):
         self.assertIn("CHECK before the self-test: ok", log)
         self.assertIn("END attempt 2: status 0", log)
 
-    def test_input_during_the_self_test_stops_it_but_its_own_clicks_and_a_little_snitch_alert_do_not(self):
+    def test_input_during_the_self_test_stops_it_but_its_own_clicks_do_not(self):
         self.reach_build(1)
         app = self.reach_selftest(1)
-        # The self-test's own clicks: HID input with its app (the run's bundle) in front.
-        self.set_state(f"100 200000 0 {app} Darni")
-        time.sleep(0.6)
-        # A Little Snitch alert in front: left alone.
-        self.set_state(f"100 200000 0 {os.getpid()} Little Snitch Agent")
+        # The self-test's own clicks: they reset HIDIdleTime but move no per-type idle time, its app
+        # (the run's bundle) in front.
+        self.set_state(f"100 200000 5 0 {app} Darni")
         time.sleep(0.6)
         self.assertNotIn("STOP", self.log_text())
         self.assertTrue(alive(app))
-        # A key press, even with the self-test in front: the self-test posts no keys.
-        self.set_state(f"100 100 0 {app} Darni")
+        # A key press, even with the self-test in front: the self-test never posts one.
+        self.set_state(f"100 100 10 0 {app} Darni")
         self.wait_for("the stop", lambda: "STOPPED attempt 1" in self.log_text())
         self.assert_tree_gone(1)
-        self.assertIn("STOP attempt 1: a key 100 ms ago, Darni in front", self.log_text())
+        self.assertIn("STOP attempt 1: event type 10 100 ms ago (the self-test moves none), Darni in front", self.log_text())
         (self.dir / "go").unlink()
         self.set_state(AWAY.format(front=os.getpid()))
         self.reach_build(2)
@@ -174,7 +173,7 @@ class ScreenRunGuardTests(unittest.TestCase):
     def test_the_check_just_before_the_self_test_refuses_without_3_idle_minutes_and_the_step_starts_again(self):
         self.reach_build(1)
         # Input 60 s ago: not a stop while the build runs (no input within 1.5 s), but no 3 minutes.
-        self.set_state(f"60000 200000 0 {os.getpid()} Terminal")
+        self.set_state(f"60000 200000 5 0 {os.getpid()} Terminal")
         (self.dir / "go").touch()
         self.wait_for("the refusal", lambda: "REFUSED attempt 1" in self.log_text())
         self.assertIn("CHECK before the self-test: input 60 s ago", self.log_text())
@@ -194,16 +193,68 @@ class ScreenRunGuardTests(unittest.TestCase):
         self.wait_for("the wait", lambda: "WAITING: no gate file" in self.log_text())
         self.gate.touch()
         self.reach_build(2)
-        self.set_state(f"200000 200000 1 {os.getpid()} loginwindow")
+        self.set_state(f"200000 200000 5 1 {os.getpid()} loginwindow")
         self.wait_for("the second stop", lambda: "STOPPED attempt 2" in self.log_text())
         self.assertIn("STOP attempt 2: the screen locked", self.log_text())
         self.assert_tree_gone(2)
-        self.set_state(f"200000 200000 0 {os.getpid()} loginwindow")
+        self.set_state(f"200000 200000 5 0 {os.getpid()} loginwindow")
         self.wait_for("the wait", lambda: "WAITING: loginwindow is in front" in self.log_text())
         self.set_state(AWAY.format(front=os.getpid()))
         self.reach_build(3)
         self.reach_selftest(3)
         self.finish(0)
+
+
+    def test_input_with_a_little_snitch_alert_in_front_stops_the_run(self):
+        # The owner answering an alert: any HID event with an app other than the run's own in front.
+        self.reach_build(1)
+        app = self.reach_selftest(1)
+        self.set_state(f"100 200000 5 0 {os.getpid()} Little Snitch Agent")
+        self.wait_for("the stop", lambda: "STOPPED attempt 1" in self.log_text())
+        self.assertIn("STOP attempt 1: input 100 ms ago with Little Snitch Agent in front", self.log_text())
+        self.assert_tree_gone(1)
+        self.assertFalse(alive(app))
+
+    def test_a_left_click_of_the_owners_in_the_self_tests_window_stops_it(self):
+        # Moves leftMouseDown's idle time, which the self-test's own clicks never do.
+        self.reach_build(1)
+        app = self.reach_selftest(1)
+        self.set_state(f"100 100 1 0 {app} Darni")
+        self.wait_for("the stop", lambda: "STOPPED attempt 1" in self.log_text())
+        self.assertIn("STOP attempt 1: event type 1 100 ms ago (the self-test moves none), Darni in front", self.log_text())
+        self.assert_tree_gone(1)
+        self.assertFalse(alive(app))
+
+    def test_a_pointer_event_the_self_test_never_posts_stops_it_with_its_own_app_in_front(self):
+        # The owner moving the pointer (or scrolling, or a right click) in the self-test's window.
+        self.reach_build(1)
+        app = self.reach_selftest(1)
+        self.set_state(f"100 100 22 0 {app} Darni")
+        self.wait_for("the stop", lambda: "STOPPED attempt 1" in self.log_text())
+        self.assertIn("STOP attempt 1: event type 22 100 ms ago (the self-test moves none), Darni in front", self.log_text())
+        self.assert_tree_gone(1)
+        self.assertFalse(alive(app))
+
+
+class SelfTestPostingTests(unittest.TestCase):
+    """The guard counts every per-type HID event as the owner's: the self-test may post pointer
+    events only at the session tap from a private source (measured: no per-type idle time moves)."""
+
+    def test_the_self_test_posts_nothing_at_the_hid_tap(self):
+        text = SELFTEST.read_text()
+        self.assertNotIn(".cghidEventTap", text)
+        self.assertNotIn(".hidSystemState", text)
+        self.assertNotIn("CGEvent(keyboardEventSource", text)
+        posts = text.count(".post(tap:")
+        self.assertEqual(posts, text.count(".post(tap: .cgSessionEventTap)"))
+        self.assertEqual(posts, 1, "one poster: postSessionMouse")
+        self.assertIn("CGEventSource(stateID: .privateState), mouseType: type", text)
+
+    def test_the_guard_counts_the_types_the_self_test_posts(self):
+        text = GUARD.read_text()
+        default = text.split('PERSON_TYPES="${SCREEN_GUARD_PERSON_TYPES:-', 1)[1].split("}", 1)[0].split()
+        for t in ("1", "2", "5", "6", "10", "12", "22"):
+            self.assertIn(t, default)
 
 
 class ReleaseScreenCheckTests(unittest.TestCase):
