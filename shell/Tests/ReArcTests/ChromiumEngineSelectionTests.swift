@@ -610,7 +610,7 @@ final class ReleaseLaunchSecurityTests: XCTestCase {
     func testAPageCanAskToShareTheScreenOnlyAfterAClick() throws {
         XCTAssertEqual(ChromiumLaunchArguments.enabledEngineFeatures,
                        "--enable-features=PrepopulatedEnginesMigration,ApplySearchEngineTypeMigration,GetDisplayMediaRequiresUserActivation,"
-                           + "DisallowLegacyPrefMacFallback")
+                           + "DisallowLegacyPrefMacFallback,CompressionDictionaryTransportRequireKnownRootCert")
         for (isRelease, isShipped) in [(false, false), (true, false), (true, true)] {
             let launch = ChromiumLaunchArguments.engineArguments(["ReArc", "--enable-features=Other"], defaultUserDataDir: { "/data" },
                                                                  keychain: .system, isRelease: isRelease, isShipped: isShipped)
