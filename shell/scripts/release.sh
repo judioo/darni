@@ -354,6 +354,8 @@ if [[ $VERIFY == 1 ]]; then
   echo "exit status: $status (${SECONDS}s total, $((SECONDS - t0))s self-test)" >>"$LOG"
   rm -rf "$RUN_DIR/fixture"
   grep -E "^\[selftest|SELFTEST|ABI-GAP" "$LOG" | tail -n 20 || true
+  # 75: the self-test refused to start on a locked screen (SelfTestScreenGate); nothing ran.
+  [[ $status != 75 ]] || die "self-test not run: the screen is locked; unlock it and run release.sh again (log $LOG)"
   [[ $status == 0 ]] || die "self-test failed with status $status (log $LOG)"
   echo "==> self-test passed in $((SECONDS - t0))s"
 fi
