@@ -8,7 +8,7 @@ import XCTest
 /// A tab's engine as the video tests drive it: it says whether the person has
 /// acted on its page, records each Picture in Picture request the shell
 /// makes, and can hold a shell-hosted video (`liveVideo`).
-final class VideoEngine: WebEngine, PageActivationReporting, LiveVideoProviding {
+final class VideoEngine: WebEngine, PageActivationReporting, LiveVideoProviding, PageCloseReporting {
     var currentURL: URL?
     var pageTitle: String?
     var isLoading = false
@@ -33,6 +33,10 @@ final class VideoEngine: WebEngine, PageActivationReporting, LiveVideoProviding 
     /// Each `setPictureInPicture` the shell asked for, in order.
     var pipRequests: [Bool] = []
     var liveVideo: (any LiveVideoHandle)?
+    /// How the page went away without the shell, once it has (PK-01); nil while it is there.
+    var closedPage: PageClose?
+    /// Every address the shell asked this engine to load, in order.
+    var loads: [URL] = []
 
     init(url: URL, personActed: Bool = true) {
         currentURL = url
@@ -44,7 +48,7 @@ final class VideoEngine: WebEngine, PageActivationReporting, LiveVideoProviding 
         completion(personActed)
     }
 
-    func load(_ url: URL) { currentURL = url }
+    func load(_ url: URL) { loads.append(url); currentURL = url }
     func reload(ignoringCache: Bool) {}
     func stopLoading() {}
     func goBack() {}

@@ -1279,6 +1279,9 @@ final class BrowserViewModel {
         observedPageTitles[id] = nil
         mediaSubscriptions[id] = nil
         mediaStateByTab[id] = nil
+        // A Picture in Picture the shell started was that page's: a later engine of the tab
+        // (a pinned tab chosen again after its page closed behind the shell) is not in one.
+        autoPiPEnteredTabIDs.remove(id)
         captureSubscriptions[id] = nil
         captureStateByTab[id] = nil
         forgetScreenShares(of: id)
