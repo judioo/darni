@@ -342,7 +342,8 @@ final class PageClosedTests: XCTestCase {
         runtime.shellIsClosingTabs = false
         model.settleClosedPages()
         XCTAssertNil(window.tab(withID: second.id), "the private row whose page is gone goes")
-        XCTAssertTrue(model.isTabUnloaded(tab.id), "the sidebar tab stays, unloaded")
+        XCTAssertNotNil(model.store.tab(withID: tab.id), "the Today tab keeps its row: its page did not close itself")
+        XCTAssertTrue(model.isTabUnloaded(tab.id), "unloaded")
         XCTAssertNil(model.store.selectedItemID)
         viewPass(model, [privateEngine, tabEngine])
         XCTAssertEqual(runtime.created.count, made)
@@ -358,7 +359,10 @@ final class PageClosedTests: XCTestCase {
         return (shown, below)
     }
 
-    func testASidebarTabsPageClosedBehindTheShellLeavesItUnloadedAndLoadsNothing() throws {
+    /// Owner's decision, 2026-12-02: an unpinned tab whose page closed behind the shell loses its
+    /// row, as in Chrome and Arc (a sign-in tab that calls `window.close()` when it is done, a tab
+    /// an extension removed). The window shows what an ordinary close of the tab would show.
+    func testATodayTabsPageClosedBehindTheShellClosesTheTabAndLoadsNothing() throws {
         for reason in reasons {
             let (model, runtime) = makeModel()
             let store = model.store
@@ -370,6 +374,8 @@ final class PageClosedTests: XCTestCase {
             XCTAssertEqual(runtime.created.count, 2)
             XCTAssertEqual(runtime.navigations, [below.url, shown.url])
             let visits = model.visitHistory.count
+            var settled: [BrowserViewModel.ClosedPageOutcome] = []
+            runtime.onClosed = { [weak model] engine, close in if let model { settled.append(model.pageClosed(engine, close)) } }
 
             runtime.close(closing.tabID, reason: reason)
             // Its view is still in the window for a turn, and the window asks for its tab.
@@ -379,38 +385,190 @@ final class PageClosedTests: XCTestCase {
             XCTAssertEqual(runtime.navigations.count, 2, "reason \(reason): and nothing was loaded")
 
             runtime.turn()
-            XCTAssertNil(store.selectedItemID, "reason \(reason): the window is blank")
-            XCTAssertEqual(model.visibleTabIDs, [], "no tab took its place")
-            XCTAssertEqual(store.displayTabs().map(\.title), ["shown", "below"], "the tab stays where it was")
-            XCTAssertTrue(model.isTabUnloaded(shown.id), "its row dims")
-            XCTAssertNil(model.shownEngine(for: shown), "its engine is dropped, not kept closed")
-            XCTAssertEqual(events(model, shown), ["unloaded engine"])
+            XCTAssertEqual(settled, [.tabClosed], "reason \(reason)")
+            XCTAssertNil(store.tab(withID: shown.id), "reason \(reason): the row goes")
+            XCTAssertEqual(store.displayTabs().map(\.title), ["below"])
+            XCTAssertTrue(store.archivedTabs.contains { $0.id == shown.id }, "to the archive, as with an ordinary close")
+            XCTAssertEqual(store.selectedItemID, below.id, "the window shows the next tab, as after ⌘W")
+            XCTAssertFalse(model.isTabUnloaded(shown.id))
+            XCTAssertEqual(events(model, shown), [], "nothing was unloaded")
 
             for _ in 0 ..< 3 { viewPass(model, [closing, other]) }
-            XCTAssertEqual(runtime.created.count, 2, "reason \(reason): no engine tab is made by itself")
-            XCTAssertEqual(runtime.navigations.count, 2, "no load")
+            XCTAssertEqual(runtime.created.count, 2, "reason \(reason): no engine tab is made for it")
+            XCTAssertEqual(runtime.navigations.count, 2, "no load: the next tab's page was loaded already")
             XCTAssertEqual(runtime.liveTabs, [other.tabID])
             XCTAssertEqual(model.visitHistory.count, visits, "no history entry")
-            XCTAssertNil(model.shownEngine(for: shown))
-
-            // The person chooses the tab: a fresh page, in a fresh engine.
-            model.selectTab(shown.id)
-            let fresh = try XCTUnwrap(engine(model, shown))
-            XCTAssertFalse(fresh === closing)
-            XCTAssertEqual(runtime.created.count, 3)
-            XCTAssertEqual(runtime.navigations.last, shown.url)
-            XCTAssertFalse(model.isTabUnloaded(shown.id))
         }
     }
 
-    func testAHiddenSidebarTabsPageClosedBehindTheShellChangesNoSelection() throws {
+    /// The opener, when it is still there: a sign-in tab that closes itself goes back to the
+    /// page that opened it, not to whichever tab is next in the list.
+    func testAClosedTodayTabGoesBackToTheTabThatOpenedItElseToTheNextTab() throws {
+        for reason in reasons {
+            for openerStays in [true, false] {
+                let (model, runtime) = makeModel()
+                let store = model.store
+                let opener = store.addTab(kind: .today, title: "opener", url: URL(string: "https://opener.test/")!)
+                let (shown, below) = makeTabs(model)
+                model.selectTab(opener.id)
+                model.selectTab(shown.id)
+                XCTAssertEqual(store.displayTabs().map(\.title), ["shown", "below", "opener"])
+                model.tabOpeners.record(shown.id, openedBy: opener.id)
+                if !openerStays { model.closeTab(opener.id) }
+                let made = runtime.created.count
+                let loads = runtime.navigations.count
+                let closing = try XCTUnwrap(engine(model, shown))
+
+                runtime.close(closing.tabID, reason: reason)
+                viewPass(model, [closing])
+                runtime.turn()
+                XCTAssertNil(store.tab(withID: shown.id))
+                XCTAssertEqual(store.selectedItemID, openerStays ? opener.id : below.id,
+                               "reason \(reason), opener \(openerStays ? "there" : "gone")")
+                viewPass(model, [closing])
+                XCTAssertEqual(runtime.created.count, made, "both were loaded already: no tab is made")
+                XCTAssertEqual(runtime.navigations.count, loads, "and nothing is loaded")
+            }
+        }
+    }
+
+    /// The next tab may not be loaded yet: an ordinary close loads it, and so does this. What
+    /// is loaded is that tab's page, never the closed one's.
+    func testTheTabShownAfterAClosedTodayTabIsLoadedAsAfterAnOrdinaryClose() throws {
+        for reason in reasons {
+            let (model, runtime) = makeModel()
+            let store = model.store
+            let cold = store.addTab(kind: .today, title: "cold", url: URL(string: "https://cold.test/")!)
+            let shown = store.addTab(kind: .today, title: "shown", url: URL(string: "https://shown.test/")!)
+            model.selectTab(shown.id)
+            let closing = try XCTUnwrap(engine(model, shown))
+            XCTAssertEqual(runtime.navigations, [shown.url])
+            runtime.close(closing.tabID, reason: reason)
+            runtime.turn()
+            XCTAssertEqual(store.selectedItemID, cold.id)
+            XCTAssertEqual(runtime.navigations, [shown.url, cold.url], "reason \(reason): the next tab's page, once")
+            for _ in 0 ..< 3 { viewPass(model, [closing]) }
+            XCTAssertEqual(runtime.navigations, [shown.url, cold.url], "the closed page is not loaded again")
+            XCTAssertEqual(runtime.created.count, 2)
+        }
+    }
+
+    func testAHiddenTodayTabsPageClosedBehindTheShellClosesItAndChangesNoSelection() throws {
         for reason in reasons {
             let (model, runtime) = makeModel()
             let (shown, below) = makeTabs(model)
             let closing = try XCTUnwrap(engine(model, below))
+            let visits = model.visitHistory.count
+            runtime.close(closing.tabID, reason: reason)
+            runtime.turn()
+            XCTAssertNil(model.store.tab(withID: below.id), "reason \(reason): the row goes")
+            XCTAssertEqual(model.store.selectedItemID, shown.id, "the tab on screen stays")
+            viewPass(model, [closing])
+            XCTAssertEqual(runtime.created.count, 2)
+            XCTAssertEqual(runtime.navigations.count, 2)
+            XCTAssertEqual(model.visitHistory.count, visits)
+        }
+    }
+
+    /// A pane of a Today split is an unpinned tab: it closes as an ordinary close of the pane does.
+    func testAPaneOfATodaySplitWhosePageClosedLeavesTheSplit() throws {
+        for reason in reasons {
+            let (model, runtime) = makeModel()
+            let store = model.store
+            let (shown, below) = makeTabs(model)
+            let split = try XCTUnwrap(store.createSplit(tabIDs: [shown.id, below.id], orientation: .horizontal))
+            model.selectSplit(split.id)
+            let closing = try XCTUnwrap(engine(model, shown))
+            let made = runtime.created.count
+            let loads = runtime.navigations.count
+            XCTAssertTrue(model.rowGoesWithItsPage(shown.id))
+            runtime.close(closing.tabID, reason: reason)
+            runtime.turn()
+            XCTAssertNil(store.tab(withID: shown.id), "reason \(reason): the pane goes")
+            XCTAssertNotNil(store.tab(withID: below.id), "the other pane's tab stays")
+            XCTAssertEqual(store.selectedItemID, below.id)
+            viewPass(model, [closing])
+            XCTAssertEqual(runtime.created.count, made)
+            XCTAssertEqual(runtime.navigations.count, loads)
+        }
+    }
+
+    // MARK: A tab the person keeps
+
+    private enum Kept: String, CaseIterable {
+        case pinned, favourite, grouped
+    }
+
+    /// A pinned tab, a Favourite and a tab group's tab keep their row when their page closes
+    /// behind the shell: unloaded, their window blank, and nothing loaded by itself.
+    func testAKeptTabsPageClosedBehindTheShellLeavesItUnloadedAndLoadsNothing() throws {
+        for kind in Kept.allCases {
+            for reason in reasons {
+                let (model, runtime) = makeModel()
+                let store = model.store
+                model.taskManager.startPolling()
+                defer { model.taskManager.stopPolling() }
+                let (shown, below) = makeTabs(model)
+                switch kind {
+                case .pinned: XCTAssertTrue(store.pinTab(shown.id))
+                case .favourite: XCTAssertTrue(store.addToFavorites(shown.id))
+                case .grouped: XCTAssertNotNil(store.createTabGroup(name: "Kept", in: store.activeSpaceID, containing: [shown.id]))
+                }
+                model.selectTab(shown.id)
+                let what = "\(kind.rawValue), reason \(reason)"
+                XCTAssertFalse(model.rowGoesWithItsPage(shown.id), what)
+                let closing = try XCTUnwrap(engine(model, shown), what)
+                let other = try XCTUnwrap(engine(model, below))
+                let made = runtime.created.count
+                let loads = runtime.navigations.count
+                let visits = model.visitHistory.count
+                var settled: [BrowserViewModel.ClosedPageOutcome] = []
+                runtime.onClosed = { [weak model] engine, close in if let model { settled.append(model.pageClosed(engine, close)) } }
+
+                runtime.close(closing.tabID, reason: reason)
+                viewPass(model, [closing])
+                closing.reload()
+                XCTAssertEqual(runtime.created.count, made, "\(what): no tab was made for the closed page")
+                XCTAssertEqual(runtime.navigations.count, loads, "\(what): and nothing was loaded")
+
+                runtime.turn()
+                XCTAssertEqual(settled, [.tabUnloaded], what)
+                XCTAssertNotNil(store.tab(withID: shown.id), "\(what): the row stays")
+                XCTAssertNil(store.selectedItemID, "\(what): the window is blank")
+                XCTAssertEqual(model.visibleTabIDs, [], "no tab took its place")
+                XCTAssertTrue(model.isTabUnloaded(shown.id), "\(what): its row dims")
+                XCTAssertNil(model.shownEngine(for: shown), "its engine is dropped, not kept closed")
+                XCTAssertEqual(events(model, shown), ["unloaded engine"], what)
+                XCTAssertFalse(store.archivedTabs.contains { $0.id == shown.id })
+
+                for _ in 0 ..< 3 { viewPass(model, [closing, other]) }
+                XCTAssertEqual(runtime.created.count, made, "\(what): no engine tab is made by itself")
+                XCTAssertEqual(runtime.navigations.count, loads, "\(what): no load")
+                XCTAssertEqual(runtime.liveTabs, [other.tabID])
+                XCTAssertEqual(model.visitHistory.count, visits, "no history entry")
+                XCTAssertNil(model.shownEngine(for: shown))
+
+                // The person chooses the tab: a fresh page, in a fresh engine.
+                model.selectTab(shown.id)
+                let fresh = try XCTUnwrap(engine(model, shown), what)
+                XCTAssertFalse(fresh === closing)
+                XCTAssertEqual(runtime.created.count, made + 1)
+                XCTAssertEqual(runtime.navigations.last, store.tab(withID: shown.id)?.url)
+                XCTAssertFalse(model.isTabUnloaded(shown.id))
+            }
+        }
+    }
+
+    func testAHiddenPinnedTabsPageClosedBehindTheShellChangesNoSelection() throws {
+        for reason in reasons {
+            let (model, runtime) = makeModel()
+            let (shown, below) = makeTabs(model)
+            XCTAssertTrue(model.store.pinTab(below.id))
+            let closing = try XCTUnwrap(engine(model, below))
             runtime.close(closing.tabID, reason: reason)
             runtime.turn()
             XCTAssertEqual(model.store.selectedItemID, shown.id, "reason \(reason)")
+            XCTAssertNotNil(model.store.tab(withID: below.id))
             XCTAssertTrue(model.isTabUnloaded(below.id))
             XCTAssertNil(model.shownEngine(for: below))
             viewPass(model, [closing])
@@ -445,34 +603,49 @@ final class PageClosedTests: XCTestCase {
     func testAPageThatClosesItselfAsItLoadsIsNotLoadedAgain() throws {
         let (model, runtime) = makeModel()
         runtime.closesItselfOnLoad = true
+        // A Today tab: its row goes with its page.
         let tab = model.store.addTab(kind: .today, title: "closes itself", url: page)
         model.selectTab(tab.id)
         XCTAssertEqual(runtime.created.count, 1)
         XCTAssertEqual(runtime.navigations, [page])
-
         for _ in 0 ..< 5 {
             viewPass(model)
             runtime.turn()
         }
         XCTAssertEqual(runtime.created.count, 1, "the closed page is not made again")
         XCTAssertEqual(runtime.navigations, [page], "and not loaded again")
-        XCTAssertTrue(model.isTabUnloaded(tab.id))
+        XCTAssertNil(model.store.tab(withID: tab.id), "its row went with it")
+        XCTAssertNil(model.store.selectedItemID, "no other tab: its window is blank")
+        XCTAssertEqual(runtime.liveTabs, [])
+
+        // A pinned tab: its row stays, unloaded, and showing it does not load it again.
+        let pinned = model.store.addTab(kind: .today, title: "pinned, closes itself", url: page)
+        XCTAssertTrue(model.store.pinTab(pinned.id))
+        model.selectTab(pinned.id)
+        XCTAssertEqual(runtime.created.count, 2)
+        for _ in 0 ..< 5 {
+            viewPass(model)
+            runtime.turn()
+        }
+        XCTAssertEqual(runtime.created.count, 2, "the pinned tab's closed page is not made again")
+        XCTAssertEqual(runtime.navigations, [page, page], "and not loaded again")
+        XCTAssertTrue(model.isTabUnloaded(pinned.id))
         XCTAssertNil(model.store.selectedItemID, "its window is blank")
-        XCTAssertNil(model.shownEngine(for: tab))
+        XCTAssertNil(model.shownEngine(for: pinned))
         XCTAssertEqual(runtime.liveTabs, [])
 
         // The same in a private window: its row goes, and with the only row the window.
         let window = model.openPrivateWindow()
         let second = model.openPrivateTab(in: window, url: page)
-        XCTAssertEqual(runtime.created.count, 3)
+        XCTAssertEqual(runtime.created.count, 4)
         for _ in 0 ..< 5 {
             viewPass(model, window.tabs.compactMap { $0.engine as? RuntimeEngine })
             runtime.turn()
         }
         XCTAssertNil(window.tab(withID: second.id))
         XCTAssertEqual(window.tabs.count, 1)
-        XCTAssertEqual(runtime.created.count, 3)
-        XCTAssertEqual(runtime.navigations, [page, page])
+        XCTAssertEqual(runtime.created.count, 4)
+        XCTAssertEqual(runtime.navigations, [page, page, page])
     }
 
     // MARK: The other pages

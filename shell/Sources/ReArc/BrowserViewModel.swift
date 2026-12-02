@@ -1195,7 +1195,10 @@ final class BrowserViewModel {
         takingFromTabGroups([id], closing: true) { [weak self] in self?.deleteTabNow(id) }
     }
 
-    private func deleteTabNow(_ id: Tab.ID) {
+    /// The ordinary close of a tab, with nothing asked: its row goes to the archive, the
+    /// selection moves by the usual rule and what is selected shows. `deleteTab` asks about
+    /// a tab group first; a page that closed by itself has nobody to ask (`tabPageClosed`).
+    func deleteTabNow(_ id: Tab.ID) {
         store.closeTab(id)
         tabOpeners.forget(id)
         pruneTabOpenedMarks()
