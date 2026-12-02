@@ -38,8 +38,12 @@
 #     drag (2 runs, 14:55 and 14:58). HIDIdleTime is reset by them.
 # So the self-test's own clicks, drags and pointer moves move no per-type idle time, and every
 # type counts as the owner's, the self-test's own window in front included. They do reset
-# HIDIdleTime, hence (b) only while another app is in front. Not covered: an event of a type
-# outside PERSON_TYPES that moves no per-type idle time (none known).
+# HIDIdleTime, hence (b) only while another app is in front.
+# PERSON_TYPES holds only the types measured above. Run 5e (12-02 19:47 and 19:58) showed that a
+# self-test click posted at the session tap does move type 32, which had not been measured: both
+# attempts stopped 282 s into the self-test, at its first posted click (Choose a Theme). Types not
+# measured (14, 23, 24, 29-34) are left out. Not covered: a person's event of such a type alone,
+# with the self-test's own window in front and no button, move, drag, key or scroll.
 #
 # Test hooks: SCREEN_GUARD_PROBE (a command printing "hid_ms person_ms person_type locked front_pid
 # front_name"), SCREEN_GUARD_PERSON_TYPES,
@@ -53,9 +57,8 @@ POLL="${SCREEN_GUARD_POLL:-0.25}"
 INPUT_MS="${SCREEN_GUARD_INPUT_MS:-1500}"
 TERM_WAIT="${SCREEN_GUARD_TERM_WAIT:-10}"
 WAIT_POLL="${SCREEN_GUARD_WAIT_POLL:-5}"
-# Every input event type: mouse buttons, moves and drags (1-7, 25-27), keys (10-12), system keys
-# (14), scroll (22), tablet (23, 24), gestures and pressure (29-32, 34).
-PERSON_TYPES="${SCREEN_GUARD_PERSON_TYPES:-1 2 3 4 5 6 7 10 11 12 14 22 23 24 25 26 27 29 30 31 32 34}"
+# The measured types: mouse buttons, moves and drags (1-7, 25-27), keys (10-12), scroll (22).
+PERSON_TYPES="${SCREEN_GUARD_PERSON_TYPES:-1 2 3 4 5 6 7 10 11 12 22 25 26 27}"
 SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 
 now() { date +%T; }
