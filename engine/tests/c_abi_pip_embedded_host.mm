@@ -225,5 +225,8 @@ int main(int argc, const char** argv) { @autoreleasepool {
   base = "http://127.0.0.1:" + std::string(getenv("REARC_TEST_PORT"));
   ReArcCallbacks c{ready, event, nullptr, nullptr};
   assert(ReArcEngineConfigure(1, &c, nullptr) == 0);
+  // A release engine drops --host-resolver-rules without this (ABI 1.56), and the runner refuses
+  // a release-engine host that does not call it.
+  assert(ReArcEngineAllowTestSwitches() == REARC_OK);
   int r = ReArcEngineRun(argc, argv); assert(r == 0 && stopped); return r;
 }}
