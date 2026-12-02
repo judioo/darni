@@ -665,10 +665,11 @@ final class ChromiumRuntime {
     /// Every tab.closed, after the engine saw it.
     /// A tab closed, with the engine object that showed it (its tab ID is already 0).
     var onTabClosed: ((ChromiumTabEvent, ChromiumEngine) -> Void)?
-    /// A tab the engine closed while the shell still held its page, with the
-    /// reason (C-ABI.md: 1 the page's own `window.close()`, 2 the engine).
-    /// After the engine saw it: its tab is gone.
-    var onEngineClosedTab: ((ChromiumEngine, UInt32) -> Void)?
+    /// A tab that closed while the shell still held its page, with how
+    /// (`PageClose`: the reason, and whether the shell asked). After the
+    /// engine saw it: its tab is gone and stays gone. Every close comes here,
+    /// the shell's own too; the model decides what its row does.
+    var onEngineClosedTab: ((ChromiumEngine, PageClose) -> Void)?
     /// "Manage…" in the suggestions: Chromium's settings page for the product.
     var onAutofillSettings: ((URL, ChromiumEngine?) -> Void)?
     /// ReArc > Check Passwords for Leaks; applied to each persistent profile as it opens.
@@ -734,6 +735,16 @@ final class ChromiumRuntime {
     private var nextWindowID: UInt64 = 1
     /// Shell Tab/peek/Little Arc UUIDs to session-local engine tab IDs.
     private(set) var engineTabIDs: [UUID: UInt64] = [:]
+    /// The engine's tabs as its own events tell them: made (`tab.created`) and not closed
+    /// yet, each with its engine profile. Every tab counts, whoever holds it in the shell,
+    /// and one nobody holds too. The self-test compares it across a close (PK-01: a closed
+    /// private tab that the engine was asked to make again).
+    private(set) var liveEngineTabs: [UInt64: UInt64] = [:]
+
+    /// The live tabs of one engine profile, in order.
+    func liveEngineTabs(inProfile profileID: UInt64) -> [UInt64] {
+        liveEngineTabs.filter { $0.value == profileID }.keys.sorted()
+    }
     /// The pinned native hosts' switches for this run (Settings › Advanced); empty when this run
     /// may not write them (`run`).
     private(set) var pinnedNativeHosts: [PinnedNativeHostController] = []
@@ -1011,6 +1022,16 @@ final class ChromiumRuntime {
             if case .open(let id) = state { return id == engineID }
             return false
         }?.key
+    }
+
+    /// The shell asked the engine to close the tabs of `key`'s profile: a quit
+    /// is in progress, or the profile's close is. Their `tab.closed` carries
+    /// reason 0, as an extension's `tabs.remove` does; this is what tells the
+    /// shell's own closes apart (`PageClose.requestedByShell`).
+    func isClosingTabs(of key: ChromiumProfileKey) -> Bool {
+        if isStopping { return true }
+        if case .closing = profileStates[key] { return true }
+        return false
     }
 
     /// Closes the engine profile behind `key` and its tabs. A persistent
@@ -1475,6 +1496,8 @@ final class ChromiumRuntime {
                 + "changes \(event.changes.rawValue) url \(event.url ?? "-") title \(event.title ?? "-") "
                 + "loading \(event.isLoading) main \(event.isMainFrame) err \(event.errorCode) \(event.errorText ?? "")"
         )
+        if event.kind == .created { liveEngineTabs[event.tabID] = event.profileID }
+        if event.kind == .closed { liveEngineTabs[event.tabID] = nil }
         if event.kind == .created, engines[event.tabID] == nil, takeExpectedExtensionPopup(event.tabID) {
             // An extension action popup (disposition 3, opener = the clicked tab): never a sidebar tab.
             if onExtensionPopupCreated?(event) != true {
@@ -1527,7 +1550,7 @@ final class ChromiumRuntime {
             engines[event.tabID] = nil
             if engineTabIDs[engine.shellID] == event.tabID { engineTabIDs[engine.shellID] = nil }
             onTabClosed?(event, engine)
-            if event.closedReason != 0 { onEngineClosedTab?(engine, event.closedReason) }
+            if let close = engine.closedPage { onEngineClosedTab?(engine, close) }
         }
     }
 

@@ -430,13 +430,15 @@ final class ChromiumShell: NSObject, BrowserWindowPresenting, NSWindowDelegate {
         runtime.onAdoptedTab = { [weak self] event in
             self?.adopt(event) ?? false
         }
-        runtime.onEngineClosedTab = { [weak self, weak model] engine, reason in
-            guard PrivateTabClose.removesRow(closedReason: reason) else { return }
+        runtime.onEngineClosedTab = { [weak self, weak model] engine, close in
+            // The shell's own closes are settled by whoever asked for them.
+            guard close.isTheModelsToSettle else { return }
             // After the engine's own callback has unwound: the last tab closes its window and
             // with it the session's profile, which the engine refuses from inside an event.
+            // Meanwhile the engine's tab stays closed, whatever its view or a queued load asks.
             DispatchQueue.main.async {
                 guard let self, !self.terminating else { return }
-                model?.privatePageClosedItself(engine)
+                model?.pageClosed(engine, close)
             }
         }
         if runtime.capabilities.downloads {
@@ -525,6 +527,8 @@ final class ChromiumShell: NSObject, BrowserWindowPresenting, NSWindowDelegate {
         runtime.onTerminateCancelled = { [weak self, weak model] in
             // ReArc keeps running: windows open, the session records and the timers run again.
             self?.termination.cancel()
+            // Tabs the quit closed before a page said Stay are gone for good: their rows are settled.
+            model?.settleClosedPages()
             MainActor.assumeIsolated {
                 self?.revealWindowsHiddenByQuit()
                 self?.resumeWindowSession()
@@ -1471,7 +1475,9 @@ final class ChromiumShell: NSObject, BrowserWindowPresenting, NSWindowDelegate {
             // A private window: its selected tab, and with one tab left the window. It is
             // "another key window" below, where ⌘W closed it with every tab it had.
             if let privateWindow = model.keyPrivateWindow {
-                switch PrivateWindowClose.resolve(privateWindow) {
+                let target = PrivateWindowClose.resolve(privateWindow)
+                CloseLog.info(PrivateWindowClose.decision(target, in: privateWindow))
+                switch target {
                 case .tab(let id): model.closePrivateTab(id, in: privateWindow)
                 case .window: if let host = privateWindow.hostWindow { self?.closeWindow(host) }
                 }
@@ -1480,9 +1486,11 @@ final class ChromiumShell: NSObject, BrowserWindowPresenting, NSWindowDelegate {
             // Any other key window (About, Settings, Import, DevTools, a private
             // or Little Arc window): Cmd+W closes it, never a tab behind it.
             if let self, let window = NSApp.keyWindow, self.closeShortcutTarget(window) == .keyWindow {
+                CloseLog.info("⌘W: the key window is not a browser window; it closes")
                 // Windows with pages detach them first.
                 return self.windows[ObjectIdentifier(window)] != nil ? self.closeWindow(window) : window.performClose(nil)
             }
+            CloseLog.info("⌘W: a browser window's selection closes")
             model.closeSelectedTab()
         }
         // Named for what it does to the selected tab ("Archive Tab" in Today).

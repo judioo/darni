@@ -38,4 +38,13 @@ enum PrivateWindowClose: Equatable {
     static func resolve(_ window: PrivateWindowModel) -> PrivateWindowClose {
         window.tabs.count > 1 ? .tab(window.selectedTabID) : .window
     }
+
+    /// The decision for the log (`CloseLog`): ids and counts only.
+    static func decision(_ target: PrivateWindowClose, in window: PrivateWindowModel) -> String {
+        let name = "private window \(CloseLog.short(window.id)) with \(window.tabs.count) tab(s)"
+        switch target {
+        case .tab(let id): return "⌘W: the key window is \(name); its selected tab \(CloseLog.short(id)) closes"
+        case .window: return "⌘W: the key window is \(name); the window closes with its last tab"
+        }
+    }
 }

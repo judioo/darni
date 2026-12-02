@@ -57,7 +57,7 @@ private let snapshotCallback: ReArcSnapshotCallback = { context, status, _, gene
 /// engine profile is open (named profiles open asynchronously); commands
 /// issued earlier wait for it.
 @Observable
-final class ChromiumEngine: WebEngine, NavigationCommitReporting, FirstPaintReporting, TabDiscarding, TabFreezing, PageFullscreenControlling, LiveVideoProviding, MediaCaptureProviding, ScreenShareProviding, SiteAccessProviding {
+final class ChromiumEngine: WebEngine, NavigationCommitReporting, FirstPaintReporting, TabDiscarding, TabFreezing, PageFullscreenControlling, LiveVideoProviding, MediaCaptureProviding, ScreenShareProviding, SiteAccessProviding, PageCloseReporting {
     let profileContext: EngineProfileContext
     /// Only a Peek's changes, to `.tab`, when it is expanded (`retag(as:)`).
     @ObservationIgnored private(set) var role: EngineRole
@@ -67,8 +67,12 @@ final class ChromiumEngine: WebEngine, NavigationCommitReporting, FirstPaintRepo
     @ObservationIgnored let profileKey: ChromiumProfileKey
     @ObservationIgnored private unowned let runtime: ChromiumRuntime
 
-    /// Session-local engine tab ID; 0 until created or after the engine closed the tab.
+    /// Session-local engine tab ID; 0 until created, and again once the tab closed (`closedPage`).
     private(set) var tabID: UInt64 = 0
+    /// Asked for once, live, then closed for good: a closed tab is never made again here.
+    @ObservationIgnored private var tabLifetime = EngineTabLifetime()
+    /// How the tab closed (`PageCloseReporting`); nil while it has, or may still get, one.
+    var closedPage: PageClose? { tabLifetime.closedPage }
     /// Session-local engine profile ID of `tabID`; 0 without a tab.
     private(set) var engineProfileID: UInt64 = 0
     private(set) var contentGeneration: UInt64 = 0
@@ -179,7 +183,6 @@ final class ChromiumEngine: WebEngine, NavigationCommitReporting, FirstPaintRepo
     /// Every host currently showing this tab (windows, panes); only `host` is attached.
     @ObservationIgnored private var displayHosts: [WeakHost] = []
 
-    @ObservationIgnored private var tabCreationPending = false
     @ObservationIgnored private var tabWaiters: [CheckedContinuation<Bool, Never>] = []
     @ObservationIgnored private var desiredPlan: [ChromiumBoostPlan.Entry] = []
     @ObservationIgnored private var appliedPlan: [ChromiumBoostPlan.Entry] = []
@@ -252,6 +255,7 @@ final class ChromiumEngine: WebEngine, NavigationCommitReporting, FirstPaintRepo
         self.shellID = shellID
         self.profileKey = profileKey
         tabID = event.tabID
+        tabLifetime.adopted()
         engineProfileID = event.profileID
         contentGeneration = event.contentGeneration
         currentURL = initialURL
@@ -264,14 +268,19 @@ final class ChromiumEngine: WebEngine, NavigationCommitReporting, FirstPaintRepo
 
     /// Starts tab creation if needed. True only when the tab already exists;
     /// otherwise it is created once the profile opens.
+    ///
+    /// A tab that closed stays closed (`EngineTabLifetime`): whoever asks (a
+    /// view's reconcile, a command, a queued load) gets false and no tab is
+    /// made. Until 1741 this made a new one in the same profile, so a closed
+    /// private tab came back blank (PK-01). The model drops a closed engine,
+    /// and a fresh page is a fresh engine.
     @discardableResult
     func ensureTab() -> Bool {
         if tabID != 0 { return true }
-        guard !tabCreationPending else { return false }
-        tabCreationPending = true
+        guard tabLifetime.shouldCreate() else { return false }
         runtime.createTab(for: self) { [weak self] id in
             guard let self else { return }
-            self.tabCreationPending = false
+            self.tabLifetime.created(id != nil)
             if let id {
                 self.tabCreated(id)
             } else {
@@ -300,7 +309,7 @@ final class ChromiumEngine: WebEngine, NavigationCommitReporting, FirstPaintRepo
     func waitForTab() async -> Bool {
         if tabID != 0 { return true }
         ensureTab()
-        guard tabCreationPending else { return tabID != 0 }
+        guard tabLifetime.isCreating else { return tabID != 0 }
         return await withCheckedContinuation { tabWaiters.append($0) }
     }
 
@@ -384,7 +393,17 @@ final class ChromiumEngine: WebEngine, NavigationCommitReporting, FirstPaintRepo
             isDiscarded = event.kind == .discarded
             if isDiscarded { isLoading = false }
         case .closed:
-            ChromiumLog.info("tab \(tabID) closed by engine (reason \(event.closedReason))")
+            // The shell's own closes are marked here, while what it asked for is still known:
+            // this page's close, its profile's, a quit. Reason 0 alone is also an extension's
+            // tabs.remove (`PageClose`).
+            let close = PageClose(reason: event.closedReason,
+                                  requestedByShell: pageCloseRequested || runtime.isClosingTabs(of: profileKey))
+            ChromiumLog.info("tab \(tabID) closed (reason \(event.closedReason)) by \(close.who); "
+                + "\(role) page \(shellID.uuidString.prefix(8)) stays closed")
+            tabLifetime.closed(close)
+            // Loads still queued were for the page that is gone.
+            pendingNavigations = []
+            _ = pendingLoads.cancelled()
             isDiscarded = false
             isCrashed = false
             isPageFullscreen = false
@@ -565,12 +584,24 @@ final class ChromiumEngine: WebEngine, NavigationCommitReporting, FirstPaintRepo
     var hasPendingLoad: Bool { pendingLoads.isPending }
 
     func load(_ url: URL) {
+        guard takesNavigations else { return }
         currentURL = url
         let generation = pendingLoads.asked(url)
         enqueueNavigation { [weak self] in self?.handOver(generation, self?.navigateNow(url)) }
     }
 
+    /// False once the tab closed: it takes no navigation, none is kept for a tab that will
+    /// not come, and its address stays the closed page's. The model drops a closed engine;
+    /// a load that still reaches one (the turn between the close and the model's answer)
+    /// ends here, so a page that closed itself is not loaded again.
+    private var takesNavigations: Bool {
+        guard closedPage != nil else { return true }
+        ChromiumLog.info("\(role) page \(shellID.uuidString.prefix(8)): navigation dropped, its tab closed")
+        return false
+    }
+
     func loadPageLink(_ url: URL) {
+        guard takesNavigations else { return }
         currentURL = url
         let generation = pendingLoads.asked(url)
         enqueueNavigation { [weak self] in self?.handOver(generation, self?.navigateNow(url, transition: 1)) }
@@ -618,6 +649,7 @@ final class ChromiumEngine: WebEngine, NavigationCommitReporting, FirstPaintRepo
     /// completion: C-ABI.md requires install acknowledgement before navigating.
     /// They also wait for the tab itself while its profile opens.
     private func enqueueNavigation(_ operation: @escaping () -> Void) {
+        guard takesNavigations else { return }
         pendingNavigations.append(operation)
         guard !navigationFlushScheduled else { return }
         navigationFlushScheduled = true

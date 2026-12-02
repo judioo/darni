@@ -613,6 +613,7 @@ final class ChromiumSelfTest {
         let afterOff = try await send(host.extensionID)
         try check(afterOff.hasPrefix("native-error"), "after the switch went off the host still answered: '\(afterOff)'")
         log("PASS OpenAI host (4): off removes the manifest and a new connectNative fails ('\(afterOff)')")
+
     }
 
     // MARK: Script evaluation
@@ -8031,6 +8032,7 @@ extension ChromiumSelfTest {
             privateWindow.selectedTabID == second.id && secondEngine.attachmentID != nil
         }
         let secondTab = secondEngine.tabID
+        let sessionTabs = runtime.liveEngineTabs(inProfile: privateEngine.engineProfileID)
         _ = try? await secondEngine.evaluate("(setTimeout(() => window.close(), 100), true)", in: .page)
         try await wait("the row of the private tab whose page closed itself gone", timeout: 15) { privateWindow.tab(withID: second.id) == nil }
         try check(model.privateTab(withID: second.id) == nil && runtime.engine(forTab: secondTab) == nil,
@@ -8038,6 +8040,13 @@ extension ChromiumSelfTest {
         try await wait("the first private tab shown again", timeout: 15) {
             privateWindow.selectedTabID == firstTab && privateEngine.attachmentID != nil && privateEngine.leaseHolder?.window === host
         }
+        // PK-01: the closed page's engine object lived on for a turn with its view in the window. It
+        // made no tab in the session to stand in for the closed one (`EngineTabLifetime`).
+        try check(secondEngine.closedPage == PageClose(reason: 1, requestedByShell: false) && secondEngine.tabID == 0,
+                  "the page that closed itself reports \(String(describing: secondEngine.closedPage)), tab \(secondEngine.tabID)")
+        try check(runtime.liveEngineTabs(inProfile: privateEngine.engineProfileID) == sessionTabs.filter { $0 != secondTab },
+                  "after a private page's window.close() the session has engine tabs "
+                    + "\(runtime.liveEngineTabs(inProfile: privateEngine.engineProfileID)); it had \(sessionTabs) with the closed tab \(secondTab)")
         try check(privateWindow.tabs.count == 1 && model.privateWindows[privateWindow.id] != nil && host.isVisible
                   && runtime.engineProfileID(for: privateEngine.profileKey) == privateEngine.engineProfileID,
                   "a private page's window.close() in one of two tabs closed the window or its session")
@@ -8045,7 +8054,7 @@ extension ChromiumSelfTest {
         try check(kept.contains("rearc_private_window"), "the private session lost its cookie when a tab closed ('\(kept)')")
         log("PASS private window tabs: tab 2 on tab 1's engine profile \(privateEngine.engineProfileID) with its cookie, no sidebar tab; "
             + "a second private window on engine profile \(otherEngine.engineProfileID) without it; "
-            + "tab 2's own window.close() took its row and kept the window, the session and the cookie")
+            + "tab 2's own window.close() took its row and kept the window, the session and the cookie, and no engine tab was made for it")
     }
 
     // MARK: Keys in a private window (owner's recording, 2026-12-01)
@@ -8135,20 +8144,50 @@ extension ChromiumSelfTest {
         try await wait("the address field answered ⌘L", timeout: 5) { privateWindow.addressFocusHandled == privateWindow.addressFocusRequest }
         try check(!model.isCommandBarPresented, "⌘L in the private window opened the browser window's command bar")
 
-        // 3. ⌘T a private tab, ⌘W that tab and not the window.
+        // 3. ⌘T a private tab, ⌘W that tab and not the window. The engine ends with the tabs it had
+        // (PK-01): the closed tab's page is gone from the session and no tab is made in its place.
+        // Until 1741 a tab that closed while its engine object lived was made again, blank, in the
+        // same profile, the next time its view was laid out.
         let tabs = privateWindow.tabs.count
         let sidebarTabs = model.store.displayTabs().map(\.id)
+        let sessionProfile = privateEngine.engineProfileID
+        let sessionTabs = runtime.liveEngineTabs(inProfile: sessionProfile)
+        let engineTabs = runtime.liveEngineTabs.count
+        try check(sessionProfile != 0 && sessionTabs.contains(privateEngine.tabID),
+                  "the engine's account of the private session's tabs \(sessionTabs) lacks its page's tab \(privateEngine.tabID)")
         key("t", 17)
         try await wait("⌘T opened a private tab", timeout: 5) { privateWindow.tabs.count == tabs + 1 }
         try check(!model.isCommandBarPresented && model.store.displayTabs().map(\.id) == sidebarTabs,
                   "⌘T in the private window reached the browser window (command bar \(model.isCommandBarPresented))")
+        guard let openedEngine = privateWindow.engine as? ChromiumEngine, openedEngine !== privateEngine else {
+            throw Failure(description: "⌘T in the private window selected no new Chromium page")
+        }
+        try await wait("the new private tab's engine tab", timeout: 10) {
+            openedEngine.tabID != 0 && runtime.liveEngineTabs[openedEngine.tabID] == sessionProfile
+        }
+        let openedTab = openedEngine.tabID
+        try check(runtime.liveEngineTabs(inProfile: sessionProfile) == (sessionTabs + [openedTab]).sorted(),
+                  "after ⌘T the private session has engine tabs \(runtime.liveEngineTabs(inProfile: sessionProfile)), not "
+                    + "\(sessionTabs) and the new tab \(openedTab)")
         key("w", 13)
         try await wait("⌘W closed the private tab", timeout: 5) { privateWindow.tabs.count == tabs }
-        try await Task.sleep(nanoseconds: 500_000_000)
+        try await wait("the closed private tab's engine tab \(openedTab) closed", timeout: 10) { runtime.liveEngineTabs[openedTab] == nil }
+        // Time for the window's views to be laid out again, which is when a closed tab used to be made again.
+        try await Task.sleep(nanoseconds: 700_000_000)
         try check(model.privateWindows[privateWindow.id] != nil && host.isVisible && model.store.displayTabs().map(\.id) == sidebarTabs,
                   "⌘W in a private window with two tabs closed the window, or a tab of the browser window")
         try await wait("the first private tab shown again after ⌘W", timeout: 15) {
             privateEngine.attachmentID != nil && privateEngine.leaseHolder?.window === host
+        }
+        let sessionTabsAfter = runtime.liveEngineTabs(inProfile: sessionProfile)
+        try check(sessionTabsAfter == sessionTabs,
+                  "after ⌘T and ⌘W the private session has engine tabs \(sessionTabsAfter), and had \(sessionTabs): "
+                    + "a tab was made for the closed one, or its page was not closed")
+        try check(privateWindow.tabs.allSatisfy { ($0.engine as? ChromiumEngine).map { sessionTabs.contains($0.tabID) } ?? false },
+                  "a private row is left with no engine tab of the session behind it")
+        if runtime.liveEngineTabs.count != engineTabs {
+            log("NOTE private window keys: the engine has \(runtime.liveEngineTabs.count) tabs after ⌘T and ⌘W and had \(engineTabs); "
+                + "the private session's are unchanged (\(sessionTabs.count)), so the difference is another profile's")
         }
 
         // 4. A browser window's commands are off here.
@@ -8171,7 +8210,8 @@ extension ChromiumSelfTest {
                     + "\(model.sidebarVisibility.state(in: browserID))")
         log("PASS private window keys: ⌘S hid and showed the private window's own sidebar (traffic lights with it, page "
             + "\(shownWidth.map { "\(Int($0)) pt" } ?? "?") wide beside it, wider without it) and the browser window kept its sidebar, lights and page width; "
-            + "⌘L brought a hidden sidebar back for the address; ⌘T opened a private tab and ⌘W closed that tab, not the window; "
+            + "⌘L brought a hidden sidebar back for the address; ⌘T opened a private tab and ⌘W closed that tab, not the window, "
+            + "and the session's engine tabs were \(sessionTabs) before and after (no tab made for the closed one); "
             + "⇧⌘S and ⌘D changed nothing in the browser window")
     }
 
