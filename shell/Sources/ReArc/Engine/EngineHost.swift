@@ -64,6 +64,21 @@ final class EngineHost {
         return spares
     }
 
+    /// Drops the spare whose page `engine` is (its page closed: a closed page never
+    /// comes back, and the next Peek or Little Darni makes its own). False for any other engine.
+    @discardableResult
+    func dropSpare(_ engine: AnyObject) -> Bool {
+        if let peek = preparedPeek, peek.engine === engine {
+            preparedPeek = nil
+            return true
+        }
+        if let littleArc = preparedLittleArc, littleArc.engine === engine {
+            preparedLittleArc = nil
+            return true
+        }
+        return false
+    }
+
     /// Move the spare, including its ABI shell identity, into live ownership.
     func takePreparedLittleArc(profileID: Profile.ID) -> UUID? {
         guard let prepared = preparedLittleArc, prepared.profileID == profileID else { return nil }
@@ -116,6 +131,10 @@ final class EngineHost {
         }
     }
 
+    /// Tests make every engine themselves here (a tab's, a private page's, a Peek's), so the
+    /// model's own paths to a new engine are what they count. Nil outside tests.
+    @ObservationIgnored var makeEngineForTesting: ((EngineProfileContext, EngineRole, UUID, UUID?) -> any WebEngine)?
+
     /// The single place that picks the concrete engine type (`EngineChoice`).
     /// In a Chromium build a page is Chromium whenever the engine runs in the
     /// process, before ready and during a quit included (its tab waits);
@@ -151,6 +170,7 @@ final class EngineHost {
         shellID: UUID,
         privateSession: UUID?
     ) -> any WebEngine {
+        if let makeEngineForTesting { return makeEngineForTesting(context, role, shellID, privateSession) }
         #if REARC_CHROMIUM
         let runtime = ChromiumRuntime.shared
         if EngineChoice(chromiumBuild: true, stage: runtime.stage) == .chromium {

@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import SidebarModel
 
@@ -56,6 +57,13 @@ extension BrowserViewModel {
             // An engine without the call: the extension's own page, whose switch turns it off.
             if let url = URL(string: "chrome://extensions/?id=\(session.extensionID)") { _ = openInNewTab(url) }
         }
+    }
+
+    /// The room the strip over `tabs` takes above a notice drawn under it: none without a
+    /// session on them, one row, and the Turn Off row too while it is offered.
+    func debuggerStripRoom(overTabs tabs: [UUID]) -> CGFloat {
+        guard tabs.contains(where: debuggerSessions.isDebugged) else { return 0 }
+        return DebuggerStripMetrics.room(offersTurnOff: tabs.contains { !debuggerSessions.reattachedAfterStop(onTab: $0).isEmpty })
     }
 
     /// Spaces holding a controlled tab: their icon is marked in the space switcher.

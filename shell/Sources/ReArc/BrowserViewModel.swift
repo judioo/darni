@@ -196,6 +196,9 @@ final class BrowserViewModel {
     }
     /// The tab group whose name and colour editor is open.
     var tabGroupEditor: TabGroupEditorRequest?
+    /// The sidebar lists on screen, each asked to hold the keyboard on one of its rows
+    /// (`holdKeyboard(onSidebarRow:)`); a list that is gone answers no and is dropped.
+    @ObservationIgnored var sidebarRowKeyboardHolders: [(UUID) -> SidebarRowKeyboard] = []
     /// New Tab in Group: the group ⌘T's new tab joins.
     var commandBarNewTabGroupID: TabGroup.ID?
     /// The ⌘T bar's chip the keyboard is on, after Tab moved into the Tab
@@ -1192,7 +1195,10 @@ final class BrowserViewModel {
         takingFromTabGroups([id], closing: true) { [weak self] in self?.deleteTabNow(id) }
     }
 
-    private func deleteTabNow(_ id: Tab.ID) {
+    /// The ordinary close of a tab, with nothing asked: its row goes to the archive, the
+    /// selection moves by the usual rule and what is selected shows. `deleteTab` asks about
+    /// a tab group first; a page that closed by itself has nobody to ask (`tabPageClosed`).
+    func deleteTabNow(_ id: Tab.ID) {
         store.closeTab(id)
         tabOpeners.forget(id)
         pruneTabOpenedMarks()
