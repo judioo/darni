@@ -24,9 +24,11 @@ that adds the entry, so write it as the last commit before the release, with
 Merged since the last release and not yet in a build. The next release's entry takes these
 lines and this section starts empty again.
 
-## Darni 2026.1203.1805 — 2026-12-03
+## Darni 2026.1203.1807 — 2026-12-03
 
 **New**
+- Darni now runs on Chromium 159.0.8154.59, Chrome's latest Mac release, up from 159.0.8154.56,
+  with the security and stability fixes in between.
 - Video can play in the sidebar again. Since build 749 a video moved to the sidebar showed only a black
   box, so sidebar video was switched off. The cause was in the engine, which drew the picture just
   below its frame. That's fixed.
