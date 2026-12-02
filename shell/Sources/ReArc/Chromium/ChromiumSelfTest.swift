@@ -7228,6 +7228,10 @@ extension ChromiumSelfTest {
         try check(model.sidebarLiveVideoTabID(in: nil) == nil && model.livePlacements.isEmpty && model.mediaStrips(in: nil).isEmpty,
                   "a private tab's video has a place or a strip in a browser window's sidebar")
         try check(video.view.window !== window, "the private tab's video is in the browser window")
+        // The view has just moved into the panel: its remote layer comes with the engine's first
+        // frame there (12 s at most), and the picture must then be in the view.
+        let firstFrame = await LiveVideoPresentation.awaitingFirstFrame { LiveVideoPresentation.of(video.view) }
+        log("private live video: the panel's presentation after waiting for its first frame: \(firstFrame)")
         try presentedInView(video.view, label: "the private tab's panel")
         let label = model.videoSourceLabel(for: privateWindow.selectedTab)
         try check(label.context == .privateWindow && label.site.contains("127.0.0.1"), "the private panel's source line: '\(label.text)'")

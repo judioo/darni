@@ -77,6 +77,24 @@ enum LiveVideoPresentation: Equatable {
         }
     }
 
+    /// The presentation once the engine has had time to present: a view that has just moved to a
+    /// new window (the floating panel) has no remote layer until the engine's first frame there
+    /// (overlay event `firstFrame`). Run 5i of the 12-03 engine (12-03 01:30) checked a private
+    /// tab's panel 0.24 s before that frame and read `noRemoteLayer`. Polls `probe` until it is not
+    /// `noRemoteLayer`, at most `timeout`; returns the last answer, so a view still without its
+    /// layer after the wait is still `noRemoteLayer` (and fails the check that reads it).
+    @MainActor
+    static func awaitingFirstFrame(timeout: TimeInterval = 12, poll: TimeInterval = 0.1,
+                                   _ probe: () -> LiveVideoPresentation) async -> LiveVideoPresentation {
+        let deadline = Date().addingTimeInterval(timeout)
+        var presentation = probe()
+        while presentation == .noRemoteLayer, Date() < deadline {
+            try? await Task.sleep(nanoseconds: UInt64(poll * 1_000_000_000))
+            presentation = probe()
+        }
+        return presentation
+    }
+
     static func of(_ view: NSView) -> LiveVideoPresentation {
         guard let root = view.layer, let host = remoteLayer(in: root) else { return .noRemoteLayer }
         var layer: CALayer? = host
