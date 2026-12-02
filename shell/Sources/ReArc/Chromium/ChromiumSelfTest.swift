@@ -22,7 +22,10 @@ final class ChromiumSelfTest {
         let description: String
     }
 
-    static let watchdogSeconds = 300.0
+    /// The self-test's own limit: it prints SELFTEST FAIL and exits. The full self-test took 290 s
+    /// at 1741 and about 310 s with the 12-03 steps (PK-01, live video), more with the steps that
+    /// post input; release.sh's watchdog (480 s) stays above this one, so this message comes first.
+    static let watchdogSeconds = 420.0
     static let titleA = "ReArc Selftest A"
     static let titleData = "ReArc Selftest Data"
     static let boostPackageID = UUID(uuidString: "5E1F7E57-B005-4000-8000-000000000001")!
