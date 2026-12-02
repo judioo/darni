@@ -58,12 +58,25 @@ extension BrowserViewModel {
             for tabID in leaving { (liveEngine(for: tabID) as? PageLeaveHiding)?.hidePageBeforeItLeaves() }
         }
         endPageReturn(id)
-        if !store.showBlank(inWindowsShowing: id).isEmpty {
-            // What follows a change of selection (the Library's stale section, auto PiP, the
-            // tabs still on screen); with nothing selected it loads nothing.
-            loadSelectedIfNeeded()
-        }
+        showBlankInWindowsShowing(id)
         unloadEngine(engine, tabID: id, dropIfRefused: true, cause: cause)
+    }
+
+    /// Every window that shows `id` goes blank, and what follows a change of selection runs
+    /// (the Library's stale section, auto PiP, the tabs still on screen); with nothing
+    /// selected it loads nothing. Darni never loads a tab by itself in its place.
+    func showBlankInWindowsShowing(_ id: Tab.ID) {
+        if !store.showBlank(inWindowsShowing: id).isEmpty { loadSelectedIfNeeded() }
+    }
+
+    /// The tab's page is gone and its engine with it: the tab is unloaded, as the Task
+    /// Manager's history files it under `cause`. The engine-dropping end of `unloadEngine`,
+    /// and of a page that closed behind the shell (`tabPageClosed`).
+    func dropEngineAsUnloaded(_ id: Tab.ID, cause: TaskManagerTabEvent.Cause) {
+        releaseEngine(for: id)
+        unloadedTabIDs.insert(id)
+        tabsSleptByHand.remove(id)
+        taskManager.noteTabControl(.unloaded, sidebarID: id.uuidString, cause: cause)
     }
 
     /// True for a tab the shell unloaded (or whose page Chromium discarded) that has not been shown since.
@@ -102,9 +115,8 @@ extension BrowserViewModel {
             return true
         }
         guard let discarding = engine as? TabDiscarding else {
-            releaseEngine(for: tabID)
-            unloadedTabIDs.insert(tabID)
-            return unloaded()
+            dropEngineAsUnloaded(tabID, cause: cause)
+            return true
         }
         switch discarding.discard() {
         case .discarded:
@@ -125,13 +137,11 @@ extension BrowserViewModel {
             // that asks "Leave site?" (unsaved input) is refused every time,
             // and is never dropped behind the person's back.
             guard dropIfRefused, !isTabInAWindow(tabID) else { return false }
-            releaseEngine(for: tabID)
-            unloadedTabIDs.insert(tabID)
-            return unloaded()
+            dropEngineAsUnloaded(tabID, cause: cause)
+            return true
         case .unsupported:
-            releaseEngine(for: tabID)
-            unloadedTabIDs.insert(tabID)
-            return unloaded()
+            dropEngineAsUnloaded(tabID, cause: cause)
+            return true
         }
     }
 

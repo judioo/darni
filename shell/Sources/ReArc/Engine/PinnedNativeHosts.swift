@@ -88,6 +88,11 @@ struct PinnedNativeHost: Equatable, Sendable {
 }
 
 enum PinnedNativeHosts {
+    /// The engine's extension events that tell of an extension loaded (1 added: installed, turned
+    /// on, updated) or unloaded (2 removed: turned off, removed) in a profile. A change of an
+    /// icon or a badge (0) and a popup's size (3) say nothing of whether it is installed.
+    static func extensionEventChangesInstall(kind: UInt32) -> Bool { kind == 1 || kind == 2 }
+
     static let maximumManifestSize = ChromiumNativeMessagingHosts.maximumManifestSize
     /// Never a helper here, raw or resolved.
     static let forbiddenPlaces = ["/tmp", "/private", "/Volumes"]
@@ -416,8 +421,9 @@ enum PinnedNativeHosts {
     }
 }
 
-/// One pinned host's switch for this run: launch, Settings, a change in the source folders and a
-/// new plugin version each check again. Main thread only.
+/// One pinned host's switch for this run: launch, Settings, a change in the source folders, a
+/// new plugin version and a change of the host's extension (installed, turned on or off, removed)
+/// each check again. Main thread only.
 final class PinnedNativeHostController {
     enum Mode: Equatable {
         /// The person's switch in Settings (an ordinary launch on their own data).
@@ -432,7 +438,22 @@ final class PinnedNativeHostController {
     private let defaults: UserDefaults
     private let sources: [URL]
     private let requirement: String?
+    /// The person's home folder, which must hold the helper, and the places that never may: the
+    /// real ones, but in a test and in the self-test's fixture.
+    private let home: String
+    private let forbidden: [String]
+    private let facts: PinnedNativeHosts.FileFacts
     private(set) var status: PinnedNativeHosts.Status = .off
+    /// The Web Store answer of the last check: an extension event checks again only when it changed.
+    private var lastInstalledFromWebStore: Bool?
+    /// A later extension event replaces the checks an earlier one still has waiting.
+    private var extensionCheckRound = 0
+    /// Extension events taken for this host's extension, for the self-test.
+    private(set) var extensionChanges = 0
+    /// Runs a check after a wait; tests and the self-test do not wait.
+    var schedule: (TimeInterval, @escaping () -> Void) -> Void = { delay, check in
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: check)
+    }
     /// Settings redraws from this.
     var onChange: ((PinnedNativeHosts.Status) -> Void)?
     /// The engine log, when there is one.
@@ -441,13 +462,18 @@ final class PinnedNativeHostController {
     private var versionWatchers: [String: DispatchSourceFileSystemObject] = [:]
 
     init(host: PinnedNativeHost, userDataDir: URL, mode: Mode, defaults: UserDefaults = .standard,
-         sources: [URL] = ChromiumNativeMessagingHosts.sourceDirectories, requirement: String?) {
+         sources: [URL] = ChromiumNativeMessagingHosts.sourceDirectories, requirement: String?,
+         home: String = NSHomeDirectory(), forbidden: [String] = PinnedNativeHosts.forbiddenPlaces,
+         facts: PinnedNativeHosts.FileFacts = .live) {
         self.host = host
         self.userDataDir = userDataDir
         self.mode = mode
         self.defaults = defaults
         self.sources = sources
         self.requirement = requirement
+        self.home = home
+        self.forbidden = forbidden
+        self.facts = facts
     }
 
     deinit {
@@ -458,15 +484,18 @@ final class PinnedNativeHostController {
     var isOn: Bool { mode == .qaOverride || host.isOn(in: defaults) }
 
     private func manifest() -> Result<PinnedNativeHosts.Written, PinnedNativeHosts.Refusal> {
-        PinnedNativeHosts.manifest(for: host, sources: sources, requirement: requirement)
+        PinnedNativeHosts.manifest(for: host, sources: sources, home: home, requirement: requirement, facts: facts, forbidden: forbidden)
     }
 
-    /// Writes or removes Darni's manifest for the switch as it is now.
+    /// Writes or removes Darni's manifest for the switch as it is now. Every gate is asked
+    /// again each time: the switch, the extension's Web Store install, the helper's place and signer.
     func recheck() {
         var rawPath: String?
+        let installed = PinnedNativeHosts.isInstalledFromWebStore(host, userDataDir: userDataDir)
+        lastInstalledFromWebStore = installed
         let next = PinnedNativeHosts.apply(
             host, enabled: isOn, userDataDir: userDataDir,
-            installedFromWebStore: PinnedNativeHosts.isInstalledFromWebStore(host, userDataDir: userDataDir),
+            installedFromWebStore: installed,
             manifest: { [weak self] in
                 let result = self?.manifest() ?? .failure(.noSourceManifest)
                 if case .success(let made) = result { rawPath = made.rawPath }
@@ -481,6 +510,40 @@ final class PinnedNativeHostController {
         status = next
         watchVersion(rawPath: next == .off ? nil : rawPath)
         onChange?(next)
+    }
+
+    /// How long after an extension event the Web Store answer is read again. The answer is in the
+    /// profile's preferences file, which the engine writes some seconds after the change (its
+    /// writer waits up to 10 s): at once for a file already written, then past that wait, then
+    /// once more for a busy Mac.
+    static let extensionCheckDelays: [TimeInterval] = [0, 3, 12, 30]
+
+    /// The engine loaded or unloaded an extension in some profile (installed, turned on, updated;
+    /// turned off, removed). For this host's extension, with the switch on, the checks run again,
+    /// so Darni's manifest appears or goes without a relaunch; until 1741 only a launch, Settings
+    /// and the source folders did that. Nothing is decided from the event itself: each check reads
+    /// the Web Store install from the profiles as a launch does, and `recheck` asks every gate.
+    func extensionChanged(_ extensionID: String) {
+        guard extensionID == host.extensionID else { return }
+        extensionChanges += 1
+        guard isOn else { return }
+        extensionCheckRound += 1
+        let round = extensionCheckRound
+        for delay in Self.extensionCheckDelays {
+            schedule(delay) { [weak self] in
+                guard let self, self.extensionCheckRound == round else { return }
+                self.recheckIfTheExtensionChanged()
+            }
+        }
+    }
+
+    /// The helper's signature is not checked again for an answer that did not change.
+    private func recheckIfTheExtensionChanged() {
+        guard isOn else { return }
+        let installed = PinnedNativeHosts.isInstalledFromWebStore(host, userDataDir: userDataDir)
+        guard installed != lastInstalledFromWebStore else { return }
+        log("\(host.hostName): \(host.extensionName) is \(installed ? "now" : "no longer") installed from the Web Store and on; checking again")
+        recheck()
     }
 
     /// The person's switch. The QA override has no switch to change.

@@ -58,8 +58,12 @@ final class ShortcutRouter {
             arming.disarm()
             let taken = performMenuKey(event)
             note("\(modifiers.display + key.display) browser\(armed ? " (second press)" : "") \(taken ? "ran" : "no menu item")")
+            traceClose(shortcut, "taken from the focused page for the menu\(armed ? " (second press)" : ""): "
+                + (taken ? "a menu item ran" : "no menu item took it"))
             return taken
         case .page:
+            traceClose(shortcut, awaitsPageVerdicts ? "left to the focused page; the menu runs it if the page passes"
+                : "left to the focused page and AppKit")
             guard awaitsPageVerdicts else { return false }
             pending.removeAll { now.timeIntervalSince($0.at) > Self.pendingLifetime }
             pending.append(PendingKey(event: event, shortcut: shortcut, at: now))
@@ -80,6 +84,7 @@ final class ShortcutRouter {
         case .perform:
             let taken = performMenuKey(key.event)
             note("\(label) page passed, \(taken ? "ran" : "no menu item")")
+            traceClose(key.shortcut, "the page passed it: " + (taken ? "a menu item ran" : "no menu item took it"))
         case .prompt:
             guard let shortcut = key.shortcut, promptsAgain else {
                 note("\(label) page consumed")
@@ -91,6 +96,15 @@ final class ShortcutRouter {
         case .none:
             note("\(label) page consumed")
         }
+    }
+
+    /// Arc's ⌘W, whatever key it is bound to now.
+    static let closeTabShortcutID = "archiveTab"
+
+    /// ⌘W's decision in the log (`CloseLog`): what closed a tab starts here when a page has the keyboard.
+    private func traceClose(_ shortcut: ArcShortcut?, _ decision: @autoclosure () -> String) {
+        guard shortcut?.id == Self.closeTabShortcutID else { return }
+        CloseLog.info("⌘W (shortcut router): \(decision())")
     }
 
     private func note(_ entry: String) {

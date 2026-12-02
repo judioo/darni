@@ -161,6 +161,9 @@ final class SidebarListController: NSObject, NSTableViewDataSource, NSTableViewD
     /// copies its links and Esc drops it; the page gets it back after.
     private let selectionKeys = SidebarSelectionKeyView()
     private weak var focusBeforeSelection: NSResponder?
+    /// Holds the keyboard on a row after its edit ended with Return (a tab group's
+    /// name): the page does not take what is typed next.
+    let rowKeys = SidebarRowKeyView()
 
     static let cellID = NSUserInterfaceItemIdentifier("SidebarListCell")
     static let plainCellID = NSUserInterfaceItemIdentifier("SidebarPlainRow")
@@ -233,6 +236,9 @@ final class SidebarListController: NSObject, NSTableViewDataSource, NSTableViewD
         selectionKeys.bind(to: model) { [weak self] in self?.context.window }
         scroll.addSubview(selectionKeys)
         trackMultiSelection()
+        rowKeys.onEscape = { [weak self] in self?.model.restorePageFocus() }
+        scroll.addSubview(rowKeys)
+        model.sidebarRowKeyboardHolders.append { [weak self] id in self?.holdKeyboard(onRow: id) ?? .gone }
         return scroll
     }
 
@@ -318,6 +324,18 @@ final class SidebarListController: NSObject, NSTableViewDataSource, NSTableViewD
               model.store.multiSelection(in: context.window)?.spaceID == spaceID,
               !model.store.isMultiSelected(item.id, in: context.window) else { return }
         model.clearSelection(in: context.window)
+    }
+
+    // MARK: Keyboard on a row
+
+    /// The keyboard on row `id`, if it is a row of this list and the list is in a window: the
+    /// window's first responder becomes the list's own key view, so the page loses the keyboard
+    /// now and does not get it back when a popover over the row closes.
+    func holdKeyboard(onRow id: UUID) -> SidebarRowKeyboard {
+        guard isActive else { return .gone }
+        guard rows.contains(where: { $0.id == .item(id) }), let window = rowKeys.window else { return .notMyRow }
+        rowKeys.rowID = id
+        return window.makeFirstResponder(rowKeys) ? .held : .notMyRow
     }
 
     // MARK: Keyboard for a selection
@@ -597,6 +615,32 @@ extension SidebarListHeights {
 /// The responder a list's multi-row selection holds the keyboard with:
 /// Edit › Copy (⌘C) copies the selected rows' links, Esc drops the selection.
 /// Other keys go on up the responder chain.
+/// The sidebar's own place for the keyboard while it is "on a row": after a
+/// row's edit ended with Return, what is typed next is not the page's. It draws
+/// nothing and takes no click. Esc gives the keyboard back to the page; a click
+/// in the page, the command bar or another field takes it as usual.
+final class SidebarRowKeyView: NSView {
+    /// The row the keyboard is on; nil when this view does not have it.
+    var rowID: UUID?
+    var onEscape: () -> Void = {}
+
+    override var acceptsFirstResponder: Bool { true }
+
+    override func resignFirstResponder() -> Bool {
+        rowID = nil
+        return super.resignFirstResponder()
+    }
+
+    override func cancelOperation(_ sender: Any?) { onEscape() }
+
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53 { return onEscape() }
+        super.keyDown(with: event)
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
 final class SidebarSelectionKeyView: NSView, NSMenuItemValidation {
     var onCopy: () -> Bool = { false }
     var onCancel: () -> Bool = { false }

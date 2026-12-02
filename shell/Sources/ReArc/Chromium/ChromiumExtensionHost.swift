@@ -61,11 +61,12 @@ final class ChromiumExtensionHost: ExtensionToolbarBackend {
         if capabilities.extensionInstallPrompts {
             runtime.onExtensionPrompt = { [weak self] event in MainActor.assumeIsolated { self?.handlePrompt(event) } }
         }
-        runtime.onTabClosed = { [weak self] event, engine in
+        runtime.onTabClosed = { [weak self] event, _ in
             self?.popups.tabClosed(event.tabID)
             self?.sidePanels.tabClosed(event.tabID)
             self?.reporter.forget(tab: event.tabID)
-            MainActor.assumeIsolated { self?.littleArcTabClosed(event, engine: engine) }
+            // A Little Darni window whose page went without the shell closes with every other
+            // such page, in the model (`BrowserViewModel.pageClosed`).
         }
         if capabilities.linkOpenRequests {
             runtime.onLinkOpen = { [weak self] event in MainActor.assumeIsolated { self?.handleLinkOpen(event) } }
@@ -256,16 +257,6 @@ final class ChromiumExtensionHost: ExtensionToolbarBackend {
     }
 
     // MARK: Tab requests (ABI 1.36)
-
-    /// A Little Darni window's only tab closed by the page or the engine (an
-    /// extension's `tabs.remove`; reason 1 or 2): the window goes, as when the
-    /// person closes it. Reason 0 is the shell's own close, which already did.
-    @MainActor
-    private func littleArcTabClosed(_ event: ChromiumTabEvent, engine: ChromiumEngine) {
-        guard event.closedReason != 0, engine.role == .littleArc, let model,
-              let record = model.littleArcWindow(showing: engine) else { return }
-        model.littleArcPageClosed(record.id)
-    }
 
     /// tabs.move (tab/114, security PRE §3): the shell's call. Only a plain Today tab moves, inside its
     /// section or into another space of its profile; never pinned, a favorite or split by it; nothing

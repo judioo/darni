@@ -50,6 +50,11 @@ final class PrivateWindowTabsTests: XCTestCase {
         return host
     }
 
+    /// The page's own `window.close()`, as the engine reports it (reason 1).
+    private func pageClosedItself(_ model: BrowserViewModel, _ engine: AnyObject) {
+        model.pageClosed(engine, PageClose(reason: 1, requestedByShell: false))
+    }
+
     private func dataStore(_ tab: PrivateTab) throws -> WKWebsiteDataStore {
         try XCTUnwrap(tab.engine as? WKEngine).webView.configuration.websiteDataStore
     }
@@ -235,7 +240,7 @@ final class PrivateWindowTabsTests: XCTestCase {
         XCTAssertEqual(window.selectedTabID, second.id)
 
         // The selected tab's page calls window.close().
-        model.privatePageClosedItself(second.engine)
+        pageClosedItself(model, second.engine)
         XCTAssertNil(window.tab(withID: second.id), "its row is gone: nothing is left to choose")
         XCTAssertNil(model.privateTab(withID: second.id))
         XCTAssertEqual(window.tabs.map(\.id), [first.id, third.id])
@@ -245,16 +250,16 @@ final class PrivateWindowTabsTests: XCTestCase {
         XCTAssertNil(model.taskManagerPageHolders(sleep: [:])[ObjectIdentifier(second.engine as AnyObject)], "the Task Manager forgets the closed page")
 
         // A tab behind closes itself: the selection stays.
-        model.privatePageClosedItself(first.engine)
+        pageClosedItself(model, first.engine)
         XCTAssertEqual(window.tabs.map(\.id), [third.id])
         XCTAssertEqual(window.selectedTabID, third.id)
 
         // Twice for one page (the engine's event and a late one) is once.
-        model.privatePageClosedItself(first.engine)
+        pageClosedItself(model, first.engine)
         XCTAssertEqual(window.tabs.count, 1)
 
         // The last page closes itself: the window goes, and the session with it, as with ⌘W.
-        model.privatePageClosedItself(third.engine)
+        pageClosedItself(model, third.engine)
         XCTAssertNil(model.privateWindows[window.id], "the last tab's close closes the window")
         XCTAssertEqual(ended, [session], "and ends the session once")
         XCTAssertFalse(WebKitProfileStores.hasPrivateSession(session))
@@ -264,7 +269,7 @@ final class PrivateWindowTabsTests: XCTestCase {
         XCTAssertEqual(model.visitHistory.count, visits)
         XCTAssertTrue(model.privateWindows.isEmpty, "and no other private window")
         // A late close for a page whose window is gone does nothing.
-        model.privatePageClosedItself(third.engine)
+        pageClosedItself(model, third.engine)
         XCTAssertEqual(ended, [session])
     }
 
@@ -274,9 +279,9 @@ final class PrivateWindowTabsTests: XCTestCase {
         let window = model.openPrivateWindow()
         let host = host(window, key: model)
         let second = model.openPrivateTab(in: window)
-        model.privatePageClosedItself(second.engine)
+        pageClosedItself(model, second.engine)
         XCTAssertEqual(host.closeRequests, 0)
-        model.privatePageClosedItself(window.engine)
+        pageClosedItself(model, window.engine)
         XCTAssertEqual(host.closeRequests, 1, "the window is asked to close, so the shell detaches its page first")
     }
 
@@ -284,17 +289,20 @@ final class PrivateWindowTabsTests: XCTestCase {
         let model = makeModel()
         let window = model.openPrivateWindow()
         let stranger = WKEngine(context: EngineProfileContext(profileID: UUID()))
-        model.privatePageClosedItself(stranger)
+        pageClosedItself(model, stranger)
         XCTAssertEqual(window.tabs.count, 1, "a page that is no private tab changes no private window")
         XCTAssertNotNil(model.privateWindows[window.id])
     }
 
     func testWhichEngineClosesTakeTheRow() {
-        // C-ABI.md: closed reason 0 shell, 1 page, 2 engine.
-        XCTAssertFalse(PrivateTabClose.removesRow(closedReason: 0), "the shell's own close has taken the row already")
-        XCTAssertTrue(PrivateTabClose.removesRow(closedReason: 1), "window.close()")
-        XCTAssertFalse(PrivateTabClose.removesRow(closedReason: 2), "the engine closes a tab by itself only with its profile or at a quit")
-        XCTAssertFalse(PrivateTabClose.removesRow(closedReason: 7))
+        // C-ABI.md: closed reason 0 shell, 1 page, 2 engine. The shell marks the closes it asked for.
+        XCTAssertFalse(PageClose(reason: 0, requestedByShell: true).isTheModelsToSettle, "the shell's own close has taken the row already")
+        XCTAssertTrue(PageClose(reason: 0, requestedByShell: false).isTheModelsToSettle,
+                      "reason 0 that the shell did not ask for: an extension's tabs.remove (PK-01)")
+        XCTAssertTrue(PageClose(reason: 1, requestedByShell: false).isTheModelsToSettle, "window.close()")
+        XCTAssertTrue(PageClose(reason: 2, requestedByShell: false).isTheModelsToSettle, "the engine")
+        XCTAssertTrue(PageClose(reason: 1, requestedByShell: true).isTheModelsToSettle, "the page closed itself before the shell's close reached it")
+        XCTAssertTrue(PageClose(reason: 7, requestedByShell: false).isTheModelsToSettle, "a reason the shell does not know is still a page gone")
     }
 
     func testAPrivateTabsPageIsAlwaysOfItsWindowsSession() throws {

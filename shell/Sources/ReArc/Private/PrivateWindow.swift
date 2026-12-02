@@ -197,16 +197,6 @@ enum PrivateTabOpening {
     static func selects(disposition: UInt32) -> Bool { disposition != 2 }
 }
 
-/// A private tab whose page is gone without the shell closing it, by the
-/// engine's reason for the close (C-ABI.md: 0 the shell, 1 the page's own
-/// `window.close()`, 2 the engine).
-enum PrivateTabClose {
-    /// The row goes with a page that closed itself. The shell's own closes
-    /// (0) have taken theirs already, and the engine closes tabs by itself
-    /// (2) only with their profile or at a quit, when the window is going too.
-    static func removesRow(closedReason: UInt32) -> Bool { closedReason == 1 }
-}
-
 extension BrowserViewModel {
     /// Opens a private window. `session` nil starts a new private session;
     /// `engine` adopts contents the engine already created. A window made for
@@ -286,19 +276,16 @@ extension BrowserViewModel {
 
     /// Closes a private tab. The last one takes its window with it, and the
     /// session with the session's last window (`privateWindowClosed`).
-    func closePrivateTab(_ id: PrivateTab.ID, in window: PrivateWindowModel) {
+    /// `because` is for the log: who closes it (the person, unless said).
+    func closePrivateTab(_ id: PrivateTab.ID, in window: PrivateWindowModel, because: String = "the person closed it") {
         guard window.tab(withID: id) != nil else { return }
-        guard let tab = window.remove(id) else { return closePrivateWindow(window) }
+        guard let tab = window.remove(id) else {
+            CloseLog.info("private tab \(CloseLog.short(id)) is the last of window \(CloseLog.short(window.id)) (\(because)): the window closes")
+            return closePrivateWindow(window)
+        }
+        CloseLog.info("private tab \(CloseLog.short(id)) closed in window \(CloseLog.short(window.id)) (\(because)); "
+            + "\(window.tabs.count) left, \(CloseLog.short(window.selectedTabID)) selected")
         forgetPrivatePage(tab)
-    }
-
-    /// The page of a private tab closed itself (`window.close()`): its row
-    /// goes as with ⌘W, and the last one takes the window and its session. The row used to stay, with no page behind it.
-    /// A page of no open private window (its window closed first) is nothing
-    /// to do.
-    func privatePageClosedItself(_ engine: AnyObject) {
-        guard let window = privateWindow(showing: engine), let tab = window.tab(showing: engine) else { return }
-        closePrivateTab(tab.id, in: window)
     }
 
     /// Closes the window as its close button does. With no NSWindow yet (or
@@ -314,6 +301,7 @@ extension BrowserViewModel {
     /// What the shell keeps for a page goes with it: its reader, its Task
     /// Manager history, its extension actions.
     private func forgetPrivatePage(_ tab: PrivateTab) {
+        CloseLog.info("private page \(CloseLog.short(tab.id)) forgotten: its engine is released, its tab closes with it")
         // The site its video belonged to, kept while the video was out of the page.
         videoOrigins[tab.id] = nil
         reader.forget(tabID: tab.id)
@@ -448,6 +436,7 @@ extension BrowserViewModel {
     /// Cmd+W: in a private window its selected tab (the last one closes the window), a popup's window.
     func closeSelectedTabOrPrivateWindow() {
         if let window = keyPrivateWindow {
+            CloseLog.info(PrivateWindowClose.decision(PrivateWindowClose.resolve(window), in: window))
             closePrivateTab(window.selectedTabID, in: window)
         } else {
             closeSelectedTab()

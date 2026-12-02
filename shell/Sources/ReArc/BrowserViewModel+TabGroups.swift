@@ -9,6 +9,15 @@ struct TabGroupEditorRequest: Equatable {
     let groupID: TabGroup.ID
 }
 
+/// A sidebar list's answer when asked to hold the keyboard on a row.
+enum SidebarRowKeyboard: Equatable {
+    /// The row is this list's, and the list's window now has the keyboard on it.
+    case held
+    case notMyRow
+    /// The list is no longer on screen.
+    case gone
+}
+
 /// What "Delete tab group?" is asked about: Delete Group…, or a close or a
 /// move that takes the group's last tabs.
 struct TabGroupDeletionQuestion: Equatable {
@@ -212,6 +221,34 @@ extension BrowserViewModel {
     func editTabGroup(_ groupID: TabGroup.ID, from anchorID: UUID) {
         guard store.tabGroup(withID: groupID) != nil else { return }
         tabGroupEditor = TabGroupEditorRequest(anchorID: anchorID, groupID: groupID)
+    }
+
+    /// Return in the editor's name field: the edit ends (the name is saved as it is typed).
+    /// When the editor opened from a group's row in the sidebar, the keyboard stays on that
+    /// row, as after a rename in Arc. Until 1741 it went to the page: the editor is a popover,
+    /// and when it closed its window's first responder was still the page, so what was typed
+    /// next went into the page.
+    func endTabGroupEditingByReturn(anchorID: UUID, fromSidebarRow: Bool) {
+        guard tabGroupEditor?.anchorID == anchorID else { return }
+        tabGroupEditor = nil
+        if fromSidebarRow { holdKeyboard(onSidebarRow: anchorID) }
+    }
+
+    /// The keyboard on a sidebar row: the list that shows the row takes it from the page.
+    /// False when no list on screen has the row.
+    @discardableResult
+    func holdKeyboard(onSidebarRow id: UUID) -> Bool {
+        var held = false
+        sidebarRowKeyboardHolders = sidebarRowKeyboardHolders.filter { holder in
+            guard !held else { return true }
+            switch holder(id) {
+            case .held: held = true
+            case .notMyRow: break
+            case .gone: return false
+            }
+            return true
+        }
+        return held
     }
 
     // MARK: - Ungroup and delete
