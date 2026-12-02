@@ -9085,6 +9085,12 @@ extension ChromiumSelfTest {
                       "tabs.remove: the private session's engine tabs were \(sessionBefore), are \(sessionAfter)")
             log("PASS PK-01 tabs.remove (2): an extension allowed in Incognito closed a private tab; its row went, the window and "
                 + "its session stayed, and the session's engine tabs went from \(sessionBefore) to \(sessionAfter)")
+            // The switch is read through the page's accessibility tree, which only a shown page has:
+            // the window shows the first tab since the click.
+            model.selectTab(pageTab.id)
+            try await wait("tabs.remove: chrome://extensions shown again", timeout: 15) {
+                store.selectedTab?.id == pageTab.id && page.leaseHolder?.window != nil && !page.isLoading
+            }
             try await setPageToggle(named: "Allow in Incognito", on: false, in: page)
             model.deleteTab(pageTab.id)
             model.closePrivateWindow(privateWindow)
