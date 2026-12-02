@@ -24,10 +24,10 @@ that adds the entry, so write it as the last commit before the release, with
 Merged since the last release and not yet in a build. The next release's entry takes these
 lines and this section starts empty again.
 
-## Darni 2026.1201.1723 — 2026-12-01
+## Darni 2026.1202.1741 — 2026-12-02
 
 **New**
-- Darni now runs on Chromium 159 (159.0.8154.34), up from 156. You get Chromium's security fixes and web
+- Darni now runs on Chromium 159 (159.0.8154.56), up from 156. You get Chromium's security fixes and web
   platform updates from the three releases in between.
 - You can see when an extension is driving a tab. If an extension such as Claude in Chrome attaches
   Chromium's page debugger to a tab, the page gets a coloured edge and a strip naming the extension,
@@ -68,7 +68,7 @@ lines and this section starts empty again.
   shows the page on screen again.
 - Showing a tab no longer replaces a page you had just asked for with the tab's old page.
 - The reader shows an article once its layout is ready, and is cleaner. Its button comes back after a
-  reload.
+  reload, and shows or hides as it should on a page you reach from a link in the reader.
 - No white flash when Peek closes or when a tab is unloaded.
 - The keep mark on tabs kept from auto-archive always shows.
 - ⌘W closes an empty window.
