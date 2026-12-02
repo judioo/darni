@@ -533,8 +533,7 @@ struct BrowserView: View {
         .overlay(alignment: .top) {
             DebuggerAppNoticeLayer(model: model, toolbarHeight: showsCardToolbar ? CardToolbarView.height : 0,
                                    topOffset: (model.extensionWindowNotice(in: windowID) == nil ? 0 : ShellToastView.height + 6)
-                                       + (model.visibleTabIDs(in: windowID).contains(where: model.debuggerSessions.isDebugged)
-                                          ? ShellToastView.height + 6 : 0))
+                                       + model.debuggerStripRoom(overTabs: Array(model.visibleTabIDs(in: windowID))))
         }
         // The whole card, its toolbar strip too, as in Arc.
         .overlay {

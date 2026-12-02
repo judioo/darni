@@ -64,9 +64,36 @@ struct DebuggerAppNoticeLayer: View {
     }
 }
 
+/// Where the strip's parts go. The row with Stop is the strip: its size and
+/// its place never depend on whether Turn Off is offered. Turn Off has a row
+/// of its own under it, from the strip's leading edge, in a place where no
+/// control was.
+///
+/// Until 1741 Turn Off was added inside the strip, after Stop. The strip is
+/// centred, so it grew to both sides and Stop moved left: "Turn Off
+/// <Extension>" came to where Stop had just been, and a second click there
+/// (the extension attaches again at once after a Stop) switched the
+/// extension off.
+enum DebuggerStripMetrics {
+    /// Between the strip and the Turn Off row under it.
+    static let rowSpacing: CGFloat = 6
+    static let turnOffRowHeight: CGFloat = 26
+    /// What a notice drawn under a strip leaves between them.
+    static let gapBelow: CGFloat = 6
+
+    /// The strip's height: one row, and the Turn Off row under it while it is offered.
+    static func height(offersTurnOff: Bool) -> CGFloat {
+        ShellToastView.height + (offersTurnOff ? rowSpacing + turnOffRowHeight : 0)
+    }
+
+    /// The room a strip takes above a notice drawn under it.
+    static func room(offersTurnOff: Bool) -> CGFloat { height(offersTurnOff: offersTurnOff) + gapBelow }
+}
+
 /// The strip: drawn as a toast is, with the extension's icon (its name is its
-/// own claim; the icon and, in the tooltip, its ID make it checkable), Stop,
-/// and Turn Off for an extension that attached again after a Stop.
+/// own claim; the icon and, in the tooltip, its ID make it checkable) and
+/// Stop. Turn Off, for an extension that attached again after a Stop, is in a
+/// row of its own under the strip (`DebuggerStripMetrics`).
 struct DebuggerStrip: View {
     let text: String
     var details: String = ""
@@ -75,6 +102,18 @@ struct DebuggerStrip: View {
     let stop: () -> Void
 
     var body: some View {
+        row
+            // Room below only: the row keeps its width, its height and its top edge.
+            .padding(.bottom, DebuggerStripMetrics.height(offersTurnOff: !turnOff.isEmpty) - ShellToastView.height)
+            .overlay(alignment: .bottomLeading) {
+                if !turnOff.isEmpty { turnOffRow }
+            }
+            // Stop and Turn Off stay buttons of their own, in this order, for VoiceOver and for the layout's test.
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(text)
+    }
+
+    private var row: some View {
         HStack(spacing: 8) {
             Image(systemName: DebuggerMarker.symbol)
                 .foregroundStyle(DebuggerMarker.color)
@@ -89,18 +128,28 @@ struct DebuggerStrip: View {
             Button(DebuggerSessionText.stopLabel, action: stop)
                 .controlSize(.small)
                 .accessibilityHint("Ends the extension's control of this tab")
-            ForEach(Array(turnOff.enumerated()), id: \.offset) { _, item in
-                Button(item.0, action: item.1)
-                    .controlSize(.small)
-                    .accessibilityHint("Turns the extension off, so it cannot attach again")
-            }
         }
         .padding(.horizontal, 12)
         .frame(height: ShellToastView.height)
         .background(.regularMaterial, in: Capsule())
         .overlay(Capsule().strokeBorder(DebuggerMarker.color.opacity(0.6), lineWidth: 1))
         .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(text)
+    }
+
+    /// Its own size whatever the strip's is: a long name runs on past the strip's trailing edge, under it.
+    private var turnOffRow: some View {
+        HStack(spacing: 6) {
+            ForEach(Array(turnOff.enumerated()), id: \.offset) { _, item in
+                Button(item.0, action: item.1)
+                    .controlSize(.small)
+                    .accessibilityHint("Turns the extension off, so it cannot attach again")
+            }
+        }
+        .padding(.horizontal, 10)
+        .frame(height: DebuggerStripMetrics.turnOffRowHeight)
+        .background(.regularMaterial, in: Capsule())
+        .overlay(Capsule().strokeBorder(DebuggerMarker.color.opacity(0.6), lineWidth: 1))
+        .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+        .fixedSize()
     }
 }
