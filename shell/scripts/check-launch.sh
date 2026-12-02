@@ -12,15 +12,9 @@
 #                          release.sh takes it once, so a crash from a first attempt still
 #                          fails a retry (security RC-0.1.0-564 S-10).
 # Exit status: 0 pass; 2 when the only failure was the teardown watchdog after both probes
-# reached ready (the one case release.sh retries); 3 when the only failure was that watchdog
-# and every new crash dump is the NA-03 one (below); 1 for anything else.
-#
-# NA-03 (security RC-159-OPEN-CONDITIONS, ruling 12-01; THIS COMES OUT WITH tab/119): under load
-# Chromium's quit waits for RecordStartupMetrics -> GetDefaultBrowser in LaunchServices past the
-# teardown watchdog, which records a dump. With NA03_DSYM set (the engine's Chromium
-# Framework.dSYM; release.sh sets it), a new dump that release/check-na03-dump.py matches is
-# listed ("NA-03 dump matched") instead of failing the check, but only when a probe's watchdog
-# fired and every process of that probe was gone by 60 s after its quit. Anything else fails.
+# reached ready (the one case release.sh retries); 1 for anything else. Every process of a
+# probe must also be gone by 60 s after its quit. (NA-03's accept-on-match came out with engine
+# tab/119, which takes the startup metrics' LaunchServices reads out of the Mac engine.)
 set -euo pipefail
 
 SHELL_DIR="$(cd "$(dirname "$0")/.." && pwd)"
@@ -65,7 +59,6 @@ rearc_dump() {
 [[ -f $BASELINE ]] || reports >"$BASELINE"
 failed=0
 watchdog=0
-na03=0
 
 probe() {
   local name="$1"; shift
@@ -94,7 +87,7 @@ probe() {
   kill "$opener" 2>/dev/null || true
   wait "$opener" 2>/dev/null || true
   # Every process of this probe (by its executable's path inside the bundle) gone by 60 s after
-  # the probe's quit (security NA-03 condition 3); logged either way, and a survivor fails.
+  # the probe's quit; logged either way, and a survivor fails.
   local quit=$SECONDS left=""
   while (( SECONDS - quit <= 60 )); do
     left="$(pgrep -f "$APP/Contents/" | tr '\n' ' ' || true)"
@@ -126,13 +119,6 @@ while IFS= read -r report; do
   if [[ $report == crashpad:* ]]; then
     if rearc_dump "${report#crashpad:}"; then
       echo "check-launch: new Chromium crash dump ${report#crashpad:}" >&2
-      # NA-03 (comes out with tab/119): the teardown watchdog's own dump of the known wait.
-      verdict=""
-      if [[ $watchdog == 1 && -n ${NA03_DSYM:-} ]]; then
-        verdict="$(python3 -I "$SHELL_DIR/scripts/release/check-na03-dump.py" --dsym "$NA03_DSYM" --app "$APP" "${report#crashpad:}" 2>&1)" \
-          && { echo "check-launch: NA-03 dump matched: ${report#crashpad:}: $verdict"; na03=1; continue; }
-        echo "check-launch: $verdict" >&2
-      fi
       failed=1
     fi
   elif [[ $report == ReArc* ]] || grep -Eq '(Darni|ReArc)\.app' "$REPORTS/$report" 2>/dev/null; then
@@ -146,5 +132,4 @@ if [[ $failed == 0 && $watchdog == 0 ]]; then
 fi
 echo "check-launch: FAIL ($APP)" >&2
 [[ $failed == 1 ]] && exit 1
-[[ $na03 == 1 ]] && exit 3
 exit 2
