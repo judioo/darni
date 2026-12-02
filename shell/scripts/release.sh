@@ -37,6 +37,10 @@
 #                     skip the live list-download check (Safe Browsing may not work; warns
 #                     loudly). See RELEASE.md.
 #   --selftest-timeout SECONDS  watchdog for the self-test (default 300)
+#   --screen-check CMD  run CMD just before the launch check and again just before the self-test,
+#                     the two steps that start Darni; when it fails, stop with status 76 before
+#                     that step starts anything (scripts/release/screen-run-guard.sh: the owner is
+#                     still away)
 #   --qa              keep the verification mode in the bundle, for test launches on a throwaway
 #                     REARC_DATA_DIR (a shipped bundle refuses them); never distributed, so no
 #                     --dmg, --appcast or --notarize
@@ -63,9 +67,19 @@ CRITICAL=0
 REQUIRED_BELOW=""
 NOTARIZE=0
 SELFTEST_TIMEOUT=300
+SCREEN_CHECK=""
 LAUNCH_RETRIED=0
 QA=0
 die() { echo "release: $*" >&2; exit 1; }
+# --screen-check: the step named in $1 starts only when the check passes (status 76 otherwise).
+screen_check() {
+  [[ -n $SCREEN_CHECK ]] || return 0
+  local status=0
+  "$SCREEN_CHECK" "$1" || status=$?
+  [[ $status == 0 ]] && return 0
+  echo "release: the screen check refused the $1 (status $status); nothing was started" >&2
+  exit 76
+}
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --engine-out) OUT="$(cd "$2" && pwd)"; shift ;;
@@ -84,8 +98,9 @@ while [[ $# -gt 0 ]]; do
     --notarize) NOTARIZE=1 ;;
     --blocklists) mkdir -p "$2"; BLOCKLISTS_COPY="$(cd "$2" && pwd)"; shift ;;
     --selftest-timeout) SELFTEST_TIMEOUT="$2"; shift ;;
+    --screen-check) SCREEN_CHECK="$2"; shift ;;
     --qa) QA=1 ;;
-    -h|--help) sed -n '2,44p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,48p' "$0"; exit 0 ;;
     *) die "unknown option: $1" ;;
   esac
   shift
@@ -317,11 +332,13 @@ if [[ $VERIFY == 1 ]]; then
     return "$status"
   }
   : >"$DIST/check-launch.log"
+  screen_check "launch check"
   launch_status=0
   launch_check || launch_status=$?
   if [[ $launch_status == 2 ]]; then
     echo "==> launch check: teardown watchdog only; RETRYING once" | tee -a "$DIST/check-launch.log"
     LAUNCH_RETRIED=1
+    screen_check "launch check retry"
     launch_status=0
     launch_check || launch_status=$?
   fi
@@ -339,6 +356,8 @@ if [[ $VERIFY == 1 ]]; then
   IFS=$'\t' read -r FIXTURE_HOME FIXTURE_CDHASH < <("$LIVE_SHELL/scripts/release/selftest-openai-host.sh" "$RUN_DIR/fixture") \
     || die "the self-test's OpenAI host fixture did not build (scripts/release/selftest-openai-host.sh)"
   echo "==> self-test fixture host: cdhash $FIXTURE_CDHASH"
+  screen_check "self-test"
+  t0=$SECONDS
   REARC_SELFTEST_OPENAI_HOST_HOME="$FIXTURE_HOME" \
     REARC_RELEASE_VERIFICATION=1 MallocNanoZone=0 "$APP/Contents/MacOS/ReArc" --rearc-selftest --user-data-dir="$PROFILE" >"$LOG" 2>&1 &
   pid=$!
