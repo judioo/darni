@@ -114,6 +114,8 @@ struct TabGroupEditorView: View {
     /// The group's row in this space, when the editor opened from one.
     var referenceID: UUID?
     let onClose: () -> Void
+    /// Return in the name field; nil closes as Esc does.
+    var onReturn: (() -> Void)? = nil
 
     @State private var name = ""
     @FocusState private var nameFocused: Bool
@@ -125,7 +127,7 @@ struct TabGroupEditorView: View {
             TextField("Name this group", text: $name)
                 .textFieldStyle(.roundedBorder)
                 .focused($nameFocused)
-                .onSubmit(onClose)
+                .onSubmit(onReturn ?? onClose)
                 .onChange(of: name) { _, text in model.store.renameTabGroup(groupID, to: text) }
                 .accessibilityLabel("Group name")
             HStack(spacing: 0) {
@@ -231,7 +233,9 @@ struct TabGroupEditorPopover: ViewModifier {
                 set: { if !$0 { close() } }
             ), arrowEdge: arrowEdge) {
                 if let request {
-                    TabGroupEditorView(model: model, groupID: request.groupID, referenceID: referenceID, onClose: close)
+                    TabGroupEditorView(model: model, groupID: request.groupID, referenceID: referenceID, onClose: close,
+                                       // From a row in the sidebar, the keyboard stays on the row.
+                                       onReturn: { model.endTabGroupEditingByReturn(anchorID: anchorID, fromSidebarRow: referenceID != nil) })
                 }
             }
             .onChange(of: request != nil) { _, now in if !now { anchor = nil } }
