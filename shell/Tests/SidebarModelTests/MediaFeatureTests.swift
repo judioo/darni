@@ -13,7 +13,7 @@ final class MediaFeatureTests: XCTestCase {
             host: "youtube.com",
             occlusionState: .fullyOccluded,
             now: Date(),
-            hasPlayingVideo: true,
+            refusal: nil,
             settings: settings
         )
         XCTAssertEqual(decision, .trigger)
@@ -26,7 +26,7 @@ final class MediaFeatureTests: XCTestCase {
             host: "youtube.com",
             occlusionState: .fullyOccluded,
             now: Date(),
-            hasPlayingVideo: true,
+            refusal: nil,
             settings: settings
         )
         if case .suppress(let reason) = decision {
@@ -44,7 +44,7 @@ final class MediaFeatureTests: XCTestCase {
             host: "meet.google.com",
             occlusionState: .fullyOccluded,
             now: now,
-            hasPlayingVideo: true,
+            refusal: nil,
             settings: settings
         )
         if case .suppress(let reason) = decision {
@@ -62,7 +62,7 @@ final class MediaFeatureTests: XCTestCase {
             host: "meet.google.com",
             occlusionState: .fullyOccluded,
             now: now,
-            hasPlayingVideo: true,
+            refusal: nil,
             settings: settings
         )
         XCTAssertEqual(decision, .trigger)
@@ -73,7 +73,7 @@ final class MediaFeatureTests: XCTestCase {
             host: "youtube.com",
             occlusionState: .visible,
             now: Date(),
-            hasPlayingVideo: true,
+            refusal: nil,
             settings: AutoPiPPolicyState()
         )
         if case .suppress(let reason) = decision {
@@ -88,7 +88,7 @@ final class MediaFeatureTests: XCTestCase {
             host: "youtube.com",
             occlusionState: .fullyOccluded,
             now: Date(),
-            hasPlayingVideo: false,
+            refusal: .noVideo,
             settings: AutoPiPPolicyState()
         )
         if case .suppress(let reason) = decision {

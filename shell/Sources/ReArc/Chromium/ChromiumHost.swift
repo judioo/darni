@@ -54,6 +54,14 @@ enum ChromiumHost {
                     exit(64)
                 }
             }
+            // On a locked screen no window can become key and the run would fail partway; it
+            // refuses to start and says why (SelfTestScreenGate).
+            if options.selfTest, let refusal = SelfTestScreenGate.currentRefusal() {
+                StandardError.write("ReArc: \(refusal)\n")
+                print(refusal)
+                fflush(stdout)
+                exit(SelfTestScreenGate.refusedStatus)
+            }
             if options.selfTest {
                 let test = ChromiumSelfTest(runtime: runtime)
                 runtime.onReady = { test.start() }
@@ -320,6 +328,8 @@ final class ChromiumShell: NSObject, BrowserWindowPresenting, NSWindowDelegate {
             ?? SidebarFilePersistence.loadStore(persistence: persistence)
         runtime.legacyDefaultOwner = store.profiles.first?.id
         let model = BrowserViewModel(store: store, persistence: persistence, preparedStartup: prepared, deferStartup: true)
+        // The app's own model: its startup turns the two old video switches into the one choice, once.
+        model.migratesSettingsOnStartup = true
         model.removeUnusedProfileAvatarImages()
         // Profile opens complete asynchronously; each gets this policy before its first tab.
         runtime.downloadDirectory = model.downloads.directory

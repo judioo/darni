@@ -21,6 +21,7 @@ extension BrowserViewModel {
         extensionFocusGate.noteUserInput(at: now)
         // Kept, not spent: other apps' commands wait for 2 s without input (`ScriptFocusRule`).
         lastPersonInput = now
+        lastPersonAct = now
         // The user is at Darni: the next window opened behind while they are away bounces the Dock icon again.
         extensionWindowAttentionRequested = false
     }
@@ -108,7 +109,7 @@ extension BrowserViewModel {
         guard store.spaceContaining(tabID: id) == store.activeSpaceID, extensionFocusGate.mayTakeSelection(at: now) else {
             return .inItsSpace(.noUserInput)
         }
-        selectTab(id)
+        asProgram { selectTab(id) }
         return .onScreen
     }
 
@@ -169,11 +170,13 @@ extension BrowserViewModel {
                 return store.selectTabInItsSpace(id) ? .inItsSpace(refusal) : .unavailable
             }
         }
-        if newlyOpened {
-            if let target, target != store.activeSpaceID { store.selectSpace(target) }
-            selectTab(id)
-        } else {
-            revealTab(id)
+        asProgram {
+            if newlyOpened {
+                if let target, target != store.activeSpaceID { store.selectSpace(target) }
+                selectTab(id)
+            } else {
+                revealTab(id)
+            }
         }
         return .onScreen
     }
@@ -189,7 +192,8 @@ extension BrowserViewModel {
             }
             store.selectSpace(space)
         }
-        selectTab(id)
+        // The page's own doing (a popup, target=_blank): the tab it takes the screen from keeps its video in its strip.
+        asProgram { selectTab(id) }
     }
 
     // MARK: Blank tabs

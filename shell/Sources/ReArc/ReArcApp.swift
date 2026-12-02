@@ -13,6 +13,8 @@ struct ReArcApp: App {
                     // The Settings scene opens through AppKit's action (macOS 14).
                     model.presentSettings = { _ in NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil) }
                     model.appIcon.apply()
+                    // The app's own model (a test's never migrates the person's settings); it does nothing twice.
+                    model.migrateVideoLeaveMode()
                     if appDelegate.model == nil { model.removeUnusedProfileAvatarImages() }
                     appDelegate.model = model
                     appDelegate.startOnboardingIfNeeded()

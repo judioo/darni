@@ -1,0 +1,85 @@
+From: ReArc Authors
+Subject: [PATCH] P-TAB-001 no default-browser or default-PDF-viewer read in the startup metrics on the Mac (NA-03)
+
+Security NA-03 (RC-159-OPEN-CONDITIONS, 12-01) and PRE-next-engine-build-1203.md A.
+RecordStartupMetrics() (chrome_browser_main_extra_parts_metrics.cc) runs in a BEST_EFFORT,
+SKIP_ON_SHUTDOWN task posted at every start, and on the Mac it asked LaunchServices for the
+default browser (shell_integration::GetDefaultBrowser()) for the DefaultBrowser.State
+histogram. Under load that call is slow, and a quit that comes while it runs waits for it in
+BrowserMainLoop::ShutdownThreadsAndCleanUp -> TaskTracker::CompleteShutdown past the host's
+teardown watchdog (the 12-01 RC launch check's dumps; release.sh's one retry accepted them by
+symbol match until this patch).
+
+Now the block is left out on the Mac as upstream leaves it out on Linux. Darni reports no
+metrics, so the histogram has no reader; the rest of the function's startup metrics are as
+before.
+
+The same task then asked LaunchServices whether Chromium is the default PDF viewer
+(RecordDefaultPdfViewerState, shell_integration::IsDefaultHandlerForUTType), with the same
+wait at quit under load. Security's 08:00 addendum to the PRE: both of its blocks, the
+function's definition and its call, are Windows-only now (`#if BUILDFLAG(IS_WIN)`), so no unused
+function is left on the Mac. ProcessRequirement::MaybeGatherMetrics() stays (it posts
+CONTINUE_ON_SHUTDOWN). Darni's own default-browser handling is the shell's (ExternalLinks asks LaunchServices
+itself) and --no-default-browser-check is unchanged. No new call, switch, feature, ABI or
+network path; nothing persisted.
+
+Touches: chrome/browser/metrics/chrome_browser_main_extra_parts_metrics.cc (three blocks' #if
+and #endif lines, and comments; nothing else). Applies after tab/118.
+
+Last rebased: 2026-12-02 onto Chromium 159.0.8154.56 (3ef1e2e701).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+diff --git a/chrome/browser/metrics/chrome_browser_main_extra_parts_metrics.cc b/chrome/browser/metrics/chrome_browser_main_extra_parts_metrics.cc
+index a9d6044078..c62ea54da0 100644
+--- a/chrome/browser/metrics/chrome_browser_main_extra_parts_metrics.cc
++++ b/chrome/browser/metrics/chrome_browser_main_extra_parts_metrics.cc
+@@ -882,7 +882,9 @@ void RecordDisplayHDRStatus(const display::Display& display) {
+                             display.GetColorSpaces().SupportsHDR());
+ }
+ 
+-#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
++// ReArc tab/119 (NA-03): not on the Mac. Asking LaunchServices for the default
++// PDF viewer is slow under load, and a quit waits for this started task.
++#if BUILDFLAG(IS_WIN)
+ // Records whether Chrome is the default PDF viewer.
+ void RecordDefaultPdfViewerState() {
+ #if BUILDFLAG(IS_MAC)
+@@ -905,7 +907,7 @@ void RecordDefaultPdfViewerState() {
+   base::ThreadPool::PostTask(FROM_HERE, {base::MayBlock()},
+                              std::move(record_default_state_callback));
+ }
+-#endif  // BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
++#endif  // BUILDFLAG(IS_WIN)
+ 
+ // Called on a background thread, with low priority to avoid slowing down
+ // startup with metrics that aren't trivial to compute.
+@@ -957,7 +959,10 @@ void RecordStartupMetrics() {
+ 
+   // Record whether Chrome is the default browser or not.
+   // Disabled on Linux due to hanging browser tests, see crbug.com/40770414.
+-#if !BUILDFLAG(IS_LINUX)
++  // ReArc tab/119 (NA-03): not on the Mac either. The read asks LaunchServices,
++  // which is slow under load, and a quit waits for this started task; Darni
++  // reports no metrics, so the histogram has no reader.
++#if !BUILDFLAG(IS_LINUX) && !BUILDFLAG(IS_MAC)
+ #if BUILDFLAG(IS_WIN)
+   // Read before GetDefaultBrowser(), which updates the beacons.
+   const default_browser::DefaultBrowserBeacons beacons =
+@@ -970,12 +975,14 @@ void RecordStartupMetrics() {
+ #if BUILDFLAG(IS_WIN)
+   default_browser::RecordStartupStateTransition(beacons, default_state);
+ #endif  // BUILDFLAG(IS_WIN)
+-#endif  // !BUILDFLAG(IS_LINUX)
++#endif  // !BUILDFLAG(IS_LINUX) && !BUILDFLAG(IS_MAC)
+ 
+-#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
++  // ReArc tab/119 (NA-03): not on the Mac. Asking LaunchServices for the default
++  // PDF viewer is slow under load, and a quit waits for this started task.
++#if BUILDFLAG(IS_WIN)
+   // Record whether Chrome is the default PDF viewer.
+   RecordDefaultPdfViewerState();
+-#endif  // BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
++#endif  // BUILDFLAG(IS_WIN)
+ 
+ #if BUILDFLAG(IS_MAC)
+   base::mac::ProcessRequirement::MaybeGatherMetrics();

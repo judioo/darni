@@ -149,25 +149,28 @@ extension BrowserViewModel {
             NSApp?.activate(ignoringOtherApps: true)
             return
         }
-        switch route {
-        case .littleArc(let url, let profileID):
-            openLittleArc(url: url, profileID: profileID)
-        case .focusLittleArc(let id):
-            requestLittleArcWindow(id)
-        case .newTab(let url, let spaceID):
-            if spaceID == store.activeSpaceID {
-                openInNewTab(url)
-            } else {
-                // An Air Traffic Control space: switch to it (and its profile) first.
-                let tab = store.addTab(kind: .today, title: url.host() ?? "New Tab", url: url, in: spaceID)
-                store.focusTab(tab.id)
+        // Another app's link: the tab it takes the screen from was not left by the person in Darni.
+        asProgram {
+            switch route {
+            case .littleArc(let url, let profileID):
+                openLittleArc(url: url, profileID: profileID)
+            case .focusLittleArc(let id):
+                requestLittleArcWindow(id)
+            case .newTab(let url, let spaceID):
+                if spaceID == store.activeSpaceID {
+                    openInNewTab(url)
+                } else {
+                    // An Air Traffic Control space: switch to it (and its profile) first.
+                    let tab = store.addTab(kind: .today, title: url.host() ?? "New Tab", url: url, in: spaceID)
+                    store.focusTab(tab.id)
+                    loadSelectedIfNeeded()
+                }
+            case .focusTab(let id):
+                store.focusTab(id)
                 loadSelectedIfNeeded()
+            case .rejected:
+                return
             }
-        case .focusTab(let id):
-            store.focusTab(id)
-            loadSelectedIfNeeded()
-        case .rejected:
-            return
         }
         NSApp?.activate(ignoringOtherApps: true)
     }

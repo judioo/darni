@@ -1074,13 +1074,19 @@ struct AdvancedSettingsPane: View {
             }
             SettingsGroup {
                 if capabilities.pictureInPicture {
-                    SettingsSwitchRow(label: "Enable Picture in Picture when you leave a video tab",
-                                      icon: icon("play.square", .purple), isOn: $model.automaticPictureInPicture)
-                }
-                if model.engineHost.supportsLiveVideo {
-                    SettingsSwitchRow(label: "Play video in the sidebar",
-                                      detail: "A video you leave plays above its sidebar strip instead of a floating window.",
-                                      icon: icon("play.rectangle.on.rectangle", .purple), isOn: $model.embedsVideoInSidebar)
+                    // One choice for what were two switches. The pop-up shows the mode in effect; a stored
+                    // "In the sidebar" the engine cannot show yet stays stored and the note says what happens.
+                    let sidebarVideo = model.supportsSidebarVideo
+                    let options = VideoLeaveMode.options(sidebarVideoAvailable: sidebarVideo)
+                    SettingsLabeledRow(label: VideoLeaveMode.settingLabel,
+                                       detail: model.videoLeaveMode.settingDetail(sidebarVideoAvailable: sidebarVideo),
+                                       icon: icon("play.square", .purple)) {
+                        SettingsPopUp(label: VideoLeaveMode.settingLabel, selection: Binding(
+                            get: { model.effectiveVideoLeaveMode },
+                            set: { model.videoLeaveMode = $0 }
+                        ), options: options.map { ($0.mode, $0.title) },
+                        unavailable: Set(options.filter { !$0.isEnabled }.map(\.mode)), minWidth: 150)
+                    }
                 }
                 SettingsSwitchRow(label: "Match toolbar to website colours",
                                   detail: "The toolbar takes the page's theme colour, or the colour along its top edge.",

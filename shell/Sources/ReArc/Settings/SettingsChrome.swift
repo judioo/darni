@@ -55,20 +55,33 @@ struct SettingsButtonStyle: ButtonStyle {
 }
 
 /// Arc's pop-up: the choice and ⌃⌄ on the same flat grey, a menu of the
-/// choices with a check on the current one.
+/// choices with a check on the current one. A choice in `unavailable` stays
+/// in the menu, dimmed, and cannot be picked (its title says why).
 struct SettingsPopUp<Value: Hashable>: View {
     let label: String
     @Binding var selection: Value
     let options: [(value: Value, title: String)]
+    var unavailable: Set<Value> = []
     var minWidth: CGFloat = 110
 
     var body: some View {
         Menu {
-            Picker(label, selection: $selection) {
-                ForEach(options, id: \.value) { Text($0.title).tag($0.value) }
+            if unavailable.isEmpty {
+                Picker(label, selection: $selection) {
+                    ForEach(options, id: \.value) { Text($0.title).tag($0.value) }
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            } else {
+                // An inline picker cannot dim one of its choices; checkmark items can.
+                ForEach(options, id: \.value) { option in
+                    Toggle(option.title, isOn: Binding(
+                        get: { selection == option.value },
+                        set: { if $0 { selection = option.value } }
+                    ))
+                    .disabled(unavailable.contains(option.value))
+                }
             }
-            .pickerStyle(.inline)
-            .labelsHidden()
         } label: {
             HStack(spacing: 8) {
                 Text(options.first { $0.value == selection }?.title ?? "——").font(.system(size: 13))

@@ -37,7 +37,14 @@ enum ChromiumLaunchArguments {
     ///   hash: its own comment calls that protection against downgrade attacks. Chromium 156's
     ///   testing config had it on, so every Darni up to 1517 ran with it; Chromium 159's config
     ///   no longer sets it, so Darni names it (security, 2026-11-29). No format change either way.
-    static let enabledEngineFeatureNames = ["GetDisplayMediaRequiresUserActivation", "DisallowLegacyPrefMacFallback"]
+    /// - `CompressionDictionaryTransportRequireKnownRootCert` (on by default in Chromium):
+    ///   compression dictionaries (shared Brotli/Zstandard) are used only over a connection whose
+    ///   certificate chains to a publicly known root, as in Chrome. Chromium 159's testing config
+    ///   turns it off, which would let a dictionary ride a connection an enterprise or local root
+    ///   intercepts (security NA-04 review, 12-02, low). Darni names it so Chrome's default holds.
+    ///   Nothing persisted.
+    static let enabledEngineFeatureNames = ["GetDisplayMediaRequiresUserActivation", "DisallowLegacyPrefMacFallback",
+                                            "CompressionDictionaryTransportRequireKnownRootCert"]
     /// The one `--enable-features` every launch passes (Chromium keeps the last).
     static let enabledEngineFeatures = "--enable-features=" + (persistedProfileFeatureNames + enabledEngineFeatureNames).joined(separator: ",")
     /// The engine features ReArc turns off. Neither writes anything an older build reads.
@@ -97,10 +104,21 @@ enum ChromiumLaunchArguments {
     ///   (`global_features.cc`) that can register a system-wide hotkey; with the second, Chrome's
     ///   own dictation, a global hotkey and speech recognition (and Darni ships no AI). Darni
     ///   uses neither. Off, neither is created; nothing on disk changes.
+    /// - Security's review of every Mac feature in the testing config at 159.0.8154.56
+    ///   (NA-04, security/NA-04-testing-config-review-159.0.8154.56.md, the list from
+    ///   engine/scripts/list_testing_config_features.py), off for the same reason, none of them
+    ///   used by Darni: `RemoteActorCredentialSharing` and `RemoteActorCredentialSharingSearch`
+    ///   (password sharing with a remote actor), `ContextHub`, `AutofillAmbientAutofill`,
+    ///   `MainNodeAnnotations` (accessibility annotations from a server), `ScheduledRestart` (the
+    ///   browser restarting itself on a schedule) and `GlicHotkeyLocalScope` (Gemini's hotkey).
+    ///   Off, none of them starts; nothing on disk changes.
     /// - The engine's AI features, `noAIEngineFeatureNames` (security NA-01).
     static let disabledEngineFeatureNames: [String] = ["SafeBrowsingLocalListsUseSBv5", "LazyBrowserInterfaceBroker", "PreemptiveSodaDownload",
                                                        "RemoveOldDownloadsFromHistory", "TriggerNetworkDataMigration",
-                                                       "TopChromeWebUISharedRenderer", "OmniboxEverywhere", "Dictation"]
+                                                       "TopChromeWebUISharedRenderer", "OmniboxEverywhere", "Dictation",
+                                                       "RemoteActorCredentialSharing", "RemoteActorCredentialSharingSearch",
+                                                       "ContextHub", "AutofillAmbientAutofill", "MainNodeAnnotations",
+                                                       "ScheduledRestart", "GlicHotkeyLocalScope"]
         + noAIEngineFeatureNames
     /// Darni ships no AI, so every launch, shipped or not, turns off the engine's AI features:
     /// the list and the ruling are security's, `security/NA-01-no-ai-engine-features.md`
@@ -118,6 +136,9 @@ enum ChromiumLaunchArguments {
     ///   eligibility requests and third-party entry point;
     /// - Safe Browsing's scam detection by a server model and by image embeddings. Darni's Safe
     ///   Browsing is the downloaded lists, which this leaves as they are.
+    /// - On-device Web Speech recognition (`OnDeviceWebSpeech`, `OnDeviceWebSpeechGeminiNano`: a
+    ///   model downloaded to recognise speech for the page, Gemini Nano among them; security's
+    ///   NA-04 review, 12-02).
     /// Several of these are on in the testing config Darni applies; `--disable-features` wins
     /// over it. `OptimizationHints` stays on: off, it takes the optimization guide's model
     /// services away, the client-side phishing model's plumbing among them. Nothing here writes
@@ -138,6 +159,7 @@ enum ChromiumLaunchArguments {
         "AimServerRequestOnStartupEnabled", "AimServerRequestOnIdentityChangeEnabled", "Aim3pEntrypoint",
         "NtpComposebox", "CustomizeChromeWallpaperSearchButton", "NtpWallpaperSearchButton", "PdfGlicSummarize",
         "ClientSideDetectionServerModelForScamDetectionDesktop", "ClientSideDetectionImageEmbeddingMatch",
+        "OnDeviceWebSpeech", "OnDeviceWebSpeechGeminiNano",
     ]
     /// What a shipped bundle passes: `disabledEngineFeatures(isShipped: true)`.
     static let disabledEngineFeatures = disabledEngineFeatures(isShipped: true)

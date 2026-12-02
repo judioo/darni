@@ -1,0 +1,137 @@
+From: ReArc Authors
+Subject: [PATCH] P-TAB-001 the embedded video is drawn inside its view (bridge 0.95.0)
+
+The embedded Picture in Picture video (tab/062, HostVideoOverlay) was black on
+screen in every host and every release from build 500 on, for software- and
+hardware-decoded video alike, while ReArcVideoOverlayReadPixel read the video.
+Darni has kept the capability off since build 749 and used Chromium's own PiP
+window (tab/048).
+
+Cause. ReArcVideoOverlayView returned YES from isFlipped. AppKit sets
+geometryFlipped on the layer of a flipped view (relative to its superview), so
+the root layer the view hands to ui::DisplayCALayerTree was already flipped.
+DisplayCALayerTree adds a geometryFlipped layer of its own "so that we don't
+need to fiddle with the position of sub-layers -- they will always be at the
+origin", and puts the CALayerHost for the GPU process's CAContext at that
+layer's origin. With one flip that origin is the view's top-left corner. With
+two it is the bottom-left one. A CALayerHost does not preserve the flips above
+it (preservesFlip is NO), and the GPU process's root layer flips itself
+(ca_layer_tree_coordinator.mm), so the remote tree is always drawn to the right
+and down the screen from the host layer's origin: here, wholly below the view.
+The view showed its black background. ReadPixel is a viz::CopyOutputRequest on
+the overlay's compositor, which never passes through these layers, so the
+bridge's own test and the shell's self-test passed.
+
+Chromium's own hosts of a DisplayCALayerTree (RenderWidgetHostViewCocoa,
+BridgedContentView, UnboundedNSView) are not flipped. Nothing in the bridge or
+the host used the view's flippedness: it has no subviews, and its geometry is
+read as a size and as a rect converted to the screen.
+
+Now the view is not flipped. Nothing else changes in the overlay.
+
+A host cannot see this from an engine's ABI minor, so the engine says it:
+feature pip_embedded_in_view. Darni turns the shell-hosted video (the sidebar
+video and its own floating panel) on only for an engine with that name.
+
+No signature change, ABI 1.81 stays, bridge 0.95.0. Nothing persisted. No new
+call, switch, feature flag or network path.
+
+Tested (written without an engine build, 2026-12-01: the Mac was reserved for
+the first 159 release; the first build of this patch owes these runs):
+- An off-screen AppKit check of the mechanism (no engine): a flipped
+  layer-hosting view with DisplayCALayerTree's layers has its remote layer's
+  origin at the bottom-left corner at every size, an unflipped one at the
+  top-left; CALayerHost.preservesFlip is NO. The same check is a shell unit
+  test (LiveVideoPresentationTests).
+- run_c_abi.py pip_embedded: after the pixels read back advance, the host now
+  reads the view's own layers: the CALayerHost (or, with software compositing,
+  the IOSurface layer) must start at the view's top-left corner, be flipped
+  once, have nothing hidden above it, and its frame must lie within the view
+  (security PRE-video-leave-modes-tab-118.md §6). On screen (it opens windows).
+- The shell self-test's live video step makes the same check for the sidebar
+  card and the floating panel in every build, and reads both from the screen
+  (ScreenCaptureKit) where it has Screen Recording access.
+
+Touches: rearc_video_overlay.mm, rearc_engine_abi.{h,mm},
+rearc_engine_entry_mac.mm.
+
+First written: 2026-12-01 against Chromium 159.0.8154.34, after tab/116
+(overlay e156bdb62a). Not built yet.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+
+diff --git a/chrome/browser/rearc_bridge/rearc_engine_abi.h b/chrome/browser/rearc_bridge/rearc_engine_abi.h
+index cb31b33b82..826de017fe 100644
+--- a/chrome/browser/rearc_bridge/rearc_engine_abi.h
++++ b/chrome/browser/rearc_bridge/rearc_engine_abi.h
+@@ -714,6 +714,13 @@ REARC_ENGINE_EXPORT ReArcStatus ReArcTabGetMediaActions(uint64_t tab_id,
+ // update after shown.
+ // The host places the view and reports its screen rect with SetBounds; the
+ // renderer sizes the video to it. Events arrive on the main thread.
++// pip_embedded_in_view (tab/118, bridge 0.95.0; no signature change): the
++// video is drawn inside the view. Before, the view was flipped and the
++// picture was drawn below it: the view was black on screen in every host
++// while ReadPixel (the compositor's copy, not what the view's layers show)
++// read the video. A host shows this view only on an engine with this name.
++// ReadPixel still does not prove presentation; a host checks that the view's
++// CALayerHost starts at the view's top-left corner, or reads the screen.
+ enum {
+   REARC_VIDEO_OVERLAY_BUTTON_PLAY_PAUSE = 1u << 0,
+   REARC_VIDEO_OVERLAY_BUTTON_NEXT_TRACK = 1u << 1,
+diff --git a/chrome/browser/rearc_bridge/rearc_engine_abi.mm b/chrome/browser/rearc_bridge/rearc_engine_abi.mm
+index 914b2d82d0..8bf85124a5 100644
+--- a/chrome/browser/rearc_bridge/rearc_engine_abi.mm
++++ b/chrome/browser/rearc_bridge/rearc_engine_abi.mm
+@@ -990,6 +990,7 @@ bool ReArcEngineHasFeature(const char* feature) {
+          std::string(feature) == "search_engines" ||
+          std::string(feature) == "extension_side_panels" ||
+          std::string(feature) == "pip_embedded" ||
++         std::string(feature) == "pip_embedded_in_view" ||
+          std::string(feature) == "rearc_safe_storage_branding" ||
+          std::string(feature) == "profiles" ||
+          std::string(feature) == "profile_directory" ||
+diff --git a/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm b/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm
+index 0551a58fef..55a1dec24a 100644
+--- a/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm
++++ b/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm
+@@ -45,7 +45,7 @@ bool HandleTerminateCancel() override {
+ 
+ const char* ReArcEngineBridgeVersion(void) {
+   CHECK([NSThread isMainThread]);
+-  return "0.94.0";
++  return "0.95.0";
+ }
+ 
+ void ReArcEngineSetLifecycleCallbacks(
+diff --git a/chrome/browser/rearc_bridge/rearc_video_overlay.mm b/chrome/browser/rearc_bridge/rearc_video_overlay.mm
+index 6b54fca3e8..7e78b5bf0d 100644
+--- a/chrome/browser/rearc_bridge/rearc_video_overlay.mm
++++ b/chrome/browser/rearc_bridge/rearc_video_overlay.mm
+@@ -53,6 +53,17 @@
+ // The host-facing view: layer-hosting, so the compositor's CALayer tree is
+ // its whole content. It takes no mouse events; the host's own views over it
+ // handle clicks and hover.
++//
++// It must not be flipped (tab/118). ui::DisplayCALayerTree puts the remote
++// layer (a CALayerHost for the GPU process's tree) at the origin of a
++// geometryFlipped layer of its own, which is the top-left corner only when the
++// layer it is given is not flipped already. AppKit flips the layer of a
++// flipped view, so the two flips cancelled: the remote layer started at the
++// view's bottom-left corner, and the GPU process's tree, which is drawn down
++// the screen from that origin whatever is flipped above it, lay wholly below
++// the view. The view showed its black background on screen while
++// ReArcVideoOverlayReadPixel, the compositor's own copy, showed the video.
++// RenderWidgetHostViewCocoa and BridgedContentView are not flipped either.
+ @interface ReArcVideoOverlayView : NSView {
+   raw_ptr<rearc::HostVideoOverlay> _owner;
+ }
+@@ -502,9 +513,6 @@ - (instancetype)initWithOwner:(rearc::HostVideoOverlay*)owner {
+ - (void)clearOwner {
+   _owner = nullptr;
+ }
+-- (BOOL)isFlipped {
+-  return YES;
+-}
+ - (NSView*)hitTest:(NSPoint)point {
+   return nil;
+ }

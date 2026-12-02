@@ -29,7 +29,7 @@ final class SiteControlsPanelShellTests: XCTestCase {
         let engine = model.engineHost.engine(for: tab, profileID: model.profileID(for: tab))
         let site = try XCTUnwrap(SiteControlCenter.site(for: url))
         XCTAssertFalse(model.sitePermissionsLiveInEngine, "WebKit: the shell's store is the answer")
-        model.automaticPictureInPicture = true
+        model.videoLeaveMode = .pictureInPicture
 
         var rows = model.siteControlSettingRows(for: engine, site: site)
         XCTAssertEqual(rows.map(\.kind), [.autoPictureInPicture])

@@ -267,6 +267,8 @@ final class ReleaseLaunchSecurityTests: XCTestCase {
         // checks that list), AimEnabled and AimUrlNavigationFetchEnabled among them.
         let shipped = "--disable-features=SafeBrowsingLocalListsUseSBv5,LazyBrowserInterfaceBroker,PreemptiveSodaDownload,"
             + "RemoveOldDownloadsFromHistory,TriggerNetworkDataMigration,TopChromeWebUISharedRenderer,OmniboxEverywhere,Dictation,"
+            + "RemoteActorCredentialSharing,RemoteActorCredentialSharingSearch,ContextHub,AutofillAmbientAutofill,MainNodeAnnotations,"
+            + "ScheduledRestart,GlicHotkeyLocalScope,"
             + ChromiumLaunchArguments.noAIEngineFeatureNames.joined(separator: ",")
         XCTAssertTrue(feature.contains("PrepopulatedEnginesMigration") && feature.contains("ApplySearchEngineTypeMigration"))
         XCTAssertEqual(ChromiumLaunchArguments.disabledEngineFeatures, shipped)
@@ -314,6 +316,30 @@ final class ReleaseLaunchSecurityTests: XCTestCase {
         }
     }
 
+    /// Security NA-04 review (12-02, low): Chromium 159's testing config turns
+    /// `CompressionDictionaryTransportRequireKnownRootCert` off, Chrome has it on (compression
+    /// dictionaries only over a connection to a publicly known root). Every launch names it in its
+    /// last `--enable-features`: shipped, verification and development, the bench and the self-test,
+    /// whatever argv carried, and no `--disable-features` turns it off.
+    func testEveryLaunchKeepsCompressionDictionariesToKnownRoots() throws {
+        let name = "CompressionDictionaryTransportRequireKnownRootCert"
+        XCTAssertTrue(ChromiumLaunchArguments.enabledEngineFeatureNames.contains(name))
+        for argv in [["ReArc"], ["ReArc", "--enable-features=Other"], ["ReArc", "--disable-features=\(name)"]] {
+            for (isRelease, isShipped) in [(false, false), (true, false), (true, true)] {
+                let launch = ChromiumLaunchArguments.engineArguments(argv, defaultUserDataDir: { "/data" },
+                                                                     keychain: .system, isRelease: isRelease, isShipped: isShipped)
+                for arguments in [launch, ChromiumLaunchArguments.benchArguments(launch), ChromiumLaunchArguments.selfTestArguments(launch)] {
+                    let on = try XCTUnwrap(arguments.last { $0.hasPrefix("--enable-features=") })
+                    let names = on.dropFirst("--enable-features=".count).split(separator: ",").map { String($0.split(separator: ":")[0]) }
+                    XCTAssertTrue(names.contains(name), "argv \(argv), release \(isRelease), shipped \(isShipped): \(on)")
+                    let off = try XCTUnwrap(arguments.last { $0.hasPrefix("--disable-features=") })
+                    XCTAssertFalse(off.split(separator: ",").contains { $0.split(separator: "<")[0].hasSuffix(name) },
+                                   "argv \(argv), release \(isRelease): \(off)")
+                }
+            }
+        }
+    }
+
     /// Security DM-01: Chromium 159's separate profile for its window WebUIs lacks a preference overlay tab/105
     /// reads on every navigation commit, so a page in it stops the engine on a CHECK. Until
     /// tab/105 is fixed, `TopChromeWebUISharedRenderer` (on in the testing config) is in the last
@@ -343,11 +369,14 @@ final class ReleaseLaunchSecurityTests: XCTestCase {
 
     /// Security NA-04: Chromium 159's testing config turns on `OmniboxEverywhere` (a controller made
     /// at engine start that can register a system-wide hotkey) and `Dictation` (Chrome's dictation:
-    /// a global hotkey and speech recognition). Both names are in the last `--disable-features` of
-    /// every launch: shipped, verification and development, the bench and the self-test, whatever
-    /// argv carried, and in no `--enable-features` Darni adds.
+    /// a global hotkey and speech recognition), and, from security's review of all its Mac features
+    /// at 159.0.8154.56, seven more Darni does not use. Every one is in the last `--disable-features`
+    /// of every launch: shipped, verification and development, the bench and the self-test,
+    /// whatever argv carried, and in no `--enable-features` Darni adds.
     func testEveryLaunchTurnsOffTheEnginesGlobalHotkeyFeatures() throws {
-        for feature in ["OmniboxEverywhere", "Dictation"] {
+        for feature in ["OmniboxEverywhere", "Dictation", "RemoteActorCredentialSharing", "RemoteActorCredentialSharingSearch",
+                        "ContextHub", "AutofillAmbientAutofill", "MainNodeAnnotations", "ScheduledRestart", "GlicHotkeyLocalScope",
+                        "OnDeviceWebSpeech", "OnDeviceWebSpeechGeminiNano"] {
             for isShipped in [true, false] {
                 XCTAssertTrue(ChromiumLaunchArguments.disabledEngineFeatureNames(isShipped: isShipped).contains(feature))
             }
@@ -373,7 +402,7 @@ final class ReleaseLaunchSecurityTests: XCTestCase {
     /// None is turned on anywhere, and `OptimizationHints` stays on.
     func testEveryLaunchTurnsOffTheEnginesAIFeatures() throws {
         let names = ChromiumLaunchArguments.noAIEngineFeatureNames
-        XCTAssertEqual(names.count, 45, "security's list has 45 names")
+        XCTAssertEqual(names.count, 47, "security's list has 47 names (45, and NA-04's two on-device Web Speech)")
         XCTAssertEqual(Set(names).count, names.count, "a name is listed twice")
         let off = ChromiumLaunchArguments.disabledEngineFeatureNames
         XCTAssertEqual(Set(off).count, off.count, "a name is turned off twice")
@@ -581,7 +610,7 @@ final class ReleaseLaunchSecurityTests: XCTestCase {
     func testAPageCanAskToShareTheScreenOnlyAfterAClick() throws {
         XCTAssertEqual(ChromiumLaunchArguments.enabledEngineFeatures,
                        "--enable-features=PrepopulatedEnginesMigration,ApplySearchEngineTypeMigration,GetDisplayMediaRequiresUserActivation,"
-                           + "DisallowLegacyPrefMacFallback")
+                           + "DisallowLegacyPrefMacFallback,CompressionDictionaryTransportRequireKnownRootCert")
         for (isRelease, isShipped) in [(false, false), (true, false), (true, true)] {
             let launch = ChromiumLaunchArguments.engineArguments(["ReArc", "--enable-features=Other"], defaultUserDataDir: { "/data" },
                                                                  keychain: .system, isRelease: isRelease, isShipped: isShipped)

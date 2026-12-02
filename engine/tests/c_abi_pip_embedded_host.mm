@@ -1,6 +1,8 @@
 #import <AppKit/AppKit.h>
+#import <QuartzCore/QuartzCore.h>
 #include "rearc_engine_abi.h"
 #include <assert.h>
+#include <math.h>
 #include <stdio.h>
 #include <functional>
 #include <string>
@@ -10,6 +12,11 @@
 // natural size, pixels read back advancing while the tab's view is hidden; 2 pause and
 // 3 play through the overlay; 4 back to tab -> hidden + PiP phase 2; 5 enter
 // again on the same overlay; 6 tab close -> hidden then closed. No input.
+// tab/118 (pip_embedded_in_view): the pixels read back are the compositor's
+// copy, which showed the video while the view was black on screen in every
+// host (the view was flipped, so the picture was drawn below it). So step 1
+// also reads the view's own layers: the layer that shows the GPU process's
+// tree must start at the view's top-left corner, with nothing hidden above it.
 static uint64_t tab, profile, overlay;
 static NSWindow* window;
 static NSWindow* pip_window;
@@ -21,6 +28,46 @@ static bool stopped, requested, natural, closed_seen, tab_closed, available;
 static uint32_t pixels[4];
 static int pixel_reads;
 static void after(double s, std::function<void()> f) { dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(s * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ f(); }); }
+// The layer the picture comes through: the CALayerHost for the GPU process's
+// tree, else (software compositing) the IOSurface layer, the one sublayer of
+// DisplayCALayerTree's flipped layer.
+static CALayer* remote_layer(CALayer* layer) {
+  if ([layer isKindOfClass:NSClassFromString(@"CALayerHost")]) return layer;
+  for (CALayer* sublayer in layer.sublayers) {
+    if (CALayer* found = remote_layer(sublayer)) return found;
+  }
+  return nil;
+}
+// What the view presents, from its layers. The GPU process's tree is drawn to
+// the right and down the screen from the remote layer's origin, whatever is
+// flipped above it, so the picture is in the view only when that origin is the
+// view's top-left corner. Before tab/118 it was the bottom-left one.
+static void check_presented_in_view() {
+  assert(ReArcEngineHasFeature("pip_embedded_in_view"));
+  CALayer* root = video.layer;
+  assert(root && !video.isFlipped);
+  CALayer* picture = remote_layer(root) ?: root.sublayers.firstObject.sublayers.firstObject;
+  assert(picture);
+  for (CALayer* layer = picture; layer; layer = layer.superlayer) assert(!layer.hidden && layer.opacity > 0);
+  const CGPoint origin = [picture convertPoint:CGPointZero toLayer:root];
+  // The root's coordinates run down the screen when the flips on it and above it leave one.
+  const CGFloat top = [root contentsAreFlipped] ? CGRectGetMinY(root.bounds) : CGRectGetMaxY(root.bounds);
+  printf("PIP EMBEDDED %s origin (%.1f, %.1f) in a %.0f x %.0f view whose top-left is (%.1f, %.1f)\n",
+         NSStringFromClass([picture class]).UTF8String, origin.x, origin.y, root.bounds.size.width, root.bounds.size.height,
+         CGRectGetMinX(root.bounds), top);
+  assert(fabs(origin.x - CGRectGetMinX(root.bounds)) <= 0.5 && fabs(origin.y - top) <= 0.5);
+  assert([picture contentsAreFlipped]);
+  // The frame the picture takes (the view's size, down the screen from that origin) lies within the
+  // view: nothing of a page's video is drawn outside the view the host was handed (security
+  // PRE-video-leave-modes-tab-118.md §3, §6).
+  const CGSize size = root.bounds.size;
+  const CGRect frame = [root contentsAreFlipped] ? CGRectMake(origin.x, origin.y, size.width, size.height)
+                                                 : CGRectMake(origin.x, origin.y - size.height, size.width, size.height);
+  printf("PIP EMBEDDED picture frame (%.1f, %.1f, %.1f, %.1f) in view bounds (%.1f, %.1f, %.1f, %.1f)\n", frame.origin.x, frame.origin.y,
+         frame.size.width, frame.size.height, root.bounds.origin.x, root.bounds.origin.y, size.width, size.height);
+  assert(CGRectContainsRect(CGRectInset(root.bounds, -0.5, -0.5), frame));
+  puts("PIP EMBEDDED the picture's layer starts at the view's top-left corner and its frame lies within the view PASS");
+}
 // Four reads of the view's composited centre pixel, 0.5 s apart: the video
 // (not black) and changing (the fixture's colour changes every 50 ms).
 static void read_pixel() {
@@ -36,6 +83,7 @@ static void read_pixel() {
     }
     assert(changed && video);
     puts("PIP EMBEDDED frames advance in the view while the tab is hidden PASS");
+    check_presented_in_view();
     step = 2;
     assert(ReArcVideoOverlayAction(overlay, 11) == REARC_OK);  // pause
   }, nullptr) == REARC_OK);
@@ -45,7 +93,7 @@ static void finish() {
   assert(ReArcVideoOverlayAction(overlay, 0) == REARC_NOT_FOUND);
   ReArcViewRelease(lease.native_view);
   assert(ReArcEngineShutdown(true, [](void*, ReArcStatus s, bool c) { assert(s == 0 && !c); stopped = true;
-    puts("PIP EMBEDDED media actions + created/shown + bounds + frames while hidden + pause/play + back to tab + reuse + close PASS"); }, nullptr) == 0);
+    puts("PIP EMBEDDED media actions + created/shown + bounds + frames while hidden + picture in the view + pause/play + back to tab + reuse + close PASS"); }, nullptr) == 0);
 }
 static void enter() {
   assert(ReArcTabSetPictureInPicture(tab, true) == REARC_OK);
@@ -177,5 +225,8 @@ int main(int argc, const char** argv) { @autoreleasepool {
   base = "http://127.0.0.1:" + std::string(getenv("REARC_TEST_PORT"));
   ReArcCallbacks c{ready, event, nullptr, nullptr};
   assert(ReArcEngineConfigure(1, &c, nullptr) == 0);
+  // A release engine drops --host-resolver-rules without this (ABI 1.56), and the runner refuses
+  // a release-engine host that does not call it.
+  assert(ReArcEngineAllowTestSwitches() == REARC_OK);
   int r = ReArcEngineRun(argc, argv); assert(r == 0 && stopped); return r;
 }}

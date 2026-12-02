@@ -302,6 +302,8 @@ extension BrowserViewModel {
     /// Manager history, its extension actions.
     private func forgetPrivatePage(_ tab: PrivateTab) {
         CloseLog.info("private page \(CloseLog.short(tab.id)) forgotten: its engine is released, its tab closes with it")
+        // The site its video belonged to, kept while the video was out of the page.
+        videoOrigins[tab.id] = nil
         reader.forget(tabID: tab.id)
         taskManager.forgetTab(sidebarID: tab.id.uuidString)
         extensions.forgetEngine(tab.engine)
@@ -346,6 +348,14 @@ extension BrowserViewModel {
     /// (`ShellMenuItem.inBrowserWindowOnly`). They used to act on the browser
     /// window behind it.
     var browserWindowHasCommands: Bool { keyPrivateWindow == nil }
+
+    /// Shows a private tab in its own window (its video's back to tab): the
+    /// tab is selected and its window comes forward, the person's own doing.
+    func showPrivateTab(_ id: PrivateTab.ID, in window: PrivateWindowModel) {
+        guard privateWindows[window.id] != nil, window.tab(withID: id) != nil else { return }
+        window.select(id)
+        window.hostWindow?.makeKeyAndOrderFront(nil)
+    }
 
     /// A private window took the keyboard (its view tells).
     func privateWindowBecameKey(_ id: UUID) {
