@@ -36,7 +36,7 @@
 #   --allow-no-safe-browsing  make a DMG from an engine without a real Google API key, and
 #                     skip the live list-download check (Safe Browsing may not work; warns
 #                     loudly). See RELEASE.md.
-#   --selftest-timeout SECONDS  watchdog for the self-test (default 300)
+#   --selftest-timeout SECONDS  watchdog for the self-test (default 480)
 #   --screen-check CMD  run CMD just before the launch check and again just before the self-test,
 #                     the two steps that start Darni; when it fails, stop with status 76 before
 #                     that step starts anything (scripts/release/screen-run-guard.sh: the owner is
@@ -66,7 +66,9 @@ CHANNEL=""
 CRITICAL=0
 REQUIRED_BELOW=""
 NOTARIZE=0
-SELFTEST_TIMEOUT=300
+# The full self-test took 290 s at 1741 and about 310 s with the 12-03 steps (PK-01, live video);
+# 480 leaves room for the steps that post input, and still catches a Keychain prompt that waits.
+SELFTEST_TIMEOUT=480
 SCREEN_CHECK=""
 LAUNCH_RETRIED=0
 QA=0
