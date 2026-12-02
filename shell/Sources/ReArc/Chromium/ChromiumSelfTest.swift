@@ -614,6 +614,35 @@ final class ChromiumSelfTest {
         try check(afterOff.hasPrefix("native-error"), "after the switch went off the host still answered: '\(afterOff)'")
         log("PASS OpenAI host (4): off removes the manifest and a new connectNative fails ('\(afterOff)')")
 
+        // 5. The extension goes while Darni runs: the engine's event reaches the host's check, and the
+        // check passes no gate. The fixture is unpacked, so the answer stays "not from the Web Store"
+        // and nothing is written; what is shown is the engine's side, that turning the extension off
+        // is heard without a relaunch. Last: the fixture stays off (nothing turns an extension on).
+        guard runtime.capabilities.extensionDisable else {
+            return log("ABI-GAP extension_disable not advertised: the OpenAI host's check on an extension change is not exercised")
+        }
+        let controller = PinnedNativeHostController(host: host, userDataDir: data, mode: .qaOverride, sources: [sources],
+                                                    requirement: testRequirement, home: home.path, forbidden: forbidden)
+        // No waiting for the preferences file: each check runs on the next turn.
+        controller.schedule = { _, check in DispatchQueue.main.async(execute: check) }
+        controller.recheck()
+        try check(controller.status == .unavailable(.notFromWebStore) && !fm.fileExists(atPath: copy.path),
+                  "OpenAI host: the unpacked fixture before it is turned off: \(controller.status)")
+        runtime.tellOfExtensionChanges(controller)
+        defer { runtime.stopTelling(controller) }
+        let turnedOff = ReArcProfileDisableExtension(engine.engineProfileID, host.extensionID)
+        guard turnedOff == .rearcOK else {
+            return log("NOTE OpenAI host (5): the engine did not turn the fixture off (\(turnedOff.rearcName)); "
+                + "the check on an extension change is not exercised in this run")
+        }
+        try await wait("the engine's unload of the fixture with the ChatGPT ID reached the OpenAI host's check", timeout: 15) {
+            controller.extensionChanges > 0
+        }
+        try await Task.sleep(nanoseconds: 500_000_000)
+        try check(controller.status == .unavailable(.notFromWebStore) && !fm.fileExists(atPath: copy.path),
+                  "OpenAI host: an extension event wrote a manifest for an unpacked copy: \(controller.status)")
+        log("PASS OpenAI host (5): turning the extension off reached the host's check without a relaunch "
+            + "(\(controller.extensionChanges) event(s)); the unpacked copy still passes no gate and nothing is written")
     }
 
     // MARK: Script evaluation

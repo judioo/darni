@@ -329,6 +329,195 @@ final class PinnedNativeHostTests: XCTestCase {
         XCTAssertEqual(refusal(again), .wrongSigner)
     }
 
+    // MARK: the extension comes and goes while Darni runs
+
+    /// The ChatGPT extension's entry in a profile's preferences, as the engine writes it; nil removes it.
+    private func setExtension(_ entry: [String: Any]?, in data: URL, profile: String = "Default") throws {
+        let folder = data.appendingPathComponent(profile, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let settings: [String: Any] = entry.map { [host.extensionID: $0] } ?? [:]
+        try JSONSerialization.data(withJSONObject: ["extensions": ["settings": settings]])
+            .write(to: folder.appendingPathComponent("Secure Preferences"))
+    }
+
+    private let fromTheStore: [String: Any] = ["from_webstore": true, "location": 1, "disable_reasons": [Any]()]
+    private let turnedOff: [String: Any] = ["from_webstore": true, "location": 1, "disable_reasons": [1]]
+
+    /// A controller on the test's own folders, with the switch as `on`, and the checks it has waiting.
+    private func controller(_ data: URL, sources: [URL], on: Bool = true, facts: PinnedNativeHosts.FileFacts? = nil)
+        -> (PinnedNativeHostController, waiting: () -> [TimeInterval], run: (Int) -> Void) {
+        let defaults = UserDefaults(suiteName: "rearc-pin-\(UUID().uuidString)")!
+        if on { defaults.set(true, forKey: host.preferenceKey) }
+        let controller = PinnedNativeHostController(host: host, userDataDir: data, mode: .preference, defaults: defaults,
+                                                    sources: sources, requirement: host.signerRequirement, home: home,
+                                                    forbidden: forbidden, facts: facts ?? signedStub)
+        var waiting: [(delay: TimeInterval, check: () -> Void)] = []
+        controller.schedule = { waiting.append(($0, $1)) }
+        // Runs the first `count` waiting checks, in order, as time passing would.
+        return (controller, { waiting.map(\.delay) }, { count in
+            let due = Array(waiting.prefix(count))
+            waiting.removeFirst(due.count)
+            due.forEach { $0.check() }
+        })
+    }
+
+    private var helperPath: String { home + "/" + pluginFolder + "/1.2.3/extension-host" }
+
+    /// Until 1741 the manifest was written or removed at launch only: the ChatGPT extension
+    /// installed while Darni ran could not reach its app until the next launch, and one turned off
+    /// or removed kept its manifest until then.
+    func testInstallingTurningOffTurningOnAndRemovingTheExtensionChecksAgainWithoutARelaunch() throws {
+        try helper()
+        let folder = try sourceFolder()
+        try source(in: folder)
+        let data = try dataFolder()
+        let (controller, _, run) = controller(data, sources: [folder])
+        let all = PinnedNativeHostController.extensionCheckDelays.count
+        var changes: [PinnedNativeHosts.Status] = []
+        controller.onChange = { changes.append($0) }
+
+        // Launch: the switch is on, the extension is not installed.
+        controller.recheck()
+        XCTAssertEqual(controller.status, .unavailable(.notFromWebStore))
+        XCTAssertFalse(copyExists(data))
+
+        // Installed from the Web Store: the engine loads it (event 1).
+        try setExtension(fromTheStore, in: data)
+        controller.extensionChanged(host.extensionID)
+        run(all)
+        XCTAssertEqual(controller.status, .on(helper: helperPath), "the manifest appears without a relaunch")
+        XCTAssertTrue(copyExists(data))
+
+        // Turned off (event 2).
+        try setExtension(turnedOff, in: data)
+        controller.extensionChanged(host.extensionID)
+        run(all)
+        XCTAssertEqual(controller.status, .unavailable(.notFromWebStore))
+        XCTAssertFalse(copyExists(data), "the manifest goes with the extension turned off")
+
+        // Turned on again.
+        try setExtension(fromTheStore, in: data)
+        controller.extensionChanged(host.extensionID)
+        run(all)
+        XCTAssertEqual(controller.status, .on(helper: helperPath))
+        XCTAssertTrue(copyExists(data))
+
+        // Removed.
+        try setExtension(nil, in: data)
+        controller.extensionChanged(host.extensionID)
+        run(all)
+        XCTAssertEqual(controller.status, .unavailable(.notFromWebStore))
+        XCTAssertFalse(copyExists(data), "the manifest goes with the extension")
+        XCTAssertEqual(changes.count, 5, "one check at launch and one for each change")
+        XCTAssertEqual(controller.extensionChanges, 4)
+    }
+
+    /// The engine writes the profile's preferences some seconds after the change: the first check
+    /// can still read the old answer, and a later one reads the new.
+    func testTheAnswerIsReadAgainAfterTheEngineHasWrittenItsPreferences() throws {
+        try helper()
+        let folder = try sourceFolder()
+        try source(in: folder)
+        let data = try dataFolder()
+        let (controller, waiting, run) = controller(data, sources: [folder])
+        controller.recheck()
+        var checks = 0
+        controller.onChange = { _ in checks += 1 }
+
+        controller.extensionChanged(host.extensionID)
+        XCTAssertEqual(waiting(), PinnedNativeHostController.extensionCheckDelays)
+        XCTAssertEqual(waiting().first, 0, "at once, for a file already written")
+        XCTAssertTrue(waiting().contains { $0 > 10 }, "and past the 10 s the engine's writer may wait")
+        run(2)
+        XCTAssertEqual(checks, 0, "the same answer is not checked again: the helper's signature is left alone")
+        XCTAssertFalse(copyExists(data))
+        // The preferences are written now.
+        try setExtension(fromTheStore, in: data)
+        run(1)
+        XCTAssertEqual(controller.status, .on(helper: helperPath))
+        XCTAssertTrue(copyExists(data))
+        run(1)
+        XCTAssertEqual(checks, 1, "once")
+    }
+
+    func testALaterEventReplacesTheChecksStillWaiting() throws {
+        try helper()
+        let folder = try sourceFolder()
+        try source(in: folder)
+        let data = try dataFolder()
+        let (controller, waiting, run) = controller(data, sources: [folder])
+        controller.recheck()
+        var checks = 0
+        controller.onChange = { _ in checks += 1 }
+        controller.extensionChanged(host.extensionID)
+        controller.extensionChanged(host.extensionID)
+        try setExtension(fromTheStore, in: data)
+        let each = PinnedNativeHostController.extensionCheckDelays.count
+        XCTAssertEqual(waiting().count, each * 2)
+        run(each)
+        XCTAssertEqual(checks, 0, "the first event's checks were replaced")
+        run(each)
+        XCTAssertEqual(checks, 1)
+        XCTAssertTrue(copyExists(data))
+    }
+
+    /// Every gate stays: an event writes nothing that a launch would not.
+    func testAnExtensionEventPassesNoGate() throws {
+        try helper()
+        let folder = try sourceFolder()
+        try source(in: folder)
+
+        // The switch is off: nothing is read, nothing waits, nothing is written.
+        var data = try sourceFolder("data-off")
+        try setExtension(fromTheStore, in: data)
+        var (controller, waiting, run) = controller(data, sources: [folder], on: false)
+        controller.recheck()
+        controller.extensionChanged(host.extensionID)
+        XCTAssertEqual(waiting(), [])
+        XCTAssertEqual(controller.status, .off)
+        XCTAssertFalse(copyExists(data))
+
+        // An unpacked copy with the extension's ID is not from the Web Store.
+        data = try sourceFolder("data-unpacked")
+        (controller, waiting, run) = self.controller(data, sources: [folder])
+        controller.recheck()
+        try setExtension(["from_webstore": false, "location": 4], in: data)
+        controller.extensionChanged(host.extensionID)
+        run(PinnedNativeHostController.extensionCheckDelays.count)
+        XCTAssertEqual(controller.status, .unavailable(.notFromWebStore))
+        XCTAssertFalse(copyExists(data))
+
+        // Installed from the store, but the helper is not signed by OpenAI's team.
+        data = try sourceFolder("data-signer")
+        var facts = signedStub
+        facts.signature = { _, _, _ in .failure(.wrongSigner) }
+        (controller, waiting, run) = self.controller(data, sources: [folder], facts: facts)
+        controller.recheck()
+        try setExtension(fromTheStore, in: data)
+        controller.extensionChanged(host.extensionID)
+        run(1)
+        XCTAssertEqual(controller.status, .unavailable(.wrongSigner), "the signer is asked again on every check")
+        XCTAssertFalse(copyExists(data))
+
+        // Another extension's events are not this host's.
+        data = try sourceFolder("data-other")
+        (controller, waiting, run) = self.controller(data, sources: [folder])
+        controller.recheck()
+        try setExtension(fromTheStore, in: data)
+        controller.extensionChanged("menbioahjnfomikmnopaikphnfpjgfei")
+        XCTAssertEqual(waiting(), [])
+        XCTAssertEqual(controller.extensionChanges, 0)
+        XCTAssertFalse(copyExists(data))
+    }
+
+    func testOnlyAnExtensionLoadedOrUnloadedChecksAgain() {
+        // C-ABI.md, extension action events: 0 changed, 1 added, 2 removed, 3 popup resized.
+        XCTAssertFalse(PinnedNativeHosts.extensionEventChangesInstall(kind: 0), "an icon or a badge")
+        XCTAssertTrue(PinnedNativeHosts.extensionEventChangesInstall(kind: 1), "installed, turned on, updated")
+        XCTAssertTrue(PinnedNativeHosts.extensionEventChangesInstall(kind: 2), "turned off, removed")
+        XCTAssertFalse(PinnedNativeHosts.extensionEventChangesInstall(kind: 3), "a popup's size")
+    }
+
     // MARK: QA
 
     func testAShippedBundleIgnoresTheQAOverrideAndTheTestRequirement() {

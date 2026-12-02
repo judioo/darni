@@ -749,6 +749,11 @@ final class ChromiumRuntime {
     /// may not write them (`run`).
     private(set) var pinnedNativeHosts: [PinnedNativeHostController] = []
 
+    /// The self-test's own controller hears the engine's extension events as the launch's do,
+    /// until the step ends (`stopTelling`).
+    func tellOfExtensionChanges(_ controller: PinnedNativeHostController) { pinnedNativeHosts.append(controller) }
+    func stopTelling(_ controller: PinnedNativeHostController) { pinnedNativeHosts.removeAll { $0 === controller } }
+
     // Profile registry (C-ABI.md "Profiles"). Engine profile IDs are session-local.
     private enum ProfileState {
         /// Open accepted or queued; waiters receive the engine ID, or nil on failure.

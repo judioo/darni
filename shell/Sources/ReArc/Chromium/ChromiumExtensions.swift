@@ -201,6 +201,10 @@ extension ChromiumRuntime {
         ChromiumLog.trace("extension_action kind \(event.kind) tab \(event.tabID) extension \(event.extensionID) "
             + "popup \(event.popupTabID) \(event.width)x\(event.height)")
         extensionActionEvents.append(event)
+        // A pinned native host's extension came or went in a profile: its manifest is checked again.
+        if PinnedNativeHosts.extensionEventChangesInstall(kind: event.kind.rawValue) {
+            pinnedNativeHosts.forEach { $0.extensionChanged(event.extensionID) }
+        }
         onExtensionActionEvent?(event)
     }
 
