@@ -54,6 +54,14 @@ enum ChromiumHost {
                     exit(64)
                 }
             }
+            // On a locked screen no window can become key and the run would fail partway; it
+            // refuses to start and says why (SelfTestScreenGate).
+            if options.selfTest, let refusal = SelfTestScreenGate.currentRefusal() {
+                StandardError.write("ReArc: \(refusal)\n")
+                print(refusal)
+                fflush(stdout)
+                exit(SelfTestScreenGate.refusedStatus)
+            }
             if options.selfTest {
                 let test = ChromiumSelfTest(runtime: runtime)
                 runtime.onReady = { test.start() }
