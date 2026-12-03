@@ -39,6 +39,18 @@ extension SidebarStore {
         return LexoRank.between(beforeRank, afterRank)
     }
 
+    /// A rank above every row of a list as it is saved, for a row that goes
+    /// first. The saved list is not in rank order (a moved row is kept at its
+    /// end), so its first row is not always the one shown first.
+    func rankAboveAll(_ entries: [SidebarEntry]) -> String {
+        LexoRank.before(entries.lazy.map(rank(of:)).filter { !$0.isEmpty }.min())
+    }
+
+    /// A rank below every row of a list as it is saved, for a row that goes last.
+    func rankBelowAll(_ entries: [SidebarEntry]) -> String {
+        LexoRank.after(entries.lazy.map(rank(of:)).filter { !$0.isEmpty }.max())
+    }
+
     func rankForNewFavorite(at index: Int, profileID: Profile.ID? = nil) -> String {
         let peers = favorites(in: profileID ?? activeProfileID)
         let clamped = max(0, min(index, peers.count))

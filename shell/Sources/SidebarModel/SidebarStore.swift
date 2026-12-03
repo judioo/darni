@@ -766,9 +766,7 @@ public final class SidebarStore {
         case .pinned:
             let id = spaceID ?? activeSpaceID
             var content = contentBySpace[id] ?? SpaceContent()
-            // The rows as shown: the saved list keeps a moved row at its end, whatever its rank.
-            let shown = sortedContent(for: id).pinned
-            let rank = rankForNewItem(in: shown, atIndex: shown.count)
+            let rank = rankBelowAll(content.pinned)
             let tab = Tab(id: tabID, kind: kind, title: title, url: url, sortRank: rank, lastActiveAt: now())
             content.pinned.append(.tab(tab))
             contentBySpace[id] = content
@@ -777,7 +775,7 @@ public final class SidebarStore {
         case .today:
             let id = spaceID ?? activeSpaceID
             var content = contentBySpace[id] ?? SpaceContent()
-            let rank = rankForNewItem(in: sortedContent(for: id).today, atIndex: 0)
+            let rank = rankAboveAll(content.today)
             let tab = Tab(id: tabID, kind: kind, title: title, url: url, sortRank: rank, lastActiveAt: now())
             content.today.insert(.tab(tab), at: 0)
             contentBySpace[id] = content
@@ -792,8 +790,7 @@ public final class SidebarStore {
     public func appendTodayTab(title: String, url: URL, in spaceID: Space.ID? = nil) -> Tab {
         let id = spaceID ?? activeSpaceID
         var content = contentBySpace[id] ?? SpaceContent()
-        let shown = sortedContent(for: id).today
-        let rank = rankForNewItem(in: shown, atIndex: shown.count)
+        let rank = rankBelowAll(content.today)
         let tab = Tab(kind: .today, title: title, url: url, sortRank: rank, lastActiveAt: now())
         content.today.append(.tab(tab))
         contentBySpace[id] = content
