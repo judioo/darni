@@ -222,7 +222,17 @@ final class BrowserViewModel {
     var tabGroupEditor: TabGroupEditorRequest?
     /// The sidebar lists on screen, each asked to hold the keyboard on one of its rows
     /// (`holdKeyboard(onSidebarRow:)`); a list that is gone answers no and is dropped.
-    @ObservationIgnored var sidebarRowKeyboardHolders: [(UUID) -> SidebarRowKeyboard] = []
+    @ObservationIgnored var sidebarRowKeyboardHolders: [(UUID, NSWindow?) -> SidebarRowKeyboard] = []
+    /// The row the keyboard is on in each window's sidebar (a private window's under its
+    /// `sidebarID`); a window is in here only while its sidebar has the keyboard
+    /// (`sidebarKeyboardRow(in:)`). The row draws the ring.
+    var sidebarKeyboardRows: [SidebarWindowID?: UUID] = [:]
+    /// Where the stops that are no row of a list's table are on screen: a favourite's tile,
+    /// a private window's tab row (`SidebarRowFrameAnchor`, `sidebarRowScreenFrame`).
+    @ObservationIgnored var sidebarRowAnchors: [SidebarRowAnchorKey: SidebarRowAnchorView.Weak] = [:]
+    /// Counts the plain clicks on sidebar rows: only the latest one still hands the keyboard
+    /// to the page it showed (`pageTakesKeyboardNobodyHas`).
+    @ObservationIgnored var sidebarRowClicks = 0
     /// New Tab in Group: the group ⌘T's new tab joins.
     var commandBarNewTabGroupID: TabGroup.ID?
     /// The ⌘T bar's chip the keyboard is on, after Tab moved into the Tab
