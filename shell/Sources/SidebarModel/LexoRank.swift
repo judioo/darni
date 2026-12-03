@@ -111,7 +111,22 @@ public enum LexoRank: Equatable, Sendable {
     /// (not an easel). Sync already uploads such a list with its ties
     /// re-ranked (`SyncRanks.normalized`), so those rows take the ranks it
     /// uploaded first, and loading the list uploads nothing new for them.
-    public static func repaired(_ ranks: [String], syncedRows isSynced: ((Int) -> Bool)? = nil) -> [String] {
+    ///
+    /// `list`: the kind of list, for the one line written if no gap fits and
+    /// the whole list is re-ranked evenly (`SidebarRankLog`).
+    public static func repaired(_ ranks: [String], syncedRows isSynced: ((Int) -> Bool)? = nil,
+                                list: SidebarRankLog.List? = nil) -> [String] {
+        repaired(ranks, syncedRows: isSynced, list: list, gap: nil)
+    }
+
+    /// The digits strictly between two ranks' digits, or nil when none fit.
+    typealias Gap = ([Int], [Int]) -> [Int]?
+
+    /// `gap`: nil for `midpoint`. Kept neighbours always have room, so
+    /// `midpoint` always answers and the even re-rank is not reached; a test
+    /// passes a `gap` that finds none, the only way to reach it.
+    static func repaired(_ ranks: [String], syncedRows isSynced: ((Int) -> Bool)?, list: SidebarRankLog.List?, gap: Gap?) -> [String] {
+        let gap = gap ?? midpoint
         if isOrdered(ranks) { return ranks }
         var ranks = ranks
         if let isSynced {
@@ -137,12 +152,15 @@ public enum LexoRank: Equatable, Sendable {
             for slot in index ..< end {
                 let next: [Int]?
                 if let upper {
-                    next = midpoint(current, upper)
+                    next = gap(current, upper)
                 } else {
                     next = current.isEmpty ? [middle] : step(after: current)
                 }
-                // No gap fits (not reached: kept neighbours have room): a fresh even spread.
-                guard let next else { return initialSequence(count: ranks.count) }
+                // No gap fits (not reached: kept neighbours have room): a fresh even spread, and a line to say so.
+                guard let next else {
+                    SidebarRankLog.respread(list, rows: ranks.count)
+                    return initialSequence(count: ranks.count)
+                }
                 result[slot] = next
                 current = next
             }
@@ -277,5 +295,27 @@ public enum LexoRank: Equatable, Sendable {
             if !settled { result.append(middle) }
         }
         return result
+    }
+}
+
+/// The line written when a whole list is re-ranked evenly, the last resort
+/// of `LexoRank.repaired` (security merge review of 2026-12-03: if it ever
+/// runs, it must be seen). All it can say is the kind of list and how many
+/// rows it has: it is given nothing else, so no title, address, id or rank
+/// can be in it.
+public enum SidebarRankLog {
+    public enum List: String, CaseIterable, Sendable {
+        case favorites, spaces, pinned, today, folder
+    }
+
+    /// Tests read the lines here.
+    nonisolated(unsafe) static var sink: (String) -> Void = { StandardError.write("[ReArc] sidebar ranks: \($0)\n") }
+
+    static func line(_ list: List?, rows: Int) -> String {
+        "no gap fits: \(list?.rawValue ?? "unnamed") list of \(rows) rows re-ranked evenly"
+    }
+
+    static func respread(_ list: List?, rows: Int) {
+        sink(line(list, rows: rows))
     }
 }

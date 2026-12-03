@@ -277,6 +277,100 @@ final class LexoRankBetweenTests: XCTestCase {
         XCTAssertTrue(LexoRank.isOrdered(repaired))
     }
 
+    // MARK: - The last resort: an even re-rank, and its line
+
+    private func readingRankLines(_ body: () -> Void) -> [String] {
+        var lines: [String] = []
+        let sink = SidebarRankLog.sink
+        SidebarRankLog.sink = { lines.append($0) }
+        defer { SidebarRankLog.sink = sink }
+        body()
+        return lines
+    }
+
+    /// All a line may hold: the fixed words, one kind of list and one number.
+    private func assertNamesOnlyKindAndCount(_ line: String, file: StaticString = #filePath, line number: UInt = #line) {
+        let kinds = (SidebarRankLog.List.allCases.map(\.rawValue) + ["unnamed"]).joined(separator: "|")
+        XCTAssertNotNil(line.range(of: "^no gap fits: (\(kinds)) list of [0-9]+ rows re-ranked evenly$", options: .regularExpression),
+                        "\"\(line)\" says more than the kind of list and the row count", file: file, line: number)
+    }
+
+    /// No gap is ever missing between kept ranks, so the even re-rank is
+    /// reached here the only way it can be: a gap finder that finds none.
+    func testAnEvenReRankWritesOneLineWithTheKindOfListAndTheRowCountOnly() {
+        func tab(_ title: String, _ address: String, _ rank: String) -> Tab {
+            Tab(kind: .pinned, title: title, url: URL(string: address)!, sortRank: rank)
+        }
+        let inside = [tab("Payslip March", "https://payroll.example/slip?employee=4411", "0"), tab("Clinic results", "https://clinic.example/r/77", "4")]
+        let folder = SidebarFolder(title: "Private papers", children: inside.map { .tab($0) }, sortRank: "5")
+        // "0" first: nothing sorts before it, so each list needs a new rank for its first row.
+        let rows: [SidebarEntry] = [.tab(tab("Secret Bank", "https://bank.example/account?id=12345", "0")), .folder(folder),
+                                    .tab(tab("Mail", "https://mail.example/u/someone@example.com", "9"))]
+        let store = SidebarStore()
+        let noGap: LexoRank.Gap = { _, _ in nil }
+
+        var repaired: [SidebarEntry] = []
+        let lines = readingRankLines { repaired = store.repairRanks(of: rows, synced: true, list: .pinned, gap: noGap) }
+        XCTAssertEqual(lines, ["no gap fits: pinned list of 3 rows re-ranked evenly", "no gap fits: folder list of 2 rows re-ranked evenly"],
+                       "one line for each list re-ranked, with its kind and its row count")
+        XCTAssertEqual(repaired.map(\.id), rows.map(\.id), "the rows keep their order")
+        XCTAssertEqual(repaired.map(store.rank(of:)), LexoRank.initialSequence(count: 3))
+        guard case .folder(let repairedFolder) = repaired[1] else { return XCTFail("the folder") }
+        XCTAssertEqual(repairedFolder.children.map(\.id), inside.map(\.id))
+        XCTAssertEqual(repairedFolder.children.map(store.rank(of:)), LexoRank.initialSequence(count: 2))
+
+        // Nothing of the rows is in a line: no title, address, id or rank.
+        let named = ["Secret", "Bank", "Payslip", "March", "Clinic", "results", "Private", "papers", "Mail", "https", "example", "bank", "payroll",
+                     "clinic", "mail", "account", "12345", "4411", "77", "someone", "@", "/", "?"]
+            + rows.map(\.id.uuidString) + inside.map(\.id.uuidString) + [folder.id.uuidString]
+            + (rows.map(\.id.uuidString) + inside.map(\.id.uuidString)).map { String($0.prefix(8)) }
+        for line in lines {
+            assertNamesOnlyKindAndCount(line)
+            for word in named {
+                XCTAssertNil(line.range(of: word, options: .caseInsensitive), "\"\(word)\" in \"\(line)\"")
+            }
+        }
+
+        // The lists sync writes whole, and Today.
+        let favorites = [tab("Secret Bank", "https://bank.example/account?id=12345", "0"), tab("Mail", "https://mail.example/", "9")]
+        var spaces = [Space(name: "Tax office", sortRank: "0"), Space(name: "Family", sortRank: "9")]
+        spaces[0].iconName = "lock.fill"
+        let other = readingRankLines {
+            XCTAssertEqual(SidebarStore.repairRanks(of: favorites, list: .favorites, gap: noGap).map(\.sortRank), LexoRank.initialSequence(count: 2))
+            XCTAssertEqual(SidebarStore.repairRanks(of: spaces, list: .spaces, gap: noGap).map(\.sortRank), LexoRank.initialSequence(count: 2))
+            _ = store.repairRanks(of: [rows[0], rows[2]], synced: false, list: .today, gap: noGap)
+        }
+        XCTAssertEqual(other, ["no gap fits: favorites list of 2 rows re-ranked evenly", "no gap fits: spaces list of 2 rows re-ranked evenly",
+                               "no gap fits: today list of 2 rows re-ranked evenly"])
+        other.forEach { assertNamesOnlyKindAndCount($0) }
+        for kind in SidebarRankLog.List.allCases { assertNamesOnlyKindAndCount(SidebarRankLog.line(kind, rows: 12)) }
+        assertNamesOnlyKindAndCount(SidebarRankLog.line(nil, rows: 0))
+    }
+
+    func testARepairThatFindsItsGapsWritesNoLine() {
+        // The same rows with the real gap finder: the first row of each list gets a rank, and nothing is logged.
+        let rows: [SidebarEntry] = ["0", "5", "9"].map { .tab(Tab(kind: .pinned, title: "T\($0)", url: URL(string: "https://example.com/\($0)")!, sortRank: $0)) }
+        let store = SidebarStore()
+        var lines = readingRankLines {
+            XCTAssertEqual(store.repairRanks(of: rows, synced: true, list: .pinned).map(store.rank(of:)), ["2", "5", "9"])
+        }
+        XCTAssertEqual(lines, [])
+        // A whole sidebar of ties, and thousands of lists of every kind of fault.
+        lines = readingRankLines {
+            _ = load(tied().snapshot)
+            var random = Seeded(state: 0x106)
+            for _ in 0 ..< 2000 {
+                var ranks = (0 ..< Int.random(in: 0 ... 8, using: &random)).map { _ in randomRank(&random) }
+                for index in ranks.indices where Int.random(in: 0 ..< 3, using: &random) == 0 {
+                    ranks[index] = ["", "0", "00", index > 0 ? ranks[index - 1] : "U", index > 0 ? ranks[index - 1] + "0" : "é"].randomElement(using: &random)!
+                }
+                _ = LexoRank.repaired(ranks, list: .today)
+                _ = LexoRank.repaired(ranks, syncedRows: { _ in true }, list: .pinned)
+            }
+        }
+        XCTAssertEqual(lines, [], "the even re-rank is not reached by any list")
+    }
+
     // MARK: - Rows with one rank
 
     func testRowsWithOneRankKeepTheOrderTheyWereSavedIn() {

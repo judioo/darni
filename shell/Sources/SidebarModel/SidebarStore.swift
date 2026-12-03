@@ -1826,27 +1826,27 @@ public final class SidebarStore {
             for index in favorites.indices where favorites[index].sortRank.isEmpty {
                 favorites[index].sortRank = favRanks[index]
             }
-            favoritesByProfile[profileID] = Self.repairRanks(of: RankedSortable.sortedTabs(favorites))
+            favoritesByProfile[profileID] = Self.repairRanks(of: RankedSortable.sortedTabs(favorites), list: .favorites)
         }
         spaces = RankedSortable.sortedSpaces(spaces)
         let spaceRanks = LexoRank.initialSequence(count: spaces.count)
         for index in spaces.indices where spaces[index].sortRank.isEmpty {
             spaces[index].sortRank = spaceRanks[index]
         }
-        spaces = Self.repairRanks(of: RankedSortable.sortedSpaces(spaces))
+        spaces = Self.repairRanks(of: RankedSortable.sortedSpaces(spaces), list: .spaces)
         for space in spaces {
             var content = contentBySpace[space.id] ?? SpaceContent()
-            content.pinned = repairRanks(of: assignRanks(to: content.pinned), synced: true)
-            content.today = repairRanks(of: assignRanks(to: content.today), synced: false)
+            content.pinned = repairRanks(of: assignRanks(to: content.pinned), synced: true, list: .pinned)
+            content.today = repairRanks(of: assignRanks(to: content.today), synced: false, list: .today)
             contentBySpace[space.id] = content
         }
     }
 
     /// A list sync writes whole (a profile's favorites, the spaces), in the
     /// order shown, with ranks that say that order (`LexoRank.repaired`).
-    private static func repairRanks<Row: SidebarRanked>(of rows: [Row]) -> [Row] {
+    static func repairRanks<Row: SidebarRanked>(of rows: [Row], list: SidebarRankLog.List, gap: LexoRank.Gap? = nil) -> [Row] {
         let ranks = rows.map(\.sortRank)
-        let repaired = LexoRank.repaired(ranks, syncedRows: { _ in true })
+        let repaired = LexoRank.repaired(ranks, syncedRows: { _ in true }, list: list, gap: gap)
         guard repaired != ranks else { return rows }
         return zip(rows, repaired).map { row, rank in
             var row = row

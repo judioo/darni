@@ -88,19 +88,21 @@ extension SidebarStore {
     /// hold one with no room before it, get ranks of their own and stay where
     /// they are shown. `synced`: a list sync writes (Pinned and its folders,
     /// not Today), whose ties it has already uploaded re-ranked.
-    func repairRanks(of entries: [SidebarEntry], synced: Bool) -> [SidebarEntry] {
+    /// `list`: the section, for the line an even re-rank writes; a folder's
+    /// rows are a `folder` list. `gap`: see `LexoRank.repaired`.
+    func repairRanks(of entries: [SidebarEntry], synced: Bool, list: SidebarRankLog.List, gap: LexoRank.Gap? = nil) -> [SidebarEntry] {
         var sorted = RankedSortable.sortedEntries(entries)
         let ranks = sorted.map(rank(of:))
         let repaired = LexoRank.repaired(ranks, syncedRows: synced ? { index in
             if case .easel = sorted[index] { return false } else { return true }
-        } : nil)
+        } : nil, list: list, gap: gap)
         for index in sorted.indices {
             if repaired[index] != ranks[index] {
                 let id = sorted[index].id
                 updateEntryRank(id, in: &sorted, newRank: repaired[index])
             }
             if case .folder(var folder) = sorted[index] {
-                folder.children = repairRanks(of: folder.children, synced: synced)
+                folder.children = repairRanks(of: folder.children, synced: synced, list: .folder, gap: gap)
                 sorted[index] = .folder(folder)
             }
         }
