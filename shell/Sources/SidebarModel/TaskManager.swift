@@ -136,8 +136,15 @@ public struct TaskManagerClosedTab: Equatable, Sendable {
     }
 
     /// "Closed tab: Mail, still running".
-    public var title: String {
-        name.isEmpty ? "Closed tab, still running" : "Closed tab: \(name), still running"
+    public var title: String { title(container: nil) }
+
+    /// The same for a tab of a container, named as the container's chip names
+    /// it ("Closed tab: Mail (Container: Shopping), still running"), so the
+    /// same site closed in two containers, or in one and in its profile, is
+    /// not taken for the other. The Profile column has the profile, as for an open tab.
+    public func title(container: String?) -> String {
+        let place = container.flatMap { $0.isEmpty ? nil : " (Container: \($0))" } ?? ""
+        return name.isEmpty ? "Closed tab\(place), still running" : "Closed tab: \(name)\(place), still running"
     }
 
     /// The stack of a closed tab's processes.
@@ -246,12 +253,17 @@ public struct TaskManagerDirectory: Equatable, Sendable {
     /// running with no page of the shell's is listed as that closed tab's,
     /// not in Darni's own stack.
     public var closedTabs: [Int32: TaskManagerClosedTab]
+    /// Container names by engine profile ID, for the engine profiles that are
+    /// a container's (`SidebarStore.containerLabel`): a closed tab's process
+    /// of one says which (`TaskManagerClosedTab.title(container:)`).
+    public var containers: [UInt64: String]
 
     public init(
         tabs: [UInt64: Tab] = [:], profiles: [UInt64: String] = [:], extensions: [String: String] = [:],
         unloadedTabs: [TaskManagerUnloadedTab] = [], sleepSettings: TaskManagerSleepSettings? = nil,
-        closedTabs: [Int32: TaskManagerClosedTab] = [:]
+        closedTabs: [Int32: TaskManagerClosedTab] = [:], containers: [UInt64: String] = [:]
     ) {
+        self.containers = containers
         self.tabs = tabs
         self.profiles = profiles
         self.extensions = extensions
@@ -571,7 +583,8 @@ public enum TaskManagerRows {
         if !tasks.isEmpty { return (tasks, tabTitles) }
         // A closed tab's process, still running: named for the tab, in a stack of its own.
         if let closed = closedTab(of: process, directory: directory) {
-            return ([TaskManagerTask(id: "\(pid)/closed", title: closed.title, icon: .closedTab, kind: .closedTab, site: site)], [])
+            let title = closed.title(container: directory.containers[process.profileID])
+            return ([TaskManagerTask(id: "\(pid)/closed", title: title, icon: .closedTab, kind: .closedTab, site: site)], [])
         }
         // No page of the shell's: Chrome lists these with the browser's own processes.
         return (single(helperRendererTitle(process, directory: directory), .system), [])

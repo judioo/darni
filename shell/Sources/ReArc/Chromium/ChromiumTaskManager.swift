@@ -164,6 +164,11 @@ final class ChromiumTaskManagerSource: TaskManagerSource {
         directory.sleepSettings = model.taskManagerSleepSettings(canFreeze: runtime.capabilities.tabFreeze)
         for id in Set(processes.map(\.profileID)) where id != 0 {
             directory.profiles[id] = profileName(id)
+            // A container's engine profile: what a closed tab of it left running says which container.
+            if let key = runtime.profileKey(forEngineProfile: id), !key.isOffTheRecord,
+               let container = model.taskManagerContainerName(forProfile: key.parentProfileID) {
+                directory.containers[id] = container
+            }
         }
         for item in model.extensions.actionsByEngine.values.joined() where directory.extensions[item.id] == nil {
             directory.extensions[item.id] = item.name

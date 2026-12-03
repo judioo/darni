@@ -666,7 +666,8 @@ extension TaskManagerRows {
                         kind: .closedTab, site: task.site
                     )
                     add(id, {
-                        TaskManagerStack(id: id, kind: .closedTab, title: closed.title, name: closed.name.isEmpty ? "Closed tab" : closed.name,
+                        // The process's own title: it says the container of a container's tab.
+                        TaskManagerStack(id: id, kind: .closedTab, title: task.title, name: closed.name.isEmpty ? "Closed tab" : closed.name,
                                          icon: .closedTab, profile: group.profile, members: [], historyKey: closed.key)
                     }, member)
                 case .tab, .subframe:

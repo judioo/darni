@@ -156,6 +156,46 @@ final class TaskManagerClosedTabsTests: XCTestCase {
         XCTAssertEqual(closed.endablePIDs, [10, 11], "End task ends what the closed tab left")
     }
 
+    /// Security (merge review, 2026-12-03): a closed tab of a container says which container, so
+    /// the same site closed in a container and in its profile is not taken for the other.
+    func testAClosedTabOfAContainerSaysWhichContainer() throws {
+        var engine = engine()
+        // Mail is a tab of the container "Shopping" (engine profile 7) of the profile "Personal"; News is the profile's own (5).
+        engine.processes[2].profileID = 7
+        engine.processes[3].profileID = 5
+        engine.directory.profiles = [5: "Personal", 7: "Personal"]
+        engine.directory.containers = [7: "Shopping"]
+        var history = TaskManagerHistory()
+        history.record(engine.stacks(history), at: 1000, source: .window)
+        history.record(engine.stacks(history), at: 1001, source: .window)
+        XCTAssertEqual(engine.stacks(history).filter { $0.kind == .tab }.map(\.profile), ["Personal", "Personal"],
+                       "open: the Profile column has the profile for both")
+        XCTAssertNotNil(history.note(.closed, key: mail, cause: .closed, at: 1001.2))
+        XCTAssertNotNil(history.note(.closed, key: news, cause: .closed, at: 1001.2))
+        engine.closeTab(1, pid: 10, leaving: 40 * mb)
+        engine.closeTab(2, pid: 20, leaving: 30 * mb)
+
+        let stacks = engine.stacks(history)
+        let closed = stacks.filter { $0.kind == .closedTab }
+        XCTAssertEqual(closed.map(\.title), ["Closed tab: Mail (Container: Shopping), still running", "Closed tab: News, still running"])
+        XCTAssertEqual(closed.map(\.profile), ["Personal", "Personal"], "the Profile column is as for the open tabs")
+        XCTAssertEqual(closed.map(\.name), ["Mail", "News"], "the tab's own name: the strip and the history use it")
+        XCTAssertEqual(closed.map(\.pids), [[10], [20]])
+        let rows = TaskManagerRows.rows(stacks, filter: .all)
+        XCTAssertTrue(rows.contains { $0.title == "Closed tab: Mail (Container: Shopping), still running" && $0.text(for: .profile) == "Personal" })
+        XCTAssertTrue(rows.contains { $0.title == "Closed tab: News, still running" })
+        XCTAssertTrue(TaskManagerRows.rows(stacks, filter: .all, search: "shopping").contains { $0.pids == [10] }, "found by the container's name")
+        XCTAssertEqual(TaskManagerEndPlan(selection: [.row("closed/\(mail)")], stacks: stacks).pids, [10], "End task as for any closed tab")
+
+        // The container was removed meanwhile: no name to give, the plain title.
+        engine.directory.containers = [:]
+        XCTAssertEqual(engine.stacks(history).filter { $0.kind == .closedTab }.map(\.title),
+                       ["Closed tab: Mail, still running", "Closed tab: News, still running"])
+        // A tab with no title.
+        XCTAssertEqual(TaskManagerClosedTab(key: "k", name: "").title(container: "Shopping"), "Closed tab (Container: Shopping), still running")
+        XCTAssertEqual(TaskManagerClosedTab(key: "k", name: "Mail").title(container: ""), "Closed tab: Mail, still running")
+    }
+
     func testAProcessAnotherTabStillUsesStaysThatTabs() throws {
         // Mail and News in one process (two tabs of one site).
         var engine = engine()

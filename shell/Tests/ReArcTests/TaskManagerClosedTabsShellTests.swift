@@ -355,6 +355,43 @@ final class TaskManagerClosedTabsShellTests: XCTestCase {
         XCTAssertEqual(model.taskManager.closeNote, "Closed 2 tabs · freed 200 MB")
     }
 
+    /// What the shell tells the Task Manager of a container (the engine source asks by the
+    /// process's own profile): the name its chip shows, its space's. A profile is no container.
+    func testTheShellNamesAContainerForAClosedTabsRow() async throws {
+        let (model, _) = makeModel(["one"])
+        let space = model.store.activeSpace
+        let profile = space.profileID
+        XCTAssertNil(model.taskManagerContainerName(forProfile: profile), "a profile's own session has no container to name")
+        let container = try XCTUnwrap(model.store.createContainer(forSpace: space.id))
+        XCTAssertEqual(model.taskManagerContainerName(forProfile: container.id), "Main")
+        XCTAssertEqual(model.taskManagerContainerName(forProfile: container.id), model.store.containerLabel(forEngineProfile: container.id)?.name,
+                       "the same name as the container's chip")
+        XCTAssertNil(model.taskManagerContainerName(forProfile: profile), "its parent is still a profile")
+
+        // In the window: the row of what a closed tab of that container left running.
+        let source = makeSource()
+        source.directory.profiles = [9: "Personal"]
+        source.directory.containers = [9: try XCTUnwrap(model.taskManagerContainerName(forProfile: container.id))]
+        let bank = try XCTUnwrap(source.processes.firstIndex { $0.pid == 310 })
+        source.processes[bank].profileID = 9
+        let controller = TaskManagerController(source: source, defaults: defaults)
+        var now: TimeInterval = 50
+        controller.clock = { now }
+        controller.startPolling()
+        defer { controller.stopPolling() }
+        await settle { controller.hasReading }
+        controller.apply(sample(source), at: 51)
+        now = 51.5
+        controller.noteTabClosed(sidebarID: "S3")
+        closeBank(in: source, leaving: 290)
+        now = 52
+        controller.apply(sample(source), at: 52)
+        let row = try XCTUnwrap(controller.rows.first { $0.pids == [310] })
+        XCTAssertEqual(row.title, "Closed tab: Bank (Container: Main), still running")
+        XCTAssertEqual(row.text(for: .profile), "Personal")
+        XCTAssertEqual(controller.closeNote, "Closed “Bank” · measuring…")
+    }
+
     func testClosingAPinnedTabUnloadsItAndIsNoClose() throws {
         // "shown" is on screen; the pinned tab that closes is behind it.
         let (model, tabs) = makeModel(["shown", "pinned"], kind: .pinned)

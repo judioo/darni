@@ -757,6 +757,13 @@ extension BrowserViewModel {
         return holders
     }
 
+    /// The container whose storage `id` is, by the name its chip shows (its
+    /// space's); nil for a profile. For the row of what a closed tab of a
+    /// container left running ("Closed tab: Mail (Container: Shopping), still running").
+    func taskManagerContainerName(forProfile id: Profile.ID) -> String? {
+        store.containerLabel(forEngineProfile: id)?.name
+    }
+
     /// Tab sleep's settings for the Task Manager's help.
     func taskManagerSleepSettings(canFreeze: Bool) -> TaskManagerSleepSettings {
         TaskManagerSleepSettings(freeze: tabFreezeThreshold, unload: tabUnloadThreshold, canFreeze: canFreeze)
