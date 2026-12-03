@@ -281,6 +281,9 @@ final class UpdateNoticeTests: XCTestCase {
         </rss>
         """
 
+    // Sparkle reads its feed with XMLDocument, which exists on macOS only. The update notice is
+    // Mac only too (the iOS app updates through the App Store).
+    #if os(macOS)
     private static func sparkleProperties(_ data: Data) throws -> [AnyHashable: Any] {
         let sparkle = "http://www.andymatuschak.org/xml-namespaces/sparkle"
         let document = try XMLDocument(data: data, options: [.nodeLoadExternalEntitiesNever])
@@ -309,6 +312,7 @@ final class UpdateNoticeTests: XCTestCase {
         XCTAssertTrue(String(decoding: rewritten, as: UTF8.self).contains("xmlns:rearc=\"https://rearc.imara.ae/xml-namespaces/update\""))
         XCTAssertEqual(try Self.sparkleProperties(rewritten)["rearc:requiredBelow"] as? String, "690")
     }
+    #endif
 
     func testBuildNumbers() {
         XCTAssertEqual(UpdateBuild("677")?.number, 677)

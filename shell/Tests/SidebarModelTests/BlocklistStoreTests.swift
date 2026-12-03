@@ -82,6 +82,7 @@ private struct BundleMaker {
 }
 
 private func runTool(_ tool: String, _ arguments: [String], input: Data? = nil) throws -> Data {
+    #if os(macOS)
     let process = Process()
     process.executableURL = URL(fileURLWithPath: tool)
     process.arguments = arguments
@@ -97,6 +98,10 @@ private func runTool(_ tool: String, _ arguments: [String], input: Data? = nil) 
     process.waitUntilExit()
     guard process.terminationStatus == 0 else { throw CocoaError(.fileWriteUnknown) }
     return data
+    #else
+    // iOS can't start another program, so the tests that pack an archive with tar run on the Mac.
+    throw XCTSkip("\(tool) runs on macOS only")
+    #endif
 }
 
 /// One ustar entry: a 512-byte header and the content, padded.
