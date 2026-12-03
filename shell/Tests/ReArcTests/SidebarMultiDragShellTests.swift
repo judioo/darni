@@ -274,6 +274,51 @@ final class SidebarMultiDragShellTests: XCTestCase, SidebarDropHarness {
         }
     }
 
+    /// The on-screen script of 2026-12-03 (`rseq.sh`) on the real drop
+    /// targets: three rows go from the right window into the left one, one
+    /// at a time, then eight drops inside the left window, each on a row's
+    /// upper or lower edge. On screen three of the eight landed a row off or
+    /// at the end of the section: `LexoRank.between` had given two rows one
+    /// rank, and a drop between them went below both.
+    func testSingleRowsDroppedOneAfterAnotherAcrossAndInsideAWindowEachLandWhereAimed() throws {
+        let f = makeFixture()
+        try withBothSidebars(f) { right, _, left, leftWindow in
+            @MainActor func title(_ id: UUID) -> String { f.store.tab(withID: id)?.title ?? "?" }
+            @MainActor func order() -> [String] { today(f, f.personal).map(title) }
+            let ids = Dictionary(uniqueKeysWithValues: [f.maps, f.docs, f.mail, f.notes, f.welcome, f.news].map { ($0.title, $0.id) })
+            @MainActor func dropRow(_ name: String, _ part: SidebarDropPart, of target: String, fromRight: Bool, _ label: String) throws {
+                var want = order().filter { $0 != name }
+                let index = try XCTUnwrap(want.firstIndex(of: target), label)
+                want.insert(name, at: part == .after ? index + 1 : index)
+                f.model.sidebarDragBinding(in: fromRight ? f.right : f.left).wrappedValue = ids[name]
+                settle(fromRight ? right : left)
+                let board = sidebarDrag(of: [ids[name]!])
+                let place = point(part, of: try frame(of: .item(ids[target]!), in: left, space: f.personal))
+                if fromRight { try enter(board, at: place, host: left, window: leftWindow) }
+                let result = try drop(board, at: point(part, of: try frame(of: .item(ids[target]!), in: left, space: f.personal)),
+                                      host: left, window: leftWindow)
+                XCTAssertTrue(result.performed, label)
+                XCTAssertEqual(order(), want, "\(label): \(name) \(part == .after ? "below" : "above") \(target)")
+                XCTAssertNil(f.model.sidebarDrag, label)
+                let ranks = f.store.content(for: f.personal).today.map(f.store.rank(of:))
+                XCTAssertEqual(Set(ranks).count, ranks.count, "\(label): no two rows share a rank \(ranks)")
+            }
+            try dropRow("Docs", .after, of: "Welcome", fromRight: true, "X1")
+            try dropRow("Mail", .after, of: "Docs", fromRight: true, "X2")
+            try dropRow("Notes", .after, of: "Mail", fromRight: true, "X3")
+            XCTAssertEqual(order(), ["Welcome", "Docs", "Mail", "Notes", "News"])
+            XCTAssertEqual(today(f, f.engage), [f.maps.id])
+            // The script's own picks: the n-th row onto the m-th, a negative place counted from the end.
+            let steps: [(Int, Int, SidebarDropPart)] = [(3, 5, .after), (-1, -2, .before), (2, 3, .after), (2, 4, .after),
+                                                        (-1, 2, .before), (1, 3, .after), (4, 2, .before), (2, -1, .before)]
+            for (number, step) in steps.enumerated() {
+                let rows = order()
+                func at(_ place: Int) -> String { place > 0 ? rows[place - 1] : rows[rows.count + place] }
+                try dropRow(at(step.0), step.2, of: at(step.1), fromRight: false, "P\(number + 1)")
+            }
+        }
+    }
+
     func testRowsDroppedBesideOneOfThemComeTogetherThere() throws {
         let f = makeFixture()
         selectMapsAndMail(f)
