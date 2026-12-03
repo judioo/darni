@@ -153,11 +153,14 @@ final class DarniMenuTests: XCTestCase {
 
     // MARK: The panel
 
-    func testThePanelTakesTheKeyboardAndIsNeverTheMainWindow() {
+    func testThePanelNeverTakesTheKeyboardFromDarnisWindow() {
         let panel = DarniMenuPanel(state: state())
-        XCTAssertTrue(panel.canBecomeKey, "the arrows, Return and Escape are its own")
+        XCTAssertFalse(panel.canBecomeKey, "Darni's window keeps the keyboard, as under a stock menu: the page in it gets no blur")
         XCTAssertFalse(panel.canBecomeMain)
+        XCTAssertTrue(panel.becomesKeyOnlyIfNeeded)
         XCTAssertTrue(panel.styleMask.contains(.nonactivatingPanel), "opening a menu never activates Darni")
+        panel.makeKey()
+        XCTAssertFalse(panel.isKeyWindow, "asked to, it still does not")
         XCTAssertTrue(panel.styleMask.contains(.borderless))
         XCTAssertFalse(panel.isOpaque)
         XCTAssertFalse(panel.isVisible, "made, not shown")
@@ -346,33 +349,322 @@ final class DarniMenuTests: XCTestCase {
         XCTAssertNil(DarniMenuPresenter.shared.show(items(), label: "", anchor: .point(.zero), from: NSView()), "a view in no window has no menu")
     }
 
-    func testAClickAwayClosesTheMenuAndGoesOnButNotOnAPopUpsOwnButton() throws {
+    // MARK: The keyboard and the pointer while a menu is open
+
+    /// The fault this pins: opening a menu made its panel the key window, so
+    /// Darni's window lost the keyboard and the page in it got a `window`
+    /// blur. Here the menu is brought up for real (`frontWindow`) and its
+    /// loop is given the keys a person would press.
+    ///
+    /// What a test can see of "Darni's window stays the key window": the
+    /// panel is at no moment the key window, no window is told it got or
+    /// lost the keyboard, and the window under the menu is never told to
+    /// give it up. (The test process is never the app in front, so no
+    /// window of its own is the key window to begin with; the page's own
+    /// log is the on-screen check.)
+    func testDarnisWindowKeepsTheKeyboardWhileAMenuIsOpenAndTheMenuGetsItsKeys() throws {
+        typealias T = DarniMenuTesting
+        let window = T.frontWindow(test: self)
+        let keyboard = T.EventLog()
+        let center = NotificationCenter.default
+        let watchers = [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification].map { name in
+            center.addObserver(forName: name, object: nil, queue: nil) { note in
+                keyboard.notes.append("\(name.rawValue) \(type(of: note.object as AnyObject))")
+            }
+        }
+        defer { watchers.forEach(center.removeObserver) }
+        let presenter = DarniMenuPresenter.shared
+        let content = try XCTUnwrap(window.contentView)
+
+        let menu = try XCTUnwrap(presenter.show(items(), label: "Test menu", anchor: .point(window.frame.origin), from: content))
+        let panel = try XCTUnwrap(presenter.panel)
+        XCTAssertTrue(panel.isVisible, "the menu is up")
+        XCTAssertTrue(window.childWindows?.contains(panel) ?? false)
+        func checkKeyboard(_ moment: String) {
+            XCTAssertFalse(panel.isKeyWindow, "the panel is not the key window (\(moment))")
+            XCTAssertFalse(panel.canBecomeKey, moment)
+            XCTAssertFalse(NSApp.keyWindow === panel, moment)
+            XCTAssertEqual(keyboard.notes, [], "no window got or lost the keyboard (\(moment))")
+            XCTAssertEqual(window.keyboardCalls, [], "Darni's window was not told to give the keyboard up, or to take it back (\(moment))")
+        }
+        checkKeyboard("open")
+        // AppKit puts a child window at its parent's level as it is added (0 here); the menu is above every tooltip all the same.
+        XCTAssertEqual(window.level, .normal)
+        XCTAssertEqual(panel.level, DarniMenuPanel.menuLevel, "shown over its window, the menu still has its own level")
+
+        let keys = T.EventScript()
+        keys.send(T.key(T.down, in: window)) { XCTAssertEqual(menu.highlighted, 0, "↓") }
+        keys.send(T.key(T.down, in: window)) { XCTAssertEqual(menu.highlighted, 3) }
+        keys.send(T.key(T.up, in: window)) { XCTAssertEqual(menu.highlighted, 0, "↑") }
+        keys.send(T.key(2, "d", in: window)) { XCTAssertEqual(menu.highlighted, 6, "a letter") }
+        keys.send(T.key(48, "\t", in: window)) { XCTAssertEqual(menu.highlighted, 6, "Tab does nothing, and goes nowhere") }
+        keys.send(T.key(2, "d", type: .keyUp, in: window))
+        keys.send(T.key(55, type: .flagsChanged, modifiers: .command, in: window)) {
+            XCTAssertFalse(menu.isClosed)
+            checkKeyboard("after the keys")
+        }
+        keys.send(T.key(T.returnKey, "\r", in: window))
+        T.drive(keys)
+        XCTAssertEqual(keys.left, 0, "the loop read every key")
+        XCTAssertEqual(picked, ["Delete"], "Return chose the highlighted row")
+        XCTAssertNil(presenter.state)
+        XCTAssertFalse(panel.isVisible)
+        checkKeyboard("closed")
+        XCTAssertEqual(keys.passedOn, [], "no key left the menu's loop, pressed, released or a modifier: no window, monitor or page saw one")
+        XCTAssertEqual(window.events, [])
+
+        // Enter, Space, Escape, ⌘. and any other shortcut, each on a menu of its own, open on Rename.
+        picked = []
+        let ways: [(String, NSEvent, [String])] = [
+            ("Enter", T.key(76, "\u{3}", in: window), ["Rename"]),
+            ("Space", T.key(T.space, " ", in: window), ["Rename"]),
+            ("Escape", T.key(T.escape, "\u{1B}", in: window), []),
+            ("⌘.", T.key(47, ".", modifiers: .command, in: window), []),
+            ("⌘T", T.key(17, "t", modifiers: .command, in: window), []),
+        ]
+        for (name, key, chosen) in ways {
+            picked = []
+            let menu = try XCTUnwrap(presenter.show(items(), label: "Test menu", anchor: .point(window.frame.origin), from: content, highlighted: 3))
+            let script = T.EventScript()
+            script.send(key)
+            T.drive(script)
+            XCTAssertTrue(menu.isClosed, "\(name) closes the menu")
+            XCTAssertEqual(picked, chosen, name)
+            XCTAssertEqual(script.passedOn, [], "\(name) is not passed on: no shortcut runs, and the page sees no key")
+        }
+        checkKeyboard("after every way to close")
+
+        // What is not a key or a press is the app's as ever: the pointer moving, a scroll.
+        let open = try XCTUnwrap(presenter.show(items(), label: "Test menu", anchor: .point(window.frame.origin), from: content))
+        let rest = T.EventScript()
+        rest.send(T.click(.mouseMoved, at: NSPoint(x: 10, y: 10), in: window)) { XCTAssertFalse(open.isClosed) }
+        rest.send(T.key(T.escape, "\u{1B}", in: window))
+        T.drive(rest)
+        XCTAssertEqual(rest.passedOn, [.mouseMoved])
+        XCTAssertTrue(open.isClosed)
+
+        // With no menu open a key is none of the presenter's business.
+        XCTAssertFalse(presenter.takes(T.key(T.down, in: window)))
+    }
+
+    /// The fault this pins: a click off the menu closed it and went on to
+    /// what was under the pointer (a page's button got mousedown, mouseup
+    /// and click; a tab row switched; another pop-up opened). A stock menu
+    /// takes that click.
+    func testAClickOffTheMenuOnlyClosesItAndNothingUnderItGetsTheClick() throws {
+        typealias T = DarniMenuTesting
+        let window = T.frontWindow(test: self)
+        let presenter = DarniMenuPresenter.shared
+        let content = try XCTUnwrap(window.contentView)
+        let at = NSPoint(x: 150, y: 100)
+
+        for (down, drag, up) in [(NSEvent.EventType.leftMouseDown, NSEvent.EventType.leftMouseDragged, NSEvent.EventType.leftMouseUp),
+                                 (.rightMouseDown, .rightMouseDragged, .rightMouseUp)] {
+            let menu = try XCTUnwrap(presenter.show(items(), label: "Test menu", anchor: .point(window.frame.origin), from: content))
+            let panel = try XCTUnwrap(presenter.panel)
+            let click = T.EventScript()
+            // On the menu first: that press is the row's, and the menu stays.
+            click.send(T.click(down, at: NSPoint(x: 5, y: 5), in: panel)) { XCTAssertFalse(menu.isClosed, "a press on the menu is the menu's") }
+            click.send(T.click(up, at: NSPoint(x: 5, y: 5), in: panel)) { XCTAssertEqual(click.passedOn, [down, up]) }
+            // Then off it, on the window under the menu.
+            click.send(T.click(down, at: at, in: window)) {
+                XCTAssertTrue(menu.isClosed, "the press closed the menu (\(down.rawValue))")
+                XCTAssertNil(presenter.state)
+            }
+            click.send(T.click(drag, at: at, in: window))
+            click.send(T.click(up, at: at, in: window))
+            // The next click is an ordinary one: the loop has ended and does not read it.
+            click.send(T.click(down, at: at, in: window))
+            T.drive(click)
+            XCTAssertEqual(click.passedOn, [down, up], "the window under the menu got no press, no drag and no release (\(down.rawValue))")
+            XCTAssertEqual(click.left, 1, "the loop read on to the release of that click, and no further")
+            XCTAssertFalse(presenter.takes(T.click(down, at: at, in: window)), "the click after it goes where it is aimed")
+            XCTAssertFalse(presenter.takes(T.click(up, at: at, in: window)))
+            XCTAssertNil(presenter.state, "and opens nothing")
+            XCTAssertEqual(picked, [])
+            XCTAssertEqual(window.events, [])
+        }
+    }
+
+    func testWhichClicksAreTheMenusAndWhichCloseIt() throws {
         let (host, area) = try mountedCard()
         let window = try XCTUnwrap(host.window)
         let presenter = DarniMenuPresenter.shared
         let away = DarniMenuTesting.click(.leftMouseDown, at: NSPoint(x: 5, y: 5), in: window)
-        XCTAssertTrue(presenter.mouseDown(away) === away, "no menu is open: the click is not the menu's business")
+        XCTAssertFalse(presenter.takes(away), "no menu is open: the click is not the menu's business")
 
-        // A right-click menu: a click anywhere closes it and goes where it was going.
         area.openFromKeyboard()
         let panel = try XCTUnwrap(presenter.panel)
-        let onMenu = DarniMenuTesting.click(.leftMouseDown, at: NSPoint(x: 5, y: 5), in: panel)
-        XCTAssertTrue(presenter.mouseDown(onMenu) === onMenu)
+        XCTAssertFalse(presenter.takes(DarniMenuTesting.click(.leftMouseDown, at: NSPoint(x: 5, y: 5), in: panel)))
         XCTAssertNotNil(presenter.state, "a click on the menu is the menu's")
-        let onCard = DarniMenuTesting.click(.rightMouseDown, at: area.convert(NSPoint(x: 10, y: 10), to: nil), in: window)
-        XCTAssertTrue(presenter.mouseDown(onCard) === onCard, "the click goes on, so another right-click opens a menu at once")
+        // On the card the menu came from: a right-click there closes the menu and opens no second one.
+        XCTAssertTrue(presenter.takes(DarniMenuTesting.click(.rightMouseDown, at: area.convert(NSPoint(x: 10, y: 10), to: nil), in: window)),
+                      "it goes no further")
         XCTAssertNil(presenter.state)
 
-        // A pop-up: the click on its own button closes the menu and does not press the button again.
+        // A pop-up: a click on its own button closes the menu and does not press the button again; so does a click anywhere else.
         area.openBelow(items(), label: "Pop-up")
         XCTAssertNotNil(presenter.state)
-        let onButton = DarniMenuTesting.click(.leftMouseDown, at: area.convert(NSPoint(x: 10, y: 10), to: nil), in: window)
-        XCTAssertNil(presenter.mouseDown(onButton), "the click that closes a pop-up's menu on its button goes no further")
+        XCTAssertTrue(presenter.takes(DarniMenuTesting.click(.leftMouseDown, at: area.convert(NSPoint(x: 10, y: 10), to: nil), in: window)))
         XCTAssertNil(presenter.state)
         area.openBelow(items(), label: "Pop-up")
-        XCTAssertTrue(presenter.mouseDown(away) === away, "any other click goes on")
+        XCTAssertTrue(presenter.takes(away))
         XCTAssertNil(presenter.state)
         XCTAssertEqual(picked, [])
+    }
+
+    func testTheRestOfTheClickThatClosedAMenuGoesNowhereAndNoOtherClickIsHeld() throws {
+        typealias T = DarniMenuTesting
+        let (host, area) = try mountedCard()
+        let window = try XCTUnwrap(host.window)
+        let presenter = DarniMenuPresenter.shared
+        let up = T.click(.leftMouseUp, at: .zero, in: window)
+        XCTAssertFalse(presenter.takes(up), "no menu was closed by a click: a release is not held")
+
+        area.openFromKeyboard()
+        XCTAssertTrue(presenter.takes(T.click(.leftMouseDown, at: .zero, in: window)))
+        XCTAssertFalse(presenter.takes(T.click(.rightMouseUp, at: .zero, in: window)), "another button's release is its own")
+        XCTAssertTrue(presenter.takes(T.click(.leftMouseDragged, at: .zero, in: window)), "the drag of the closing click")
+        XCTAssertTrue(presenter.takes(up), "and its release")
+        XCTAssertFalse(presenter.takes(up), "the click is over: the next release goes on")
+
+        // A release that never comes: the next press ends the hold and goes on. So does the pointer
+        // moving where it would drag with the button down.
+        area.openFromKeyboard()
+        XCTAssertTrue(presenter.takes(T.click(.leftMouseDown, at: .zero, in: window)))
+        XCTAssertFalse(presenter.takes(T.click(.leftMouseDown, at: .zero, in: window)))
+        XCTAssertFalse(presenter.takes(up))
+        area.openFromKeyboard()
+        XCTAssertTrue(presenter.takes(T.click(.leftMouseDown, at: .zero, in: window)))
+        XCTAssertFalse(presenter.takes(T.click(.mouseMoved, at: .zero, in: window)))
+        XCTAssertFalse(presenter.takes(up))
+
+        // A choice is no closing click: nothing is held after it. Nor after a menu that opens over a held click.
+        area.openFromKeyboard()
+        try XCTUnwrap(presenter.state).pick(0)
+        XCTAssertFalse(presenter.takes(up))
+        area.openFromKeyboard()
+        XCTAssertTrue(presenter.takes(T.click(.leftMouseDown, at: .zero, in: window)))
+        area.openFromKeyboard()
+        presenter.close()
+        XCTAssertFalse(presenter.takes(up))
+    }
+
+    /// The loop on Darni's real event queue, as it runs in the app: it waits
+    /// there like a stock menu's, the main queue goes on being served under
+    /// it, and a menu closed by something that is no event ends it.
+    func testTheLoopWaitsOnTheAppsQueueAndEndsWhenTheMenuIsClosedFromOutside() throws {
+        typealias T = DarniMenuTesting
+        let window = T.frontWindow(test: self)
+        let presenter = DarniMenuPresenter.shared
+        let log = T.EventLog()
+        let menu = try XCTUnwrap(presenter.show(items(), label: "Test menu", anchor: .point(window.frame.origin), from: try XCTUnwrap(window.contentView)))
+        presenter.nextEvent = DarniMenuPresenter.nextAppEvent
+        presenter.passOn = { log.events.append($0.type) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+            MainActor.assumeIsolated {
+                log.notes.append("closed from outside")
+                DarniMenuPresenter.shared.close()
+            }
+        }
+        // Should the loop not end by itself, an event of no meaning ends its wait, and the test says so.
+        let rescue = Timer(timeInterval: 4, repeats: false) { _ in
+            MainActor.assumeIsolated {
+                log.notes.append("rescued")
+                DarniMenuPresenter.shared.close()
+                if let event = NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+                                                  context: nil, subtype: 1, data1: 0, data2: 0) { NSApp.postEvent(event, atStart: false) }
+            }
+        }
+        RunLoop.main.add(rescue, forMode: .common)
+        let started = Date()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        rescue.invalidate()
+        XCTAssertEqual(log.notes, ["closed from outside"], "a block on the main queue ran while the loop waited, and the loop ended with the menu")
+        XCTAssertTrue(menu.isClosed)
+        XCTAssertGreaterThan(Date().timeIntervalSince(started), 0.15, "the loop waited for the menu to close")
+        XCTAssertLessThan(Date().timeIntervalSince(started), 3)
+        XCTAssertEqual(log.events.filter { $0 == .keyDown || $0 == .leftMouseDown }, [])
+    }
+
+    // MARK: Tooltips
+
+    /// The fault this pins: with the pointer resting on the media strip
+    /// after the right-click, the strip's tooltip came up in front of the
+    /// open menu.
+    func testAnOpenMenuIsAboveEveryTooltipAndHasThePointerOverItsWholeFrame() {
+        let panel = DarniMenuPanel(state: state())
+        XCTAssertGreaterThan(panel.level.rawValue, Int(CGWindowLevelForKey(.helpWindow)), "a tooltip's window is never in front of the menu")
+        XCTAssertGreaterThan(panel.level.rawValue, NSWindow.Level.popUpMenu.rawValue)
+        XCTAssertFalse(panel.ignoresMouseEvents, "the pointer over the menu is over nothing under it")
+    }
+
+    private struct HelpCard: View {
+        let items: () -> [DarniMenuItem]
+        var body: some View {
+            VStack {
+                Button("Inner") {}
+                    .darniHelp("Inner tip")
+                Button("Card") {}
+                    .darniHelp("Card tip")
+            }
+            .darniMenu("Card menu", items: items)
+        }
+    }
+
+    func testTheViewThatOpenedAMenuAndTheControlsInItShowNoTooltipWhileItIsOpen() throws {
+        typealias T = DarniMenuTesting
+        let host = T.mount(HelpCard(items: { [unowned self] in self.items() }).frame(width: 240, height: 80),
+                           size: NSSize(width: 240, height: 80), test: self)
+        let area = try XCTUnwrap(T.menuHosts(in: host).first)
+        func tips() throws -> [String?] {
+            T.settle(host)
+            _ = host.accessibilityChildren()
+            return [T.help(of: try XCTUnwrap(AccessibilityTree.element(labelled: "Card", in: host, maxDepth: 24))),
+                    T.help(of: try XCTUnwrap(AccessibilityTree.element(labelled: "Inner", in: host, maxDepth: 24)))]
+        }
+        func none(_ tip: String?) -> Bool { (tip ?? "").isEmpty }
+        XCTAssertFalse(DarniMenuPresenter.shared.isOpen)
+        XCTAssertEqual(try tips(), ["Card tip", "Inner tip"], "with no menu open each has its tooltip")
+        area.rightMouseDown(with: T.click(.rightMouseDown, at: NSPoint(x: 60, y: 40), in: try XCTUnwrap(host.window)))
+        XCTAssertTrue(DarniMenuPresenter.shared.isOpen)
+        XCTAssertTrue(try tips().allSatisfy(none), "the menu is open: neither has one")
+        DarniMenuPresenter.shared.close()
+        XCTAssertFalse(DarniMenuPresenter.shared.isOpen)
+        XCTAssertEqual(try tips(), ["Card tip", "Inner tip"], "closed: they have them again")
+    }
+
+    func testTheCardsThatOpenAMenuUseTheTooltipThatAMenuTurnsOff() throws {
+        for path in ["ReArc/Sidebar/MediaControlsStackView.swift", "ReArc/Sidebar/LivePlayerView.swift"] {
+            let code = try DarniMenuTesting.code(path)
+            XCTAssertNil(code.range(of: #"(?<![A-Za-z])\.help\("#, options: .regularExpression), "\(path): every tooltip in a card with a Darni menu is `darniHelp`")
+            XCTAssertNotNil(code.range(of: ".darniHelp("), path)
+        }
+    }
+
+    /// A row of the menu itself has no tooltip (it would be under the menu); what it would say is VoiceOver's hint.
+    func testTheRowsFollowThePointerWhateverWindowHasTheKeyboard() throws {
+        let menu = state()
+        let host = DarniMenuTesting.mount(DarniMenuList(state: menu), size: NSSize(width: 260, height: 220), test: self)
+        let rows = DarniMenuTesting.rowPointers(in: host)
+        XCTAssertEqual(rows.count, 5, "one for each row; none for a line")
+        let event = DarniMenuTesting.click(.mouseMoved, at: .zero, in: try XCTUnwrap(host.window))
+        for row in rows {
+            row.updateTrackingAreas()
+            XCTAssertEqual(row.trackingAreas.count, 1)
+            XCTAssertTrue(row.trackingAreas.allSatisfy { $0.options.contains(.activeAlways) }, "live in a window that is not the key window")
+            XCTAssertNil(row.hitTest(.zero), "the click is the row's button's")
+        }
+        rows[2].mouseEntered(with: event)
+        XCTAssertEqual(menu.highlighted, 3, "Rename, the third row")
+        rows[1].mouseEntered(with: event)
+        XCTAssertNil(menu.highlighted, "Paste is off: no highlight")
+        rows[4].mouseEntered(with: event)
+        XCTAssertEqual(menu.highlighted, 6)
+        rows[4].mouseExited(with: event)
+        XCTAssertNil(menu.highlighted, "the pointer left the menu")
+        XCTAssertNil(try DarniMenuTesting.code("ReArc/DarniMenu/DarniMenuList.swift").range(of: #"\.help\("#, options: .regularExpression),
+                     "a row has no tooltip")
     }
 
     // MARK: VoiceOver

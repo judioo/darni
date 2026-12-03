@@ -715,7 +715,7 @@ private struct MiniMediaTile: View {
         }
         .buttonStyle(.plain)
         .onHover { isHovering = $0 }
-        .help(help)
+        .darniHelp(help)
         .accessibilityLabel(help.replacingOccurrences(of: "\n", with: ", "))
         .darniMenu(menuLabel, items: menu)
     }

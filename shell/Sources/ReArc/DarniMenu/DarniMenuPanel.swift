@@ -2,13 +2,26 @@ import AppKit
 import SwiftUI
 
 /// A Darni menu's window: a borderless panel over the window it came from.
-/// It takes the keyboard while it is open, as a menu does, without making
-/// Darni the active app or its window the main one: ↑ ↓ move, Return, Enter
-/// and Space choose, Esc and ⌘. close, a letter goes to its row. No key
-/// reaches the window under it. The shell's own key routing leaves a
-/// panel's keys alone (`ShortcutRouter`, `ShellKeyMonitor`).
+/// It never takes the keyboard from Darni's window, as a stock menu never
+/// does: that window stays the key window, so the page in it is told
+/// nothing (no blur) while the menu is open. The menu's keys come to it
+/// from `DarniMenuPresenter`, which reads Darni's events while a menu is
+/// open and keeps the keys: ↑ ↓ move, Return, Enter and Space choose, Esc
+/// and ⌘. close, a letter goes to its row, and no key reaches the window
+/// under it.
+///
+/// The one time the panel is the key window is a menu opened while Darni is
+/// in the background (a right-click on a window of an app that is not in
+/// front). No window of Darni's has the keyboard then, so there is no page
+/// to tell, and a panel that does not activate its app is the only way the
+/// arrows can reach the menu (`takesKeyboard`).
 final class DarniMenuPanel: NSPanel {
     let state: DarniMenuState
+    /// Set by `DarniMenuPresenter` for a menu opened while Darni is in the background.
+    fileprivate(set) var takesKeyboard = false
+
+    /// Above every stock tooltip: a tooltip is never drawn over an open menu.
+    static let menuLevel = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.helpWindow)) + 1)
 
     init(state: DarniMenuState, minWidth: CGFloat = DarniMenuMetrics.minWidth) {
         self.state = state
@@ -19,10 +32,14 @@ final class DarniMenuPanel: NSPanel {
         hasShadow = true
         isReleasedWhenClosed = false
         hidesOnDeactivate = false
-        level = .popUpMenu
+        becomesKeyOnlyIfNeeded = true
+        level = Self.menuLevel
+        // Set by hand, so the panel has the pointer over its whole frame, its clear
+        // corners too: nothing under an open menu is pointed at through them.
+        ignoresMouseEvents = false
         animationBehavior = .none
         title = state.label
-        let host = NSHostingView(rootView: DarniMenuList(state: state, minWidth: minWidth))
+        let host = DarniMenuHostingView(rootView: DarniMenuList(state: state, minWidth: minWidth))
         // The rows' own size, read before the view is the window's: the menu never changes size while open.
         let size = host.fittingSize
         host.sizingOptions = []
@@ -30,12 +47,14 @@ final class DarniMenuPanel: NSPanel {
         setContentSize(size)
     }
 
-    override var canBecomeKey: Bool { true }
+    override var canBecomeKey: Bool { takesKeyboard }
     override var canBecomeMain: Bool { false }
 
     /// `DarniMenuLayout` places it; AppKit does not move it again.
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 
+    // A key that reaches the panel itself (a background menu's, before the
+    // presenter's loop has started) is the menu's all the same.
     override func sendEvent(_ event: NSEvent) {
         if event.type == .keyDown {
             handleKey(event)
@@ -63,21 +82,55 @@ final class DarniMenuPanel: NSPanel {
     }
 }
 
+/// The menu's rows in its panel. The panel is not the key window, and a
+/// click on a row must still choose it at once.
+final class DarniMenuHostingView<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
 /// Shows one Darni menu at a time and closes it: on a choice, Esc, a click
 /// anywhere else, another window taking the keyboard, Darni going to the
-/// background, or its window closing or changing size.
+/// background or coming forward, or its window closing or changing size.
+///
+/// While a menu is open the presenter reads Darni's events itself, in a
+/// loop of its own (`track`), as a stock menu does; the panel is not the key
+/// window. Each event is the menu's or is passed on to the app (`takes`):
+/// - a key is the menu's and goes no further: not to the window that still
+///   has the keyboard, the page in it, the shell's shortcuts or the main
+///   menu;
+/// - a click off the menu closes it and does nothing else: what is under
+///   the pointer gets no part of that click, its release included.
+/// An event the loop keeps is never sent, so nothing can see it: no window,
+/// and none of the shell's event monitors. (A monitor of the menu's own
+/// could not promise that: AppKit runs monitors in no fixed order.)
 @MainActor
+@Observable
 final class DarniMenuPresenter {
     static let shared = DarniMenuPresenter()
 
+    /// A menu is open. `View.darniHelp` reads it: a view shows no tooltip meanwhile.
+    private(set) var isOpen = false
     /// The open menu's panel.
-    private(set) var panel: DarniMenuPanel?
-    private weak var parent: NSWindow?
-    private var parentWasKey = false
-    /// A pop-up's own button: a click on it while its menu is open closes the menu and does no more.
-    private weak var button: NSView?
-    private var mouseMonitor: Any?
-    private var observers: [NSObjectProtocol] = []
+    @ObservationIgnored private(set) var panel: DarniMenuPanel?
+    @ObservationIgnored private weak var parent: NSWindow?
+    @ObservationIgnored private var observers: [NSObjectProtocol] = []
+    /// The button of a click that closed a menu, until it comes up: the rest of that click goes nowhere either.
+    @ObservationIgnored private var closingButton: Int?
+    /// Loops waiting for their next event now (a menu opened while another's loop waits has its loop inside that one).
+    @ObservationIgnored private var waiting = 0
+
+    /// Darni is the app in front; tests replace it.
+    @ObservationIgnored var appIsActive: () -> Bool = { NSApp.isActive }
+    /// The next event for an open menu's loop, waiting for one; nil ends the loop. Tests replace it.
+    @ObservationIgnored var nextEvent: () -> NSEvent? = DarniMenuPresenter.nextAppEvent
+    /// Sends on an event that is not the menu's; tests replace it.
+    @ObservationIgnored var passOn: (NSEvent) -> Void = DarniMenuPresenter.sendToApp
+
+    /// Darni's next event, as a stock menu waits for its own.
+    static let nextAppEvent: () -> NSEvent? = {
+        NSApp.nextEvent(matching: .any, until: .distantFuture, inMode: .eventTracking, dequeue: true)
+    }
+    static let sendToApp: (NSEvent) -> Void = { NSApp.sendEvent($0) }
 
     /// The open menu.
     var state: DarniMenuState? { panel?.state }
@@ -86,12 +139,13 @@ final class DarniMenuPresenter {
     /// `highlighted` is the row the keyboard starts on: a pop-up's choice in
     /// effect, the first row of a menu the keyboard opened, none for the
     /// pointer's. A menu with nothing to choose is not shown. The panel goes
-    /// on screen only over a window that is on screen. `isButton`: `view` is
-    /// the button the menu hangs from (`mouseDown`).
+    /// on screen only over a window that is on screen. It returns with the
+    /// menu open; the menu's event loop starts on the run loop's next pass.
     @discardableResult
     func show(_ items: [DarniMenuItem], label: String, anchor: DarniMenuAnchor, from view: NSView,
-              minWidth: CGFloat = DarniMenuMetrics.minWidth, highlighted: Int? = nil, isButton: Bool = false) -> DarniMenuState? {
+              minWidth: CGFloat = DarniMenuMetrics.minWidth, highlighted: Int? = nil) -> DarniMenuState? {
         close()
+        closingButton = nil
         guard let window = view.window, items.contains(where: { !$0.isSeparator }) else { return nil }
         var width = minWidth
         if case .below(let control) = anchor { width = max(width, control.width) }
@@ -105,49 +159,140 @@ final class DarniMenuPresenter {
         }
         self.panel = panel
         parent = window
-        button = isButton ? view : nil
+        isOpen = true
         guard window.isVisible else { return state }
-        parentWasKey = window.isKeyWindow
         window.addChildWindow(panel, ordered: .above)
-        panel.makeKeyAndOrderFront(nil)
+        // AppKit gives a child window its parent's level as it is added: the menu's own is set again.
+        panel.level = DarniMenuPanel.menuLevel
+        if appIsActive() {
+            // Darni's window keeps the keyboard: the page in it is told nothing.
+            panel.orderFront(nil)
+        } else {
+            // In the background no window of Darni's has the keyboard to keep.
+            panel.takesKeyboard = true
+            panel.makeKeyAndOrderFront(nil)
+        }
         watch(panel, over: window)
+        // Not from here: what asked for the menu (a click, VoiceOver's Show Menu) gets its answer first. A run
+        // loop block, not a main-queue one: the main queue goes on being served inside the loop.
+        RunLoop.main.perform(inModes: [.common]) { [weak self, weak panel] in
+            MainActor.assumeIsolated {
+                if let self, let panel { self.track(panel) }
+            }
+        }
         return state
     }
 
     func close() { panel?.state.close() }
 
-    /// A mouse button went down while a menu is open. On the menu it is the
-    /// menu's. Anywhere else it closes the menu and goes where it was going:
-    /// a click on another control works at once, and a right-click on
-    /// another card opens that card's menu. The one click that goes no
-    /// further is on a pop-up's own button, which would open the menu again.
-    func mouseDown(_ event: NSEvent) -> NSEvent? {
-        guard let panel, event.window !== panel else { return event }
-        let onButton = button.map { button in
-            button.window != nil && event.window === button.window && button.bounds.contains(button.convert(event.locationInWindow, from: nil))
-        } ?? false
-        panel.state.close()
-        return onButton ? nil : event
+    /// The open menu's event loop: every event of Darni's comes here first,
+    /// until the menu has closed and the click that closed it is over.
+    private func track(_ panel: DarniMenuPanel) {
+        guard self.panel === panel else { return }
+        while self.panel === panel || closingButton != nil {
+            waiting += 1
+            let event = nextEvent()
+            waiting -= 1
+            guard let event else { break }
+            if !takes(event) { passOn(event) }
+        }
+        closingButton = nil
+    }
+
+    /// One event while a menu is open, or while the click that closed one is
+    /// still down. True: it is the menu's and goes no further.
+    /// - A key going down moves, chooses or closes (`DarniMenuPanel.handleKey`);
+    ///   a key going up and a modifier are dropped with it, so the window
+    ///   with the keyboard, and the page in it, see no key at all.
+    /// - A button going down on the menu is passed on, to the row under it.
+    ///   Anywhere else it closes the menu, and that button's drags and its
+    ///   release are dropped too: nothing gets a release with no press.
+    /// - A new press while that click is still held, or the pointer moving
+    ///   with no button down, ends the hold (the release was lost) and goes on.
+    /// - Everything else is passed on: the pointer moving, a scroll, the app's own events.
+    func takes(_ event: NSEvent) -> Bool {
+        if Self.isWake(event) { return true }
+        guard let panel else { return takesRestOfClosingClick(event) }
+        switch event.type {
+        case .keyDown:
+            panel.handleKey(event)
+            return true
+        case .keyUp, .flagsChanged:
+            return true
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+            guard event.window !== panel else { return false }
+            panel.state.close()
+            closingButton = Self.button(of: event)
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func takesRestOfClosingClick(_ event: NSEvent) -> Bool {
+        guard let button = closingButton else { return false }
+        switch event.type {
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+            closingButton = nil
+            return false
+        case .leftMouseUp, .rightMouseUp, .otherMouseUp:
+            guard Self.button(of: event) == button else { return false }
+            closingButton = nil
+            return true
+        case .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
+            return Self.button(of: event) == button
+        case .mouseMoved:
+            // The pointer moves, not drags: no button is down any more.
+            closingButton = nil
+            return false
+        default:
+            return false
+        }
+    }
+
+    /// 0 the left button, 1 the right, the event's own number for any other.
+    private static func button(of event: NSEvent) -> Int {
+        switch event.type {
+        case .leftMouseDown, .leftMouseUp, .leftMouseDragged: 0
+        case .rightMouseDown, .rightMouseUp, .rightMouseDragged: 1
+        default: event.buttonNumber
+        }
+    }
+
+    // A menu closed while its loop waits for an event (its window closing,
+    // Darni leaving the front): this event, which the loop drops, lets it
+    // see that the menu is gone.
+    private static let wakeSubtype: Int16 = 0x444D
+    private static let wakeData = 0x4D454E55
+
+    private static func isWake(_ event: NSEvent) -> Bool {
+        event.type == .applicationDefined && event.subtype.rawValue == wakeSubtype && event.data1 == wakeData
+    }
+
+    private func wakeLoop() {
+        guard waiting > 0,
+              let wake = NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+                                            context: nil, subtype: Self.wakeSubtype, data1: Self.wakeData, data2: 0) else { return }
+        NSApp.postEvent(wake, atStart: true)
     }
 
     private func watch(_ panel: DarniMenuPanel, over window: NSWindow) {
-        mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
-            guard let self else { return event }
-            let goesOn = MainActor.assumeIsolated { self.mouseDown(event) != nil }
-            return goesOn ? event : nil
-        }
         let center = NotificationCenter.default
+        // Another window taking the keyboard, in front or (the menu's own panel) in the background.
         let closes: [(Notification.Name, AnyObject?)] = [
+            (NSWindow.didBecomeKeyNotification, nil),
+            (NSWindow.didResignKeyNotification, window),
             (NSWindow.didResignKeyNotification, panel),
             (NSApplication.didResignActiveNotification, nil),
+            (NSApplication.didBecomeActiveNotification, nil),
             (NSWindow.willCloseNotification, window),
             (NSWindow.didResizeNotification, window),
         ]
         observers = closes.map { name, object in
-            center.addObserver(forName: name, object: object, queue: .main) { [weak self, weak panel] _ in
+            center.addObserver(forName: name, object: object, queue: nil) { [weak panel] notification in
                 MainActor.assumeIsolated {
-                    // A window that is closing is not given the keyboard back.
-                    if name == NSWindow.willCloseNotification { self?.parentWasKey = false }
+                    // The menu's own panel taking the keyboard (a background menu) is not another window.
+                    if name == NSWindow.didBecomeKeyNotification, (notification.object as AnyObject?) === panel { return }
                     panel?.state.close()
                 }
             }
@@ -157,18 +302,14 @@ final class DarniMenuPresenter {
     private func dismiss(_ panel: DarniMenuPanel) {
         guard self.panel === panel else { return }
         self.panel = nil
-        button = nil
-        if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }
-        mouseMonitor = nil
+        isOpen = false
         observers.forEach(NotificationCenter.default.removeObserver)
         observers = []
-        let hadKeyboard = panel.isKeyWindow
         let window = parent
         parent = nil
         window?.removeChildWindow(panel)
         panel.orderOut(nil)
-        // The keyboard goes back where it was before the command runs.
-        if hadKeyboard, parentWasKey { window?.makeKey() }
+        wakeLoop()
     }
 }
 
@@ -213,7 +354,7 @@ final class DarniMenuHostView: NSView {
     func openBelow(_ rows: [DarniMenuItem], label: String) {
         guard let rect = screenRect else { return }
         DarniMenuPresenter.shared.show(rows, label: label, anchor: .below(rect), from: self,
-                                       highlighted: rows.firstIndex { $0.isChecked && $0.canPick }, isButton: true)
+                                       highlighted: rows.firstIndex { $0.isChecked && $0.canPick })
     }
 
     private var screenRect: NSRect? {
@@ -259,6 +400,25 @@ extension View {
     /// is that element's.
     func darniMenu(_ label: String, items: @escaping () -> [DarniMenuItem]) -> some View {
         modifier(DarniMenuModifier(label: label, items: items))
+    }
+}
+
+extension View {
+    /// `help`, for a view that opens a Darni menu and for the controls
+    /// inside it: its tooltip, off while a Darni menu is open. A stock menu
+    /// stops tooltips while it is open; under Darni's, the tooltip of the
+    /// card the pointer still rests on would come up beside the menu.
+    func darniHelp(_ text: String) -> some View {
+        DarniHelp(text: text, content: self)
+    }
+}
+
+private struct DarniHelp<Content: View>: View {
+    let text: String
+    let content: Content
+
+    var body: some View {
+        content.help(DarniMenuPresenter.shared.isOpen ? "" : text)
     }
 }
 

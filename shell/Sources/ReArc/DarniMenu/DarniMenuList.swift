@@ -57,13 +57,43 @@ struct DarniMenuList: View {
         }
         .buttonStyle(.plain)
         .disabled(!item.isEnabled)
-        .onHover { state.hover(index, inside: $0) }
-        .help(item.help ?? "")
+        .background(DarniMenuRowPointer { state.hover(index, inside: $0) })
         .accessibilityLabel(item.title)
         .accessibilityHint(item.help ?? "")
         .accessibilityAddTraits(item.isChecked ? .isSelected : [])
         .accessibilityFocused($spoken, equals: index)
     }
+}
+
+/// Tells a row that the pointer is on it or has left. A Darni menu's panel is
+/// never the key window while Darni is in front (`DarniMenuPanel`), and
+/// SwiftUI's `onHover` is not promised there: this area is live whatever
+/// window has the keyboard.
+struct DarniMenuRowPointer: NSViewRepresentable {
+    let onHover: (Bool) -> Void
+
+    func makeNSView(context: Context) -> DarniMenuRowPointerView {
+        let view = DarniMenuRowPointerView()
+        view.onHover = onHover
+        return view
+    }
+
+    func updateNSView(_ view: DarniMenuRowPointerView, context: Context) { view.onHover = onHover }
+}
+
+final class DarniMenuRowPointerView: NSView {
+    var onHover: ((Bool) -> Void)?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+    }
+
+    /// The row's own button takes the click.
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func mouseEntered(with event: NSEvent) { onHover?(true) }
+    override func mouseExited(with event: NSEvent) { onHover?(false) }
 }
 
 /// One row's look in a Darni menu, and in the + menu (`PlusMenuPanel`), which these rows

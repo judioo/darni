@@ -238,7 +238,7 @@ struct MediaStripCard: View {
         }
         .background(MediaStripBackground())
         .onHover { isHovering = $0 }
-        .help("\(info.title)\n\(info.location)")
+        .darniHelp("\(info.title)\n\(info.location)")
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Media controls for \(info.title), in \(info.location)")
         .darniMenu(MediaStripMenu.label(for: info)) { MediaStripMenu.items(for: info, model: model) }
@@ -262,7 +262,7 @@ struct MediaStripCard: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("Back to Tab")
+            .darniHelp("Back to Tab")
             if info.videoMoves.contains(.sidebar) {
                 MediaStripButton(systemName: "sidebar.left", size: 11, help: VideoLeaveMode.sidebar.moveTitle) {
                     model.moveVideo(info.id, to: .sidebar)
@@ -306,7 +306,7 @@ struct MediaStripRow: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .help("Back to Tab")
+                    .darniHelp("Back to Tab")
                     .accessibilityLabel("Go to \(info.title)")
                     Spacer(minLength: 0)
                     MediaStripButton(systemName: info.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill", size: 13,
@@ -359,7 +359,7 @@ struct MediaStripButton: View {
         .disabled(!enabled)
         .onHover { isHovering = $0 }
         .animation(.easeOut(duration: 0.12), value: isHovering)
-        .help(help)
+        .darniHelp(help)
         .accessibilityLabel(help)
     }
 }

@@ -20,7 +20,8 @@ struct DarniMenuItem {
     var isEnabled = true
     /// The choice in effect, in a menu of choices: it has the check mark.
     var isChecked = false
-    /// Why a row is off, or what it does: its tooltip and its VoiceOver hint.
+    /// Why a row is off, or what it does: its VoiceOver hint. A row has no
+    /// tooltip: an open menu is above every tooltip (`DarniMenuPanel.menuLevel`).
     var help: String?
     var isSeparator = false
     var action: () -> Void

@@ -182,7 +182,7 @@ struct LiveVideoControls: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(help)
+        .darniHelp(help)
         .accessibilityLabel(help)
     }
 
@@ -194,7 +194,7 @@ struct LiveVideoControls: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(help)
+        .darniHelp(help)
         .accessibilityLabel(help)
     }
 }
