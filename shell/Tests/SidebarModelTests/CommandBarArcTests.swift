@@ -103,6 +103,19 @@ final class CommandBarArcTests: XCTestCase {
         XCTAssertEqual(SiteSearchCatalog.match("w", in: [short])?.name, "Wiki here", "a one-letter keyword still counts")
     }
 
+    func testAWordCompletingToAnotherSiteOffersNoShortcutItOnlyBegins() {
+        let engines = SiteSearchCatalog.merged(imported: [cushwake])
+        XCTAssertEqual(SiteSearchCatalog.match("devel", in: engines)?.name, "MDN", "no completion: the name it begins")
+        XCTAssertNil(SiteSearchCatalog.match("devel", in: engines, completedHost: "developer.apple.com"),
+                     "the field completes to another site: Tab takes the completion, not MDN")
+        XCTAssertEqual(SiteSearchCatalog.match("devel", in: engines, completedHost: "developer.mozilla.org")?.name, "MDN",
+                       "the completed site's own shortcut")
+        XCTAssertEqual(SiteSearchCatalog.match("cwc", in: engines, completedHost: "cwc.example")?.name, "cushwake",
+                       "an exact keyword still wins")
+        XCTAssertEqual(SiteSearchCatalog.match("mdn", in: engines, completedHost: "mdn.io")?.name, "MDN",
+                       "an exact name still wins")
+    }
+
     func testMergingKeepsThePersonsEntryAndBorrowsTheSeededColour() {
         let mine = SiteSearchEngine(keywordRowID: "mine", name: "YT", keyword: "y", template: "https://www.youtube.com/results?search_query={searchTerms}",
                                     source: .imported)!

@@ -71,6 +71,21 @@ final class CommandBarKeysShellTests: XCTestCase {
         XCTAssertEqual(model.commandBarText, "posthog.com")
     }
 
+    func testTabTakesTheCompletionWhenAnotherSitesNameAlsoBeginsWithTheWord() {
+        let model = makeModel()
+        for _ in 0 ..< 3 {
+            model.visitHistory.recordVisit(url: url("developer.apple.com"), title: "Apple Developer", at: Date().addingTimeInterval(-3600),
+                                           profileID: model.store.activeProfileID)
+        }
+        model.newTab()
+        model.commandBarText = "devel"
+        XCTAssertEqual(model.commandBarInlineSuffix, "oper.apple.com")
+        XCTAssertNil(model.commandBarSiteSearchSuggestion, "no \"Search MDN\" for a field completing to developer.apple.com")
+        XCTAssertTrue(model.performCommandBarKey(.tab))
+        XCTAssertNil(model.commandBarSiteSearch)
+        XCTAssertEqual(model.commandBarText, "developer.apple.com")
+    }
+
     func testTabStillEntersAnOfferedSiteSearch() throws {
         let model = makeModel()
         let cwc = ChromiumKeywordsReader.Row(name: "cushwake", keyword: "cwc", template: "https://www.cushmanwakefield.ae/search?q={searchTerms}")

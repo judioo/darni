@@ -307,8 +307,11 @@ public enum SiteSearchCatalog {
     /// The site a single typed word offers, if any: an exact keyword first
     /// (Chromium's keyword mode, "cwc"), then the site the field completes
     /// to (`completedHost`, "chatgpt.com" for "chat"), then an exact name,
-    /// alias or domain, then the shortest name it begins. A leading "www."
-    /// is ignored; text with spaces, a scheme or a path is never a trigger.
+    /// alias or domain, then the shortest name it begins. A field that
+    /// completes to a site with no entry offers no name the word only
+    /// begins: "devel" completing to developer.apple.com offers nothing, not
+    /// MDN, so Tab takes the completion. A leading "www." is ignored; text
+    /// with spaces, a scheme or a path is never a trigger.
     public static func match(_ text: String, in engines: [SiteSearchEngine] = seeded, completedHost: String? = nil) -> SiteSearchEngine? {
         var word = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if word.hasPrefix("www.") { word.removeFirst(4) }
@@ -320,6 +323,7 @@ public enum SiteSearchCatalog {
         }
         guard word.count >= minimumLength else { return nil }
         if let exact = engines.first(where: { $0.triggers.contains(word) }) { return exact }
+        guard completedHost == nil else { return nil }
         return engines
             .filter { $0.triggers.contains { $0.hasPrefix(word) } }
             .min { $0.name.count < $1.name.count }
