@@ -84,9 +84,9 @@ final class TaskManagerClosedTabsShellTests: XCTestCase {
         let darniBefore = try XCTUnwrap(controller.rows.first { $0.id == TaskManagerRows.browserStackID }?.memoryFootprint)
 
         now = 51.5
-        controller.noteTabClosed(sidebarID: "S3")
+        controller.noteTabControl(.closed, sidebarID: "S3", cause: .closed)
         XCTAssertEqual(controller.closeNote, "Closed “Bank” · measuring…")
-        controller.noteTabClosed(sidebarID: "S3")
+        controller.noteTabControl(.closed, sidebarID: "S3", cause: .closed)
         XCTAssertEqual(controller.history["sidebar/S3"]?.events.map(\.kind), [.closed], "noted once")
 
         // The engine keeps Bank's renderer: it has no tab any more.
@@ -225,7 +225,7 @@ final class TaskManagerClosedTabsShellTests: XCTestCase {
         await settle { controller.hasReading }
         controller.apply(sample(source), at: 51)
         now = 51.5
-        controller.noteTabClosed(sidebarID: "S3")
+        controller.noteTabControl(.closed, sidebarID: "S3", cause: .closed)
         closeBank(in: source, leaving: 290)
         controller.apply(sample(source), at: 52)
         XCTAssertTrue(controller.rows.contains { $0.title == "Closed tab: Bank, still running" })
@@ -248,14 +248,14 @@ final class TaskManagerClosedTabsShellTests: XCTestCase {
         controller.clock = { now }
 
         // No window and no background history yet: nothing is kept of a close.
-        controller.noteTabClosed(sidebarID: "S3")
+        controller.noteTabControl(.closed, sidebarID: "S3", cause: .closed)
         XCTAssertNil(controller.history["sidebar/S3"])
 
         controller.engineDidAttach()
         controller.applyInBackground(sample(source), at: 1000)
         controller.applyInBackground(sample(source), at: 1060)
         now = 1070
-        controller.noteTabClosed(sidebarID: "S3")
+        controller.noteTabControl(.closed, sidebarID: "S3", cause: .closed)
         XCTAssertEqual(controller.history["sidebar/S3"]?.closeEvent?.whileClosed, true)
         XCTAssertEqual(scheduled, [TaskManagerHistory.settleDelay + 0.5, TaskManagerHistory.remeasureWindow - 2,
                                    TaskManagerHistory.closeRemeasureWindow - 2],
@@ -272,13 +272,13 @@ final class TaskManagerClosedTabsShellTests: XCTestCase {
 
         // A tab no reading saw has nothing to measure, and schedules nothing.
         scheduled = []
-        controller.noteTabClosed(sidebarID: "S9")
+        controller.noteTabControl(.closed, sidebarID: "S9", cause: .closed)
         XCTAssertEqual(scheduled, [])
         XCTAssertNil(controller.history["sidebar/S9"])
 
         // Settings › Advanced off, window closed: nothing is noted.
         controller.setKeepsBackgroundHistory(false)
-        controller.noteTabClosed(sidebarID: "S2")
+        controller.noteTabControl(.closed, sidebarID: "S2", cause: .closed)
         XCTAssertNil(controller.history["sidebar/S2"])
         controller.engineDidDetach()
     }
