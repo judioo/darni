@@ -26,7 +26,7 @@ final class LexoRankTests: XCTestCase {
             let ranks = LexoRank.initialSequence(count: count)
             XCTAssertEqual(ranks.count, count)
             XCTAssertEqual(zip(ranks, ranks.dropFirst()).filter { $0 >= $1 }.count, 0, "\(count)")
-            XCTAssertFalse(LexoRank.needsRebalance(ranks), "\(count)")
+            XCTAssertTrue(LexoRank.isOrdered(ranks), "\(count)")
             XCTAssertNotNil(LexoRank.between(ranks[0], ranks[1]) as String?)
         }
     }
@@ -37,11 +37,12 @@ final class LexoRankTests: XCTestCase {
         }
     }
 
-    func testRebalanceTriggersOnCollision() {
+    func testACollisionIsRepaired() {
         let ranks = ["A", "A"]
-        XCTAssertTrue(LexoRank.needsRebalance(ranks))
-        let balanced = LexoRank.rebalance(ranks)
-        XCTAssertEqual(Set(balanced).count, balanced.count)
+        XCTAssertFalse(LexoRank.isOrdered(ranks))
+        let repaired = LexoRank.repaired(ranks)
+        XCTAssertEqual(Set(repaired).count, repaired.count)
+        XCTAssertTrue(LexoRank.isOrdered(repaired))
     }
 
     func testThousandSequentialAfterWithoutForcedRebalance() {
@@ -50,7 +51,7 @@ final class LexoRankTests: XCTestCase {
             current = LexoRank.after(current)
         }
         let rank = current!
-        XCTAssertFalse(LexoRank.needsRebalance([rank]))
+        XCTAssertTrue(LexoRank.isOrdered([rank]))
         XCTAssertLessThan(rank.count, LexoRank.rebalanceLengthThreshold)
     }
 }
