@@ -143,7 +143,8 @@ struct SplitContentView: View {
         .background(card.fill(showsCards ? cardFill : .clear))
         .background(PaneCardShadow(radius: radius).opacity(showsCards && cardLayout.showsDecoration ? 1 : 0))
         .overlay(
-            card.strokeBorder(focused ? accent.opacity(showsCards ? 0.8 : 0.45) : .clear, lineWidth: showsCards ? 1.5 : 2)
+            card.strokeBorder(focused ? accent.opacity(showsCards ? FocusLine.opacity : FocusLine.bareOpacity) : .clear,
+                              lineWidth: showsCards ? FocusLine.width : FocusLine.bareWidth)
                 .allowsHitTesting(false)
         )
         // The focused pane's zoom, under its own row (QA 2026-11-08 #22): on

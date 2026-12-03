@@ -35,10 +35,6 @@ struct SidebarRowFrameAnchor: NSViewRepresentable {
 }
 
 final class SidebarRowAnchorView: NSView {
-    struct Weak {
-        weak var view: SidebarRowAnchorView?
-    }
-
     private weak var model: BrowserViewModel?
     private var key: SidebarRowAnchorKey?
 
@@ -47,12 +43,12 @@ final class SidebarRowAnchorView: NSView {
         standDown()
         self.key = key
         self.model = model
-        model.sidebarRowAnchors[key] = Weak(view: self)
+        model.sidebarRowAnchors[key] = Weak(self)
     }
 
     /// Leaves the model's list, unless a newer view already stands for the same stop.
     func standDown() {
-        if let key, let model, model.sidebarRowAnchors[key]?.view === self { model.sidebarRowAnchors[key] = nil }
+        if let key, let model, model.sidebarRowAnchors[key]?.value === self { model.sidebarRowAnchors[key] = nil }
         key = nil
         model = nil
     }
