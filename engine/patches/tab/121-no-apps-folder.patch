@@ -1,0 +1,50 @@
+From: ReArc Authors
+Subject: [PATCH] P-TAB-001 no apps folder in the person's Applications (WA-01)
+
+Security WA-01 (FINDING-WA-01-chromium-apps-folder.md, decision (a) of 2026-12-03).
+GetChromeAppsFolder() (apps_folder_support.mm) is a getter with side effects: the first call
+in a process creates ~/Applications/Chromium Apps.localized (and ~/Applications if it is
+missing), writes .localized/<locale>.strings there and posts a task that sets the folder's
+icon (shortcuts::SetIconForFile, the IconServices ExcUserFault report of every release
+self-test run). AppShortcutManager::OnExtensionUninstalled reaches it for every extension that
+leaves a profile, app or not, through web_app::DeleteAllShortcuts -> DeletePlatformShortcuts.
+Darni removes its content-blocker component extension when blocking is switched off and when a
+list update takes over, so a shipped Darni made a stock "Chromium Apps" folder in the person's
+home for people who never asked for anything. Darni has no way to install a web app.
+
+Now GetChromeAppsFolderImpl() returns an empty path, always. That is what it already returns
+when ~/Applications is not writable: GetChromeAppsFolder() passes an empty path on untouched
+(no folder, no strings file, no icon task), the shortcut creator refuses it
+(web_app_shortcut_creator.mm, "Couldn't find an Applications directory to copy app to"), and
+the delete and lookup callers enumerate an empty path and find nothing. The condition is a
+constant so that the compiler does not report the rest of the function as dead code
+(-Wunreachable-code-aggressive); it is not a switch, and nothing sets it.
+
+Darni never deletes a folder an earlier build made: it cannot tell its own empty folder from a
+real Chromium user's. No new call, switch, feature, ABI or network path; nothing persisted.
+
+Touches: chrome/browser/web_applications/os_integration/mac/apps_folder_support.mm (the early
+return in GetChromeAppsFolderImpl and its comment; nothing else). Applies after tab/119.
+
+Last rebased: 2026-12-03 onto Chromium 159.0.8154.59 (feb46ee808).
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+diff --git a/chrome/browser/web_applications/os_integration/mac/apps_folder_support.mm b/chrome/browser/web_applications/os_integration/mac/apps_folder_support.mm
+index d8cb9f66ac..58d3c65fbb 100644
+--- a/chrome/browser/web_applications/os_integration/mac/apps_folder_support.mm
++++ b/chrome/browser/web_applications/os_integration/mac/apps_folder_support.mm
+@@ -72,6 +72,14 @@
+ }
+ 
+ base::FilePath GetChromeAppsFolderImpl() {
++  // ReArc (security WA-01): Darni has no apps folder. An empty path is what
++  // this function already returns when ~/Applications is not writable, so
++  // GetChromeAppsFolder() creates nothing and every caller finds nothing.
++  static constexpr bool kRearcNoAppsFolder = true;
++  if (kRearcNoAppsFolder) {
++    return base::FilePath();
++  }
++
+   scoped_refptr<OsIntegrationTestOverride> os_override =
+       OsIntegrationTestOverride::Get();
+   if (os_override) {
