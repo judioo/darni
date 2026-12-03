@@ -264,6 +264,13 @@ final class Wave17SidebarTests: XCTestCase {
         XCTAssertEqual(store.favorites(in: firstProfile).map(\.id), [mine.id])
         XCTAssertEqual(store.favorites(in: second.id).map(\.id), [theirs.id])
         XCTAssertEqual(store.favoriteOwner(of: theirs.id), second.id)
+        // A tab's page keeps its data in its strip's profile, or its space's.
+        XCTAssertEqual(store.profileID(ofTab: mine.id), firstProfile, "a favourite: its strip's profile, whichever is active")
+        XCTAssertEqual(store.profileID(ofTab: theirs.id), second.id)
+        let workSpace = store.spaces(in: second.id)[0]
+        let workTab = store.addTab(kind: .today, title: "Work page", url: url("https://work.test"), in: workSpace.id)
+        XCTAssertEqual(store.profileID(ofTab: workTab.id), second.id, "a space's tab: its space's profile")
+        XCTAssertEqual(store.profileID(ofTab: UUID()), store.activeProfileID, "an unknown tab: the active profile")
         XCTAssertNotEqual(store.topAppsContainerID(for: firstProfile), store.topAppsContainerID(for: second.id))
         // Focusing a favorite of another profile switches to that profile.
         XCTAssertTrue(store.focusTab(mine.id))

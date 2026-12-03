@@ -1099,14 +1099,7 @@ final class BrowserViewModel {
     /// Storage context for a tab's engine: the profile owning its space, or
     /// owning the favorites strip it sits in.
     func profileID(for tab: Tab) -> Profile.ID {
-        if let owner = store.favoriteOwner(of: tab.id) {
-            return owner
-        }
-        if let spaceID = store.spaceContaining(tabID: tab.id),
-           let space = store.spaces.first(where: { $0.id == spaceID }) {
-            return space.profileID
-        }
-        return store.activeProfileID
+        store.profileID(ofTab: tab.id)
     }
 
     func profileID(forTabID id: Tab.ID) -> Profile.ID? {

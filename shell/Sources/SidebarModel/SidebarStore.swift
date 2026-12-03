@@ -424,6 +424,15 @@ public final class SidebarStore {
         return nil
     }
 
+    /// The profile a tab's page keeps its data in: the owner of the favorites
+    /// strip it sits in, else the profile of its space, else the active profile.
+    /// The Mac's engines, Boosts and the iOS app's website data stores all ask this.
+    public func profileID(ofTab tabID: Tab.ID) -> Profile.ID {
+        if let owner = favoriteOwner(of: tabID) { return owner }
+        if let spaceID = spaceContaining(tabID: tabID), let space = space(withID: spaceID) { return space.profileID }
+        return activeProfileID
+    }
+
     // MARK: - Spaces
 
     public var activeSpace: Space {
@@ -1591,9 +1600,7 @@ public final class SidebarStore {
     public func activeBoostEntries(for tab: Tab, isPrivate: Bool = false) -> [BoostRuntimeEntry] {
         // A favourite belongs to its profile's strip, not the active space: a background
         // favourite of another container keeps its own Boosts (RC-0.1.0-564 S-04).
-        let profileID = favoriteOwner(of: tab.id) ?? spaceContaining(tabID: tab.id).flatMap { spaceID in
-            spaces.first(where: { $0.id == spaceID })?.profileID
-        } ?? activeProfileID
+        let profileID = profileID(ofTab: tab.id)
         let spaceID = spaceContaining(tabID: tab.id)
         let context = BoostTabContext(
             profileID: profileID,
