@@ -766,7 +766,9 @@ public final class SidebarStore {
         case .pinned:
             let id = spaceID ?? activeSpaceID
             var content = contentBySpace[id] ?? SpaceContent()
-            let rank = rankForNewItem(in: content.pinned, atIndex: content.pinned.count)
+            // The rows as shown: the saved list keeps a moved row at its end, whatever its rank.
+            let shown = sortedContent(for: id).pinned
+            let rank = rankForNewItem(in: shown, atIndex: shown.count)
             let tab = Tab(id: tabID, kind: kind, title: title, url: url, sortRank: rank, lastActiveAt: now())
             content.pinned.append(.tab(tab))
             contentBySpace[id] = content
@@ -775,7 +777,7 @@ public final class SidebarStore {
         case .today:
             let id = spaceID ?? activeSpaceID
             var content = contentBySpace[id] ?? SpaceContent()
-            let rank = rankForNewItem(in: content.today, atIndex: 0)
+            let rank = rankForNewItem(in: sortedContent(for: id).today, atIndex: 0)
             let tab = Tab(id: tabID, kind: kind, title: title, url: url, sortRank: rank, lastActiveAt: now())
             content.today.insert(.tab(tab), at: 0)
             contentBySpace[id] = content
@@ -790,7 +792,8 @@ public final class SidebarStore {
     public func appendTodayTab(title: String, url: URL, in spaceID: Space.ID? = nil) -> Tab {
         let id = spaceID ?? activeSpaceID
         var content = contentBySpace[id] ?? SpaceContent()
-        let rank = rankForNewItem(in: content.today, atIndex: content.today.count)
+        let shown = sortedContent(for: id).today
+        let rank = rankForNewItem(in: shown, atIndex: shown.count)
         let tab = Tab(kind: .today, title: title, url: url, sortRank: rank, lastActiveAt: now())
         content.today.append(.tab(tab))
         contentBySpace[id] = content
@@ -1826,18 +1829,32 @@ public final class SidebarStore {
             for index in favorites.indices where favorites[index].sortRank.isEmpty {
                 favorites[index].sortRank = favRanks[index]
             }
-            favoritesByProfile[profileID] = favorites
+            favoritesByProfile[profileID] = Self.repairRanks(of: RankedSortable.sortedTabs(favorites))
         }
         spaces = RankedSortable.sortedSpaces(spaces)
         let spaceRanks = LexoRank.initialSequence(count: spaces.count)
         for index in spaces.indices where spaces[index].sortRank.isEmpty {
             spaces[index].sortRank = spaceRanks[index]
         }
+        spaces = Self.repairRanks(of: RankedSortable.sortedSpaces(spaces))
         for space in spaces {
             var content = contentBySpace[space.id] ?? SpaceContent()
-            content.pinned = assignRanks(to: content.pinned)
-            content.today = assignRanks(to: content.today)
+            content.pinned = repairRanks(of: assignRanks(to: content.pinned), synced: true)
+            content.today = repairRanks(of: assignRanks(to: content.today), synced: false)
             contentBySpace[space.id] = content
+        }
+    }
+
+    /// A list sync writes whole (a profile's favorites, the spaces), in the
+    /// order shown, with ranks that say that order (`LexoRank.repaired`).
+    private static func repairRanks<Row: SidebarRanked>(of rows: [Row]) -> [Row] {
+        let ranks = rows.map(\.sortRank)
+        let repaired = LexoRank.repaired(ranks, syncedRows: { _ in true })
+        guard repaired != ranks else { return rows }
+        return zip(rows, repaired).map { row, rank in
+            var row = row
+            row.sortRank = rank
+            return row
         }
     }
 
