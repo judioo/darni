@@ -229,7 +229,7 @@ final class BrowserViewModel {
     var sidebarKeyboardRows: [SidebarWindowID?: UUID] = [:]
     /// Where the stops that are no row of a list's table are on screen: a favourite's tile,
     /// a private window's tab row (`SidebarRowFrameAnchor`, `sidebarRowScreenFrame`).
-    @ObservationIgnored var sidebarRowAnchors: [SidebarRowAnchorKey: SidebarRowAnchorView.Weak] = [:]
+    @ObservationIgnored var sidebarRowAnchors: [SidebarRowAnchorKey: Weak<SidebarRowAnchorView>] = [:]
     /// Counts the plain clicks on sidebar rows: only the latest one still hands the keyboard
     /// to the page it showed (`pageTakesKeyboardNobodyHas`).
     @ObservationIgnored var sidebarRowClicks = 0

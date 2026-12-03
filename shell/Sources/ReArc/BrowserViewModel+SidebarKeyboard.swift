@@ -108,7 +108,7 @@ extension BrowserViewModel {
     /// stop that is no row of the list's table. Read from the view when asked, so it is
     /// where the tile is now. Nil when none is drawn.
     func sidebarRowScreenFrame(_ id: UUID, in window: SidebarWindowID?) -> NSRect? {
-        guard let view = sidebarRowAnchors[SidebarRowAnchorKey(window: window, id: id)]?.view, let host = view.window,
+        guard let view = sidebarRowAnchors[SidebarRowAnchorKey(window: window, id: id)]?.value, let host = view.window,
               !view.isHiddenOrHasHiddenAncestor else { return nil }
         let frame = host.convertToScreen(view.convert(view.bounds, to: nil))
         return frame.isEmpty ? nil : frame

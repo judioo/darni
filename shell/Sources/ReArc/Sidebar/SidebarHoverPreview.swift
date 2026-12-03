@@ -211,11 +211,6 @@ final class SidebarHoverPreview: NSObject, NSPopoverDelegate {
     }
 }
 
-private struct Weak<Value: AnyObject> {
-    weak var value: Value?
-    init(_ value: Value) { self.value = value }
-}
-
 // MARK: - Views
 
 /// Arc's hover card: the page's snapshot over its title and host.
