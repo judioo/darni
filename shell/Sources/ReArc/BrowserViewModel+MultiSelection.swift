@@ -63,8 +63,7 @@ extension BrowserViewModel {
             return
         }
         if !handleSelectionClick(on: id, in: window, modifiers: modifiers) {
-            sidebarKeyboardFollowsClick(on: id, in: window)
-            action()
+            plainSidebarClick(on: id, in: window, action)
         }
     }
 

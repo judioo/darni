@@ -230,6 +230,9 @@ final class BrowserViewModel {
     /// Where the stops that are no row of a list's table are on screen: a favourite's tile,
     /// a private window's tab row (`SidebarRowFrameAnchor`, `sidebarRowScreenFrame`).
     @ObservationIgnored var sidebarRowAnchors: [SidebarRowAnchorKey: SidebarRowAnchorView.Weak] = [:]
+    /// Counts the plain clicks on sidebar rows: only the latest one still hands the keyboard
+    /// to the page it showed (`pageTakesKeyboardNobodyHas`).
+    @ObservationIgnored var sidebarRowClicks = 0
     /// New Tab in Group: the group ⌘T's new tab joins.
     var commandBarNewTabGroupID: TabGroup.ID?
     /// The ⌘T bar's chip the keyboard is on, after Tab moved into the Tab

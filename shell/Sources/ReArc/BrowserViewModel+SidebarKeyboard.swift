@@ -24,6 +24,86 @@ extension BrowserViewModel {
         setSidebarKeyboardRow(id, in: window)
     }
 
+    /// A plain click on a row or a tile, in a browser window's sidebar or a private one's:
+    /// `show` is what the click does. The ring follows the click while the sidebar has the
+    /// keyboard; without it, the page the click shows gets the keyboard.
+    func plainSidebarClick(on id: UUID, in window: SidebarWindowID?, _ show: () -> Void) {
+        sidebarKeyboardFollowsClick(on: id, in: window)
+        show()
+        pageTakesKeyboardNobodyHas(afterClickIn: window)
+    }
+
+    /// A click on a tab's row in a private window's sidebar.
+    func clickPrivateTabRow(_ id: PrivateTab.ID, in window: PrivateWindowModel) {
+        plainSidebarClick(on: id, in: window.sidebarID) { window.select(id) }
+    }
+
+    /// How long after a click the shown page still takes a keyboard nobody has: as long as
+    /// a page's next host is owed its focus (`OwedPageFocus.lifetime`), asked this often.
+    static let pageKeyboardAttempts = 40
+    static let pageKeyboardInterval: TimeInterval = 0.05
+
+    /// After a plain click on a sidebar row, the keyboard is never left with the bare window.
+    ///
+    /// The click shows another tab, the page that had the keyboard leaves the window, and the
+    /// window itself is then first responder: an arrow key reaches neither a page nor the
+    /// sidebar (QA, 2026-12-03; the same on main, where nothing gave the next page the
+    /// keyboard either). As in Arc and Chrome, the tab a click shows has the keyboard. So
+    /// for a short while after the click, whenever nobody has the keyboard in the click's
+    /// window, the page it shows takes it; that page's view is in the window a turn or more
+    /// after the click, so this asks a bounded number of times and looks at who has the
+    /// keyboard each time (PATTERNS.md, "Who keeps the keyboard").
+    ///
+    /// Whoever has the keyboard keeps it: the sidebar's rows (the ring went to the clicked
+    /// row), a selection, a field, the command bar. A page keeps it too, and a dialog over
+    /// the shown page keeps it from that page.
+    func pageTakesKeyboardNobodyHas(afterClickIn sidebar: SidebarWindowID?) {
+        guard let host = hostWindow(ofSidebar: sidebar) else { return }
+        sidebarRowClicks += 1
+        pageTakesKeyboardNobodyHas(in: host, sidebar: sidebar, click: sidebarRowClicks, attempts: Self.pageKeyboardAttempts)
+    }
+
+    private func pageTakesKeyboardNobodyHas(in host: NSWindow, sidebar: SidebarWindowID?, click: Int, attempts: Int) {
+        let delay = attempts == Self.pageKeyboardAttempts ? 0 : Self.pageKeyboardInterval
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak host] in
+            // A later click asks for itself.
+            guard let self, let host, click == self.sidebarRowClicks,
+                  !self.isCommandBarPresented, !self.sidebarFieldKeepsFocus else { return }
+            let responder = host.firstResponder
+            if responder == nil || responder === host {
+                if let engine = self.shownEngine(inSidebar: sidebar) {
+                    // Its dialog took the keyboard from the page so that Return and Esc reach its buttons.
+                    if engine.pagePrompts.permissionCovered { return }
+                    if (engine as? PageFocusing)?.focusPage() == true { return }
+                }
+            } else if !ShortcutRouter.isWebContent(responder) {
+                return
+            }
+            // Nobody has it and the shown page is not in the window yet, or the page that is
+            // about to leave still has it.
+            guard attempts > 1 else { return }
+            self.pageTakesKeyboardNobodyHas(in: host, sidebar: sidebar, click: click, attempts: attempts - 1)
+        }
+    }
+
+    /// The window a sidebar is in: a private window's own, a browser window's, and for the
+    /// one window that has no id the key window.
+    private func hostWindow(ofSidebar sidebar: SidebarWindowID?) -> NSWindow? {
+        if let sidebar {
+            if let window = privateWindows.values.first(where: { $0.sidebarID == sidebar }) { return window.hostWindow }
+            if let ref = browserWindowRefs.first(where: { $0.id == sidebar }) { return ref.window }
+        }
+        return keyWindowProvider()
+    }
+
+    /// The engine of the page a sidebar's window shows; nil until it was loaded, and for an easel.
+    private func shownEngine(inSidebar sidebar: SidebarWindowID?) -> (any WebEngine)? {
+        if let sidebar, let window = privateWindows.values.first(where: { $0.sidebarID == sidebar }) {
+            return window.selectedTab.engine
+        }
+        return focusedEngine(in: sidebar)
+    }
+
     /// The frame on screen of the tile or row drawn for `id` in `window`'s sidebar, for a
     /// stop that is no row of the list's table. Read from the view when asked, so it is
     /// where the tile is now. Nil when none is drawn.

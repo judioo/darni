@@ -232,8 +232,7 @@ private struct FavoriteIconView: View {
         VStack(spacing: 3) {
             tile
                 .onTapGesture {
-                    model.sidebarKeyboardFollowsClick(on: tab.id, in: window)
-                    model.selectTab(tab.id)
+                    model.plainSidebarClick(on: tab.id, in: window) { model.selectTab(tab.id) }
                 }
                 // Where the tile is on screen, for the keyboard's accessibility focus.
                 .background(SidebarRowFrameAnchor(model: model, id: tab.id, window: window))

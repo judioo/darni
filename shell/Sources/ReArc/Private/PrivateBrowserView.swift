@@ -371,10 +371,7 @@ private struct PrivateTabRow: View {
             // (a private tab's id is its engine's shell id, which the debugger session names).
             debuggerHelp: DebuggerSessionText.rowHelp(model.controllingSessions(onTab: tab.id)),
             activity: engine.activity,
-            onSelect: {
-                model.sidebarKeyboardFollowsClick(on: tab.id, in: window.sidebarID)
-                window.select(tab.id)
-            },
+            onSelect: { model.clickPrivateTabRow(tab.id, in: window) },
             onClose: { model.closePrivateTab(tab.id, in: window) },
             closeKind: .unloadFavorite
         ) {
