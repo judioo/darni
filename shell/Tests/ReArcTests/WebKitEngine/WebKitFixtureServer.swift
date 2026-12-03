@@ -42,6 +42,11 @@ final class WebKitFixtureServer {
     private let lock = NSLock()
     private var storedRoutes: [String: (Request) -> Response] = [:]
     private var storedRequests: [Request] = []
+    /// Routes that wait (`hold`), and the connections waiting on each.
+    private var heldRoutes: Set<String> = []
+    private var heldConnections: [String: [(NWConnection, Request)]] = [:]
+    /// Routes that close the connection with no answer (`drop`).
+    private var droppedRoutes: Set<String> = []
     private(set) var port: UInt16 = 0
 
     /// Every request received so far, in arrival order.
@@ -87,6 +92,35 @@ final class WebKitFixtureServer {
         route(path) { _ in response }
     }
 
+    /// A slow address: a request for `path` gets no answer, and its connection stays open, until
+    /// `release(path)`. Set the answer with `route` as for any other path.
+    func hold(_ path: String) {
+        lock.withLock { _ = heldRoutes.insert(path) }
+    }
+
+    /// Answers the requests waiting on `path`, and later ones at once.
+    func release(_ path: String) {
+        let waiting = lock.withLock { () -> [(NWConnection, Request)] in
+            heldRoutes.remove(path)
+            return heldConnections.removeValue(forKey: path) ?? []
+        }
+        for (connection, request) in waiting { queue.async { self.answer(request, on: connection) } }
+    }
+
+    /// Ends the requests waiting on `path` with no answer (the connection closes), and later ones
+    /// the same way (WebKit asks again once when a connection closes on it): a load that fails.
+    func drop(_ path: String) {
+        let waiting = lock.withLock { () -> [(NWConnection, Request)] in
+            heldRoutes.remove(path)
+            droppedRoutes.insert(path)
+            return heldConnections.removeValue(forKey: path) ?? []
+        }
+        for (connection, _) in waiting { connection.cancel() }
+    }
+
+    /// How many requests wait on `path` now.
+    func waiting(on path: String) -> Int { lock.withLock { heldConnections[path]?.count ?? 0 } }
+
     private func accept(_ connection: NWConnection) {
         connection.start(queue: queue)
         receive(on: connection, buffer: Data())
@@ -125,10 +159,19 @@ final class WebKitFixtureServer {
 
     private func respond(to head: String, on connection: NWConnection) {
         guard let request = Self.parse(head) else { return connection.cancel() }
-        let handler = lock.withLock { () -> ((Request) -> Response)? in
+        let (held, dropped) = lock.withLock { () -> (Bool, Bool) in
             storedRequests.append(request)
-            return storedRoutes[request.path]
+            if droppedRoutes.contains(request.path) { return (false, true) }
+            guard heldRoutes.contains(request.path) else { return (false, false) }
+            heldConnections[request.path, default: []].append((connection, request))
+            return (true, false)
         }
+        if dropped { return connection.cancel() }
+        if !held { answer(request, on: connection) }
+    }
+
+    private func answer(_ request: Request, on connection: NWConnection) {
+        let handler = lock.withLock { storedRoutes[request.path] }
         let response = handler?(request) ?? Response(status: 404, body: Data("not found".utf8))
         var text = "HTTP/1.1 \(response.status) \(response.status == 200 ? "OK" : "Status")\r\n"
         text += "Content-Type: \(response.type)\r\n"
