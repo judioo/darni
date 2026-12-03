@@ -79,6 +79,8 @@ final class VisibleStringsBrandTests: XCTestCase {
              note: "the self-test's Safe Browsing step, its failure line"),
         Kept(file: "EngineDiagnostics.swift", text: "Chromium takes the tab for one with a browser window", why: .diagnostic,
              note: "the same step"),
+        Kept(file: "SelfTestApplicationsWatch.swift", text: "Chromium Apps.localized", why: .diagnostic,
+             note: "the folder an engine without tab/121 makes in Applications (security WA-01): looked for on disk and named in the self-test's log"),
         Kept(file: "ShellDataLocation.swift", text: "a shipped ReArc ignores", why: .diagnostic, note: "a refused launch, stderr"),
         Kept(file: "ShellDataLocation.swift", text: "a shipped ReArc takes no --user-data-dir", why: .diagnostic, note: "a refused launch, stderr"),
         Kept(file: "ImportPrivacyAccess.swift", text: "ReArc's Relaunch helper", why: .diagnostic, note: "the relaunch helper's log line"),

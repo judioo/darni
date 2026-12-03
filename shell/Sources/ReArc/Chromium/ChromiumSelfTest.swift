@@ -47,6 +47,8 @@ final class ChromiumSelfTest {
     private let appKitFrames = AppKitWindowFrames()
     /// The blocking fixture's page loads so far: each load has a number of its own (`SelfTestBlockingFixture`).
     private var blockingRun = 0
+    /// Whether the line that says the Applications-folder check does not apply to this engine was logged.
+    private var applicationsSkipLogged = false
 
     init(runtime: ChromiumRuntime) {
         self.runtime = runtime
@@ -5818,7 +5820,9 @@ extension ChromiumSelfTest {
             let againLoads = try await waitForBlocking("with the exception removed", model, tab, engine, tracker: true, ad: true)
             try await expectCount(2, "with the exception removed")
 
-            // 5. Off for the profile, and on again.
+            // 5. Off for the profile, and on again. Off removes the blocker extension, which is
+            //    what made Chromium's apps folder in the person's Applications (security WA-01).
+            let applications = applicationsBefore()
             model.setContentBlockingEnabled(false, for: profileID)
             let offLoads = try await waitForBlocking("at Off", model, tab, engine, tracker: false, ad: false)
             try await expectCount(0, "at Off")
@@ -5829,7 +5833,39 @@ extension ChromiumSelfTest {
             try await expectCount(2, "switched on again")
             log("PASS content blocking exception removed and Off: without the exception neither request loaded (load \(againLoads)); at Off "
                 + "both loaded (load \(offLoads)), nothing counted, the row says 'Off in Settings'; on again neither loaded (load \(onLoads)), count 2")
+            // The folder came a quarter of a second after the removal, on another thread.
+            try await Task.sleep(for: .seconds(2))
+            try checkApplicationsUnchanged(since: applications, "content blocking was switched off and on again")
         }
+    }
+
+    /// Security WA-01 (engine patch tab/121): the person's Applications folder as it is before a
+    /// step that removes the blocker extension. Nil when the check does not apply to this engine
+    /// (`SelfTestApplicationsWatch.gate`); the reason is logged once.
+    private func applicationsBefore() -> SelfTestApplicationsWatch.Snapshot? {
+        let gate = SelfTestApplicationsWatch.gate(
+            engineVersion: String(cString: ReArcEngineVersion()),
+            engineRevision: Bundle.main.infoDictionary?["ReArcEngineRevision"] as? String,
+            environment: ProcessInfo.processInfo.environment)
+        if case .skip(let why) = gate {
+            if !applicationsSkipLogged {
+                log("SKIP (engine without tab/121) Applications folder unchanged: \(why); such an engine makes \""
+                    + "\(SelfTestApplicationsWatch.engineFolderName)\" in the person's Applications when the blocker is removed")
+            }
+            applicationsSkipLogged = true
+            return nil
+        }
+        guard let folder = SelfTestApplicationsWatch.folder else { return nil }
+        return SelfTestApplicationsWatch.snapshot(of: folder)
+    }
+
+    /// Fails when the person's Applications folder has anything new since `before`. Reads the
+    /// listing only and never deletes: what is new is named and left for a person.
+    private func checkApplicationsUnchanged(since before: SelfTestApplicationsWatch.Snapshot?, _ step: String) throws {
+        guard let before, let folder = SelfTestApplicationsWatch.folder else { return }
+        let after = SelfTestApplicationsWatch.snapshot(of: folder)
+        if let problem = SelfTestApplicationsWatch.problem(before: before, after: after, step: step) { throw Failure(description: problem) }
+        log("PASS Applications folder unchanged while \(step): \(SelfTestApplicationsWatch.summary(after))")
     }
 
     /// "Blocked on this page" (CONTENT-BLOCKING.md §3, patch `tab/098`, ABI
@@ -6395,6 +6431,9 @@ extension ChromiumSelfTest {
             var arguments = SelfTestBlockingFixture.coldLaunchArguments(
                 from: CommandLine.arguments, userDataDir: profile.path, step: step, lists: lists?.path, update: update?.path, listsKey: key)
             if checkOff { arguments.append(SelfTestBlockingFixture.coldCheckOffFlag) }
+            // A launch that switches blocking off, or takes a list update, removes a blocker in a
+            // process of its own: the person's Applications folder before and after it (WA-01).
+            let applications = applicationsBefore()
             let child = try await runColdLaunch(executable: executable, arguments: arguments, timeout: 150)
             let lines = child.output.split(whereSeparator: \.isNewline).map(String.init)
             let told = lines.filter { $0.contains("COLD-BLOCKING") || $0.contains("ReArc Blocker") }
@@ -6408,6 +6447,8 @@ extension ChromiumSelfTest {
                     + (failed.isEmpty ? String(child.output.suffix(600)) : failed))
             }
             try? FileManager.default.removeItem(at: child.log)
+            // The child has ended, so whatever it made is there now.
+            try checkApplicationsUnchanged(since: applications, "the cold launch (\(label)) ran")
             return "\(label): " + (passed.components(separatedBy: "COLD-BLOCKING PASS").last?.trimmingCharacters(in: .whitespaces) ?? "")
         }
         /// The engine's markers after a launch, slot 0 first, against what they must be.
