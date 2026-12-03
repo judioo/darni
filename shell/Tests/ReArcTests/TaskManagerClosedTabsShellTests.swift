@@ -146,7 +146,7 @@ final class TaskManagerClosedTabsShellTests: XCTestCase {
             await settle { controller.hasReading }
             controller.apply(sample(source), at: 51)
             now = 51.5
-            controller.noteTabClosed(sidebarID: "S3")
+            controller.noteTabControl(.closed, sidebarID: "S3", cause: .closed)
             closeBank(in: source, leaving: 290)
             now = 52
             controller.apply(sample(source), at: 52)
@@ -201,7 +201,7 @@ final class TaskManagerClosedTabsShellTests: XCTestCase {
         await settle { controller.hasReading }
         controller.apply(sample(source), at: 51)
         now = 51.5
-        controller.noteTabClosed(sidebarID: "S3")
+        controller.noteTabControl(.closed, sidebarID: "S3", cause: .closed)
         closeBank(in: source, leaving: 290)
         now = 52
         controller.apply(sample(source), at: 52)
@@ -382,7 +382,7 @@ final class TaskManagerClosedTabsShellTests: XCTestCase {
         await settle { controller.hasReading }
         controller.apply(sample(source), at: 51)
         now = 51.5
-        controller.noteTabClosed(sidebarID: "S3")
+        controller.noteTabControl(.closed, sidebarID: "S3", cause: .closed)
         closeBank(in: source, leaving: 290)
         now = 52
         controller.apply(sample(source), at: 52)
