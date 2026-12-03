@@ -421,6 +421,9 @@ final class ChromiumSelfTest {
             log("ABI-GAP downloads not advertised (ABI minor \(capabilities.abiMinorVersion.map(String.init) ?? "absent") < 17): the tray shows WebKit downloads only")
         }
 
+        // 12c-2. The address before a load commits (security, 2026-12-03).
+        try await pendingAddressChecks(engine: engine, base: base)
+
         // 12d. Host prompt channels (ABI 1.18–1.22) through the tab's PagePromptCenter.
         try await promptChannelChecks(engine: engine, base: base, window: window)
 
@@ -1081,6 +1084,72 @@ final class ChromiumSelfTest {
         for record in controller.list.records { controller.perform(.remove, on: record.id) }
         log("PASS a load that redirects and ends with no page (PendingLoadTracker): " + outcomes.joined(separator: "; ")
             + "; the download saved to the step's own folder")
+    }
+
+    // MARK: The address before a load commits (security, 2026-12-03)
+
+    /// Chrome's pending-entry rule, on the engine's own events (`ChromiumEngine.handle`). The iOS
+    /// app showed a load's address before the other site answered, so a page could put another
+    /// site's name over its own content.
+    /// - A load the page starts (a script sends the tab to a slow address on another site) leaves
+    ///   the address on the page shown until the other site's page commits.
+    /// - A page's link the shell loads into the tab (`loadPageLink`: a link clicked in the reader)
+    ///   does too, while the page shown keeps committing same-document navigations. After each
+    ///   one the engine sends its visible URL, which names the link (to Chromium the load is the
+    ///   browser's own, c_abi_pending_address_host.mm): the address stays the page's all the same.
+    @MainActor
+    private func pendingAddressChecks(engine: ChromiumEngine, base: String) async throws {
+        guard engine.supportsScriptEvaluation else {
+            log("ABI-GAP script evaluation not advertised: the address before a commit is not checked")
+            return
+        }
+        let shown = try XUnwrap(URL(string: "\(base)/a"), "url")
+        // The same fixture under another host name is another site; /slow answers after `slowResponseDelay`.
+        let other = try XUnwrap(URL(string: base.replacingOccurrences(of: "127.0.0.1", with: "localhost") + "/slow"), "url")
+        func showPageA(_ step: String) async throws {
+            engine.load(shown)
+            try await wait("\(step): page A shown", timeout: 15) {
+                engine.pageTitle == Self.titleA && !engine.isLoading && !engine.hasPendingLoad && engine.currentURL == shown
+            }
+        }
+        /// Looks at the address every 50 ms until the other site's page commits: it stays on
+        /// page A's site. Returns how often it looked, and how often page A's address had changed.
+        func addressStaysUntilCommit(_ step: String) async throws -> (looks: Int, moved: Int) {
+            var looks = 0, moved = 0
+            let deadline = Date().addingTimeInterval(LoopbackFixtureServer.slowResponseDelay + 15)
+            // The commit sets both addresses in one turn of the main queue, and so does each look.
+            while engine.committedURL?.host() != other.host() {
+                try check(Date() < deadline, "\(step): the other site's page never committed")
+                try check(engine.currentURL?.host() == shown.host(),
+                          "\(step): the address is \(engine.currentURL?.absoluteString ?? "nil") before the other site's page committed")
+                looks += 1
+                if engine.currentURL != shown { moved += 1 }
+                try await Task.sleep(nanoseconds: 50_000_000)
+            }
+            try await wait("\(step): the other site's page shown", timeout: 15) { engine.currentURL == other && !engine.isLoading }
+            return (looks, moved)
+        }
+
+        try await showPageA("page-started load")
+        _ = try await engine.evaluate("(() => { setTimeout(() => { location.href = '\(other.absoluteString)' }, 50); return true })()", in: .page)
+        let pageStarted = try await addressStaysUntilCommit("page-started load")
+        try check(pageStarted.looks >= 20, "page-started load: the other site answered too soon to see the address meanwhile (\(pageStarted.looks) looks)")
+
+        try await showPageA("page link")
+        // replaceState: a same-document commit each time, and no new history entry.
+        _ = try await engine.evaluate(
+            "(() => { let n = 0; setInterval(() => history.replaceState({}, '', '/a?pending=' + (++n)), 200); return true })()", in: .page)
+        engine.loadPageLink(other)
+        try check(engine.hasPendingLoad, "page link: the load is not pending")
+        let pageLink = try await addressStaysUntilCommit("page link")
+        try check(pageLink.looks >= 20, "page link: the other site answered too soon to see the address meanwhile (\(pageLink.looks) looks)")
+        try check(pageLink.moved >= 1, "page link: page A committed no same-document navigation while the link loaded, so the engine sent no address to ignore")
+        try check(!engine.hasPendingLoad, "page link: still pending after its page committed")
+
+        try await showPageA("after the address checks")
+        log("PASS the address before a commit: a load the page started kept page A's address until the other site's page committed "
+            + "(\(pageStarted.looks) looks); a page's link the shell loaded did too, across page A's own same-document commits "
+            + "(\(pageLink.looks) looks, \(pageLink.moved) with page A's address changed)")
     }
 
     // MARK: Downloads (ABI 1.17)

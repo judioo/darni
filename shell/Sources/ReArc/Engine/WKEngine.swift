@@ -384,12 +384,50 @@ final class WKEngine: NSObject, WebEngine {
     }
 
     private func syncNavigationState(from webView: WKWebView) {
+        endLoadWithinThePageShown(from: webView)
         if canGoBack != webView.canGoBack { canGoBack = webView.canGoBack }
         if canGoForward != webView.canGoForward { canGoForward = webView.canGoForward }
         if isLoading != webView.isLoading { isLoading = webView.isLoading }
         if loadProgress != webView.estimatedProgress { loadProgress = webView.estimatedProgress }
-        let security = WebSecurityState.webKit(url: webView.url ?? currentURL, hasOnlySecureContent: webView.hasOnlySecureContent)
+        syncSecurity(from: webView)
+    }
+
+    /// A load asked for that was a move within the page shown (the page's own address with
+    /// another fragment): WebKit loads nothing and reports no commit, so the load ends here, once
+    /// WebKit shows the address and is at rest. The address is the page's now.
+    private func endLoadWithinThePageShown(from webView: WKWebView) {
+        guard let asked = pendingLoad, provisionalNavigation == nil, !webView.isLoading, webView.url == asked,
+              let committed = committedURL, Self.withoutFragment(asked) == Self.withoutFragment(committed) else { return }
+        pendingLoad = nil
+        pendingNavigation = nil
+        currentURL = asked
+        committedURL = asked
+        onNavigationCommit?(asked, pageTitle)
+    }
+
+    private static func withoutFragment(_ url: URL) -> String? {
+        var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        components?.fragment = nil
+        return components?.string
+    }
+
+    private func syncSecurity(from webView: WKWebView) {
+        let security = shownSecurity(from: webView)
         if securityState != security { securityState = security }
+    }
+
+    /// The lock belongs to the page shown. While a load is on its way, WebKit's URL and
+    /// `hasOnlySecureContent` are the load's (security, 2026-12-03: an http page that linked to a
+    /// slow https address got the lock before that address had answered). So:
+    /// - an address the person asked for that is in the bar and has not committed has no lock
+    ///   yet (as Chrome shows a pending typed address);
+    /// - during any other load on its way (a page's own, or a page's link the shell loads) the
+    ///   lock stays the page shown's;
+    /// - otherwise it is WebKit's, for the page it shows.
+    private func shownSecurity(from webView: WKWebView) -> WebSecurityState {
+        if pendingLoad != nil, currentURL == pendingLoad, currentURL != committedURL { return .unknown }
+        if pendingLoad != nil || provisionalNavigation != nil { return securityState }
+        return WebSecurityState.webKit(url: webView.url ?? currentURL, hasOnlySecureContent: webView.hasOnlySecureContent)
     }
 
     private func reinstallBaseScripts(on controller: WKUserContentController) {
@@ -421,10 +459,27 @@ final class WKEngine: NSObject, WebEngine {
     private var pendingNavigation: WKNavigation?
     /// The page last committed: WebKit's own URL is the provisional one while a load starts.
     private var committedURL: URL?
+    /// The main-frame load WebKit has started and has not committed or ended, whoever started it
+    /// (the page's own loads too). While there is one, WebKit's URL is that load's.
+    private var provisionalNavigation: WKNavigation?
     var hasPendingLoad: Bool { pendingLoad != nil }
 
+    /// An address the person asked for (typed, a suggestion, a saved tab): it shows at once, and
+    /// goes back to the page shown if the load ends with no page.
     func load(_ url: URL) {
         currentURL = url
+        start(url)
+    }
+
+    /// A link the page gave, loaded by the shell (a link clicked in the reader, the page menu's
+    /// items). A tab that shows a page keeps that page's address until the link's page commits
+    /// (`PendingLoadTracker.showsAPage`); a tab made for the link shows it at once.
+    func loadPageLink(_ url: URL) {
+        if !PendingLoadTracker.showsAPage(committedURL) { currentURL = url }
+        start(url)
+    }
+
+    private func start(_ url: URL) {
         pendingLoad = url
         if url.isFileURL {
             // A file dropped on the sidebar: WebKit reads local files only through loadFileURL.
@@ -432,6 +487,16 @@ final class WKEngine: NSObject, WebEngine {
         } else {
             pendingNavigation = webView.load(URLRequest(url: url))
         }
+        // The lock only: the rest of the state follows WebKit's own notices, as before.
+        syncSecurity(from: webView)
+    }
+
+    /// The address back on the page shown (the last committed), and the saved tab with it: the
+    /// model took the address when the person asked for it.
+    private func showCommittedAddress() {
+        guard let committed = committedURL, currentURL != committed else { return }
+        currentURL = committed
+        onNavigationCommit?(committed, pageTitle)
     }
 
     func reload(ignoringCache: Bool) {
@@ -449,7 +514,8 @@ final class WKEngine: NSObject, WebEngine {
         if pendingLoad != nil {
             pendingLoad = nil
             pendingNavigation = nil
-            currentURL = committedURL ?? currentURL
+            showCommittedAddress()
+            syncSecurity(from: webView)
         }
     }
     func goBack() { webView.goBack() }
@@ -749,6 +815,7 @@ private enum CaptureSnapshotError: Error {
 
 extension WKEngine: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        provisionalNavigation = navigation
         isLoading = true
         isCrashed = false
     }
@@ -756,6 +823,7 @@ extension WKEngine: WKNavigationDelegate {
     /// The web content process died (crash, jetsam): keep the tab and show
     /// the crashed page until Reload starts a new process.
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        provisionalNavigation = nil
         isCrashed = true
         isLoading = false
         syncNavigationState(from: webView)
@@ -764,6 +832,7 @@ extension WKEngine: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         pendingLoad = nil
         pendingNavigation = nil
+        provisionalNavigation = nil
         currentURL = webView.url ?? currentURL
         committedURL = currentURL
         if faviconPageURL?.host() != currentURL?.host() {
@@ -779,9 +848,14 @@ extension WKEngine: WKNavigationDelegate {
         documentCount += 1
         colorTracker.documentChanged(to: documentCount, isWebPage: ToolbarPageColorPreference.pageHasColor(currentURL))
         syncThemeColor(from: webView)
+        syncSecurity(from: webView)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        // The page shown finished while another load is on its way (started, or asked for and
+        // not started yet): WebKit's URL is that load's, not this page's, so the address and the
+        // saved tab stay as they are.
+        guard provisionalNavigation == nil, pendingLoad == nil else { return syncNavigationState(from: webView) }
         isLoading = false
         currentURL = webView.url ?? currentURL
         pageTitle = webView.title
@@ -802,10 +876,11 @@ extension WKEngine: WKNavigationDelegate {
         // The load asked for ended before a page (failed, stopped, a download): the address goes
         // back to the page still shown (WebKit's URL is the committed one again). An older load
         // that a newer one replaced leaves the newer one pending.
+        if navigation === provisionalNavigation { provisionalNavigation = nil }
         if pendingNavigation == nil || navigation === pendingNavigation {
             pendingLoad = nil
             pendingNavigation = nil
-            currentURL = committedURL ?? currentURL
+            showCommittedAddress()
         }
         syncNavigationState(from: webView)
     }

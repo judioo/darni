@@ -330,7 +330,10 @@ final class ChromiumEngine: WebEngine, NavigationCommitReporting, FirstPaintRepo
             break
         case .updated:
             let changes = event.changes
-            if changes.contains(.url), let url = event.url.flatMap(URL.init(string:)) { currentURL = url }
+            // The engine's visible URL: taken only by a tab that shows a page, and not while a page's
+            // link the shell asked for is on its way (`PendingLoadTracker.takesEngineAddress`).
+            if changes.contains(.url), pendingLoads.takesEngineAddress(committed: committedURL),
+               let url = event.url.flatMap(URL.init(string:)) { currentURL = url }
             if changes.contains(.title) { pageTitle = event.title }
             if changes.contains(.progress) { loadProgress = event.loadProgress }
             if changes.contains(.crashed) {
@@ -357,7 +360,7 @@ final class ChromiumEngine: WebEngine, NavigationCommitReporting, FirstPaintRepo
                 currentURL = url
                 committedURL = url
             }
-            _ = pendingLoads.committed()
+            _ = pendingLoads.committed(at: event.url.flatMap(URL.init(string:)), sameDocument: event.isSameDocument)
             lastError = nil
             if !event.isSameDocument {
                 // A new document means a live renderer: the crash is over
@@ -600,10 +603,14 @@ final class ChromiumEngine: WebEngine, NavigationCommitReporting, FirstPaintRepo
         return false
     }
 
+    /// A link the page gave, loaded by the shell (a link clicked in the reader, the page menu's
+    /// items). A tab that shows a page keeps that page's address until the link's page commits
+    /// (`PendingLoadTracker.showsAPage`); a tab made for the link shows it at once.
     func loadPageLink(_ url: URL) {
         guard takesNavigations else { return }
-        currentURL = url
-        let generation = pendingLoads.asked(url)
+        let waits = PendingLoadTracker.showsAPage(committedURL)
+        if !waits { currentURL = url }
+        let generation = pendingLoads.asked(url, keepingShownAddress: waits)
         enqueueNavigation { [weak self] in self?.handOver(generation, self?.navigateNow(url, transition: 1)) }
     }
 

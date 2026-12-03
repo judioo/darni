@@ -121,6 +121,53 @@ def store_manifest(crx):
     return zipfile.ZipFile(io.BytesIO(data[offset:])).read("manifest.json").decode()
 
 
+# pending_address (security, 2026-12-03: the address a load shows before it commits). Page A of
+# the first site (127.0.0.1) starts a load of the other site (localhost) by itself, as `how` says;
+# the other site answers after PENDING_SLOW_SECONDS, so the load is pending meanwhile. `push` and
+# `twice` also end a navigation while the load is pending (a same-document commit; an aborted
+# load), which is when the bridge sends the tab's address again. `typed` (pushState) and
+# `pagelink` (replaceState) keep committing same-document navigations, and the host starts the
+# load; for `typedasked` and `linkasked` the page does nothing (c_abi_pending_address_host.mm).
+PENDING_SLOW_SECONDS = 4
+PENDING_ADDRESS_PAGE = b"""<!doctype html><title>pending A</title><body><p>page A</p>
+<a id="go">a link</a><form id="f" method="get"><input type="hidden" name="how"></form>
+<button id="b" style="position:absolute;left:0;top:0;width:400px;height:300px">open</button>
+<script>
+const query = new URLSearchParams(location.search), how = query.get('how');
+const site = 'http://localhost:' + location.port;
+const other = site + '/pending-slow?how=' + how;
+const later = (ms, f) => setTimeout(f, ms);
+// A click opens the other site in a new tab; before it answers the opener writes into the new
+// tab's empty document (popup2: after a second location change, which aborts the first load;
+// popup3: the other site's address answers 204 at once, so the load ends with no page first).
+if (how.startsWith('popup')) document.getElementById('b').onclick = () => {
+  const w = window.open(how === 'popup3' ? site + '/pending-204?how=' + how : other + '&n=1');
+  const write = () => {
+    try {
+      w.document.write('<title>written by the opener</title><h1>the opener wrote this</h1>');
+      document.title = 'pending A wrote';
+    } catch (e) { document.title = 'pending A could not write: ' + e; }
+  };
+  if (how === 'popup2') { later(1500, () => { w.location = other + '&n=2'; }); later(3000, write); }
+  else later(how === 'popup3' ? 2000 : 1500, write);
+};
+if (!query.has('pushed')) later(200, () => {
+  if (how === 'script') location.href = other;
+  if (how === 'link') { go.href = other; go.click(); }
+  if (how === 'form') { f.action = site + '/pending-slow'; f.how.value = how; f.submit(); }
+  if (how === 'redirect') location.href = '/pending-hop?how=' + how;
+  if (how === 'push') { location.href = other; later(300, () => history.pushState({}, '', '/pending-a?how=push&pushed=1')); }
+  if (how === 'twice') { location.href = other + '&n=1'; later(300, () => { location.href = other + '&n=2'; }); }
+  // pushState is a new entry: Chromium then drops its pending entry (the load goes on).
+  // replaceState is not, and Chromium keeps the pending entry (crbug.com/900036).
+  if (how === 'typed' || how === 'pagelink') {
+    let n = 0;
+    setInterval(() => history[how === 'typed' ? 'pushState' : 'replaceState']({}, '', '/pending-a?how=' + how + '&pushed=' + (++n)), 500);
+  }
+});
+</script>"""
+
+
 class Fixture(BaseHTTPRequestHandler):
     suggest_queries = []
     auth_seen = set()
@@ -160,6 +207,31 @@ class Fixture(BaseHTTPRequestHandler):
             self.end_headers(); self.wfile.write(body); return
         if self.path.startswith("/download/"):
             return self.download()
+        if self.path.startswith("/pending-hop"):
+            # The page's own site sends the load on to the other site.
+            port = self.headers.get("Host", "").rsplit(":", 1)[-1]
+            self.send_response(302)
+            self.send_header("Location", f"http://localhost:{port}/pending-slow?{self.path.partition('?')[2]}")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if self.path.startswith("/pending-204"):
+            self.send_response(204)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if self.path.startswith("/pending-slow"):
+            time.sleep(PENDING_SLOW_SECONDS)
+            body = b"<!doctype html><title>pending B</title><p>the other site's page"
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass  # the load was replaced or stopped meanwhile
+            return
         if self.path.startswith(("/suggest?", "/suggest-slow?")):
             from urllib.parse import parse_qs, urlsplit
             query = parse_qs(urlsplit(self.path).query).get("q", [""])[0]
@@ -309,6 +381,9 @@ class Fixture(BaseHTTPRequestHandler):
             mime = "text/html"
         elif self.path.startswith("/search?"):
             body = b"<!doctype html><title>ReArc search</title><p>results"
+            mime = "text/html"
+        elif self.path.startswith("/pending-a"):
+            body = PENDING_ADDRESS_PAGE
             mime = "text/html"
         elif self.path == "/find":
             body = b"<!doctype html><title>find</title><p>alpha Alpha ALPHA gamma alpha</p>"
@@ -1652,7 +1727,7 @@ def main():
     if lsof:
         lsof.thread.start()
     try:
-        for kind in (sys.argv[1:] or ("launch", "devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "history", "danger", "discard", "passwords", "context", "permissions", "files", "dialogs", "helpers", "find", "downloads", "webui", "migration", "shutdown", "shutdown_veto", "fast_quit", "core", "services", "urls", "eval", "scheme_return", "profiles", "containers", "identity", "zoom", "messages", "branding", "theme", "display_capture", "dark_mode", "freeze", "freeze_now", "local_passkeys", "native_messaging", "safe_browsing_state", "old_downloads", "initial_preferences", "external_extensions", "otr_actions", "otr_visibility", "boost_markers", "debugger_sessions", "agent_compat", "extension_tab_groups", "no_ipv6_probe")):
+        for kind in (sys.argv[1:] or ("launch", "devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "history", "danger", "discard", "passwords", "context", "permissions", "files", "dialogs", "helpers", "find", "downloads", "webui", "migration", "shutdown", "shutdown_veto", "fast_quit", "core", "services", "urls", "eval", "scheme_return", "profiles", "containers", "identity", "zoom", "messages", "branding", "theme", "display_capture", "dark_mode", "freeze", "freeze_now", "local_passkeys", "native_messaging", "safe_browsing_state", "old_downloads", "initial_preferences", "external_extensions", "otr_actions", "otr_visibility", "boost_markers", "debugger_sessions", "agent_compat", "extension_tab_groups", "pending_address", "no_ipv6_probe")):
             if lsof:
                 lsof.kind = kind
             ran_kinds.append(kind)
@@ -1831,7 +1906,7 @@ def main():
                 quiet_local_state(profile)
                 with log.open("wb") as output:
                     result = subprocess.run(merge_disabled_features([
-                        "timeout", "-k", "5", scaled_timeout("300" if kind in ("freeze", "freeze_now") else "120" if kind in ("devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "helpers", "webui", "urls", "profiles", "migration", "dialogs", "files", "permissions", "context", "passwords", "display_capture", "dark_mode", "otr_actions", "otr_visibility", "boost_markers", "debugger_sessions", "agent_compat", "extension_tab_groups") else "45"), str(executable),
+                        "timeout", "-k", "5", scaled_timeout("300" if kind in ("freeze", "freeze_now") else "120" if kind in ("devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "helpers", "webui", "urls", "profiles", "migration", "dialogs", "files", "permissions", "context", "passwords", "display_capture", "dark_mode", "otr_actions", "otr_visibility", "boost_markers", "debugger_sessions", "agent_compat", "extension_tab_groups", "pending_address") else "45"), str(executable),
                         f"--user-data-dir={profile}", "--use-mock-keychain", f"--log-net-log={netlog}",
                         "--enable-logging=stderr",  # so an ignored test switch shows in the log (below)
                         # Chromium's "Your profile could not be opened correctly" is a modal alert on
@@ -1844,7 +1919,7 @@ def main():
                         *(["--process-per-site", *(["--disable-features=WebContentsDiscard"] if phase else [])] if kind == "discard" else []),
                         *(["--safebrowsing-manual-download-blacklist=" + hashlib.sha256(b"a" * 65536).hexdigest()] if kind == "danger" else []),
                         *(["--remote-debugging-port=0", "--enable-logging=stderr", "--vmodule=close_controller=1,rearc_keep_alive=1,keep_alive_registry=1,devtools_ui_bindings=1"] if kind in ("display_capture", "devtools", "webui", "helpers", "permissions", "passwords", "fullscreen", "pip", "extensions", "autofill", "leak", "save", "interstitials") else []),
-                        *(["--disable-backgrounding-occluded-windows"] if kind in ("freeze", "freeze_now", "display_capture", "dark_mode", "theme", "devtools", "helpers", "permissions", "passwords", "fullscreen", "pip", "pip_embedded", "perf", "extensions", "otr_actions", "otr_visibility", "boost_markers", "debugger_sessions", "agent_compat", "extension_tab_groups", "autofill", "leak", "save", "interstitials") else []),
+                        *(["--disable-backgrounding-occluded-windows"] if kind in ("freeze", "freeze_now", "display_capture", "dark_mode", "theme", "devtools", "helpers", "permissions", "passwords", "fullscreen", "pip", "pip_embedded", "perf", "extensions", "otr_actions", "otr_visibility", "boost_markers", "debugger_sessions", "agent_compat", "extension_tab_groups", "pending_address", "autofill", "leak", "save", "interstitials") else []),
                         *(["--use-fake-device-for-media-stream"] if kind == "permissions" else []),
                         # Chromium's own parameters: a tab hidden a second ago may be frozen (a release
                         # keeps five minutes). The sound of the page that must not be frozen goes to a
