@@ -162,14 +162,15 @@ public struct TabGroupReference: Identifiable, Equatable, Codable {
 
 extension TabGroupReference: SidebarRanked {}
 
-/// Settings › General › Tab groups. Off (the default): nothing offers to make
-/// a group, and the command bar lists none. Groups made while it was on stay
+/// Settings › General › Tab groups. On by default (owner, 2026-12-03); a
+/// person who turned it off keeps it off. Off: nothing offers to make a
+/// group, and the command bar lists none. Groups made while it was on stay
 /// in the sidebar and keep working.
 public enum TabGroupsPreference {
     public static let defaultsKey = "rearc.tabGroupsEnabled"
 
     public static func isEnabled(in defaults: UserDefaults) -> Bool {
-        defaults.bool(forKey: defaultsKey)
+        defaults.object(forKey: defaultsKey) as? Bool ?? true
     }
 
     public static func setEnabled(_ enabled: Bool, in defaults: UserDefaults) {

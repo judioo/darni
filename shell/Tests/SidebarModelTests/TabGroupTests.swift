@@ -416,9 +416,11 @@ final class TabGroupTests: XCTestCase {
         XCTAssertEqual(titles(f.store.content(for: f.home).today).first, "<There: A, B>", "at the top of Today")
     }
 
-    func testTheSettingIsOffByDefault() {
+    func testTheSettingIsOnByDefaultAndAPersonsOffStays() {
         let defaults = UserDefaults(suiteName: "TabGroupTests.\(UUID().uuidString)")!
-        XCTAssertFalse(TabGroupsPreference.isEnabled(in: defaults))
+        XCTAssertTrue(TabGroupsPreference.isEnabled(in: defaults), "never set: on")
+        TabGroupsPreference.setEnabled(false, in: defaults)
+        XCTAssertFalse(TabGroupsPreference.isEnabled(in: defaults), "turned off: stays off")
         TabGroupsPreference.setEnabled(true, in: defaults)
         XCTAssertTrue(TabGroupsPreference.isEnabled(in: defaults))
         XCTAssertEqual(TabGroupsPreference.defaultsKey, "rearc.tabGroupsEnabled")
