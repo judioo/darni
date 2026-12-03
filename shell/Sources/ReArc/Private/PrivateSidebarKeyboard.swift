@@ -25,6 +25,7 @@ final class PrivateSidebarKeyboard {
             model.restorePageFocus(inPrivateWindow: window)
         }
         keys.rowLabel = { [weak window] in window?.tab(withID: $0)?.title }
+        keys.rowFrame = { [weak model] in model?.sidebarRowScreenFrame($0, in: sidebar) }
         model.sidebarRowKeyboardHolders.append { [weak self] id, host in self?.holdKeyboard(onRow: id, in: host) ?? .gone }
     }
 

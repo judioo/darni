@@ -227,6 +227,9 @@ final class BrowserViewModel {
     /// `sidebarID`); a window is in here only while its sidebar has the keyboard
     /// (`sidebarKeyboardRow(in:)`). The row draws the ring.
     var sidebarKeyboardRows: [SidebarWindowID?: UUID] = [:]
+    /// Where the stops that are no row of a list's table are on screen: a favourite's tile,
+    /// a private window's tab row (`SidebarRowFrameAnchor`, `sidebarRowScreenFrame`).
+    @ObservationIgnored var sidebarRowAnchors: [SidebarRowAnchorKey: SidebarRowAnchorView.Weak] = [:]
     /// New Tab in Group: the group ⌘T's new tab joins.
     var commandBarNewTabGroupID: TabGroup.ID?
     /// The ⌘T bar's chip the keyboard is on, after Tab moved into the Tab

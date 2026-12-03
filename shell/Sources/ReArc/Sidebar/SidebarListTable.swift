@@ -246,7 +246,7 @@ final class SidebarListController: NSObject, NSTableViewDataSource, NSTableViewD
         rowKeys.focusedElement = { [weak self] in self?.keyboardRowCell() }
         rowKeys.rowLabel = { [weak self] in self?.model.sidebarRowAccessibilityLabel($0) }
         rowKeys.rowValue = { [weak self] in self?.model.sidebarRowAccessibilityValue($0) }
-        rowKeys.rowFrame = { [weak self] in self?.screenFrame(ofRow: $0) }
+        rowKeys.rowFrame = { [weak self] in self?.screenFrame(ofStop: $0) }
         scroll.addSubview(rowKeys)
         model.sidebarRowKeyboardHolders.append { [weak self] id, window in self?.holdKeyboard(onRow: id, in: window) ?? .gone }
         controlShiftClickMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
@@ -419,10 +419,12 @@ final class SidebarListController: NSObject, NSTableViewDataSource, NSTableViewD
         return table.view(atColumn: 0, row: index, makeIfNecessary: false) as? SidebarPlainRowCell
     }
 
-    /// Where a list row is on screen, for the key view standing for it.
-    private func screenFrame(ofRow id: UUID) -> NSRect? {
+    /// Where a stop is on screen, for the key view standing for it: a row of the list, or
+    /// a favourite's tile above it, which is no row of the table and says where it is itself
+    /// (`SidebarRowFrameAnchor`). Before, a tile had the key view's own empty frame.
+    func screenFrame(ofStop id: UUID) -> NSRect? {
         guard let table = tableView, let window = table.window, let index = rows.firstIndex(where: { $0.id == .item(id) }),
-              index < table.numberOfRows else { return nil }
+              index < table.numberOfRows else { return model.sidebarRowScreenFrame(id, in: context.window) }
         return window.convertToScreen(table.convert(table.rect(ofRow: index), to: nil))
     }
 

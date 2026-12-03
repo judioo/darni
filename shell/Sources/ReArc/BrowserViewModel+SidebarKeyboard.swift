@@ -24,6 +24,16 @@ extension BrowserViewModel {
         setSidebarKeyboardRow(id, in: window)
     }
 
+    /// The frame on screen of the tile or row drawn for `id` in `window`'s sidebar, for a
+    /// stop that is no row of the list's table. Read from the view when asked, so it is
+    /// where the tile is now. Nil when none is drawn.
+    func sidebarRowScreenFrame(_ id: UUID, in window: SidebarWindowID?) -> NSRect? {
+        guard let view = sidebarRowAnchors[SidebarRowAnchorKey(window: window, id: id)]?.view, let host = view.window,
+              !view.isHiddenOrHasHiddenAncestor else { return nil }
+        let frame = host.convertToScreen(view.convert(view.bounds, to: nil))
+        return frame.isEmpty ? nil : frame
+    }
+
     /// The keyboard's stops in a browser window's sidebar that shows `rows`: the
     /// favourites of the window's profile as their grid lays them out, then the rows.
     func sidebarKeyboardStops(rows: [SidebarListRow], in window: SidebarWindowID?) -> SidebarKeyboardStops {

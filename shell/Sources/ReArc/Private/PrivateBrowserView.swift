@@ -385,6 +385,8 @@ private struct PrivateTabRow: View {
                 Button("Copy URL") { model.copyPrivateTabURL(url) }
             }
         }
+        // Where the row is on screen, for the keyboard's accessibility focus.
+        .background(SidebarRowFrameAnchor(model: model, id: tab.id, window: window.sidebarID))
         .overlay {
             // The keyboard is on this tab's row.
             if model.sidebarKeyboardRow(in: window.sidebarID) == tab.id {

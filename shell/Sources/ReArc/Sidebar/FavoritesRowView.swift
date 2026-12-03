@@ -235,6 +235,8 @@ private struct FavoriteIconView: View {
                     model.sidebarKeyboardFollowsClick(on: tab.id, in: window)
                     model.selectTab(tab.id)
                 }
+                // Where the tile is on screen, for the keyboard's accessibility focus.
+                .background(SidebarRowFrameAnchor(model: model, id: tab.id, window: window))
                 // A double-tap gesture never fired on a favorite that wasn't
                 // selected: the first click loads its page, and SwiftUI drops
                 // the second while the tile redraws. The click count still says 2.
