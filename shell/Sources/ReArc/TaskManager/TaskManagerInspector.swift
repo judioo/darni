@@ -30,6 +30,7 @@ struct TaskManagerInspector: View {
                     TaskManagerTabControlsCard(controller: controller, stack: stack, track: track, timeline: timeline,
                                                asleep: insights.first { $0.kind == .asleep })
                 }
+                if stack.kind == .closedTab { closedTab(track: track, timeline: timeline) }
                 developers
             }
             .padding(10)
@@ -83,6 +84,7 @@ struct TaskManagerInspector: View {
             if sleep.isOnScreen { parts.append("on screen") }
             if !sleep.openedInDarni { parts.append(TaskManagerHelp.notOpenedInDarni.lowercased()) }
         }
+        if parts.isEmpty, stack.kind == .closedTab { parts.append(Self.closedTabSubtitle(processes: stack.members.count)) }
         if parts.isEmpty { parts.append(stack.kind == .browser ? "Darni's own processes" : "Extension") }
         return parts.joined(separator: " · ")
     }
@@ -151,6 +153,7 @@ struct TaskManagerInspector: View {
         case .browserExtension: line = "The extension's background page or service worker"
         case .browser: line = "Darni itself: windows, tabs, the sidebar"
         case .helper: line = "Engine work shared by every tab"
+        case .closedTab: line = "Left running by the closed tab: a service worker or shared worker of the site, or the page's last work"
         }
         if member.sharedBy > 1 {
             line += ". Shared by \(member.sharedBy) tabs: this one counts 1/\(member.sharedBy) of \(TaskManagerFormat.memory(member.memoryFootprint))"
@@ -257,6 +260,35 @@ struct TaskManagerInspector: View {
         return title
     }
 
+    // MARK: Closed tab
+
+    /// "Closed · 1 process still running".
+    static func closedTabSubtitle(processes: Int) -> String {
+        "Closed · \(processes == 1 ? "1 process" : "\(processes) processes") still running"
+    }
+
+    /// Why a closed tab's process is still listed, and what it does about it.
+    static let closedTabExplanation = "The tab is closed, and the engine still runs this for it. A site's service worker or shared worker "
+        + "keeps its process for about 30 seconds after its last work; a page's last work (an unload handler, a request sent as it closed) "
+        + "takes a moment. It ends by itself, and End task ends it now. Its memory is counted here, not in Darni's own figure."
+
+    /// The closed tab's card: why its process still runs, and what the close freed so far.
+    private func closedTab(track: TaskManagerStackHistory?, timeline: TaskManagerTimeline) -> some View {
+        TaskManagerCard(title: "Closed tab") {
+            Text(Self.closedTabExplanation)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if let track, let event = track.closeEvent {
+                Text(TaskManagerEventText.line(event, track: track, history: controller.history, timeline: timeline))
+                    .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .help(TaskManagerInsights.closedRule)
+                    .accessibilityHint(TaskManagerInsights.closedRule)
+            }
+        }
+    }
+
     // MARK: Developers
 
     @State private var copied = false
@@ -339,12 +371,13 @@ struct TaskManagerTabControlsCard: View {
         return HStack(alignment: .firstTextBaseline, spacing: 6) {
             Image(systemName: Self.symbol(event.kind))
                 .font(.caption)
-                .foregroundStyle(event.kind == .fellAsleep || event.kind == .unloaded ? ink.accent : Color.secondary)
+                .foregroundStyle(event.kind == .fellAsleep || event.kind == .unloaded || event.kind == .closed ? ink.accent : Color.secondary)
             VStack(alignment: .leading, spacing: 1) {
                 Text(line)
                     .font(.callout)
                     .fixedSize(horizontal: false, vertical: true)
-                    .help(event.kind == .unloaded ? TaskManagerInsights.freedRule : event.kind == .fellAsleep
+                    .help(event.kind == .unloaded ? TaskManagerInsights.freedRule : event.kind == .closed ? TaskManagerInsights.closedRule
+                          : event.kind == .fellAsleep
                           ? (event.frozenAt == nil ? TaskManagerHelp.fallingAsleep
                              : "Sleep frees CPU, not memory: a frozen page stays in memory. CPU since is measured from the readings after it froze.")
                           : "")
@@ -377,6 +410,7 @@ struct TaskManagerTabControlsCard: View {
         case .woke: return "sun.max"
         case .unloaded: return "arrow.down.to.line"
         case .loaded: return "arrow.up.to.line"
+        case .closed: return "xmark.circle"
         }
     }
 

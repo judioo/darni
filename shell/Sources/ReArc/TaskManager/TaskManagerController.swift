@@ -240,8 +240,9 @@ final class TaskManagerController {
 
     func apply(_ sample: TaskManagerSample, at time: TimeInterval) {
         let usage = sampler.usage(of: sample.processes, at: time)
-        let groups = TaskManagerRows.groups(processes: sample.processes, usage: usage, directory: sample.directory)
-        let stacks = TaskManagerRows.stacks(groups, directory: sample.directory)
+        let directory = named(sample.directory)
+        let groups = TaskManagerRows.groups(processes: sample.processes, usage: usage, directory: directory)
+        let stacks = TaskManagerRows.stacks(groups, directory: directory)
         if groups != self.groups { self.groups = groups }
         if stacks != self.stacks { self.stacks = stacks }
         if sample.directory.sleepSettings != sleepSettings { sleepSettings = sample.directory.sleepSettings }
@@ -255,6 +256,15 @@ final class TaskManagerController {
         if selection.isEmpty, let stack = focusedStack {
             selection = Set(stack.selectionKeys)
         }
+    }
+
+    /// The reading's directory with what the history knows of closed tabs: a
+    /// process one of them left running is listed as that tab's
+    /// ("Closed tab: Mail, still running"), not in Darni's own stack.
+    private func named(_ directory: TaskManagerDirectory) -> TaskManagerDirectory {
+        var directory = directory
+        directory.closedTabs = history.closedTabProcesses
+        return directory
     }
 
     private func record(_ stacks: [TaskManagerStack], at time: TimeInterval, source: TaskManagerHistory.Source) {
@@ -330,8 +340,9 @@ final class TaskManagerController {
     }
 
     func applyInBackground(_ sample: TaskManagerSample, at time: TimeInterval) {
-        let groups = TaskManagerRows.groups(processes: sample.processes, directory: sample.directory)
-        record(TaskManagerRows.stacks(groups, directory: sample.directory), at: time, source: .background)
+        let directory = named(sample.directory)
+        let groups = TaskManagerRows.groups(processes: sample.processes, directory: directory)
+        record(TaskManagerRows.stacks(groups, directory: directory), at: time, source: .background)
     }
 
     // MARK: Tab sleep's events
@@ -353,6 +364,23 @@ final class TaskManagerController {
         if closed, event.effect == .measuring {
             schedule(TaskManagerHistory.remeasureWindow - 2) { [weak self] in self?.readInBackground() }
         }
+    }
+
+    /// A tab was closed (not unloaded: it left the sidebar, or its window
+    /// went). Noted like tab sleep's events: the readings after it measure
+    /// what the close gave back, and a process the tab left running is listed
+    /// as the closed tab's. With the window closed, readings follow as after
+    /// an unload, and one more at the end of the close's measuring window.
+    func noteTabClosed(sidebarID: String) {
+        let closed = !isPolling
+        guard !closed || isReadingInBackground else { return }
+        let key = TaskManagerStack.historyKey(sidebarID: sidebarID)
+        guard let event = history.note(.closed, key: key, cause: .closed, at: clock(), whileClosed: closed) else { return }
+        historyRevision &+= 1
+        guard closed, event.effect == .measuring else { return }
+        schedule(TaskManagerHistory.settleDelay + 0.5) { [weak self] in self?.readInBackground() }
+        schedule(TaskManagerHistory.remeasureWindow - 2) { [weak self] in self?.readInBackground() }
+        schedule(TaskManagerHistory.closeRemeasureWindow - 2) { [weak self] in self?.readInBackground() }
     }
 
     /// History was cleared: closed tabs are forgotten now, not after 10 minutes.
@@ -381,6 +409,13 @@ final class TaskManagerController {
     }
 
     var summary: TaskManagerTabSleepSummary { TaskManagerTabSleepSummary(stacks: stacks, history: history) }
+
+    /// What the tabs closed in the last 90 seconds freed, for the summary
+    /// strip: "Closed “Mail” · freed 1.2 GB". nil: none, and the strip says nothing.
+    var closeNote: String? {
+        let now = timeline.now
+        return TaskManagerEventText.closeNote(history.recentCloses(at: now), at: now)
+    }
 
     /// The stacks the filter and the search leave, for the heat grid and the memory map.
     var visibleStacks: [TaskManagerStack] {

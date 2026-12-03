@@ -114,8 +114,8 @@ struct TaskManagerView: View {
             VStack(spacing: 0) {
                 toolbar
                 Divider()
-                if controller.stacks.contains(where: { $0.kind == .tab }) {
-                    TaskManagerSummaryStrip(summary: controller.summary)
+                if controller.stacks.contains(where: { $0.kind == .tab }) || controller.closeNote != nil {
+                    TaskManagerSummaryStrip(summary: controller.summary, closeNote: controller.closeNote)
                     Divider()
                 }
                 HStack(spacing: 0) {
@@ -326,9 +326,35 @@ struct TaskManagerBackground: View {
 /// "Tab sleep now: 6 asleep, 3 unloaded · freed 1.9 GB by unloading this session".
 struct TaskManagerSummaryStrip: View {
     let summary: TaskManagerTabSleepSummary
+    /// What the tabs closed in the last 90 seconds freed (`TaskManagerController.closeNote`); nil: no line.
+    var closeNote: String?
     @Environment(\.taskManagerInk) private var ink
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            sleepLine
+            if let closeNote {
+                HStack(spacing: 8) {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(ink.accent)
+                        .accessibilityHidden(true)
+                    Text(closeNote)
+                        .font(.callout.monospacedDigit())
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 0)
+                }
+                .help(TaskManagerInsights.closedRule)
+                .accessibilityElement(children: .combine)
+                .accessibilityHint(TaskManagerInsights.closedRule)
+            }
+        }
+        .padding(.horizontal, TaskManagerMetrics.barPadding)
+        .padding(.vertical, 6)
+        .background(ink.accent.opacity(0.07))
+    }
+
+    private var sleepLine: some View {
         HStack(spacing: 8) {
             Image(systemName: "moon.zzz.fill")
                 .foregroundStyle(ink.accent)
@@ -343,9 +369,6 @@ struct TaskManagerSummaryStrip: View {
                 .foregroundStyle(.tertiary)
                 .lineLimit(1)
         }
-        .padding(.horizontal, TaskManagerMetrics.barPadding)
-        .padding(.vertical, 6)
-        .background(ink.accent.opacity(0.07))
         .help(TaskManagerTabSleepSummary.help)
         .accessibilityElement(children: .combine)
         .accessibilityHint(TaskManagerTabSleepSummary.help)

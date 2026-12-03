@@ -202,6 +202,7 @@ final class TaskManagerTableController: NSObject, NSTableViewDataSource, NSTable
         case .browser: return NSApp.applicationIconImage
         case .tab, .sidebarTab: return Self.pageSymbol
         case .notLoadedGroup: return Self.foldSymbol
+        case .closedTab: return Self.closedTabSymbol
         case .frame: return Self.frameSymbol
         // Chrome's puzzle piece, for extensions and for the engine's helpers.
         case .browserExtension, .system: return Self.helperSymbol
@@ -210,6 +211,7 @@ final class TaskManagerTableController: NSObject, NSTableViewDataSource, NSTable
 
     private static let frameSymbol = NSImage(systemSymbolName: "rectangle.dashed", accessibilityDescription: nil)
     private static let foldSymbol = NSImage(systemSymbolName: "tray.2", accessibilityDescription: nil)
+    private static let closedTabSymbol = NSImage(systemSymbolName: TaskManagerStackIcon.closedTabSymbolName, accessibilityDescription: nil)
 
     static let sparklineHelp = "Each tab's last 10 minutes, one point per 10 s, while this window was open. "
         + "Orange memory: the growth rule fired (scripted rule, not AI: steady growth for 30 minutes or more on the same page)."

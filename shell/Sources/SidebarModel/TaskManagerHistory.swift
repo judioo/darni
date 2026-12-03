@@ -5,7 +5,8 @@ import Foundation
 // last 10 minutes, for the sparklines and the heat grid) and 1 min cells (the
 // last 3 hours, for the memory history). Also what tab sleep did to each tab
 // (fell asleep, woke, unloaded, loaded again, and by what), with the effect
-// measured from the readings before and after it.
+// measured from the readings before and after it. A closed tab is measured
+// the same way: what its processes gave back, and which of them still run.
 //
 // It lives in memory only and dies at quit. Nothing is written to disk or
 // sent anywhere. A private window's tabs are forgotten when they go.
@@ -87,6 +88,8 @@ public struct TaskManagerHistoryCell: Equatable, Sendable {
 public struct TaskManagerTabEvent: Equatable, Identifiable, Sendable {
     public enum Kind: String, Sendable {
         case fellAsleep, woke, unloaded, loaded
+        /// The tab was closed: the last event of its history.
+        case closed
 
         public var title: String {
             switch self {
@@ -94,8 +97,12 @@ public struct TaskManagerTabEvent: Equatable, Identifiable, Sendable {
             case .woke: return "Woke"
             case .unloaded: return "Unloaded"
             case .loaded: return "Loaded again"
+            case .closed: return "Closed"
             }
         }
+
+        /// Its effect is memory given back, measured from the readings around it (`Effect.freed`).
+        var freesMemory: Bool { self == .unloaded || self == .closed }
     }
 
     /// What did it.
@@ -112,6 +119,8 @@ public struct TaskManagerTabEvent: Equatable, Identifiable, Sendable {
         case engine
         /// The wait was raised or turned off, or the tab is in use again.
         case rule
+        /// The tab was closed (`Kind.closed`).
+        case closed
 
         public var title: String {
             switch self {
@@ -121,6 +130,7 @@ public struct TaskManagerTabEvent: Equatable, Identifiable, Sendable {
             case .shown: return "when shown"
             case .engine: return "by the page"
             case .rule: return "by tab sleep's rule"
+            case .closed: return "when closed"
             }
         }
     }
@@ -161,6 +171,9 @@ public struct TaskManagerTabEvent: Equatable, Identifiable, Sendable {
     /// most of what an unload gives back. Measured, never added to the tab's
     /// own figure (other tabs' graphics live there too).
     public internal(set) var gpuDrop: UInt64?
+    /// Close: how many of the tab's processes still ran at the latest reading
+    /// of the measuring window. 0: every one ended.
+    public internal(set) var stillRunning = 0
 
     // Measurement.
     var before: [TaskManagerMemberSnapshot] = []
@@ -228,6 +241,9 @@ public struct TaskManagerStackHistory: Equatable, Sendable {
     public internal(set) var state: TaskManagerTabState?
     public internal(set) var stateSince: TimeInterval
     public internal(set) var isOnScreen = false
+    /// The tab's own title when it was closed: `name` and `title` follow the
+    /// stack the readings see, which is then "Closed tab: …".
+    public internal(set) var closedName = ""
     var pageURL: String?
     var lastMembers: [TaskManagerMemberSnapshot] = []
     var lastMembersTime: TimeInterval?
@@ -252,6 +268,11 @@ public struct TaskManagerStackHistory: Equatable, Sendable {
     }
 
     public var isAsleepByEvent: Bool { open(.fellAsleep) != nil }
+
+    /// The tab was closed: its close, with what it freed.
+    public var closeEvent: TaskManagerTabEvent? { events.last { $0.kind == .closed } }
+
+    public var isClosed: Bool { closeEvent != nil }
 }
 
 public struct TaskManagerMemberHistory: Equatable, Sendable {
@@ -283,6 +304,14 @@ public struct TaskManagerHistory: Equatable, Sendable {
     /// later one shows a bigger drop: a discard can take longer than 5 s to
     /// hand its memory back (the renderer's allocator, the GPU process).
     public static let remeasureWindow: TimeInterval = 30
+    /// A close's figure is taken as an unload's is, and at once when every
+    /// process of the tab has ended (then nothing more can come back). It is
+    /// taken again for this long: a renderer a service worker keeps alive
+    /// ends about 30 s after the worker's last work.
+    public static let closeRemeasureWindow: TimeInterval = 90
+    /// A closed tab's figure shows in the summary strip for this long after
+    /// the close: as long as it is still measured, so the strip never shows a stale one.
+    public static let closeNoteShown: TimeInterval = closeRemeasureWindow
     /// A reading older than this is not "before" an event.
     public static let beforeMaxAge: TimeInterval = 90
     /// A CPU share over a longer gap is an average too coarse for a 10 s cell (or a 1 min cell).
@@ -410,7 +439,7 @@ public struct TaskManagerHistory: Equatable, Sendable {
             stacks[key] = track
         }
         // A tab no reading lists any more (unloaded, closed) still has its
-        // unload measured from what its processes did.
+        // unload or its close measured from what its processes did.
         for key in stacks.keys where !seen.contains(key) {
             guard stacks[key]!.events.contains(where: { Self.isMeasuring($0, at: time) || ($0.effect == .sleep && $0.cpuBaseline == nil) }) else {
                 continue
@@ -429,13 +458,16 @@ public struct TaskManagerHistory: Equatable, Sendable {
         lastGPU = gpu.map { ($0, time) }
     }
 
-    /// An unload whose figure is still being taken: before its first figure,
-    /// or within `remeasureWindow` while it stays unloaded.
+    /// An unload or a close whose figure is still being taken: before its
+    /// first figure, or within its window (`remeasureWindow` while it stays
+    /// unloaded; `closeRemeasureWindow` while a process of the closed tab runs).
     static func isMeasuring(_ event: TaskManagerTabEvent, at time: TimeInterval) -> Bool {
-        guard event.kind == .unloaded else { return false }
+        guard event.kind.freesMemory else { return false }
         switch event.effect {
         case .measuring: return true
-        case .freed: return event.endedAt == nil && time <= event.time + remeasureWindow
+        case .freed:
+            if event.kind == .closed { return event.stillRunning > 0 && time <= event.time + closeRemeasureWindow }
+            return event.endedAt == nil && time <= event.time + remeasureWindow
         default: return false
         }
     }
@@ -470,6 +502,23 @@ public struct TaskManagerHistory: Equatable, Sendable {
             // engine held for longer (it may for minutes) from the first reading that saw it frozen.
             if event.kind == .fellAsleep, event.endedAt == nil, event.frozenAt == nil, track.state?.isAsleep == true, time >= event.time {
                 track.events[index].frozenAt = time - event.time <= Self.settleDelay ? event.time : time
+            }
+            if event.kind == .closed, time > event.time, Self.isMeasuring(event, at: time) {
+                // A close: the figure as soon as every process has ended, else
+                // from `settleDelay` on, and again while one still runs. It only grows.
+                let running = event.before.filter { !Self.isGone($0, footprints: footprints, cpu: cpu) }.count
+                guard running == 0 || time >= event.time + Self.settleDelay else { continue }
+                let (bytes, approximate) = Self.freed(event.before, footprints: footprints, cpu: cpu)
+                var was: UInt64 = 0
+                if case .freed(let before, _) = event.effect { was = before }
+                if event.effect == .measuring || bytes >= was {
+                    track.events[index].effect = .freed(bytes: bytes, approximate: approximate)
+                    track.events[index].stillRunning = running
+                }
+                if let drop = Self.gpuDrop(event.gpuBefore, footprints: footprints, cpu: cpu), drop > event.gpuDrop ?? 0 {
+                    track.events[index].gpuDrop = drop
+                }
+                continue
             }
             guard time >= event.time + Self.settleDelay else { continue }
             switch (event.kind, event.effect) {
@@ -546,9 +595,26 @@ public struct TaskManagerHistory: Equatable, Sendable {
     @discardableResult
     public mutating func note(_ kind: TaskManagerTabEvent.Kind, key: String, cause: TaskManagerTabEvent.Cause,
                               at time: TimeInterval, whileClosed: Bool = false) -> TaskManagerTabEvent? {
+        // A close of a tab no reading saw has nothing to measure and nobody to tell.
+        if kind == .closed, stacks[key] == nil { return nil }
         var track = stacks[key] ?? TaskManagerStackHistory(key: key, time: time)
         var event = TaskManagerTabEvent(id: nextEventID, kind: kind, cause: cause, time: time, effect: .none, whileClosed: whileClosed)
         switch kind {
+        case .closed:
+            // Once per tab, and only for a tab with a page in memory at its last
+            // reading: closing an unloaded tab frees nothing more (its unload was measured).
+            guard !track.events.contains(where: { $0.kind == .closed }), track.kind == .tab, track.open(.unloaded) == nil,
+                  TaskManagerHistoryCell.State(track.state) != .unloaded else { return nil }
+            if let index = track.open(.fellAsleep) { end(&track, sleepAt: index, time: time) }
+            track.closedName = track.name
+            if let when = track.lastMembersTime, time - when <= Self.beforeMaxAge, when <= time, !track.lastMembers.isEmpty {
+                event.before = track.lastMembers
+                event.effect = .measuring
+                event.stillRunning = track.lastMembers.count
+                if let gpu = lastGPU, time - gpu.time <= Self.beforeMaxAge, gpu.time <= time { event.gpuBefore = gpu.snapshot }
+            } else {
+                event.effect = .notMeasured("No reading in the minute before it.")
+            }
         case .fellAsleep:
             guard track.open(.fellAsleep) == nil else { return nil }
             event.effect = .sleep
@@ -616,7 +682,9 @@ public struct TaskManagerHistory: Equatable, Sendable {
     /// their titles and addresses (security N-2). Tabs still open keep theirs.
     public mutating func forgetGone() {
         guard let lastReading else { return stacks = [:] }
-        stacks = stacks.filter { $0.value.lastSeen >= lastReading }
+        // A closed tab whose process still runs is a closed tab: its title
+        // goes too, and its process is then a renderer with no name.
+        stacks = stacks.filter { $0.value.lastSeen >= lastReading && !$0.value.isClosed }
     }
 
     /// Settings › Advanced turned the background history off: what the 60 s
@@ -637,6 +705,35 @@ public struct TaskManagerHistory: Equatable, Sendable {
     /// Memory measured as freed by unloading this session (since Darni started, while the history was kept).
     public var freedThisSession: (bytes: UInt64, approximate: Bool, count: Int) {
         (freedRecords.reduce(0) { $0 + $1.bytes }, freedRecords.contains(where: \.approximate), freedRecords.count)
+    }
+
+    // MARK: Closed tabs
+
+    /// The processes closed tabs had at their last reading, by pid, for the
+    /// next reading's rows (`TaskManagerDirectory.closedTabs`): those of a
+    /// close after which a process still ran at its last measured reading.
+    /// They go with the tab's history (10 minutes after its last process
+    /// ended, or when history is cleared). A private window's tab is
+    /// forgotten as it closes, so it is never here.
+    public var closedTabProcesses: [Int32: TaskManagerClosedTab] {
+        var result: [Int32: TaskManagerClosedTab] = [:]
+        // The latest close wins a pid two closed tabs shared.
+        for (track, event) in stacks.values.compactMap({ track in track.closeEvent.map { (track, $0) } }).sorted(by: { $0.1.id < $1.1.id })
+        where !track.isPrivate && event.stillRunning > 0 {
+            for member in event.before {
+                result[member.pid] = TaskManagerClosedTab(key: track.key, name: track.closedName, cpuMicros: member.cpuMicros)
+            }
+        }
+        return result
+    }
+
+    /// The closes of the last `closeNoteShown` seconds, the latest last, for the summary strip
+    /// (`time` is the last reading's: a close noted since then is one of them).
+    public func recentCloses(at time: TimeInterval) -> [(name: String, event: TaskManagerTabEvent)] {
+        stacks.values.compactMap { track -> (name: String, event: TaskManagerTabEvent)? in
+            guard !track.isPrivate, let event = track.closeEvent, time - event.time <= Self.closeNoteShown else { return nil }
+            return (track.closedName, event)
+        }.sorted { $0.event.id < $1.event.id }
     }
 
     // MARK: Series for the views

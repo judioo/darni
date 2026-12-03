@@ -138,6 +138,12 @@ public enum TaskManagerInsights {
         + "Darni's graphics process holds a page's WebGL and decoded images: when it shrank in the same seconds, the line says by how much. "
         + "That isn't added to the tab's figure or the total, since other tabs' graphics live there too."
 
+    public static let closedRule = "Freed by closing: the footprint the tab's processes gave back, measured from the reading before "
+        + "the close and the readings after it. A process that ended gave back all of it. ≈: a process still runs "
+        + "(another tab of the site shares it, or the engine keeps it for the site's service worker or shared worker, "
+        + "which ends about 30 seconds after the worker's last work), so only its measured drop counts. "
+        + "A process a closed tab left running is listed as “Closed tab: …, still running” until it ends, not in Darni's own figure."
+
     /// Every hint for one stack, most important first.
     public static func insights(for track: TaskManagerStackHistory, in history: TaskManagerHistory,
                                 timeline: TaskManagerTimeline) -> [TaskManagerInsight] {
@@ -408,11 +414,67 @@ public enum TaskManagerEventText {
             }
             let since = effect.cpuSince.map { "\(approx)\(TaskManagerFormat.cpuTime($0)) CPU since" } ?? "measuring CPU…"
             return "Asleep since \(frozen) \(event.cause.title)\(asked) · \(since)\(before)"
+        case .closed:
+            return "Closed at \(at) · \(closeEffect(event, at: timeline.now))"
         case .woke:
             return "Woke at \(at) \(event.cause.title)"
         case .loaded:
             return "Loaded again at \(at) \(event.cause.title)"
         }
+    }
+
+    /// What a close gave back: "freed 1.2 GB", "freed ≈ 310 MB: 1 process still
+    /// running", "freed nothing yet: its process is still running", "measuring…".
+    static func closeEffect(_ event: TaskManagerTabEvent, at now: TimeInterval) -> String {
+        switch event.effect {
+        case .measuring: return "measuring…"
+        case .notMeasured(let why): return "not measured: \(why)"
+        case .none, .sleep: return "not measured"
+        case .freed(let bytes, let approximate):
+            let running = event.stillRunning
+            let processes = running == 1 ? "1 process" : "\(running) processes"
+            if bytes == 0 {
+                guard running > 0 else { return "freed nothing" }
+                let yet = TaskManagerHistory.isMeasuring(event, at: now) ? " yet" : ""
+                return "freed nothing\(yet): \(event.before.count == 1 ? "its process is" : "\(processes) of its \(event.before.count) are") still running"
+            }
+            var text = "freed \(approximate ? "≈ " : "")\(TaskManagerFormat.memory(bytes))"
+            if running > 0 { text += ": \(processes) still running" }
+            if let drop = event.gpuDrop, drop >= gpuDropShown {
+                text += "; Darni's graphics process fell \(TaskManagerFormat.memory(drop)) at the same time"
+            }
+            return text
+        }
+    }
+
+    /// The summary strip's words for the tabs closed in the last 90 seconds
+    /// (`TaskManagerHistory.recentCloses`): one tab by its name, several as a
+    /// count with their total. nil: none.
+    public static func closeNote(_ closes: [(name: String, event: TaskManagerTabEvent)], at now: TimeInterval) -> String? {
+        guard let last = closes.last else { return nil }
+        if closes.count == 1 {
+            return "Closed “\(last.name)” · \(closeEffect(last.event, at: now))"
+        }
+        var bytes: UInt64 = 0, approximate = false, measuring = 0, running = 0
+        for close in closes {
+            switch close.event.effect {
+            case .freed(let freed, let approx):
+                bytes += freed
+                approximate = approximate || approx
+                running += close.event.stillRunning
+            case .measuring: measuring += 1
+            case .none, .sleep, .notMeasured: break
+            }
+        }
+        var text = "Closed \(closes.count) tabs · "
+        if bytes > 0 {
+            text += "freed \(approximate ? "≈ " : "")\(TaskManagerFormat.memory(bytes))"
+        } else {
+            text += measuring > 0 ? "measuring…" : "freed nothing"
+        }
+        if bytes > 0, measuring > 0 { text += " so far" }
+        if running > 0 { text += ": \(running == 1 ? "1 process" : "\(running) processes") still running" }
+        return text
     }
 
     /// "≈ 38 s of CPU avoided" for a sleep, when its rule gives one worth saying.

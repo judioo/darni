@@ -399,6 +399,10 @@ public struct TaskManagerStack: Equatable, Identifiable, Sendable {
         case browserExtension
         /// The folded group of tabs not loaded for more than a day (`folded`).
         case notLoaded
+        /// The processes a closed tab left running (`TaskManagerClosedTab`):
+        /// listed by themselves, so Darni's own stack does not grow by a tab
+        /// that was closed. Gone from the list when the last of them ends.
+        case closedTab
     }
 
     /// One process's part in the stack.
@@ -460,6 +464,7 @@ public struct TaskManagerStack: Equatable, Identifiable, Sendable {
         case .tab: return .tab
         case .browserExtension: return .browserExtension
         case .notLoaded: return .tab
+        case .closedTab: return .closedTab
         }
     }
 
@@ -478,8 +483,10 @@ public struct TaskManagerStack: Equatable, Identifiable, Sendable {
     /// uses it too, and each other process that works for it alone. A frame's
     /// process another tab also uses is left running. Nothing for Darni's own
     /// stack, whose processes are everything, nor for a tab with no process.
+    /// A closed tab's stack ends every process it left running: no page of
+    /// the person's is in them.
     public var endablePIDs: [Int32] {
-        guard kind == .tab || kind == .browserExtension else { return [] }
+        guard kind == .tab || kind == .browserExtension || kind == .closedTab else { return [] }
         let own = ownKind
         var tabID: UInt64?
         if case .engine(let id) = tab { tabID = id }
@@ -651,6 +658,17 @@ extension TaskManagerRows {
                         TaskManagerStack(id: id, kind: .browserExtension, title: task.title, name: task.title, icon: task.icon,
                                          profile: group.profile, members: [])
                     }, member)
+                case .closedTab:
+                    guard let closed = directory.closedTabs[group.pid] else { continue }
+                    let id = TaskManagerClosedTab.stackID(key: closed.key)
+                    member.task = TaskManagerTask(
+                        id: "\(id)/\(group.pid)", title: task.site.isEmpty ? "Process" : "Process: \(task.site)", icon: .frame,
+                        kind: .closedTab, site: task.site
+                    )
+                    add(id, {
+                        TaskManagerStack(id: id, kind: .closedTab, title: closed.title, name: closed.name.isEmpty ? "Closed tab" : closed.name,
+                                         icon: .closedTab, profile: group.profile, members: [], historyKey: closed.key)
+                    }, member)
                 case .tab, .subframe:
                     guard let tabID = task.engineTabID else { continue }
                     let tab = directory.tabs[tabID]
@@ -699,7 +717,8 @@ extension TaskManagerRows {
         }
         if !folded.isEmpty { result.append(notLoadedGroup(folded)) }
         // The order holds from one reading to the next: Darni, the tabs by
-        // their first process, the extensions, then the unloaded tabs by title.
+        // their first process, what closed tabs left running, the extensions,
+        // then the unloaded tabs by title.
         return result.enumerated().sorted { a, b in
             let x = stackRank(a.element), y = stackRank(b.element)
             if x.rank != y.rank { return x.rank < y.rank }
@@ -744,9 +763,10 @@ extension TaskManagerRows {
         let rank: Int
         switch stack.kind {
         case .browser: rank = 0
-        case .tab: rank = stack.members.isEmpty ? 3 : 1
-        case .browserExtension: rank = 2
-        case .notLoaded: rank = 4
+        case .tab: rank = stack.members.isEmpty ? 4 : 1
+        case .closedTab: rank = 2
+        case .browserExtension: rank = 3
+        case .notLoaded: rank = 5
         }
         return (rank, stack.members.map(\.pid).min() ?? .max)
     }

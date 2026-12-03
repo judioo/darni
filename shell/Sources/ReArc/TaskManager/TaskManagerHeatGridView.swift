@@ -158,6 +158,9 @@ struct TaskManagerStackIcon: View {
             .accessibilityHidden(true)
     }
 
+    /// A closed tab's row, here and in the list: a window with a cross.
+    static let closedTabSymbolName = "xmark.rectangle"
+
     @MainActor static func image(_ icon: TaskManagerTask.Icon, controller: TaskManagerController) -> NSImage {
         if let image = controller.source.icon(for: icon) { return image }
         let symbol: String
@@ -165,6 +168,7 @@ struct TaskManagerStackIcon: View {
         case .browser: return NSApp.applicationIconImage ?? NSImage()
         case .tab, .sidebarTab: symbol = "globe"
         case .notLoadedGroup: symbol = "tray.2"
+        case .closedTab: symbol = closedTabSymbolName
         case .frame: symbol = "rectangle.dashed"
         case .browserExtension, .system: symbol = "puzzlepiece.extension"
         }

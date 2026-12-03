@@ -86,7 +86,9 @@ final class TaskManagerInsightsLookTests: XCTestCase {
         var cpu: (TimeInterval) -> Double     // percent of a core
     }
 
-    private func makeController() -> (TaskManagerController, LookSource) {
+    /// `closingMail`: the mail tab is closed 40 seconds before the end, and its site's service
+    /// worker keeps the process (the engine lists no tab in it any more).
+    private func makeController(closingMail: Bool = false) -> (TaskManagerController, LookSource) {
         let suite = "darni-tm-look-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defaults.removePersistentDomain(forName: suite)
@@ -119,7 +121,7 @@ final class TaskManagerInsightsLookTests: XCTestCase {
             Track(pid: 10, memory: { 1010 - 580 * ($0 / 10_800) + 4 * sin($0 / 60) },
                   cpu: { Int($0) % 90 < 4 ? 6 : wobble(0.3, $0, 0.2) }),
             Track(pid: 11, memory: { _ in 38 }, cpu: { Int($0) % 120 < 6 ? 3 : 0.1 }),
-            Track(pid: 20, memory: { 948 + 10 * sin($0 / 900) }, cpu: { wobble(0.6, $0, 0.4) }),
+            Track(pid: 20, memory: { closingMail && $0 < 30 ? 611 : 948 + 10 * sin($0 / 900) }, cpu: { wobble(0.6, $0, 0.4) }),
             // Video playing in a hidden tab, kept awake by its sound.
             Track(pid: 30, memory: { 512 + 8 * sin($0 / 120) }, cpu: { wobble(14.8, $0, 2) }),
             // A design tool: a burst 6 to 4 minutes ago, then calm.
@@ -174,6 +176,7 @@ final class TaskManagerInsightsLookTests: XCTestCase {
         var digestAsleep = false
         var docsGone = false
         var deployDrowsy = false
+        var mailClosed = false
         func update(at t: TimeInterval, step: TimeInterval) {
             let before = (end - t) / 60  // minutes before the end
             for track in tracks {
@@ -207,6 +210,15 @@ final class TaskManagerInsightsLookTests: XCTestCase {
                 9: .spare("Little Darni"),
             ]
             if !docsGone { source.directory.tabs[7] = tab("Docs – Example Pay", "K", idle: 80 * 60, url: "https://pay.example/docs") }
+            if closingMail, !mailClosed, before * 60 <= 40 {
+                mailClosed = true
+                controller.noteTabClosed(sidebarID: "I")
+                if let index = source.processes.firstIndex(where: { $0.pid == 20 }) {
+                    source.processes[index].tabIDs = []
+                    source.processes[index].details = .init(site: "https://mail.example")
+                }
+            }
+            if mailClosed { source.directory.tabs[2] = nil }
         }
 
         // Three hours with the window closed: the 60 s reading.
@@ -311,6 +323,50 @@ final class TaskManagerInsightsLookTests: XCTestCase {
             .background(Color(nsColor: .windowBackgroundColor))
             let rep = try render(row, size: NSSize(width: 640, height: 110), dark: dark)
             try write(rep, to: directory.appendingPathComponent("settings-advanced-history\(dark ? "-dark" : "").png"))
+        }
+    }
+
+    // MARK: A closed tab
+
+    /// The owner's report (2026-12-03): the mail tab was closed 40 seconds ago and its process
+    /// still runs. It is a row of its own, Darni's figure does not hold it, and the strip says
+    /// what the close freed so far.
+    func testTheFixtureWithAClosedTabSaysWhatItsSnapshotsShow() throws {
+        let (controller, _) = makeController(closingMail: true)
+        let closed = try XCTUnwrap(controller.stacks.first { $0.kind == .closedTab })
+        XCTAssertEqual(closed.title, "Closed tab: Inbox – Example Mail, still running")
+        XCTAssertEqual(closed.pids, [20])
+        XCTAssertEqual(closed.memoryFootprint, UInt64(611 * mb))
+        let darni = try XCTUnwrap(controller.stacks.first { $0.kind == .browser })
+        XCTAssertFalse(darni.pids.contains(20))
+        XCTAssertFalse(controller.stacks.contains { $0.title == "Tab: Inbox – Example Mail" })
+        let note = try XCTUnwrap(controller.closeNote)
+        XCTAssertTrue(note.hasPrefix("Closed “Inbox – Example Mail” · freed ≈ "), note)
+        XCTAssertTrue(note.hasSuffix(": 1 process still running"), note)
+        XCTAssertTrue(TaskManagerRows.rows(controller.stacks, filter: .tabs).allSatisfy { $0.sleep != nil || $0.stackID == TaskManagerRows.notLoadedStackID },
+                      "Tabs still lists no row without a State")
+        // Without the close the same fixture has no such line.
+        XCTAssertNil(makeController().0.closeNote)
+    }
+
+    func testAClosedTabsSnapshots() throws {
+        let directory = try outputDirectory()
+        let (controller, _) = makeController(closingMail: true)
+        let size = NSSize(width: 1320, height: 880)
+        let cases: [(name: String, mode: TaskManagerViewMode, focus: String?)] = [
+            ("closed-tab-list", .list, nil), ("closed-tab-inspector", .list, "sidebar/I"), ("closed-tab-map", .memoryMap, nil),
+            ("closed-tab-heat", .heatGrid, nil),
+        ]
+        for item in cases {
+            for dark in [false, true] {
+                controller.viewMode = item.mode
+                controller.filter = .all
+                controller.expanded = []
+                controller.focus(item.focus.flatMap { key in controller.stacks.first { $0.historyKey == key } })
+                if item.focus == nil { controller.selection = [] }
+                let rep = try render(TaskManagerView(controller: controller, endTask: {}), size: size, dark: dark)
+                try write(rep, to: directory.appendingPathComponent("\(item.name)\(dark ? "-dark" : "").png"))
+            }
         }
     }
 

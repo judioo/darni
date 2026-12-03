@@ -115,6 +115,35 @@ public enum TaskManagerPageHolder: Equatable, Sendable {
     case page(TaskManagerPage)
 }
 
+/// A process a closed tab left running: the engine lists no tab for it any
+/// more, and the history remembers whose it was (`TaskManagerHistory.closedTabProcesses`).
+/// A renderer outlives its tab while a service worker or a shared worker of
+/// the site runs in it, or while the page's last work (an unload handler, a
+/// request sent as the page went) finishes.
+public struct TaskManagerClosedTab: Equatable, Sendable {
+    /// The closed tab's history key: its processes make one stack, filed under it.
+    public var key: String
+    /// The tab's title at its last reading.
+    public var name: String
+    /// The process's CPU total at the reading before the close: a smaller
+    /// total now is another process that got the pid.
+    public var cpuMicros: Int64
+
+    public init(key: String, name: String, cpuMicros: Int64 = 0) {
+        self.key = key
+        self.name = name
+        self.cpuMicros = cpuMicros
+    }
+
+    /// "Closed tab: Mail, still running".
+    public var title: String {
+        name.isEmpty ? "Closed tab, still running" : "Closed tab: \(name), still running"
+    }
+
+    /// The stack of a closed tab's processes.
+    public static func stackID(key: String) -> String { "closed/\(key)" }
+}
+
 /// What the shell calls the things the engine lists by ID.
 public struct TaskManagerDirectory: Equatable, Sendable {
     public struct Tab: Equatable, Sendable {
@@ -213,16 +242,22 @@ public struct TaskManagerDirectory: Equatable, Sendable {
     public var unloadedTabs: [TaskManagerUnloadedTab]
     /// Tab sleep's settings, for the State column's help. nil: no tab sleeps (no engine).
     public var sleepSettings: TaskManagerSleepSettings?
+    /// The processes closed tabs had at their last reading, by pid. One still
+    /// running with no page of the shell's is listed as that closed tab's,
+    /// not in Darni's own stack.
+    public var closedTabs: [Int32: TaskManagerClosedTab]
 
     public init(
         tabs: [UInt64: Tab] = [:], profiles: [UInt64: String] = [:], extensions: [String: String] = [:],
-        unloadedTabs: [TaskManagerUnloadedTab] = [], sleepSettings: TaskManagerSleepSettings? = nil
+        unloadedTabs: [TaskManagerUnloadedTab] = [], sleepSettings: TaskManagerSleepSettings? = nil,
+        closedTabs: [Int32: TaskManagerClosedTab] = [:]
     ) {
         self.tabs = tabs
         self.profiles = profiles
         self.extensions = extensions
         self.unloadedTabs = unloadedTabs
         self.sleepSettings = sleepSettings
+        self.closedTabs = closedTabs
     }
 }
 
@@ -299,6 +334,8 @@ public struct TaskManagerTask: Equatable, Identifiable, Sendable {
         case sidebarTab(String)
         /// The folded "Not loaded" group.
         case notLoadedGroup
+        /// What a closed tab left running (`TaskManagerClosedTab`).
+        case closedTab
     }
 
     /// What the task is, for the filter and for its tab's stack.
@@ -312,6 +349,8 @@ public struct TaskManagerTask: Equatable, Identifiable, Sendable {
         /// A frame of another site in a tab's page.
         case subframe
         case browserExtension
+        /// A process a closed tab left running (`TaskManagerClosedTab`).
+        case closedTab
     }
 
     /// The same from one reading to the next.
@@ -530,8 +569,24 @@ public enum TaskManagerRows {
             }
         }
         if !tasks.isEmpty { return (tasks, tabTitles) }
+        // A closed tab's process, still running: named for the tab, in a stack of its own.
+        if let closed = closedTab(of: process, directory: directory) {
+            return ([TaskManagerTask(id: "\(pid)/closed", title: closed.title, icon: .closedTab, kind: .closedTab, site: site)], [])
+        }
         // No page of the shell's: Chrome lists these with the browser's own processes.
         return (single(helperRendererTitle(process, directory: directory), .system), [])
+    }
+
+    /// The closed tab a renderer with no page of the person's worked for
+    /// (`TaskManagerDirectory.closedTabs`), when the process is still that
+    /// one. Not a process Darni has a name for (a spare page's, an unloaded
+    /// tab's, a leftover page's, Chromium's spare), and not another process
+    /// that got the pid (its CPU total starts again from nothing).
+    static func closedTab(of process: TaskManagerProcess, directory: TaskManagerDirectory) -> TaskManagerClosedTab? {
+        guard process.kind == .renderer, !process.isExtension, let closed = directory.closedTabs[process.pid],
+              process.cpuMicros >= closed.cpuMicros, process.details?.isSpare != true,
+              !process.tabIDs.contains(where: { directory.tabs[$0] != nil }) else { return nil }
+        return closed
     }
 
     /// A renderer with no page of the person's, in Darni's own stack: what it

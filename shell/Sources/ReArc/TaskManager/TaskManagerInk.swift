@@ -144,7 +144,7 @@ enum TaskManagerHeatPainter {
         }
     }
 
-    /// ● fell asleep, ○ woke, ▼ unloaded, △ loaded again: on the cell's top edge.
+    /// ● fell asleep, ○ woke, ▼ unloaded, △ loaded again, ✕ closed: on the cell's top edge.
     static func drawMark(_ kind: TaskManagerTabEvent.Kind, over rect: CGRect, context: inout GraphicsContext, ink: TaskManagerInk) {
         let size: CGFloat = 5
         let box = CGRect(x: rect.midX - size / 2, y: rect.minY - markHeight, width: size, height: size - 0.5)
@@ -168,6 +168,13 @@ enum TaskManagerHeatPainter {
                 triangle.closeSubpath()
                 context.stroke(triangle, with: .color(Color.primary.opacity(0.75)), lineWidth: 1)
             }
+        case .closed:
+            var cross = Path()
+            cross.move(to: CGPoint(x: box.minX, y: box.minY))
+            cross.addLine(to: CGPoint(x: box.maxX, y: box.maxY))
+            cross.move(to: CGPoint(x: box.maxX, y: box.minY))
+            cross.addLine(to: CGPoint(x: box.minX, y: box.maxY))
+            context.stroke(cross, with: .color(Color.primary.opacity(0.75)), lineWidth: 1)
         }
     }
 
