@@ -4,7 +4,7 @@ import Foundation
 public enum LexoRank: Equatable, Sendable {
     private static let digits = Array("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")
     private static let minDigit = digits[0]
-    /// Rebalance when rank strings exceed this length or keys collide.
+    /// A long rank: `initialSequence` keeps its width under a quarter of this.
     public static let rebalanceLengthThreshold = 48
 
     /// Midpoint rank for an empty list or seed value.
@@ -193,19 +193,6 @@ public enum LexoRank: Equatable, Sendable {
             cursor = previous[cursor]
         }
         return result
-    }
-
-    public static func needsRebalance(_ ranks: [String]) -> Bool {
-        let sorted = ranks.filter { !$0.isEmpty }
-        guard !sorted.isEmpty else { return false }
-        if Set(sorted).count != sorted.count { return true }
-        return sorted.contains { $0.count >= rebalanceLengthThreshold }
-    }
-
-    /// Re-spreads ranks evenly; preserves relative order of input ids by rank sort.
-    public static func rebalance(_ ranks: [String]) -> [String] {
-        let ordered = ranks.sorted()
-        return initialSequence(count: ordered.count)
     }
 
     // MARK: - Digits

@@ -145,11 +145,6 @@ extension SidebarStore {
         let clamped = max(0, min(toIndex, without.count))
         let beforeRank = clamped > 0 ? rank(of: without[clamped - 1]) : nil
         let afterRank = clamped < without.count ? rank(of: without[clamped]) : nil
-        if beforeRank == nil { return LexoRank.before(afterRank) }
-        if afterRank == nil { return LexoRank.after(beforeRank) }
-        if beforeRank! >= afterRank! {
-            return LexoRank.after(beforeRank)
-        }
         return LexoRank.between(beforeRank, afterRank)
     }
 

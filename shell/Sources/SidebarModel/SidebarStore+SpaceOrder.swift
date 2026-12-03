@@ -45,11 +45,6 @@ extension SidebarStore {
     }
 
     static func rank(between before: String?, and after: String?) -> String {
-        let before = before.flatMap { $0.isEmpty ? nil : $0 }
-        let after = after.flatMap { $0.isEmpty ? nil : $0 }
-        if before == nil { return LexoRank.before(after) }
-        if after == nil { return LexoRank.after(before) }
-        if before! >= after! { return LexoRank.after(before) }
-        return LexoRank.between(before, after)
+        LexoRank.between(before, after)
     }
 }
