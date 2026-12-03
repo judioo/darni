@@ -48,39 +48,12 @@ struct DarniMenuList: View {
     }
 
     private func row(_ item: DarniMenuItem, at index: Int) -> some View {
-        let highlighted = state.highlighted == index
-        let ink = Color.primary.opacity(item.isEnabled ? 1 : 0.35)
-        return Button {
+        Button {
             state.pick(index)
         } label: {
-            HStack(spacing: 8) {
-                if state.showsChecks {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 10, weight: .bold))
-                        .frame(width: 12)
-                        .opacity(item.isChecked ? 1 : 0)
-                }
-                if state.showsImages {
-                    Image(systemName: item.systemImage ?? "circle")
-                        .frame(width: 18)
-                        .foregroundStyle(Color.secondary.opacity(item.isEnabled ? 1 : 0.5))
-                        .opacity(item.systemImage == nil ? 0 : 1)
-                }
-                Text(item.title)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Spacer(minLength: 12)
-                if let shortcut = item.shortcut {
-                    Text(shortcut).foregroundStyle(.tertiary)
-                }
-            }
-            .font(.system(size: DarniMenuMetrics.fontSize))
-            .foregroundStyle(ink)
-            .padding(.horizontal, DarniMenuMetrics.rowInset)
-            .frame(height: DarniMenuMetrics.rowHeight)
-            .background(highlighted ? Color.primary.opacity(0.08) : .clear,
-                        in: RoundedRectangle(cornerRadius: DarniMenuMetrics.rowRadius, style: .continuous))
-            .contentShape(Rectangle())
+            DarniMenuRowLabel(title: item.title, systemImage: item.systemImage, shortcut: item.shortcut,
+                              showsImage: state.showsImages, showsCheck: state.showsChecks, isChecked: item.isChecked,
+                              isEnabled: item.isEnabled, isHighlighted: state.highlighted == index)
         }
         .buttonStyle(.plain)
         .disabled(!item.isEnabled)
@@ -90,5 +63,52 @@ struct DarniMenuList: View {
         .accessibilityHint(item.help ?? "")
         .accessibilityAddTraits(item.isChecked ? .isSelected : [])
         .accessibilityFocused($spoken, equals: index)
+    }
+}
+
+/// One row's look in a Darni menu, and in the + menu (`PlusMenuPanel`), which these rows
+/// were taken from: 13 pt title in a 26 pt row, the symbol in an 18 pt column, the
+/// shortcut at the trailing edge, a soft grey chip while highlighted.
+struct DarniMenuRowLabel: View {
+    let title: String
+    var systemImage: String?
+    var shortcut: String?
+    /// The menu keeps a column for symbols: a row with none leaves it empty.
+    var showsImage = true
+    /// The menu keeps a column for the check mark (a menu of choices).
+    var showsCheck = false
+    var isChecked = false
+    var isEnabled = true
+    var isHighlighted = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if showsCheck {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 10, weight: .bold))
+                    .frame(width: 12)
+                    .opacity(isChecked ? 1 : 0)
+            }
+            if showsImage {
+                Image(systemName: systemImage ?? "circle")
+                    .frame(width: 18)
+                    .foregroundStyle(Color.secondary.opacity(isEnabled ? 1 : 0.5))
+                    .opacity(systemImage == nil ? 0 : 1)
+            }
+            Text(title)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 12)
+            if let shortcut {
+                Text(shortcut).foregroundStyle(.tertiary)
+            }
+        }
+        .font(.system(size: DarniMenuMetrics.fontSize))
+        .foregroundStyle(Color.primary.opacity(isEnabled ? 1 : 0.35))
+        .padding(.horizontal, DarniMenuMetrics.rowInset)
+        .frame(height: DarniMenuMetrics.rowHeight)
+        .background(isHighlighted ? Color.primary.opacity(0.08) : .clear,
+                    in: RoundedRectangle(cornerRadius: DarniMenuMetrics.rowRadius, style: .continuous))
+        .contentShape(Rectangle())
     }
 }

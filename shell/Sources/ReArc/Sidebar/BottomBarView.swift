@@ -702,33 +702,21 @@ struct PlusMenuPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(sections.enumerated()), id: \.offset) { index, rows in
-                if index > 0 { Divider().padding(.vertical, 4).padding(.horizontal, 8) }
+                if index > 0 { Divider().padding(.vertical, 4).padding(.horizontal, DarniMenuMetrics.rowInset) }
                 ForEach(rows) { row in
                     Button {
                         dismiss()
                         row.action()
                     } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: row.systemImage).frame(width: 18).foregroundStyle(.secondary)
-                            Text(row.title)
-                            Spacer(minLength: 12)
-                            if let shortcut = row.shortcut {
-                                Text(shortcut).foregroundStyle(.tertiary)
-                            }
-                        }
-                        .font(.system(size: 13))
-                        .padding(.horizontal, 8)
-                        .frame(height: 26)
-                        .background(hovered == row.id ? Color.primary.opacity(0.08) : .clear,
-                                    in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        .contentShape(Rectangle())
+                        DarniMenuRowLabel(title: row.title, systemImage: row.systemImage, shortcut: row.shortcut,
+                                          isHighlighted: hovered == row.id)
                     }
                     .buttonStyle(.plain)
                     .onHover { hovered = $0 ? row.id : (hovered == row.id ? nil : hovered) }
                 }
             }
         }
-        .padding(6)
+        .padding(DarniMenuMetrics.padding)
         .frame(width: 213)
     }
 }
