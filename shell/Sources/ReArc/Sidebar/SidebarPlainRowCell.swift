@@ -650,13 +650,25 @@ final class SidebarRowFillView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
+/// The line that says "this one has the focus": the space's accent around a split's
+/// focused pane (`SplitContentView`) and around the sidebar row the keyboard is on
+/// (`SidebarKeyboardRing`). One weight and strength for both, so they read as one thing.
+enum FocusLine {
+    /// On a card: a split pane's card, a sidebar row's highlight.
+    static let width: CGFloat = 1.5
+    static let opacity: CGFloat = 0.8
+    /// A split's pane with no card around it (the cards are off).
+    static let bareWidth: CGFloat = 2
+    static let bareOpacity: CGFloat = 0.45
+}
+
 /// The ring around the row the keyboard is on. The sidebar's highlights are fills (the
 /// selected row's pill, the hover wash), so the keyboard's place is a line: the space's
-/// accent, at the weight and strength a split's focused pane has (`SplitContentView`),
-/// on the row highlight's own rounded rectangle. Never the system's blue focus ring.
+/// accent, the `FocusLine` a split's focused pane has, on the row highlight's own rounded
+/// rectangle. Never the system's blue focus ring.
 struct SidebarKeyboardRing: View {
-    static let lineWidth: CGFloat = 1.5
-    static let opacity: CGFloat = 0.8
+    static let lineWidth: CGFloat = FocusLine.width
+    static let opacity: CGFloat = FocusLine.opacity
     static let cornerRadius: CGFloat = 8
 
     var cornerRadius: CGFloat = SidebarKeyboardRing.cornerRadius
