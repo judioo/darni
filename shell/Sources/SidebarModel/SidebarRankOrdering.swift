@@ -6,17 +6,28 @@ public enum RankedSortable {
     }
 
     public static func sortedEntries(_ entries: [SidebarEntry]) -> [SidebarEntry] {
-        entries.sorted { lhs, rhs in
-            rank(of: lhs) < rank(of: rhs)
-        }
+        ordered(entries, by: rank(of:))
     }
 
     public static func sortedTabs(_ tabs: [Tab]) -> [Tab] {
-        tabs.sorted { sortRank($0) < sortRank($1) }
+        ordered(tabs, by: sortRank)
     }
 
     public static func sortedSpaces(_ spaces: [Space]) -> [Space] {
-        spaces.sorted { sortRank($0) < sortRank($1) }
+        ordered(spaces, by: sortRank)
+    }
+
+    /// Rank order. Rows with one rank keep the order they are in, which is
+    /// the order they were saved or synced in, so a tie shows the same way
+    /// after every launch (`sorted` keeps that order too, but does not
+    /// promise to). The store leaves no ties behind when it loads
+    /// (`SidebarStore.repairRanks`).
+    static func ordered<T>(_ items: [T], by rank: (T) -> String) -> [T] {
+        let ranks = items.map(rank)
+        if zip(ranks, ranks.dropFirst()).allSatisfy({ $0 <= $1 }) { return items }
+        return items.indices
+            .sorted { ranks[$0] == ranks[$1] ? $0 < $1 : ranks[$0] < ranks[$1] }
+            .map { items[$0] }
     }
 
     private static func rank(of entry: SidebarEntry) -> String {
@@ -67,6 +78,32 @@ extension SidebarStore {
             case .tabGroup(var reference):
                 if reference.sortRank.isEmpty { reference.sortRank = ranks[index] }
                 sorted[index] = .tabGroup(reference)
+            }
+        }
+        return sorted
+    }
+
+    /// Makes the order a list is shown in the order of its ranks, at every
+    /// level, when it loads (`LexoRank.repaired`): rows that share a rank, or
+    /// hold one with no room before it, get ranks of their own and stay where
+    /// they are shown. `synced`: a list sync writes (Pinned and its folders,
+    /// not Today), whose ties it has already uploaded re-ranked.
+    /// `list`: the section, for the line an even re-rank writes; a folder's
+    /// rows are a `folder` list. `gap`: see `LexoRank.repaired`.
+    func repairRanks(of entries: [SidebarEntry], synced: Bool, list: SidebarRankLog.List, gap: LexoRank.Gap? = nil) -> [SidebarEntry] {
+        var sorted = RankedSortable.sortedEntries(entries)
+        let ranks = sorted.map(rank(of:))
+        let repaired = LexoRank.repaired(ranks, syncedRows: synced ? { index in
+            if case .easel = sorted[index] { return false } else { return true }
+        } : nil, list: list, gap: gap)
+        for index in sorted.indices {
+            if repaired[index] != ranks[index] {
+                let id = sorted[index].id
+                updateEntryRank(id, in: &sorted, newRank: repaired[index])
+            }
+            if case .folder(var folder) = sorted[index] {
+                folder.children = repairRanks(of: folder.children, synced: synced, list: .folder, gap: gap)
+                sorted[index] = .folder(folder)
             }
         }
         return sorted

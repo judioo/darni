@@ -14,7 +14,8 @@ extension SidebarStore {
         let clamped = max(0, min(destination, peers.count))
         let current = spaces(listedIn: moving.profileID).firstIndex(where: { $0.id == id })
         guard current != clamped else { return false }
-        var ordered = spaces.filter { $0.id != id }
+        // In rank order: a space back from the archive keeps its place in `spaces` with a new, last rank.
+        var ordered = RankedSortable.sortedSpaces(spaces).filter { $0.id != id }
         let insertAt: Int
         if clamped < peers.count, let anchor = ordered.firstIndex(where: { $0.id == peers[clamped].id }) {
             insertAt = anchor
