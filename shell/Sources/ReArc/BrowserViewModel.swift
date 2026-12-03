@@ -1348,6 +1348,10 @@ final class BrowserViewModel {
             title: "New Tab",
             url: URL(string: "about:blank")!
         )
+        // The tab on show is in a folder: the split is made there, with the blank pane beside it.
+        if store.parent(of: companion.id) != store.parent(of: anchorTab.id) {
+            store.moveItem(companion.id, relativeTo: anchorTab.id, after: true)
+        }
         guard store.createSplit(tabIDs: [anchorTab.id, companion.id], orientation: orientation) != nil else {
             store.closeTab(companion.id)
             engineHost.remove(companion.id)

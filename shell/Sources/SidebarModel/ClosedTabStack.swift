@@ -5,7 +5,8 @@ public enum ClosedTabPlacement: Equatable, Codable {
     case favorite(profileID: Profile.ID, index: Int)
     case section(ItemContainerKind.SpaceSection, index: Int)
     case folder(UUID, index: Int)
-    /// A pane of a split; `index` is the split's place in its section.
+    /// A pane of a split; `index` is the split's place in its section, or in
+    /// the folder holding it (`ClosedTabRecord.splitFolderID`).
     case splitPane(splitID: SplitViewItem.ID, paneIndex: Int, section: ItemContainerKind.SpaceSection, index: Int)
 }
 
@@ -25,10 +26,15 @@ public struct ClosedTabRecord: Equatable, Codable {
     /// Optional, as `batchID` is: older builds reopen it by `placement`.
     public var tabGroupID: TabGroup.ID?
     public var tabGroupIndex: Int?
+    /// For a closed pane (`placement` `.splitPane`): the folder its split sat
+    /// in, nil at a section's top level. With the split gone the pane reopens
+    /// in that folder. Optional, as `batchID` is: older builds reopen it in
+    /// the section.
+    public var splitFolderID: UUID?
 
     public init(
         tab: Tab, spaceID: Space.ID, placement: ClosedTabPlacement? = nil, split: SplitViewItem? = nil, batchID: UUID? = nil,
-        tabGroupID: TabGroup.ID? = nil, tabGroupIndex: Int? = nil
+        tabGroupID: TabGroup.ID? = nil, tabGroupIndex: Int? = nil, splitFolderID: UUID? = nil
     ) {
         self.tab = tab
         self.spaceID = spaceID
@@ -37,6 +43,7 @@ public struct ClosedTabRecord: Equatable, Codable {
         self.batchID = batchID
         self.tabGroupID = tabGroupID
         self.tabGroupIndex = tabGroupIndex
+        self.splitFolderID = splitFolderID
     }
 }
 

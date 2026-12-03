@@ -108,13 +108,17 @@ final class Wave17SidebarTests: XCTestCase {
         let a = store.addTab(kind: .today, title: "A", url: url("https://a.test"))
         let b = store.addTab(kind: .today, title: "B", url: url("https://b.test"))
         let split = try XCTUnwrap(store.createSplit(tabIDs: [a.id, b.id], orientation: .horizontal))
-        // Today holds no folders; favorites hold only plain tabs; folders hold no splits.
+        // Today holds no folders; favorites hold only plain tabs.
         XCTAssertFalse(store.moveItem(folder.id, to: .section(spaceID: store.activeSpaceID, section: .unpinned), index: 0))
         XCTAssertFalse(store.moveItem(folder.id, to: .favorites(nil), index: 0))
-        XCTAssertFalse(store.moveItem(split.id, to: .folder(folder.id), index: 0))
         XCTAssertFalse(store.moveItem(split.id, to: .favorites(nil), index: 0))
         // Split panes move only with their split.
         XCTAssertFalse(store.moveItem(a.id, to: .folder(folder.id), index: 0))
+        // A folder holds a split since 2026-12-03 (`SplitInFolderTests`); until then this move was refused.
+        XCTAssertTrue(store.moveItem(split.id, to: .folder(folder.id), index: 0))
+        XCTAssertEqual(store.parentFolderID(of: split.id), folder.id)
+        XCTAssertFalse(store.moveItem(a.id, to: .section(spaceID: store.activeSpaceID, section: .pinned), index: 0),
+                       "a pane of a split in a folder moves only with its split too")
         // A split can be pinned by drag; its panes become pinned.
         XCTAssertTrue(store.moveItem(split.id, to: .section(spaceID: store.activeSpaceID, section: .pinned), index: 0))
         XCTAssertEqual(store.split(withID: split.id)?.tabs.map(\.kind), [.pinned, .pinned])

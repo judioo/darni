@@ -162,7 +162,7 @@ final class MediaStripElsewhereTests: XCTestCase {
         XCTAssertGreaterThan(try XCTUnwrap(f.model.sidebarRowReveal?.serial), serial, "each press asks again, though the selection did not move")
     }
 
-    /// ReArc's folders hold tabs only (`canPlace`), so a split sits in its space's list.
+    /// A split in its space's list (one in a folder: `SplitInFolderShellTests`).
     func testGoingToATabInASplitFocusesItsPane() throws {
         let f = try makeFixture(collapsed: true)
         let store = f.model.store

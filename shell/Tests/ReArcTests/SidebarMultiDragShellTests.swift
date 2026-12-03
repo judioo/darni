@@ -290,7 +290,9 @@ final class SidebarMultiDragShellTests: XCTestCase, SidebarDropHarness {
         }
     }
 
-    func testAMixedSelectionDroppedIntoAFolderLeavesItsSplit() throws {
+    /// A split goes into a folder with the tabs dragged with it since 2026-12-03
+    /// (the owner's report on Darni Preview 1953); before, it stayed in Today.
+    func testAMixedSelectionDroppedIntoAFolderTakesItsSplit() throws {
         let f = makeFixture()
         let folder = try XCTUnwrap(f.store.createFolder(title: "Work", in: f.engage))
         let split = try XCTUnwrap(f.store.split(selection: [f.mail.id, f.notes.id]))
@@ -303,9 +305,34 @@ final class SidebarMultiDragShellTests: XCTestCase, SidebarDropHarness {
             let board = sidebarDrag(of: [f.docs.id, f.maps.id, split.id])
             let result = try drop(board, at: point(.middle, of: try frame(of: .item(folder.id), in: right, space: f.engage)),
                                   host: right, window: rightWindow)
+            XCTAssertEqual(result.operation, .move)
             XCTAssertTrue(result.performed)
-            XCTAssertEqual(f.store.folder(withID: folder.id)?.children.map(\.id), [f.maps.id, f.docs.id], "the tabs went in, in order")
-            XCTAssertEqual(today(f, f.engage), [split.id], "a split never goes into a folder: it stayed")
+            XCTAssertEqual(f.store.folder(withID: folder.id)?.children.map(\.id), [f.maps.id, f.docs.id, split.id],
+                           "the tabs and the split went in, in sidebar order")
+            XCTAssertEqual(today(f, f.engage), [], "nothing snapped back")
+            XCTAssertEqual(f.store.split(withID: split.id)?.tabs.map(\.id), [f.mail.id, f.notes.id])
+            XCTAssertEqual(f.store.split(withID: split.id)?.tabs.map(\.kind), [.pinned, .pinned])
+        }
+    }
+
+    /// The same selection dropped beside a row that is inside a folder lands in the folder, whole.
+    func testAMixedSelectionDroppedBesideARowInAFolderTakesItsSplit() throws {
+        let f = makeFixture()
+        let kept = f.store.addTab(kind: .pinned, title: "Kept", url: url("kept"), in: f.engage)
+        let folder = try XCTUnwrap(f.store.createFolder(title: "Work", in: f.engage, containing: [kept.id]))
+        let split = try XCTUnwrap(f.store.split(selection: [f.mail.id, f.notes.id]))
+        f.model.selectTab(f.maps.id)
+        XCTAssertTrue(f.model.handleSelectionClick(on: split.id, in: f.right, modifiers: .command))
+        try withBothSidebars(f) { right, rightWindow, _, _ in
+            f.model.sidebarDragBinding(in: f.right).wrappedValue = split.id
+            settle(right)
+            let board = sidebarDrag(of: [split.id, f.maps.id])
+            let result = try drop(board, at: point(.after, of: try frame(of: .item(kept.id), in: right, space: f.engage)),
+                                  host: right, window: rightWindow)
+            XCTAssertEqual(result.operation, .move)
+            XCTAssertTrue(result.performed)
+            XCTAssertEqual(f.store.folder(withID: folder.id)?.children.map(\.id), [kept.id, f.maps.id, split.id])
+            XCTAssertEqual(today(f, f.engage), [f.docs.id])
         }
     }
 

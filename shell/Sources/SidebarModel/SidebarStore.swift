@@ -805,13 +805,21 @@ public final class SidebarStore {
         recordClosedTabIfNeeded(tabID: id)
         if let splitLocation = splitContaining(tabID: id) {
             let split = splitLocation.split
-            if split.tabs.count == 2, let location = locateSplit(split.id) {
-                let remaining = split.tabs.first(where: { $0.id != id })!
-                var entries = sectionEntries(for: location.section, spaceID: location.spaceID)
+            if split.tabs.count == 2, let parent = parent(of: split.id) {
+                var remaining = split.tabs.first(where: { $0.id != id })!
+                var entries = entries(in: parent)
+                let splitIndex = entries.firstIndex(where: { $0.id == split.id })
                 entries.removeAll { $0.id == split.id }
-                let target = split.memberPlacements[remaining.id].map { index(for: $0) } ?? entries.count
-                entries.insert(.tab(remaining), at: min(target, entries.count))
-                setSectionEntries(entries, for: location.section, spaceID: location.spaceID)
+                if case .folder = parent {
+                    // In a folder the pane left takes the split's own place: the place it was
+                    // split from (`memberPlacements`) is a section's.
+                    remaining.sortRank = split.sortRank
+                    entries.insert(.tab(remaining), at: splitIndex ?? entries.count)
+                } else {
+                    let target = split.memberPlacements[remaining.id].map { index(for: $0) } ?? entries.count
+                    entries.insert(.tab(remaining), at: min(target, entries.count))
+                }
+                setEntries(entries, in: parent)
                 if selectedItemID == id || selectedItemID == split.id {
                     selectedItemID = remaining.id
                 }
@@ -875,9 +883,8 @@ public final class SidebarStore {
               let split = split(withID: splitID) else { return }
         recordClosedSplit(splitID)
         let priorIndex = displayEntries(in: location.spaceID).firstIndex(where: { $0.id == splitID })
-        var section = sectionEntries(for: location.section, spaceID: location.spaceID)
-        section.removeAll { $0.id == splitID }
-        setSectionEntries(section, for: location.section, spaceID: location.spaceID)
+        // From the section's top level or from the folder holding it.
+        removeFromContainer(splitID)
         let tabIDs = Set(split.tabs.map(\.id))
         if let selected = selectedItemID, tabIDs.contains(selected) || selected == splitID {
             reconcileSelectionAfterRemoval(removedID: splitID, priorIndex: priorIndex)
@@ -900,8 +907,8 @@ public final class SidebarStore {
 
     /// Moves an entry to any container: reorder, pin/unpin across sections,
     /// favorite/unfavorite, into or out of folders, or to another space.
-    /// Rules: favorites hold plain tabs; folders hold tabs and folders and live
-    /// in the pinned section; Today holds no folders; split panes move with
+    /// Rules: favorites hold plain tabs; folders hold tabs, splits, easels and
+    /// folders and live in the pinned section; Today holds no folders; split panes move with
     /// their split; a tab group holds plain tabs of its own profile, and its
     /// row stays in its own space, in either section. Tab kinds follow the
     /// destination. `index` counts the destination's children after the entry
@@ -1121,6 +1128,8 @@ public final class SidebarStore {
         if let splitLoc = splitContaining(tabID: id) {
             guard listedSpace(withID: splitLoc.spaceID) != nil else { return false }
             if activeSpaceID != splitLoc.spaceID { selectSpace(splitLoc.spaceID) }
+            // A split in a closed folder: the folder opens, as for a tab in it.
+            revealInFolders(splitLoc.split.id)
             selectSplit(splitLoc.split.id, focusTabID: id)
             return true
         }
@@ -1164,20 +1173,24 @@ public final class SidebarStore {
         guard let tab = tab(withID: tabID), let location = locate(tabID) else { return }
         let spaceID: Space.ID
         let placement: ClosedTabPlacement
+        // A pane's split may sit in a folder.
+        var splitFolderID: UUID?
         switch location {
         case .favorite:
             guard let owner = favoriteOwner(of: tabID) else { return }
             spaceID = activeSpaceID
             placement = .favorite(profileID: owner, index: favorites(in: owner).firstIndex(where: { $0.id == tabID }) ?? 0)
         case .splitPane(let sid, let splitID):
-            guard let split = split(withID: splitID), let section = locateSplit(splitID)?.section else { return }
+            guard let split = split(withID: splitID), let section = locateSplit(splitID)?.section,
+                  let splitParent = parent(of: splitID) else { return }
             spaceID = sid
             placement = .splitPane(
                 splitID: splitID,
                 paneIndex: split.tabs.firstIndex(where: { $0.id == tabID }) ?? 0,
                 section: section,
-                index: sectionEntries(for: section, spaceID: sid).firstIndex(where: { $0.id == splitID }) ?? 0
+                index: entries(in: splitParent).firstIndex(where: { $0.id == splitID }) ?? 0
             )
+            splitFolderID = parentFolderID(of: splitID)
         case .pinned(let sid), .today(let sid):
             guard let parent = parent(of: tabID) else { return }
             let index = entries(in: parent).firstIndex(where: { $0.id == tabID }) ?? 0
@@ -1199,18 +1212,21 @@ public final class SidebarStore {
             notifyMutation()
             return
         }
-        closedTabStack.push(ClosedTabRecord(tab: tab, spaceID: spaceID, placement: placement, batchID: closedTabBatchID))
+        closedTabStack.push(ClosedTabRecord(tab: tab, spaceID: spaceID, placement: placement, batchID: closedTabBatchID,
+                                            splitFolderID: splitFolderID))
         notifyMutation()
     }
 
     private func recordClosedSplit(_ splitID: SplitViewItem.ID) {
-        guard let split = split(withID: splitID), let location = locateSplit(splitID) else { return }
-        let index = sectionEntries(for: location.section, spaceID: location.spaceID).firstIndex(where: { $0.id == splitID }) ?? 0
+        guard let split = split(withID: splitID), let location = locateSplit(splitID), let parent = parent(of: splitID) else { return }
+        let index = entries(in: parent).firstIndex(where: { $0.id == splitID }) ?? 0
         let focus = split.tabs.first(where: { $0.id == split.focusTabID }) ?? split.tabs[0]
+        let placement: ClosedTabPlacement
+        if case .folder(let folderID) = parent { placement = .folder(folderID, index: index) } else { placement = .section(location.section, index: index) }
         closedTabStack.push(ClosedTabRecord(
             tab: focus,
             spaceID: location.spaceID,
-            placement: .section(location.section, index: index),
+            placement: placement,
             split: split,
             batchID: closedTabBatchID
         ))
@@ -1250,10 +1266,14 @@ public final class SidebarStore {
         case .favorite(let profileID, let index):
             let owner = profiles.contains(where: { $0.id == profileID }) ? profileID : activeProfileID
             return (.favorites(owner), index)
-        case .section(let section, let index), .splitPane(_, _, let section, let index):
+        case .splitPane(_, _, let section, let index):
+            // Its split is gone or full. One that sat in a folder: the pane goes back to that folder.
+            if let folderID = liveFolder(record.splitFolderID) { return (.folder(folderID), index) }
+            return (.section(spaceID: spaceID, section: section), index)
+        case .section(let section, let index):
             return (.section(spaceID: spaceID, section: section), index)
         case .folder(let folderID, let index):
-            if folder(withID: folderID) != nil, listedSpaceID(holding: folderID) != nil { return (.folder(folderID), index) }
+            if let folderID = liveFolder(folderID) { return (.folder(folderID), index) }
             return (.section(spaceID: spaceID, section: .pinned), .max)
         case nil:
             return record.tab.kind == .pinned
@@ -1327,12 +1347,21 @@ public final class SidebarStore {
 
     /// Rebuilds a closed split with fresh tab ids; returns its focused pane.
     private func reopenSplit(_ closed: SplitViewItem, placement: ClosedTabPlacement?, spaceID: Space.ID) -> Tab {
-        var section = ItemContainerKind.SpaceSection.unpinned, index = 0
-        if case .section(let s, let i)? = placement { (section, index) = (s, i) }
-        let kind: Tab.Kind = section == .pinned ? .pinned : .today
+        var parent = ItemParent.section(spaceID: spaceID, section: .unpinned), index = 0
+        switch placement {
+        case .section(let section, let i)?:
+            (parent, index) = (.section(spaceID: spaceID, section: section), i)
+        case .folder(let folderID, let i)?:
+            // Back into its folder; a missing folder falls back to the end of Pinned, as a tab's does.
+            if let folderID = liveFolder(folderID) { (parent, index) = (.folder(folderID), i) }
+            else { (parent, index) = (.section(spaceID: spaceID, section: .pinned), .max) }
+        case .favorite?, .splitPane?, nil:
+            break
+        }
+        let kind: Tab.Kind = parent == .section(spaceID: spaceID, section: .unpinned) ? .today : .pinned
         let tabs = closed.tabs.map { reopenedCopy(of: $0, kind: kind) }
         let newID = Dictionary(uniqueKeysWithValues: zip(closed.tabs.map(\.id), tabs.map(\.id)))
-        let siblings = sectionEntries(for: section, spaceID: spaceID)
+        let siblings = entries(in: parent)
         let clamped = max(0, min(index, siblings.count))
         let split = SplitViewItem(
             orientation: closed.orientation,
@@ -1346,7 +1375,7 @@ public final class SidebarStore {
         )
         var entries = siblings
         entries.insert(.split(split), at: clamped)
-        setSectionEntries(entries, for: section, spaceID: spaceID)
+        setEntries(entries, in: parent)
         return tabs.first(where: { $0.id == split.focusTabID }) ?? tabs[0]
     }
 
@@ -1976,10 +2005,11 @@ public final class SidebarStore {
         }
     }
 
-    /// Splits sit at section level (folders hold only tabs and folders).
+    /// The space and section a split is in: at the section's top level or,
+    /// in Pinned, inside a folder (`parent(of:)` says which).
     public func locateSplit(_ splitID: UUID) -> (spaceID: Space.ID, section: ItemContainerKind.SpaceSection)? {
         guard let item = indexed(splitID), case .split = item.entry,
-              case .tree(let spaceID, let section, nil) = item.place else { return nil }
+              case .tree(let spaceID, let section, _) = item.place else { return nil }
         return (spaceID, section)
     }
 
@@ -2013,11 +2043,34 @@ public final class SidebarStore {
         contentBySpace = content
     }
 
+    /// Writes a section's or a folder's children (a split's or an easel's row
+    /// sits in either). Favorites and tab groups keep their tabs elsewhere.
+    func setEntries(_ entries: [SidebarEntry], in parent: ItemParent) {
+        switch parent {
+        case .section(let spaceID, let section):
+            setSectionEntries(entries, for: section, spaceID: spaceID)
+        case .folder(let folderID):
+            guard let spaceID = spaceContaining(entryID: folderID) else { return }
+            var pinned = sectionEntries(for: .pinned, spaceID: spaceID)
+            guard SidebarTree.setChildren(entries, of: folderID, in: &pinned) else { return }
+            setSectionEntries(pinned, for: .pinned, spaceID: spaceID)
+        case .favorites, .tabGroup:
+            break
+        }
+    }
+
+    /// `id` when it is a folder that can take a row back: one that still
+    /// exists, in a listed space.
+    func liveFolder(_ id: UUID?) -> UUID? {
+        guard let id, folder(withID: id) != nil, listedSpaceID(holding: id) != nil else { return nil }
+        return id
+    }
+
     func replaceSplit(_ split: SplitViewItem) {
         guard let location = locateSplit(split.id) else { return }
         var entries = sectionEntries(for: location.section, spaceID: location.spaceID)
-        guard let index = entries.firstIndex(where: { $0.id == split.id }) else { return }
-        entries[index] = .split(split)
+        // Wherever it sits: at the section's top level or inside a folder.
+        guard SidebarTree.update(split.id, in: &entries, { $0 = .split(split) }) else { return }
         setSectionEntries(entries, for: location.section, spaceID: location.spaceID)
     }
 
@@ -2239,7 +2292,11 @@ public final class SidebarStore {
             case .folder(let moving):
                 // A folder cannot go inside itself or one of its descendants.
                 return !SidebarTree.contains(folderID, in: moving.children)
-            case .split, .easel, .tabGroup:
+            case .split, .easel:
+                // As Arc's folders do (owner, 2026-12-03): the row sits among the folder's tabs.
+                return true
+            case .tabGroup:
+                // A group's row sits at section level.
                 return false
             }
         }

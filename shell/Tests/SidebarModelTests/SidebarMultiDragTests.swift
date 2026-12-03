@@ -106,20 +106,22 @@ final class SidebarMultiDragTests: XCTestCase {
         XCTAssertEqual(f.pinned, [f.folder.id], "the folder stayed where it was")
     }
 
-    func testIntoAFolderTabsAndFoldersGoAndASplitStays() throws {
+    /// A split goes in with them since 2026-12-03 (the owner's report on Darni
+    /// Preview 1953; `SplitInFolderTests`).
+    func testIntoAFolderTabsFoldersAndASplitGo() throws {
         let f = makeFixture()
         let split = try XCTUnwrap(f.store.split(selection: [f.g[2], f.g[3]]))
         let inbox = try XCTUnwrap(f.store.createFolder(title: "Inbox", in: f.space))
         let rows = [f.mail.id, f.folder.id, f.g[0], split.id]
         XCTAssertTrue(f.store.canDropEntries(rows, intoFolder: inbox.id))
-        XCTAssertFalse(f.store.canDropEntries([split.id], intoFolder: inbox.id), "a split never goes into a folder")
+        XCTAssertTrue(f.store.canDropEntries([split.id], intoFolder: inbox.id), "a split goes into a folder, as in Arc")
         XCTAssertFalse(f.store.canDropEntries([inbox.id, f.g[0]], intoFolder: inbox.id), "a dragged folder takes no drop of its own")
         XCTAssertFalse(f.store.canDropEntries([f.docs.id, f.wiki.id], intoFolder: f.folder.id), "they are in it already")
         XCTAssertFalse(f.store.canDropEntries([inbox.id, f.folder.id], intoFolder: f.docs.id), "a tab is not a folder")
 
-        XCTAssertEqual(f.store.moveEntries(rows, intoFolder: inbox.id), [f.mail.id, f.folder.id, f.g[0]])
-        XCTAssertEqual(f.store.folder(withID: inbox.id)?.children.map(\.id), [f.mail.id, f.folder.id, f.g[0]])
-        XCTAssertEqual(f.today, [f.g[1], split.id], "the split stayed in Today")
+        XCTAssertEqual(f.store.moveEntries(rows, intoFolder: inbox.id), [f.mail.id, f.folder.id, f.g[0], split.id])
+        XCTAssertEqual(f.store.folder(withID: inbox.id)?.children.map(\.id), [f.mail.id, f.folder.id, f.g[0], split.id])
+        XCTAssertEqual(f.today, [f.g[1]], "the split went with them")
     }
 
     func testFavoritesTakeThePlainTabsOnly() throws {
@@ -148,7 +150,8 @@ final class SidebarMultiDragTests: XCTestCase {
         XCTAssertFalse(f.store.canStackEntries([f.g[0]], onto: f.g[3]), "one tab stacks as it always did")
         XCTAssertFalse(f.store.canStackEntries([f.g[0], f.folder.id], onto: f.g[3]), "all of them or none: a folder does not split")
         XCTAssertFalse(f.store.canStackEntries([f.g[0], f.g[1], f.g[2], f.mail.id], onto: f.g[3]), "five panes")
-        XCTAssertFalse(f.store.canStackEntries([f.g[0], f.g[1]], onto: f.docs.id), "a tab in a folder does not stack")
+        XCTAssertTrue(f.store.canStackEntries([f.g[0], f.g[1]], onto: f.docs.id),
+                      "a tab in a folder takes a stack since 2026-12-03 (`SplitInFolderTests`)")
         let split = f.store.stackEntries([f.g[0], f.g[1]], onto: f.g[3]).flatMap { f.store.split(withID: $0) }
         XCTAssertEqual(split?.tabs.map(\.id), [f.g[3], f.g[0], f.g[1]], "the target first, then the rows in order")
     }
