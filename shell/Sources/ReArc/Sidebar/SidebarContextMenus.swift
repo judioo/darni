@@ -185,6 +185,29 @@ struct SectionItemContextMenu: View {
                 let index = target == .pinned ? store.content(for: spaceID).pinned.count : 0
                 model.moveItem(entry.id, to: .section(spaceID: spaceID, section: target), index: index)
             }
+        } else if let spaceID = store.spaceContaining(entryID: entry.id), store.parentFolderID(of: entry.id) != nil {
+            // In a folder it is pinned: Unpin takes it to the top of Today, as a tab's does.
+            Button("Unpin") { model.moveItem(entry.id, to: .section(spaceID: spaceID, section: .unpinned), index: 0) }
+        }
+        // A split or an easel goes into a folder as a tab does.
+        if let spaceID = store.spaceContaining(entryID: entry.id) {
+            Menu("Move to Folder") {
+                let outline = store.folderOutline(in: spaceID)
+                ForEach(outline, id: \.folder.id) { item in
+                    Button(String(repeating: "    ", count: item.depth) + item.folder.title) {
+                        model.moveItem(entry.id, intoFolder: item.folder.id)
+                    }
+                    .disabled(store.parentFolderID(of: entry.id) == item.folder.id)
+                }
+                if !outline.isEmpty { Divider() }
+                Button("New Folder") { model.newFolder(containing: [entry.id]) }
+                if store.parentFolderID(of: entry.id) != nil {
+                    Button("Out of Folder") {
+                        let count = store.content(for: spaceID).pinned.count
+                        model.moveItem(entry.id, to: .section(spaceID: spaceID, section: .pinned), index: count)
+                    }
+                }
+            }
         }
         if case .split(let split) = entry {
             Button("Rename…") { model.beginSplitRename(split.id) }

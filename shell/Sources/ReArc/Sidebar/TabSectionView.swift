@@ -354,18 +354,13 @@ struct SidebarRowDropDelegate: DropDelegate {
             return info.location.y / max(rowHeight, 1) < 0.5 ? .before : .after
         }
         guard let draggedItemID, draggedItemID != target.id,
-              let draggedEntry = model.store.entry(withID: draggedItemID) else { return nil }
+              model.store.entry(withID: draggedItemID) != nil else { return nil }
         let fraction = info.location.y / max(rowHeight, 1)
         if let rows = model.draggedSelection(draggedItemID) { return position(carrying: rows, fraction: fraction) }
         switch target {
         case .folder(let folder):
-            let canEnter: Bool
-            switch draggedEntry {
-            case .tab: canEnter = true
-            case .folder(let moving): canEnter = !SidebarTree.contains(folder.id, in: moving.children)
-            case .split, .easel, .tabGroup: canEnter = false
-            }
-            if canEnter, (0.25 ... 0.75).contains(fraction) { return .into }
+            // The store's own rule: a tab, a split, an easel, or a folder this one is not inside.
+            if model.store.canMove(draggedItemID, intoFolder: folder.id), (0.25 ... 0.75).contains(fraction) { return .into }
         case .tabGroup(let reference):
             // A tab joins the group; any other row lands beside the group's.
             if model.store.canMove(draggedItemID, intoTabGroup: reference.groupID), (0.25 ... 0.75).contains(fraction) { return .into }

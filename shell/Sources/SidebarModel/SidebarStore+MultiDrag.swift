@@ -28,10 +28,18 @@ extension SidebarStore {
     }
 
     /// A drop of `ids` on a folder's row: true when at least one of them can
-    /// go in (tabs and other folders, not splits) and is not there already.
+    /// go in (tabs, splits, easels and other folders, not a tab group's row)
+    /// and is not there already.
     public func canDropEntries(_ ids: [UUID], intoFolder folderID: UUID) -> Bool {
         guard folder(withID: folderID) != nil, !topmostEntries(ids).contains(folderID) else { return false }
         return entriesThatCanGo(ids, into: .folder(folderID)).contains { parent(of: $0) != .folder(folderID) }
+    }
+
+    /// A drag of one row over a folder's row: whether the folder takes it
+    /// (`canPlace`: any row but a tab group's, the folder itself, or a folder
+    /// it is inside).
+    public func canMove(_ id: UUID, intoFolder folderID: UUID) -> Bool {
+        entry(withID: id).map { canPlace($0, in: .folder(folderID)) } ?? false
     }
 
     /// A drop of `ids` on a tab group's row: true when one of them is a tab
@@ -54,7 +62,8 @@ extension SidebarStore {
     public func canStackEntries(_ ids: [UUID], onto targetID: UUID) -> Bool {
         guard ids.count > 1, !ids.contains(targetID), plainTabIDs(ids).count == ids.count else { return false }
         if split(withID: targetID) != nil { return canAdd(ids, toSplit: targetID) }
-        guard tab(withID: targetID) != nil, case .section = parent(of: targetID) else { return false }
+        // A row of a section or of a folder (a pane has no row of its own).
+        guard tab(withID: targetID) != nil, parent(of: targetID) != nil else { return false }
         return canSplit(selection: [targetID] + ids)
     }
 

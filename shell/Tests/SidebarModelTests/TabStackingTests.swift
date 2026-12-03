@@ -142,7 +142,8 @@ final class TabStackingTests: XCTestCase {
         XCTAssertEqual(store.combineIntoSplit(other.id, onto: a.id), .refused)
 
         let folder = try XCTUnwrap(store.createFolder(containing: [b.id]))
-        XCTAssertFalse(store.canCombineIntoSplit(a.id, onto: b.id), "tabs in folders don't stack")
+        // A tab in a folder takes a stack since 2026-12-03 (`SplitInFolderTests`); a folder's own row does not.
+        XCTAssertTrue(store.canCombineIntoSplit(a.id, onto: b.id))
         XCTAssertFalse(store.canCombineIntoSplit(a.id, onto: folder.id))
 
         let c = store.addTab(kind: .today, title: "C", url: url("https://c.example"))

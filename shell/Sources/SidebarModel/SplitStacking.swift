@@ -36,18 +36,19 @@ public enum SplitCombineOutcome: Equatable {
 extension SidebarStore {
 
     /// Whether a sidebar tab can be dropped on the middle of `targetID`'s row
-    /// (a plain tab at a section's root, or a split) to stack them. A full
-    /// split still takes the drop so it can say why.
+    /// (a plain tab, at a section's top level or in a folder, or a split) to
+    /// stack them. A full split still takes the drop so it can say why.
     public func canCombineIntoSplit(_ draggedID: UUID, onto targetID: UUID) -> Bool {
         if let target = split(withID: targetID) {
             return isSplitCandidate(draggedID, joining: target.focusTabID)
         }
-        guard tab(withID: targetID) != nil, case .section = parent(of: targetID) else { return false }
+        guard tab(withID: targetID) != nil, parent(of: targetID) != nil else { return false }
         return canSplit(draggedID, onto: targetID)
     }
 
     /// Stacks the dragged tab with the target row: a tab makes a two-pane
-    /// split in its place, a split takes it as its last pane.
+    /// split in its place (in its folder, when it is in one), a split takes
+    /// it as its last pane.
     @discardableResult
     public func combineIntoSplit(_ draggedID: UUID, onto targetID: UUID) -> SplitCombineOutcome {
         guard canCombineIntoSplit(draggedID, onto: targetID) else { return .refused }

@@ -217,11 +217,17 @@ extension BrowserViewModel {
     }
 
     /// Arc's Close This Folder: each open tab inside goes back to its saved
-    /// URL, unloaded, as its own "—" would; the folder and its rows stay.
+    /// URL, unloaded, as its own "—" would; the folder and its rows stay. A
+    /// split in the folder stays too, with its panes' pages unloaded.
     func closeFolderTabs(_ id: SidebarFolder.ID) {
         guard case .folder(let folder) = store.entry(withID: id) else { return }
-        for tab in SidebarTree.tabs(folder.children) where canUnloadTab(tab.id) && closeKind(of: tab.id) == .unloadPinned {
-            unloadPinnedTab(tab.id)
+        for tab in SidebarTree.tabs(folder.children) where canUnloadTab(tab.id) {
+            if closeKind(of: tab.id) == .unloadPinned {
+                unloadPinnedTab(tab.id)
+            } else if store.splitContaining(tabID: tab.id) != nil {
+                // A pane has no saved URL to go back to: its page goes, its row stays (Unload Tab).
+                unloadTab(tab.id)
+            }
         }
     }
 

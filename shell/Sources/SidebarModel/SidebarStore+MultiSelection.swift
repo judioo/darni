@@ -329,18 +329,13 @@ extension SidebarStore {
     }
 
     /// Open in Split View: the first tab's place becomes a split of all of
-    /// them, in order (a tab from the other section joins it there).
+    /// them, in order (a tab from anywhere else in the space joins it there).
+    /// A first tab in a folder makes the split in that folder.
     @discardableResult
     public func split(selection ids: [UUID], orientation: SplitLayoutOrientation = .horizontal) -> SplitViewItem? {
         guard canSplit(selection: ids) else { return nil }
         let tabs = plainTabIDs(ids)
-        var anchor = tabs[0]
-        // A tab inside a folder cannot anchor a split: the first tab at the
-        // top of a section does.
-        if case .folder = parent(of: anchor) {
-            guard let top = tabs.first(where: { if case .section = parent(of: $0) { true } else { false } }) else { return nil }
-            anchor = top
-        }
+        let anchor = tabs[0]
         for tab in tabs where tab != anchor {
             guard splitTab(tab, with: anchor, orientation: orientation) != nil else { break }
         }
