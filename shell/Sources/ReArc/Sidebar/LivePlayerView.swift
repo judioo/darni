@@ -37,12 +37,13 @@ struct LivePlayerCard: View {
             MediaStripRow(model: model, info: info)
         }
         .clipShape(RoundedRectangle(cornerRadius: MediaStripMetrics.radius, style: .continuous))
-        .contextMenu { MediaStripMenuItems(model: model, info: info) }
         .background(MediaStripBackground())
         .animation(.spring(response: 0.3, dampingFraction: 0.9), value: height)
         .task(id: video?.overlayID) { await model.watchLiveVideo(info.id) }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Video from \(info.title)")
+        // The strip's menu, over the whole card: a right-click on the picture opens it too.
+        .darniMenu(MediaStripMenu.label(for: info)) { MediaStripMenu.items(for: info, model: model) }
     }
 }
 
@@ -181,7 +182,7 @@ struct LiveVideoControls: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(help)
+        .darniHelp(help)
         .accessibilityLabel(help)
     }
 
@@ -193,7 +194,7 @@ struct LiveVideoControls: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(help)
+        .darniHelp(help)
         .accessibilityLabel(help)
     }
 }

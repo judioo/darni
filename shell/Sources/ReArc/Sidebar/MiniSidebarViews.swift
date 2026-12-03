@@ -639,9 +639,10 @@ struct MiniMediaColumn: View {
                 if let tab = model.store.tab(withID: id) {
                     MiniMediaTile(favicon: model.favicon(for: tab), token: tab.faviconToken,
                                   badge: "rectangle.inset.filled.and.person.filled", badgeTint: .red,
-                                  help: "\(model.screenShareCardLine(for: id))\nBack to Tab", action: { model.showTab(id) }) {
-                        Button("Back to Tab") { model.showTab(id) }
-                        Button(ScreenShareText.stop) { model.stopScreenShare(of: id) }
+                                  help: "\(model.screenShareCardLine(for: id))\nBack to Tab", menuLabel: "Menu for \(tab.displayTitle)",
+                                  action: { model.showTab(id) }) {
+                        [DarniMenuItem("Back to Tab") { model.showTab(id) },
+                         DarniMenuItem(ScreenShareText.stop) { model.stopScreenShare(of: id) }]
                     }
                     .transition(MediaStackMotion.card(reduceMotion: reduceMotion))
                 }
@@ -650,11 +651,13 @@ struct MiniMediaColumn: View {
                 if let tab = model.store.tab(withID: id), let capture = model.captureStateByTab[id] {
                     MiniMediaTile(favicon: model.favicon(for: tab), token: tab.faviconToken,
                                   badge: capture.isCapturingVideo ? "video.fill" : "mic.fill", badgeTint: .red,
-                                  help: "\(tab.displayTitle)\nBack to Tab", action: { model.goToMediaTab(id) }) {
-                        Button("Back to Tab") { model.goToMediaTab(id) }
+                                  help: "\(tab.displayTitle)\nBack to Tab", menuLabel: "Menu for \(tab.displayTitle)",
+                                  action: { model.goToMediaTab(id) }) {
+                        var items = [DarniMenuItem("Back to Tab") { model.goToMediaTab(id) }]
                         if let end = model.callEndAction(for: id) {
-                            Button(end.title) { model.endCall(id) }
+                            items.append(DarniMenuItem(end.title) { model.endCall(id) })
                         }
+                        return items
                     }
                     .transition(MediaStackMotion.card(reduceMotion: reduceMotion))
                 }
@@ -663,8 +666,8 @@ struct MiniMediaColumn: View {
                 MiniMediaTile(favicon: info.favicon, token: info.faviconToken,
                               badge: info.isPlaying ? (info.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill") : "pause.fill",
                               badgeTint: nil, help: "\(info.title)\n\(info.location)\nClick to \(info.isPlaying ? "pause" : "play")",
-                              action: { model.mediaTogglePlayPause(info.id) }) {
-                    MediaStripMenuItems(model: model, info: info)
+                              menuLabel: MediaStripMenu.label(for: info), action: { model.mediaTogglePlayPause(info.id) }) {
+                    MediaStripMenu.items(for: info, model: model)
                 }
                 .transition(MediaStackMotion.card(reduceMotion: reduceMotion))
             }
@@ -677,15 +680,16 @@ struct MiniMediaColumn: View {
     }
 }
 
-/// One media or call icon on the strips' own card.
-private struct MiniMediaTile<Menu: View>: View {
+/// One media or call icon on the strips' own card. Its menu is a Darni menu.
+private struct MiniMediaTile: View {
     let favicon: NSImage?
     let token: String
     let badge: String
     let badgeTint: Color?
     let help: String
+    let menuLabel: String
     let action: () -> Void
-    @ViewBuilder let menu: () -> Menu
+    let menu: () -> [DarniMenuItem]
     @State private var isHovering = false
     @Environment(\.themeChrome) private var chrome
 
@@ -711,9 +715,9 @@ private struct MiniMediaTile<Menu: View>: View {
         }
         .buttonStyle(.plain)
         .onHover { isHovering = $0 }
-        .help(help)
-        .contextMenu { menu() }
+        .darniHelp(help)
         .accessibilityLabel(help.replacingOccurrences(of: "\n", with: ", "))
+        .darniMenu(menuLabel, items: menu)
     }
 }
 
