@@ -33,9 +33,6 @@ extension SidebarStore {
         let clamped = max(0, min(index, peers.count))
         let beforeRank = clamped > 0 ? rank(of: peers[clamped - 1]) : nil
         let afterRank = clamped < peers.count ? rank(of: peers[clamped]) : nil
-        if beforeRank == nil { return LexoRank.before(afterRank) }
-        if afterRank == nil { return LexoRank.after(beforeRank) }
-        if beforeRank! >= afterRank! { return LexoRank.after(beforeRank) }
         return LexoRank.between(beforeRank, afterRank)
     }
 
@@ -56,9 +53,6 @@ extension SidebarStore {
         let clamped = max(0, min(index, peers.count))
         let beforeRank = clamped > 0 ? peers[clamped - 1].sortRank : nil
         let afterRank = clamped < peers.count ? peers[clamped].sortRank : nil
-        if beforeRank == nil || beforeRank!.isEmpty { return LexoRank.before(afterRank) }
-        if afterRank == nil || afterRank!.isEmpty { return LexoRank.after(beforeRank) }
-        if beforeRank! >= afterRank! { return LexoRank.after(beforeRank) }
         return LexoRank.between(beforeRank, afterRank)
     }
 
