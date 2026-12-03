@@ -33,7 +33,12 @@ final class TabSleepPolicyTests: XCTestCase {
 
     override class func tearDown() {
         clearDefaults()
-        let file = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Preferences/\(domain).plist")
+        #if os(macOS)
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        #else
+        let home = URL(fileURLWithPath: NSHomeDirectory())
+        #endif
+        let file = home.appendingPathComponent("Library/Preferences/\(domain).plist")
         try? FileManager.default.removeItem(at: file)
         super.tearDown()
     }
