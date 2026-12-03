@@ -30,10 +30,25 @@ extension BrowserViewModel {
     }
 
     func beginSidebarDrag(_ id: UUID, in window: SidebarWindowID?) {
-        let drag = SidebarDragSession(itemID: id, sourceWindow: window)
         // A row writes its id again while its own drag goes on: the windows reached stay.
-        if sidebarDrag?.itemID != id || sidebarDrag?.sourceWindow != window { sidebarDrag = drag }
+        if sidebarDrag?.itemID != id || sidebarDrag?.sourceWindow != window {
+            sidebarDrag = SidebarDragSession(itemID: id, sourceWindow: window, itemIDs: rowsForDrag(of: id, in: window))
+        }
         watchSidebarDragPointer()
+    }
+
+    /// The rows a drag that begins on `id` carries, as in Finder (owner,
+    /// 2026-12-02): the window's whole selection, in sidebar order, when
+    /// `id` is in it; else `id` alone, and the selection is dropped, since
+    /// the row being dragged is now the one that counts. An open Peek sets
+    /// the selection aside (`activeSelectionIDs`): it is neither carried nor
+    /// dropped.
+    func rowsForDrag(of id: UUID, in window: SidebarWindowID?) -> [UUID] {
+        if let selection = activeSelectionIDs(in: window) {
+            if selection.contains(id) { return selection }
+            store.clearMultiSelection(in: window)
+        }
+        return [id]
     }
 
     /// The drag is over, wherever it ended: a drop in any window, or let go
@@ -74,8 +89,23 @@ extension BrowserViewModel {
     /// tab of another profile would change session with no question asked
     /// (`asksBeforeProfileDrop` refuses the move, so the strip refuses the drop).
     func canDropOnFavorites(_ id: UUID, of profileID: Profile.ID) -> Bool {
-        guard case .tab = store.entry(withID: id) else { return false }
-        return !store.crossesProfile([id], to: .favorites(profileID))
+        // One row or several: the same rule (`favoritesRows`).
+        !favoritesRows(draggedSelection(id) ?? [id], of: profileID).isEmpty
+    }
+
+    /// The dragged rows a favorites strip takes: its own profile's plain
+    /// tabs. Folders and splits stay where they were (owner, 2026-12-02:
+    /// a drop takes what its place can hold).
+    func favoritesRows(_ ids: [UUID], of profileID: Profile.ID) -> [UUID] {
+        let tabs = store.entriesThatCanGo(ids, toFavoritesOf: profileID)
+        return store.crossesProfile(tabs, to: .favorites(profileID)) ? [] : tabs
+    }
+
+    /// The dragged rows a section's end (`parent`) takes: a favorites strip's own rule
+    /// (`favoritesRows`), else what `parent` can hold (`SidebarStore.entriesThatCanGo`).
+    func draggedRows(_ ids: [UUID], thatCanGoInto parent: SidebarStore.ItemParent) -> [UUID] {
+        if case .favorites(let profileID) = parent { return favoritesRows(ids, of: profileID) }
+        return store.entriesThatCanGo(ids, into: parent)
     }
 
     // MARK: - The pointer over another window

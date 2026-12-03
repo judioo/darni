@@ -14,6 +14,11 @@ extension BrowserViewModel {
     func handleSelectionClick(on id: UUID, in window: SidebarWindowID?,
                               modifiers: NSEvent.ModifierFlags = NSEvent.modifierFlags) -> Bool {
         let keys = modifiers.intersection([.shift, .command, .option, .control])
+        // ⌃⇧: Finder's deselect. Never a plain click: it shows no page and clears nothing.
+        if keys == [.control, .shift] {
+            handleControlShiftClick(on: id, in: window)
+            return true
+        }
         let spaceID = store.focusedSpaceID(in: window)
         guard keys == .shift || keys == .command, Self.isSelectableRow(store.entry(withID: id)),
               store.spaceContaining(entryID: id) == spaceID else {
@@ -25,6 +30,22 @@ extension BrowserViewModel {
         } else {
             store.toggleMultiSelection(id, inSpace: spaceID, in: window)
         }
+        return true
+    }
+
+    /// ⌃⇧-click on a sidebar row, as the owner does in Finder (2026-12-02):
+    /// a selected row leaves the window's selection and the rest stay
+    /// selected; no page is shown. A row outside the selection changes
+    /// nothing. The active row (the page on show) stays, as with ⌘-click.
+    ///
+    /// ⌃-click is a right-click on the Mac, so with a selection the click is
+    /// taken here and the row's menu does not open (it would act on the
+    /// selection, or drop it for a row outside). True: the click is taken.
+    /// False: there is no selection, and ⌃⇧-click is the ⌃-click it always was.
+    @discardableResult
+    func handleControlShiftClick(on id: UUID?, in window: SidebarWindowID?) -> Bool {
+        guard !showsPeek(in: window), let selection = store.multiSelection(in: window) else { return false }
+        if let id, selection.contains(id) { store.deselectFromMultiSelection(id, in: window) }
         return true
     }
 
@@ -289,29 +310,25 @@ extension BrowserViewModel {
 
     // MARK: - Drag
 
-    /// The rows a drag of `id` carries: the whole selection of the window it
-    /// began in when `id` is in it, else nil (the row alone, as before). A
-    /// drop in another window carries them too. Drops on the page edge or a
-    /// row's middle (stacking) still take the dragged row alone.
+    /// The rows a drop of `id` takes: every row the drag carries, in sidebar
+    /// order, when it began on a selected row (`rowsForDrag`); nil for a drag
+    /// of one row (the row alone, as before). The rows were fixed when the
+    /// drag began, so a drop in another window, or after the selection
+    /// ended, takes them all the same.
     func draggedSelection(_ id: UUID) -> [UUID]? {
-        let selection: [UUID]?
-        if let drag = sidebarDrag, drag.itemID == id, let window = drag.sourceWindow {
-            selection = activeSelectionIDs(in: window)
-        } else {
-            selection = keySelectionIDs
-        }
-        guard let selection, selection.contains(id) else { return nil }
-        return selection
+        sidebarDrag?.carriedRows(draggedFrom: id)
     }
 
-    /// Reorder: the dragged selection lands before or after `targetID`.
-    /// False: nothing moved and nothing was asked, so the caller moves the
-    /// dragged row alone. A drag that takes a tab group's last tabs out asks
-    /// first; the move then follows the answer, and this returns true.
+    /// Reorder: the dragged rows land before or after `targetID`, together
+    /// and in order; when the target is one of them the others gather
+    /// around it (`SidebarStore.moveEntries(_:relativeTo:after:)`). False:
+    /// nothing moved and nothing was asked. A drag that takes a tab group's
+    /// last tabs out asks first; the move then follows the answer, and this
+    /// returns true.
     @discardableResult
     func moveDraggedSelection(_ ids: [UUID], relativeTo targetID: UUID, after: Bool) -> Bool {
-        // The target among them: refused below, and the dragged row moves alone.
-        if !store.topmostEntries(ids).contains(targetID), asksBeforeProfileDrop(ids, to: .beside(targetID, after: after)) { return true }
+        guard store.canDropEntries(ids, beside: targetID) else { return false }
+        if asksBeforeProfileDrop(ids, to: .beside(targetID, after: after)) { return true }
         var moved = false
         let ran = takingFromTabGroups(ids, to: store.parent(of: targetID)) { [self] in
             guard let rows = store.moveEntries(ids, relativeTo: targetID, after: after), !rows.isEmpty else { return }
@@ -320,6 +337,14 @@ extension BrowserViewModel {
             loadSelectedIfNeeded()
         }
         return moved || !ran
+    }
+
+    /// Several dragged tabs dropped on the middle of a tab or split row
+    /// (`SidebarStore.canStackEntries`): they make a split with the tab, or
+    /// join the split, in order.
+    func stackDraggedRows(_ ids: [UUID], onto targetID: UUID) {
+        guard store.stackEntries(ids, onto: targetID) != nil else { return }
+        loadSelectedIfNeeded()
     }
 
     /// After a section's last row (pins into Pinned, unpins into Today).

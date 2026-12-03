@@ -58,6 +58,15 @@ extension SidebarStore {
         setMultiSelection(selection, in: window)
     }
 
+    /// ⌃⇧-click on a selected row (Finder's deselect): that row leaves the
+    /// selection and the rest stay. The active row stays, as with ⌘-click;
+    /// a row outside the selection, or no selection, changes nothing.
+    public func deselectFromMultiSelection(_ id: UUID, in window: SidebarWindowID?) {
+        guard var selection = multiSelectionByWindow[window] else { return }
+        selection.remove(id)
+        setMultiSelection(selection, in: window)
+    }
+
     /// A plain click, Esc, or the selection's command done.
     public func clearMultiSelection(in window: SidebarWindowID?) {
         guard multiSelectionByWindow[window] != nil else { return }
@@ -111,12 +120,7 @@ extension SidebarStore {
             if let groupID = tabGroupID(holding: id), tabGroupPlaces(of: groupID).contains(where: { set.contains($0.referenceID) }) {
                 return false
             }
-            var folder = parentFolderID(of: id)
-            while let current = folder {
-                if set.contains(current) { return false }
-                folder = parentFolderID(of: current)
-            }
-            return true
+            return !isInside(id, anyOf: set)
         }
     }
 
@@ -202,11 +206,27 @@ extension SidebarStore {
     }
 
     /// A drag of several rows dropped before or after `targetID`: they land
-    /// there together, in order. Refused (nil) when the target is one of them.
+    /// there together, in order, with no gaps between them. When the target
+    /// is one of them the others gather around it, those above it just
+    /// before it and those below just after (two rows apart come together,
+    /// as in Finder, owner 2026-12-02); the target stays where it is.
+    /// Refused (nil) when the target is inside one of the rows (a folder's).
+    /// Rows the target's container cannot take stay where they were.
     @discardableResult
     public func moveEntries(_ ids: [UUID], relativeTo targetID: UUID, after: Bool) -> [UUID]? {
         let entries = topmostEntries(ids)
-        guard !entries.contains(targetID) else { return nil }
+        guard !isInside(targetID, anyOf: Set(entries)) else { return nil }
+        guard let gatherAt = entries.firstIndex(of: targetID) else {
+            return place(entries, relativeTo: targetID, after: after)
+        }
+        // Above the target, in order: each lands just before it, after the one before.
+        let above = entries[..<gatherAt].filter { moveItem($0, relativeTo: targetID, after: false) }
+        let below = place(Array(entries[(gatherAt + 1)...]), relativeTo: targetID, after: true)
+        return above + below
+    }
+
+    /// Each row in turn just after the last one placed, the first beside `targetID`.
+    private func place(_ entries: [UUID], relativeTo targetID: UUID, after: Bool) -> [UUID] {
         var anchor = targetID, placeAfter = after
         return entries.filter { id in
             guard moveItem(id, relativeTo: anchor, after: placeAfter) else { return false }
@@ -214,6 +234,16 @@ extension SidebarStore {
             placeAfter = true
             return true
         }
+    }
+
+    /// Whether `id` is inside one of `folders` (at any depth).
+    func isInside(_ id: UUID, anyOf folders: Set<UUID>) -> Bool {
+        var folder = parentFolderID(of: id)
+        while let current = folder {
+            if folders.contains(current) { return true }
+            folder = parentFolderID(of: current)
+        }
+        return false
     }
 
     /// A drag of several rows dropped after a container's last row.

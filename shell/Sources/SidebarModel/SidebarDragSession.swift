@@ -10,15 +10,34 @@ import Foundation
 /// (`SidebarDragPayload.load`). The drop was accepted and then moved nothing
 /// (owner, 2026-11-23: a tab dragged from one window's sidebar to another's).
 public struct SidebarDragSession: Equatable, Sendable {
+    /// The row the drag began on: the one under the pointer.
     public var itemID: UUID
+    /// Every row the drag carries, in sidebar order, `itemID` among them: the
+    /// window's whole selection when the drag began on a selected row (as in
+    /// Finder, owner 2026-12-02), else `itemID` alone. Fixed when the drag
+    /// begins, so a selection that ends on the way (a space switch under a
+    /// held drag) still drops whole.
+    public private(set) var itemIDs: [UUID]
     /// The window the drag began in; nil when it is not known (a bare view).
     public var sourceWindow: SidebarWindowID?
     /// The other windows the drag has been over.
     public private(set) var reached: Set<SidebarWindowID> = []
 
-    public init(itemID: UUID, sourceWindow: SidebarWindowID?) {
+    public init(itemID: UUID, sourceWindow: SidebarWindowID?, itemIDs: [UUID]? = nil) {
         self.itemID = itemID
         self.sourceWindow = sourceWindow
+        let carried = itemIDs ?? [itemID]
+        self.itemIDs = carried.contains(itemID) && Set(carried).count == carried.count ? carried : [itemID]
+    }
+
+    /// Whether the drag carries several rows (the stacked drag image, every
+    /// drop target taking them all).
+    public var carriesSeveral: Bool { itemIDs.count > 1 }
+
+    /// The rows a drop of `id` takes, when `id` is this drag's row and it
+    /// carries several; nil otherwise (one row, as before).
+    public func carriedRows(draggedFrom id: UUID) -> [UUID]? {
+        id == itemID && carriesSeveral ? itemIDs : nil
     }
 
     /// Whether the drag began in `window`. An unknown window on either side

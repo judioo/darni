@@ -135,8 +135,8 @@ final class SidebarListController: NSObject, NSTableViewDataSource, NSTableViewD
     private var opensDropAreas = false
     private var measured: [SidebarListRow.ID: Double] = [:]
     private let heights = SidebarListHeights.sidebar
-    private weak var tableView: NSTableView?
-    private var isActive = true
+    private(set) weak var tableView: NSTableView?
+    private(set) var isActive = true
     private var heightsPending: Set<SidebarListRow.ID> = []
     private var shownSelection: UUID?
     private var shownReveal: SidebarReveal?
@@ -147,6 +147,8 @@ final class SidebarListController: NSObject, NSTableViewDataSource, NSTableViewD
     /// menu closes: without this the menu was gone by then and no item ran.
     private var shownEmptySpaceMenu: NSMenu?
     private var observers: [NSObjectProtocol] = []
+    /// Takes ⌃⇧-click on a row while there is a selection (`takesControlShiftClick`).
+    private var controlShiftClickMonitor: Any?
     /// A scroll gesture is moving the list: rows passing under a still
     /// pointer stay plain until it ends.
     private(set) var isLiveScrolling = false
@@ -239,6 +241,9 @@ final class SidebarListController: NSObject, NSTableViewDataSource, NSTableViewD
         rowKeys.onEscape = { [weak self] in self?.model.restorePageFocus() }
         scroll.addSubview(rowKeys)
         model.sidebarRowKeyboardHolders.append { [weak self] id in self?.holdKeyboard(onRow: id) ?? .gone }
+        controlShiftClickMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+            self?.takesControlShiftClick(event) == true ? nil : event
+        }
         return scroll
     }
 
@@ -276,6 +281,8 @@ final class SidebarListController: NSObject, NSTableViewDataSource, NSTableViewD
         observers = []
         externalDragTimer?.invalidate()
         hoverPreview.invalidate()
+        if let controlShiftClickMonitor { NSEvent.removeMonitor(controlShiftClickMonitor) }
+        controlShiftClickMonitor = nil
     }
 
     // MARK: Live rows
@@ -598,6 +605,7 @@ final class SidebarListController: NSObject, NSTableViewDataSource, NSTableViewD
         }
         let cell = SidebarListCellView(root: root)
         cell.identifier = Self.cellID
+        cell.hosting.multiDragItems = { [weak self] host, items in self?.multiDragItems(in: host, original: items) }
         return cell
     }
 }
@@ -732,7 +740,7 @@ enum SidebarListCellCounters {
 
 /// A reusable cell: one hosting view filling it.
 private final class SidebarListCellView: NSView {
-    let hosting: NSHostingView<SidebarListCell>
+    let hosting: SidebarCountingHostingView<SidebarListCell>
 
     init(root: SidebarListCell) {
         hosting = SidebarCountingHostingView(rootView: root)

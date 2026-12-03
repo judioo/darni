@@ -339,6 +339,7 @@ struct SidebarRowDropDelegate: DropDelegate {
         guard let draggedItemID, draggedItemID != target.id,
               let draggedEntry = model.store.entry(withID: draggedItemID) else { return nil }
         let fraction = info.location.y / max(rowHeight, 1)
+        if let rows = model.draggedSelection(draggedItemID) { return position(carrying: rows, fraction: fraction) }
         switch target {
         case .folder(let folder):
             let canEnter: Bool
@@ -360,6 +361,30 @@ struct SidebarRowDropDelegate: DropDelegate {
         case .easel:
             break
         }
+        return fraction < 0.5 ? .before : .after
+    }
+
+    /// A drag of several rows (a selection): into a folder or a tab group
+    /// when one of them can go in, stacked with a tab or split when all of
+    /// them can (`SidebarStore.canStackEntries`), else beside the row when
+    /// one of them can land there. Nil: no place here (`.forbidden`).
+    private func position(carrying rows: [UUID], fraction: CGFloat) -> SidebarDropPosition? {
+        let store = model.store
+        switch target {
+        case .folder(let folder):
+            if store.canDropEntries(rows, intoFolder: folder.id), (0.25 ... 0.75).contains(fraction) { return .into }
+        case .tabGroup(let reference):
+            if store.canDropEntries(rows, intoTabGroup: reference.groupID), (0.25 ... 0.75).contains(fraction) { return .into }
+        case .tab, .split:
+            if store.canStackEntries(rows, onto: target.id), (0.3 ... 0.7).contains(fraction) {
+                if SidebarGroupingDwell.isReady(over: target.id) { return .into }
+            } else {
+                _ = SidebarGroupingDwell.isReady(over: nil)
+            }
+        case .easel:
+            break
+        }
+        guard store.canDropEntries(rows, beside: target.id) else { return nil }
         return fraction < 0.5 ? .before : .after
     }
 
@@ -431,7 +456,7 @@ struct SidebarRowDropDelegate: DropDelegate {
         }
         guard let draggedItemID, let position = position(for: info) else { return false }
         withAnimation(.easeInOut(duration: 0.15)) {
-            // A selected row carries the window's whole selection.
+            // A drag begun on a selected row carries the whole selection (`rowsForDrag`).
             let selection = model.draggedSelection(draggedItemID)
             switch (position, target) {
             case (.into, .folder(let folder)):
@@ -441,11 +466,12 @@ struct SidebarRowDropDelegate: DropDelegate {
                 if let selection { model.addTabs(selection, toGroup: reference.groupID) }
                 else { model.addTab(draggedItemID, toGroup: reference.groupID) }
             case (.into, _):
-                model.combineIntoSplit(draggedItemID, onto: target.id)
+                if let selection { model.stackDraggedRows(selection, onto: target.id) }
+                else { model.combineIntoSplit(draggedItemID, onto: target.id) }
             case (.before, _), (.after, _):
                 let after = position == .after
-                if let selection, model.moveDraggedSelection(selection, relativeTo: target.id, after: after) { break }
-                model.moveItem(draggedItemID, relativeTo: target.id, after: after)
+                if let selection { model.moveDraggedSelection(selection, relativeTo: target.id, after: after) }
+                else { model.moveItem(draggedItemID, relativeTo: target.id, after: after) }
             }
         }
         SidebarDropHaptics.dropped(moved: true)
@@ -524,10 +550,15 @@ struct SectionEndDropZone: View {
         }
 
         /// Another profile's favorites take no drop (`asksBeforeProfileDrop`
-        /// refuses the move): the zone says so instead of accepting it.
+        /// refuses the move): the zone says so instead of accepting it. A
+        /// drag of several rows is refused when the zone can take none of
+        /// them (folders after Today's last row, no plain tab for favorites).
         private func refuses(_ id: UUID?) -> Bool {
-            guard let id, case .favorites(let profileID) = zone.model.store.resolvedParent(zone.destination) else { return false }
-            return zone.model.store.crossesProfile([id], to: .favorites(profileID))
+            guard let id else { return false }
+            let model = zone.model, parent = model.store.resolvedParent(zone.destination)
+            if let rows = model.draggedSelection(id) { return model.draggedRows(rows, thatCanGoInto: parent).isEmpty }
+            guard case .favorites(let profileID) = parent else { return false }
+            return model.store.crossesProfile([id], to: .favorites(profileID))
         }
 
         func dropUpdated(info: DropInfo) -> DropProposal? {
@@ -559,7 +590,11 @@ struct SectionEndDropZone: View {
             let store = zone.model.store
             let count = store.entries(in: store.resolvedParent(zone.destination)).filter { $0.id != dragged }.count
             withAnimation(.easeInOut(duration: 0.15)) {
-                if let selection = zone.model.draggedSelection(dragged) {
+                if var selection = zone.model.draggedSelection(dragged) {
+                    // A favorites strip takes its own rule's rows; any other end moves what it can (`moveEntries`).
+                    if case .favorites = store.resolvedParent(zone.destination) {
+                        selection = zone.model.draggedRows(selection, thatCanGoInto: store.resolvedParent(zone.destination))
+                    }
                     zone.model.moveDraggedSelection(selection, appendingTo: zone.destination)
                 } else {
                     zone.model.moveItem(dragged, to: zone.destination, index: count)

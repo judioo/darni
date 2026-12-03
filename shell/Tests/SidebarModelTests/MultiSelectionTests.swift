@@ -292,8 +292,9 @@ final class MultiSelectionTests: XCTestCase {
         XCTAssertEqual(f.store.moveEntries([f.mail.id, f.google[2].id], relativeTo: f.google[0].id, after: true),
                        [f.mail.id, f.google[2].id])
         XCTAssertEqual(f.store.outline(for: f.space).today.map(\.id), [f.google[0].id, f.mail.id, f.google[2].id, f.google[1].id])
-        XCTAssertNil(f.store.moveEntries([f.mail.id, f.google[0].id], relativeTo: f.google[0].id, after: false),
-                     "the target is one of the rows")
+        // The target is one of the rows: the others gather around it (owner, 2026-12-02).
+        XCTAssertEqual(f.store.moveEntries([f.google[0].id, f.google[2].id], relativeTo: f.google[0].id, after: false), [f.google[2].id])
+        XCTAssertEqual(f.store.outline(for: f.space).today.map(\.id), [f.google[0].id, f.google[2].id, f.mail.id, f.google[1].id])
         // Appended to Pinned, folder and its contents as one.
         XCTAssertEqual(f.store.moveEntries([f.google[0].id, f.google[1].id], appendingTo: .section(spaceID: f.space, section: .pinned)),
                        [f.google[0].id, f.google[1].id])
