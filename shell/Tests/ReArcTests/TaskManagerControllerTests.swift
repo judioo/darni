@@ -793,12 +793,18 @@ final class TaskManagerControllerTests: XCTestCase {
             syncEngine: LocalSyncEngine(),
             faviconStore: FaviconStore(directory: nil)
         )
+        model.externalLinkDefaults = UserDefaults(suiteName: "TaskManagerControllerTests.\(UUID().uuidString)")!
         XCTAssertEqual(ShellMenus.taskManager(model).map { $0.map(\.title) }, [["Task Manager"]])
-        let menu = SidebarEmptySpaceMenu.menu(model: model, spaceID: model.store.activeSpaceID)
-        let items = menu.items
+        // Tab groups are on by default (owner, 2026-12-03); the setting decides New Tab Group only.
+        model.tabGroupsEnabled = true
+        let items = SidebarEmptySpaceMenu.menu(model: model, spaceID: model.store.activeSpaceID).items
         XCTAssertEqual(items.last?.title, "Task Manager", "Chrome's place for it: the last item")
         XCTAssertEqual(items.dropLast().last?.isSeparatorItem, true, "after a divider")
-        XCTAssertEqual(items.filter { !$0.isSeparatorItem }.map(\.title), ["New Tab", "New Folder", "Reopen Closed Tab", "Task Manager"])
+        XCTAssertEqual(items.filter { !$0.isSeparatorItem }.map(\.title),
+                       ["New Tab", "New Folder", "New Tab Group", "Reopen Closed Tab", "Task Manager"])
+        model.tabGroupsEnabled = false
+        let off = SidebarEmptySpaceMenu.menu(model: model, spaceID: model.store.activeSpaceID).items
+        XCTAssertEqual(off.filter { !$0.isSeparatorItem }.map(\.title), ["New Tab", "New Folder", "Reopen Closed Tab", "Task Manager"])
     }
 
     // MARK: The row menu holds the table still
