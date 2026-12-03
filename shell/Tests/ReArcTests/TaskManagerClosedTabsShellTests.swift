@@ -392,6 +392,28 @@ final class TaskManagerClosedTabsShellTests: XCTestCase {
         XCTAssertEqual(controller.closeNote, "Closed “Bank” · measuring…")
     }
 
+    /// What the self-test's closed-tab step asks of a renderer's pid: running, or ended
+    /// (collected or not), and never true for a process that is not Darni's child.
+    func testAChildIsRunningUntilItEndsCollectedOrNot() throws {
+        var pid: pid_t = 0
+        let arguments: [UnsafeMutablePointer<CChar>?] = [strdup("/bin/sleep"), strdup("30"), nil]
+        defer { arguments.forEach { free($0) } }
+        XCTAssertEqual(posix_spawn(&pid, "/bin/sleep", nil, nil, arguments, nil), 0)
+        XCTAssertTrue(TaskManagerProcessControl.isRunningChild(pid))
+        XCTAssertTrue(TaskManagerProcessControl.terminate(pid), "End task's signal, to a child")
+        // Ended, not collected: a zombie still has its pid.
+        var info = siginfo_t()
+        XCTAssertEqual(waitid(P_PID, id_t(pid), &info, WEXITED | WNOWAIT), 0)
+        XCTAssertEqual(kill(pid, 0), 0, "the pid still answers")
+        XCTAssertFalse(TaskManagerProcessControl.isRunningChild(pid), "an ended process is not running, collected or not")
+        var status: Int32 = 0
+        XCTAssertEqual(waitpid(pid, &status, 0), pid)
+        XCTAssertFalse(TaskManagerProcessControl.isRunningChild(pid))
+        XCTAssertFalse(TaskManagerProcessControl.isRunningChild(1), "launchd is running, and no child of this process")
+        XCTAssertFalse(TaskManagerProcessControl.isRunningChild(getpid()))
+        XCTAssertFalse(TaskManagerProcessControl.isRunningChild(0))
+    }
+
     func testClosingAPinnedTabUnloadsItAndIsNoClose() throws {
         // "shown" is on screen; the pinned tab that closes is behind it.
         let (model, tabs) = makeModel(["shown", "pinned"], kind: .pinned)

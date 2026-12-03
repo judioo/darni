@@ -102,6 +102,17 @@ enum TaskManagerProcessControl {
         return Int32(bitPattern: info.pbi_ppid)
     }
 
+    /// A process Darni started that has not ended. A process that ended and
+    /// was not yet collected (a zombie) has; a pid another program got since
+    /// is no child of Darni's.
+    static func isRunningChild(_ pid: Int32) -> Bool {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard pid > 0, proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return false }
+        // 5 is SZOMB (<sys/proc.h>).
+        return Int32(bitPattern: info.pbi_ppid) == getpid() && info.pbi_status != 5
+    }
+
     /// Chrome's End task (`task_manager::Task::Kill`): SIGTERM. Only to a
     /// process ReArc started, so a pid that another program now has is never
     /// signalled.

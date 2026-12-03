@@ -1849,6 +1849,7 @@ final class ChromiumSelfTest {
         try await prerenderChecks(model: model, store: store)
         try await taskManagerChecks(model: model, store: store, window: first)
         try await unloadShownTabChecks(model: model, store: store)
+        try await closedTabChecks(model: model, store: store, window: first)
         try await contentBlockingChecks(model: model, store: store)
         try await readerViewChecks(model: model, store: store)
         try await readerLazyPicturesChecks(model: model, store: store)
@@ -6920,6 +6921,221 @@ extension ChromiumSelfTest {
         try check(manager.selection.isEmpty, "the ended process is still selected")
         log("PASS task manager: one window, Darni's stack first, GPU process, the page's row Active with memory and CPU, filter, search, "
             + "an unloaded tab's row, no reading while closed, End task left the tab crashed and took process \(pid) off the list")
+    }
+
+    /// What a closed tab leaves running (docs/releases/next/task-manager-closed-tabs.md, and
+    /// security's conditions for the merge of t3/task-manager-closed-tabs).
+    ///
+    /// 1. A plain page. Its renderer ends as its tab closes (`TransientKeepAlivePolicy` is in the
+    ///    engine's off list; the 159 testing config kept it about 23 s). Still running 5 s after
+    ///    the close fails the step. The Task Manager's strip then says what the close freed.
+    /// 2. A page with a service worker, and a tab of another site open beside it. The worker keeps
+    ///    the renderer after the close: within 5 s the Task Manager lists it as "Closed tab:
+    ///    <title>, still running", not in Darni's own stack, and once the close is measured (5 s
+    ///    after it) the strip says a process still runs. A second tab of the worker's site is
+    ///    opened while the window does not read: where the engine puts its page in the kept
+    ///    process, End task on the row the window still shows ends nothing and the strip says why
+    ///    (security's must-fix). End task on the closed tab's row then ends that process and no
+    ///    other: the tab beside it is still running and its page still answers.
+    ///
+    /// Each of the step's two pages has a host of its own (`SelfTestClosedTabFixture`), so no
+    /// other page of the run shares its renderer. Pids are read from the Task Manager's rows.
+    /// Nothing asks, and nothing of the screen is read. About 13 s.
+    @MainActor
+    private func closedTabChecks(model: BrowserViewModel, store: SidebarStore, window: NSWindow) async throws {
+        typealias Fixture = SelfTestClosedTabFixture
+        func uptime() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
+        let began = uptime()
+        let previous = store.selectedTab?.id
+        let manager = model.taskManager
+        let saved = (filter: manager.filter, search: manager.search, sort: manager.sort, expanded: manager.expanded)
+        var opened: [Tab.ID] = []
+        defer {
+            model.taskManagerWindow?.close()
+            manager.filter = saved.filter
+            manager.search = saved.search
+            manager.sort = saved.sort
+            manager.expanded = saved.expanded
+            manager.selection = []
+            for id in opened where store.tab(withID: id) != nil { model.closeTab(id) }
+            if let previous { model.selectTab(previous) }
+            window.makeKeyAndOrderFront(nil)
+        }
+        /// A new Today tab on `path` of `host` at the fixture server's port, selected and loading.
+        func open(_ title: String, host: String, path: String) throws -> (tab: Tab, engine: ChromiumEngine) {
+            guard let url = Fixture.url(base: serverBase, host: host, path: path) else {
+                throw Failure(description: "no address for \(host)\(path) from \(serverBase)")
+            }
+            let tab = store.addTab(kind: .today, title: title, url: url)
+            opened.append(tab.id)
+            model.selectTab(tab.id)
+            let engine = try shellEngine(model, tab)
+            loadShellTab(model, tab, engine, url)
+            return (tab, engine)
+        }
+        /// The tab's stack at the Task Manager's last reading, and the process its page runs in.
+        func page(_ engine: ChromiumEngine) -> (stack: TaskManagerStack, pid: Int32)? {
+            guard let stack = manager.allStacks.first(where: { $0.id == "tab/\(engine.tabID)" }),
+                  let pid = stack.members.first(where: { $0.task.kind == .tab })?.pid else { return nil }
+            return (stack, pid)
+        }
+        func isRunning(_ pid: Int32) -> Bool { TaskManagerProcessControl.isRunningChild(pid) }
+        func rows() -> String { manager.rows.map { "\($0.pids) \($0.title)" }.joined(separator: " | ") }
+        func closeEvent(_ tab: Tab) -> TaskManagerTabEvent? {
+            manager.history[TaskManagerStack.historyKey(sidebarID: tab.id.uuidString)]?.closeEvent
+        }
+
+        model.showTaskManager()
+        try check(manager.isPolling, "the Task Manager does not read with its window shown")
+        manager.filter = .all
+        manager.search = ""
+        manager.sort = nil
+
+        // 1. A plain page: its process ends with its tab.
+        let (plain, plainEngine) = try open("Closed tab: plain", host: Fixture.plainHost, path: Fixture.plainPath)
+        try await wait("the plain page loaded", timeout: 10) { plainEngine.pageTitle == Fixture.plainTitle && !plainEngine.isLoading }
+        try await wait("the Task Manager's reading with the plain page", timeout: 5) { page(plainEngine)?.stack.name == Fixture.plainTitle }
+        guard let plainPID = page(plainEngine)?.pid else { throw Failure(description: "no process for the plain page: \(rows())") }
+        try check(plainPID != getpid() && isRunning(plainPID) && manager.groups.first { $0.pid == plainPID }?.tabIDs == [plainEngine.tabID],
+                  "the plain page's renderer \(plainPID) is not its own: tabs \(manager.groups.first { $0.pid == plainPID }?.tabIDs ?? [])")
+        let plainClosed = uptime()
+        model.closeTab(plain.id)
+        let plainEnded = await eventually(timeout: 5) { !isRunning(plainPID) }
+        let plainTook = uptime() - plainClosed
+        try check(plainEnded, String(format: "the closed plain page's renderer (pid %d) is still running %.1f s after its tab closed: "
+                                     + "with TransientKeepAlivePolicy off it ends at once", plainPID, plainTook))
+        try check(store.tab(withID: plain.id) == nil, "the closed plain tab is still in the sidebar")
+        try await wait("the plain page's close measured", timeout: 5) {
+            guard let event = closeEvent(plain), case .freed(_, false) = event.effect else { return false }
+            return event.stillRunning == 0
+        }
+        let plainStrip = manager.closeNote ?? ""
+        try check(plainStrip.hasPrefix("Closed ") && plainStrip.contains("freed"), "the strip after the plain page's close: \"\(plainStrip)\"")
+        try check(!manager.groups.contains { $0.pid == plainPID }, "the ended renderer \(plainPID) is still listed: \(rows())")
+
+        // 2. A page with a service worker, and a tab of another site beside it.
+        let (other, otherEngine) = try openFixtureTab(model, store, title: "Closed tab: beside", path: "/a")
+        opened.append(other.id)
+        let (worker, workerEngine) = try open("Closed tab: worker", host: Fixture.workerHost, path: Fixture.workerPath)
+        try await wait("the service worker's answer, and the page beside it", timeout: 12) {
+            let title = workerEngine.pageTitle ?? ""
+            return (title == Fixture.workerTitle || title.hasPrefix(Fixture.workerFailedPrefix))
+                && otherEngine.pageTitle == Self.titleA && !otherEngine.isLoading
+        }
+        try check(workerEngine.pageTitle == Fixture.workerTitle, "the fixture's service worker did not start: \(workerEngine.pageTitle ?? "")")
+        try await wait("the Task Manager's reading with the worker page and the page beside it", timeout: 5) {
+            page(workerEngine)?.stack.name == Fixture.workerTitle && page(otherEngine) != nil
+        }
+        guard let workerPID = page(workerEngine)?.pid, let otherPID = page(otherEngine)?.pid else {
+            throw Failure(description: "no process for the worker page or the page beside it: \(rows())")
+        }
+        try check(workerPID != otherPID && manager.groups.first { $0.pid == workerPID }?.tabIDs == [workerEngine.tabID],
+                  "the worker page's renderer \(workerPID) is not its own (beside it: \(otherPID)): "
+                    + "tabs \(manager.groups.first { $0.pid == workerPID }?.tabIDs ?? [])")
+
+        /// The row of what a closed tab left running in the worker page's process.
+        func closedRow() -> TaskManagerRow? { manager.rows.first { $0.title.hasPrefix("Closed tab") && $0.pids == [workerPID] } }
+        let closedTitle = "Closed tab: \(Fixture.workerTitle), still running"
+        let workerClosed = uptime()
+        model.closeTab(worker.id)
+        let listed = await eventually(timeout: 5) { closedRow()?.title == closedTitle }
+        let listedTook = uptime() - workerClosed
+        try check(listed, String(format: "no row \"%@\" %.1f s after the close (the worker's process %d is %@): %@", closedTitle, listedTook,
+                                 workerPID, isRunning(workerPID) ? "running" : "gone", rows()))
+        try check(isRunning(workerPID), "the worker's process \(workerPID) is listed and is not running")
+        try check(manager.allStacks.first { $0.kind == .browser }?.pids.contains(workerPID) == false,
+                  "the closed tab's process \(workerPID) is in Darni's own stack")
+        try check(closedRow()?.isKillable == true && !manager.rows.contains { $0.id == "tab/\(workerEngine.tabID)" },
+                  "the closed tab's row: \(rows())")
+        try check(manager.closeNote != nil, "the strip has no line for the close")
+
+        // The site again, in a new tab, while the window does not read: its "Closed tab" row is
+        // then as old as a row gets. The page is outside the worker's scope.
+        var recheck = "the engine gave the site's new tab a process of its own, so End task's second look had nothing to refuse"
+        manager.selection = Set(closedRow()?.selectionKeys ?? [])
+        manager.stopPolling()
+        let (again, againEngine) = try open("Closed tab: same site", host: Fixture.workerHost, path: "/search")
+        try await wait("the site's second page loaded", timeout: 10) { againEngine.pageTitle == "search results" && !againEngine.isLoading }
+        // The engine's list now, not the window's.
+        let now = await ChromiumTaskManagerSource(runtime: runtime, model: model).sample()
+        let placed = now.processes.first { process in
+            process.kind == .renderer
+                && (process.details.map { $0.mainFrameTabIDs.contains(againEngine.tabID) } ?? process.tabIDs.contains(againEngine.tabID))
+        }?.pid
+        guard let againPID = placed else { throw Failure(description: "the engine lists no process for the site's second page") }
+        if againPID == workerPID {
+            if !manager.isPolling, closedRow() != nil, manager.canEndSelection {
+                manager.endTask()
+                let asked = manager.endQuestion != nil
+                if asked { manager.answerEndQuestion(false) }
+                try check(!asked, "End task asked about a closed tab's row")
+                let said = await eventually(timeout: 5) { manager.endNotice != nil }
+                try check(isRunning(workerPID), "End task on the old \"Closed tab\" row ended process \(workerPID), which runs the site's new tab")
+                try check(said && manager.endNotice?.contains("now runs the open tab") == true,
+                          "End task left the process running and the strip does not say why: \(manager.endNotice ?? "no line")")
+                try check(closedRow() == nil && page(againEngine)?.pid == workerPID,
+                          "after End task's second look the process is not listed under the open tab: \(rows())")
+                try await checkRendererAlive(againEngine, after: "End task on the old Closed tab row")
+                recheck = "the engine put the site's new tab in the kept process: End task on the old row ended nothing, "
+                    + "and the strip said \"\(manager.endNotice ?? "")\""
+            } else {
+                recheck = "the engine put the site's new tab in the kept process, and the window had read again before End task "
+                    + "(reading \(manager.isPolling)): End task's second look not exercised"
+                log("NOTE closed tabs: \(recheck)")
+            }
+            // Closed again, the process is what that tab left running.
+            manager.startPolling()
+            try await wait("the Task Manager's reading with the site's second page", timeout: 5) { page(againEngine)?.pid == workerPID }
+            model.closeTab(again.id)
+            try await wait("the kept process listed as the second closed tab's", timeout: 5) { closedRow() != nil }
+        } else {
+            manager.startPolling()
+            model.closeTab(again.id)
+            let againEnded = await eventually(timeout: 5) { !isRunning(againPID) }
+            try check(againEnded, "the site's second page had process \(againPID) to itself, and it is still running 5 s after its tab closed")
+            try await wait("the closed tab's row after the window read again", timeout: 5) { closedRow()?.title == closedTitle }
+        }
+        try check(isRunning(workerPID), "the worker's process \(workerPID) ended before End task")
+
+        // The close is measured 5 s after it, while a process still runs: the strip then says so.
+        let measured = await eventually(timeout: max(1, workerClosed + 9 - uptime())) {
+            guard let event = closeEvent(worker), case .freed = event.effect else { return false }
+            return event.stillRunning >= 1 && (manager.closeNote ?? "").contains("still running")
+        }
+        try check(measured, String(format: "%.1f s after the close the strip does not say a process still runs: \"%@\" (the close: %@)",
+                                   uptime() - workerClosed, manager.closeNote ?? "no line", String(describing: closeEvent(worker)?.effect)))
+        let strip = manager.closeNote ?? ""
+
+        // End task on the closed tab's row: that process, and no other.
+        guard let row = closedRow() else { throw Failure(description: "the closed tab's row is gone before End task: \(rows())") }
+        let rowTitle = row.title
+        let pagesBefore = manager.groups.filter { !$0.tabIDs.isEmpty && $0.pid != workerPID }.map(\.pid)
+        try check(pagesBefore.contains(otherPID) && isRunning(otherPID), "the page beside it lost its process \(otherPID) before End task")
+        manager.selection = Set(row.selectionKeys)
+        try check(manager.canEndSelection, "End task is off for the closed tab's row")
+        let endPressed = uptime()
+        manager.endTask()
+        let asked = manager.endQuestion != nil
+        if asked { manager.answerEndQuestion(false) }
+        try check(!asked, "End task asked about a closed tab's row")
+        let ended = await eventually(timeout: 5) { !isRunning(workerPID) }
+        let endTook = uptime() - endPressed
+        try check(ended, String(format: "End task on \"%@\" did not end process %d in %.1f s (the strip: %@)", rowTitle, workerPID, endTook,
+                                manager.endNotice ?? "no line"))
+        try await wait("the ended process off the Task Manager's list", timeout: 5) { closedRow() == nil && !manager.groups.contains { $0.pid == workerPID } }
+        let lost = pagesBefore.filter { !isRunning($0) }
+        try check(lost.isEmpty, "End task on the closed tab's row also ended \(lost)")
+        try check(store.tab(withID: other.id) != nil && !otherEngine.isCrashed && page(otherEngine)?.pid == otherPID,
+                  "the tab beside the closed one: crashed \(otherEngine.isCrashed), process \(String(describing: page(otherEngine)?.pid)) (was \(otherPID))")
+        try await checkRendererAlive(otherEngine, after: "End task on the closed tab's row")
+        let otherTitle = (try? await otherEngine.evaluate("document.title", in: .page)) as? String
+        try check(otherTitle == Self.titleA, "the page beside the closed tab answers \(otherTitle ?? "nothing")")
+
+        log(String(format: "PASS closed tabs: a plain page's renderer (pid %d) ended %.2f s after its tab closed, strip \"%@\"; "
+                   + "a page with a service worker left pid %d running, listed as \"%@\" %.2f s after the close, strip \"%@\"; %@; "
+                   + "End task on \"%@\" ended pid %d and no other in %.2f s, and the tab beside it (pid %d) still answers; %.1f s",
+                   plainPID, plainTook, plainStrip, workerPID, closedTitle, listedTook, strip, recheck, rowTitle, workerPID, endTook, otherPID,
+                   uptime() - began))
     }
 
     /// Unloading the tab on screen from the Task Manager (owner's recording,

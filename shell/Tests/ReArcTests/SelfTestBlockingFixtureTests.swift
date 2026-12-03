@@ -100,6 +100,8 @@ final class SelfTestBlockingFixtureTests: XCTestCase {
         let entries = rules.dropFirst("--host-resolver-rules=".count).components(separatedBy: ", ")
         XCTAssertEqual(entries, ["MAP \(SelfTestBlockingFixture.trackerHost) 127.0.0.1", "MAP \(SelfTestBlockingFixture.adHost) 127.0.0.1",
                                  "MAP \(SelfTestBlockingFixture.siteHost) 127.0.0.1",
+                                 // The closed-tab step's two pages (`SelfTestClosedTabFixture`).
+                                 "MAP closed-tab-plain.localhost 127.0.0.1", "MAP closed-tab-worker.localhost 127.0.0.1",
                                  "MAP * ~NOTFOUND", "EXCLUDE 127.0.0.1", "EXCLUDE localhost"])
         // The page's own site sits under a suffix the shell's guess does not know: the guess is the suffix.
         XCTAssertEqual(SelfTestBlockingFixture.siteHost, "rearc_selftest.azurewebsites.net")

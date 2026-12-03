@@ -682,7 +682,8 @@ final class LoopbackFixtureServer {
             return plain(connection, path: path, status: "302 Found", headers: "Location: /download/rearc-redirected.bin\r\n")
         }
         if route == "/no-content" { return plain(connection, path: path, status: "204 No Content", headers: "") }
-        let extra = route == "/image/tenor.gif" ? (body: linkedGIF, type: "image/gif") : blockingScript(path) ?? SelfTestReaderFixture.response(forPathAndQuery: path) ?? settings.routes(route)
+        let extra = route == "/image/tenor.gif" ? (body: linkedGIF, type: "image/gif") : blockingScript(path) ?? SelfTestReaderFixture.response(forPathAndQuery: path)
+            ?? SelfTestClosedTabFixture.response(forPath: route) ?? settings.routes(route)
         let body = isIcon || extra != nil ? nil : pages[route]
         let found = isIcon || body != nil || extra != nil
         log("[fixture] GET \(path) -> \(found ? 200 : 404)")

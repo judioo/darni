@@ -381,11 +381,14 @@ enum ChromiumLaunchArguments {
     /// server's of the blocking fixture (`SelfTestBlockingFixture`), which
     /// the built-in lists block, and the site under a private suffix that the
     /// fixture's page is also loaded from. Chromium takes the first rule that matches,
-    /// so they go before the rule for every other name.
+    /// so they go before the rule for every other name. So do the two hosts of
+    /// the closed-tab step's pages (`SelfTestClosedTabFixture`): names under
+    /// `.localhost`, which "EXCLUDE localhost" does not cover.
     static let selfTestNoOutsideNetworkSwitches = [
         "--disable-background-networking",
         "--disable-component-update",
-        "--host-resolver-rules=\(SelfTestBlockingFixture.resolverRules), MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost",
+        "--host-resolver-rules=\(SelfTestBlockingFixture.resolverRules), \(SelfTestClosedTabFixture.resolverRules), "
+            + "MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost",
     ]
 
     /// Self-test only: Chromium shows autofill suggestions only while the
