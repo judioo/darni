@@ -188,6 +188,7 @@ final class SidebarPlainRowCell: NSView {
             fill.hoverColor = NSColor(chrome.rowHover).cgColor
             fill.multiSelectedColor = NSColor(chrome.rowMultiSelected).cgColor
             fill.shadowOpacity = chrome.isDark ? 0.3 : 0.08
+            fill.ringColor = NSColor(chrome.accent).withAlphaComponent(SidebarKeyboardRing.opacity).cgColor
         }
         updateFill()
         needsLayout = true
@@ -382,7 +383,13 @@ final class SidebarPlainRowCell: NSView {
             style = .none
         }
         fill.style = style
+        // The keyboard's ring: here on the plain row, and the hosted row's own over it
+        // while the row is live (`SidebarEntryRow`), so it is drawn once.
+        fill.showsRing = state.isKeyboardFocused && !hosted
     }
+
+    /// For tests: the plain row draws the keyboard's ring.
+    var showsKeyboardRingForTesting: Bool { fill.showsRing }
 
     // MARK: Pointer
 
@@ -471,7 +478,10 @@ final class SidebarPlainRowCell: NSView {
 
     // MARK: Accessibility
 
-    override func isAccessibilityElement() -> Bool { hosting == nil && rowID != nil }
+    /// A live row's SwiftUI elements stand for it, except while the keyboard is on the
+    /// row: then the row itself is the element VoiceOver is on, live or not.
+    override func isAccessibilityElement() -> Bool { (hosting == nil || state.isKeyboardFocused) && rowID != nil }
+    override func isAccessibilityFocused() -> Bool { state.isKeyboardFocused }
     override func accessibilityRole() -> NSAccessibility.Role? { .button }
     override func accessibilityLabel() -> String? {
         var label = state.isUnread ? "\(state.title), Unread" : state.title
@@ -508,6 +518,8 @@ struct PlainRowState: Equatable {
     var groupColor: TabGroupColor?
     /// Drawn at mini width (⇧⌘S).
     var isMini = false
+    /// The keyboard is on this row (`BrowserViewModel.sidebarKeyboardRow`): it draws the ring.
+    var isKeyboardFocused = false
     /// Something only the SwiftUI row draws (a loading ring, a crash glyph,
     /// an audio, Picture in Picture or debugger badge, the rename hint), or a rename
     /// field that keeps focus wherever the pointer goes.
@@ -523,6 +535,7 @@ struct PlainRowState: Equatable {
         state.chrome = chrome
         state.isMultiSelected = model.store.isMultiSelected(id, in: window)
         state.isMini = isMini
+        state.isKeyboardFocused = model.sidebarKeyboardRow(in: window) == id
         switch model.store.entry(withID: id) {
         case .tab(let tab):
             state.title = tab.displayTitle
@@ -560,7 +573,7 @@ struct PlainRowState: Equatable {
             && a.isUnloaded == b.isUnloaded && a.isUnread == b.isUnread && a.isExpanded == b.isExpanded
             && a.holdsOpenTabs == b.holdsOpenTabs && a.groupColor == b.groupColor && a.isMini == b.isMini
             && a.needsHosting == b.needsHosting && a.chrome == b.chrome
-            && a.isKeptFromAutoArchive == b.isKeptFromAutoArchive
+            && a.isKeptFromAutoArchive == b.isKeptFromAutoArchive && a.isKeyboardFocused == b.isKeyboardFocused
     }
 
     /// The clock mark is drawn: a kept tab at full width. The mini column
@@ -593,6 +606,10 @@ final class SidebarRowFillView: NSView {
     var hoverColor: CGColor? { didSet { needsDisplay = true } }
     var multiSelectedColor: CGColor? { didSet { needsDisplay = true } }
     var shadowOpacity: Float = 0.08 { didSet { needsDisplay = true } }
+    /// The keyboard is on the row: a ring in `ringColor` around the highlight, over
+    /// whatever fill the row has (`SidebarKeyboardRing`).
+    var showsRing = false { didSet { if showsRing != oldValue { needsDisplay = true } } }
+    var ringColor: CGColor? { didSet { needsDisplay = true } }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -607,8 +624,10 @@ final class SidebarRowFillView: NSView {
 
     override func updateLayer() {
         guard let layer else { return }
-        layer.cornerRadius = 8
+        layer.cornerRadius = SidebarKeyboardRing.cornerRadius
         layer.cornerCurve = .continuous
+        layer.borderWidth = showsRing ? SidebarKeyboardRing.lineWidth : 0
+        layer.borderColor = showsRing ? ringColor : nil
         switch style {
         case .none:
             layer.backgroundColor = nil
@@ -629,6 +648,26 @@ final class SidebarRowFillView: NSView {
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+/// The ring around the row the keyboard is on. The sidebar's highlights are fills (the
+/// selected row's pill, the hover wash), so the keyboard's place is a line: the space's
+/// accent, at the weight and strength a split's focused pane has (`SplitContentView`),
+/// on the row highlight's own rounded rectangle. Never the system's blue focus ring.
+struct SidebarKeyboardRing: View {
+    static let lineWidth: CGFloat = 1.5
+    static let opacity: CGFloat = 0.8
+    static let cornerRadius: CGFloat = 8
+
+    var cornerRadius: CGFloat = SidebarKeyboardRing.cornerRadius
+    @Environment(\.themeChrome) private var chrome
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            .strokeBorder(chrome.accent.opacity(Self.opacity), lineWidth: Self.lineWidth)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
 }
 
 /// The hosted SwiftUI row of a plain cell: the usual cell root, reporting

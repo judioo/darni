@@ -9,7 +9,9 @@ struct SidebarRowRename {
 
     let rename: SidebarInlineRename
     let onChange: (String) -> Void
-    /// `byKey`: Return or Esc, after which the page takes focus back.
+    /// `byKey`: Return or Esc. After Return the keyboard stays on the renamed row, in the
+    /// sidebar, and the row shows it (as after a rename in Arc); after Esc, and for a name
+    /// that is no row of the list (a space's), the page takes it back.
     let onEnd: (_ ending: SidebarInlineRename.Ending, _ byKey: Bool) -> Void
 
     /// The row's rename, if `id` is the row being renamed.
@@ -19,7 +21,9 @@ struct SidebarRowRename {
         let target = rename.target
         onChange = { model.updateInlineRename($0, target: target) }
         onEnd = { ending, byKey in
-            if model.endInlineRename(ending, target: target), byKey { model.restorePageFocus() }
+            guard model.endInlineRename(ending, target: target), byKey else { return }
+            if ending == .commit, model.holdKeyboard(onSidebarRow: id, in: model.keyWindowProvider()) { return }
+            model.restorePageFocus()
         }
     }
 
@@ -115,7 +119,10 @@ struct SidebarRenameField: NSViewRepresentable {
 
         private func end(_ ending: SidebarInlineRename.Ending, field: NSControl) {
             finish(ending, byKey: true)
-            field.window?.makeFirstResponder(nil)
+            // Unless the end of the edit already put the keyboard somewhere (on the row,
+            // after Return): then it stays there.
+            guard let window = field.window, let editor = field.currentEditor(), window.firstResponder === editor else { return }
+            window.makeFirstResponder(nil)
         }
 
         func finish(_ ending: SidebarInlineRename.Ending, byKey: Bool) {

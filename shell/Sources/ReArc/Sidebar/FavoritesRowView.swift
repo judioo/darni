@@ -29,6 +29,8 @@ struct FavoritesRowView: View {
                         tab: tab,
                         favicon: model.favicon(for: tab),
                         isSelected: tab.id == selectedID,
+                        isKeyboardFocused: model.sidebarKeyboardRow(in: window) == tab.id,
+                        window: window,
                         isUnloaded: model.isTabUnloaded(tab.id),
                         isInPictureInPicture: model.isPictureInPicture(tab.id),
                         activity: model.tabActivity(tab.id),
@@ -215,6 +217,9 @@ private struct FavoriteIconView: View {
     let tab: Tab
     let favicon: NSImage?
     let isSelected: Bool
+    /// The keyboard is on this tile: it draws the ring.
+    var isKeyboardFocused = false
+    var window: SidebarWindowID? = nil
     var isUnloaded = false
     var isInPictureInPicture = false
     var activity: TabActivity = .idle
@@ -226,7 +231,10 @@ private struct FavoriteIconView: View {
     var body: some View {
         VStack(spacing: 3) {
             tile
-                .onTapGesture { model.selectTab(tab.id) }
+                .onTapGesture {
+                    model.sidebarKeyboardFollowsClick(on: tab.id, in: window)
+                    model.selectTab(tab.id)
+                }
                 // A double-tap gesture never fired on a favorite that wasn't
                 // selected: the first click loads its page, and SwiftUI drops
                 // the second while the tile redraws. The click count still says 2.
@@ -250,6 +258,7 @@ private struct FavoriteIconView: View {
                     : Color.primary.opacity(isHovering ? 0.10 : 0.05),
                 in: RoundedRectangle(cornerRadius: 9)
             )
+            .overlay { if isKeyboardFocused { SidebarKeyboardRing(cornerRadius: 9) } }
             .overlay(alignment: .topTrailing) {
                 if tab.isUnread {
                     Circle()

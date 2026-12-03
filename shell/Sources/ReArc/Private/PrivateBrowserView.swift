@@ -188,6 +188,8 @@ struct PrivateSidebarView: View {
                 }
                 .padding(.horizontal, SidebarMetrics.rowInset)
             }
+            // The sidebar's place for the keyboard while it is on a tab's row.
+            .background(PrivateSidebarKeys(model: model, window: window))
             Text("Nothing from this window is kept. Its cookies and site data are erased when it closes.")
                 .font(.system(size: 11))
                 .foregroundStyle(chrome.tertiaryText)
@@ -369,7 +371,10 @@ private struct PrivateTabRow: View {
             // (a private tab's id is its engine's shell id, which the debugger session names).
             debuggerHelp: DebuggerSessionText.rowHelp(model.controllingSessions(onTab: tab.id)),
             activity: engine.activity,
-            onSelect: { window.select(tab.id) },
+            onSelect: {
+                model.sidebarKeyboardFollowsClick(on: tab.id, in: window.sidebarID)
+                window.select(tab.id)
+            },
             onClose: { model.closePrivateTab(tab.id, in: window) },
             closeKind: .unloadFavorite
         ) {
@@ -378,6 +383,12 @@ private struct PrivateTabRow: View {
             if !tab.isBlank, let url = engine.currentURL {
                 Divider()
                 Button("Copy URL") { model.copyPrivateTabURL(url) }
+            }
+        }
+        .overlay {
+            // The keyboard is on this tab's row.
+            if model.sidebarKeyboardRow(in: window.sidebarID) == tab.id {
+                SidebarKeyboardRing().padding(.vertical, (SidebarMetrics.rowPitch - SidebarMetrics.rowHeight) / 2)
             }
         }
         .accessibilityLabel(tab.title)

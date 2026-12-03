@@ -78,7 +78,24 @@ struct SidebarEntryRow: View, Equatable {
             }
             .modifier(ItemIconPopover(model: model, itemID: id))
             .modifier(TabGroupEditorPopover(model: model, anchorID: id, referenceID: id))
+            .overlay {
+                // The keyboard is on this row. A plain row at rest draws the ring itself
+                // (`SidebarPlainRowCell`); this is the live row's, and a group's, a split's, an easel's.
+                if model.sidebarKeyboardRow(in: window) == id {
+                    SidebarKeyboardRing().padding(.vertical, Self.ringInset(entry))
+                }
+            }
             .padding(.leading, isMini ? CGFloat(MiniSidebarLayout.indent(depth: depth)) : CGFloat(depth) * 14)
+        }
+    }
+
+    /// From the row's pitch in to its highlight: 36 pt of the 41, a group's header 30,
+    /// and an easel's row as tall as its content.
+    static func ringInset(_ entry: SidebarEntry) -> CGFloat {
+        switch entry {
+        case .tabGroup: (SidebarMetrics.rowPitch - TabGroupMetrics.headerHeight) / 2
+        case .easel: 0
+        case .tab, .folder, .split: (SidebarMetrics.rowPitch - SidebarMetrics.rowHeight) / 2
         }
     }
 

@@ -235,13 +235,14 @@ extension BrowserViewModel {
     }
 
     /// The keyboard on a sidebar row: the list that shows the row takes it from the page.
-    /// False when no list on screen has the row.
+    /// False when no list on screen has the row. `window` asks only the list in that window
+    /// (the one a rename was typed in): two windows can show the same space.
     @discardableResult
-    func holdKeyboard(onSidebarRow id: UUID) -> Bool {
+    func holdKeyboard(onSidebarRow id: UUID, in window: NSWindow? = nil) -> Bool {
         var held = false
         sidebarRowKeyboardHolders = sidebarRowKeyboardHolders.filter { holder in
             guard !held else { return true }
-            switch holder(id) {
+            switch holder(id, window) {
             case .held: held = true
             case .notMyRow: break
             case .gone: return false

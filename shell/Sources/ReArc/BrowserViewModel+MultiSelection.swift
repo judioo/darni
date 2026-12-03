@@ -62,7 +62,10 @@ extension BrowserViewModel {
             performPeekAction(.close)
             return
         }
-        if !handleSelectionClick(on: id, in: window, modifiers: modifiers) { action() }
+        if !handleSelectionClick(on: id, in: window, modifiers: modifiers) {
+            sidebarKeyboardFollowsClick(on: id, in: window)
+            action()
+        }
     }
 
     /// Tabs, splits and folders take part; easels open as before, and a tab

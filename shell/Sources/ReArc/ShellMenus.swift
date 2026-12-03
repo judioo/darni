@@ -177,10 +177,13 @@ enum ShellMenus {
     }
 
     /// View menu: Show/Hide Sidebar (⌘S) in the window that has the keyboard,
-    /// a private window included, then Darni's mini sidebar.
+    /// a private window included, then Darni's mini sidebar, then Reveal Current Tab
+    /// (Arc's `focusSidebar`): the keyboard on the shown tab's row, for the arrow keys.
+    /// It has no key of its own yet (Arc's is ⌃Space, which macOS also uses for input sources).
     static func sidebar(_ model: BrowserViewModel) -> [[ShellMenuItem]] {
         [[ShellMenuItem("Hide Sidebar", .character("s"), liveTitle: { model.sidebarMenuTitle },
-                        isEnabled: { model.canToggleSidebar }) { model.toggleSidebar() }] + miniSidebar(model)]
+                        isEnabled: { model.canToggleSidebar }) { model.toggleSidebar() }] + miniSidebar(model)
+            + [ShellMenuItem("Reveal Current Tab", isEnabled: { model.canToggleSidebar }) { model.revealCurrentTabInSidebar() }]]
     }
 
     /// View menu: View Page Source (⌥⌘U) opens a tab in a browser window.

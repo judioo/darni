@@ -163,8 +163,9 @@ final class SidebarListController: NSObject, NSTableViewDataSource, NSTableViewD
     /// copies its links and Esc drops it; the page gets it back after.
     private let selectionKeys = SidebarSelectionKeyView()
     private weak var focusBeforeSelection: NSResponder?
-    /// Holds the keyboard on a row after its edit ended with Return (a tab group's
-    /// name): the page does not take what is typed next.
+    /// Holds the keyboard while it is on a row of this window's sidebar (after a rename
+    /// ended with Return, Reveal Current Tab): the page does not take what is typed next,
+    /// and the arrow keys, Return and Esc act on the row (`handleKey`).
     let rowKeys = SidebarRowKeyView()
 
     static let cellID = NSUserInterfaceItemIdentifier("SidebarListCell")
@@ -239,8 +240,15 @@ final class SidebarListController: NSObject, NSTableViewDataSource, NSTableViewD
         scroll.addSubview(selectionKeys)
         trackMultiSelection()
         rowKeys.onEscape = { [weak self] in self?.model.restorePageFocus() }
+        rowKeys.onKey = { [weak self] in self?.handleKey($0) }
+        rowKeys.readRow = { [weak self] in self.flatMap { $0.model.sidebarKeyboardRow(in: $0.context.window) } }
+        rowKeys.writeRow = { [weak self] id in self.map { $0.model.setSidebarKeyboardRow(id, in: $0.context.window) } }
+        rowKeys.focusedElement = { [weak self] in self?.keyboardRowCell() }
+        rowKeys.rowLabel = { [weak self] in self?.model.sidebarRowAccessibilityLabel($0) }
+        rowKeys.rowValue = { [weak self] in self?.model.sidebarRowAccessibilityValue($0) }
+        rowKeys.rowFrame = { [weak self] in self?.screenFrame(ofRow: $0) }
         scroll.addSubview(rowKeys)
-        model.sidebarRowKeyboardHolders.append { [weak self] id in self?.holdKeyboard(onRow: id) ?? .gone }
+        model.sidebarRowKeyboardHolders.append { [weak self] id, window in self?.holdKeyboard(onRow: id, in: window) ?? .gone }
         controlShiftClickMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
             self?.takesControlShiftClick(event) == true ? nil : event
         }
@@ -275,6 +283,8 @@ final class SidebarListController: NSObject, NSTableViewDataSource, NSTableViewD
 
     func invalidate() {
         isActive = false
+        // A list that leaves with the keyboard on one of its rows leaves no ring behind.
+        if rowKeys.holdsKeyboard { rowKeys.rowID = nil }
         tableView?.dataSource = nil
         tableView?.delegate = nil
         observers.forEach(NotificationCenter.default.removeObserver)
@@ -337,12 +347,89 @@ final class SidebarListController: NSObject, NSTableViewDataSource, NSTableViewD
 
     /// The keyboard on row `id`, if it is a row of this list and the list is in a window: the
     /// window's first responder becomes the list's own key view, so the page loses the keyboard
-    /// now and does not get it back when a popover over the row closes.
-    func holdKeyboard(onRow id: UUID) -> SidebarRowKeyboard {
+    /// now and does not get it back when a popover over the row closes. The row is one of the
+    /// keyboard's stops in the space the window shows (a favourite of its profile among them);
+    /// a split's pane stands for its split's row. `window` limits the answer to the list in it.
+    func holdKeyboard(onRow id: UUID, in window: NSWindow? = nil) -> SidebarRowKeyboard {
         guard isActive else { return .gone }
-        guard rows.contains(where: { $0.id == .item(id) }), let window = rowKeys.window else { return .notMyRow }
-        rowKeys.rowID = id
-        return window.makeFirstResponder(rowKeys) ? .held : .notMyRow
+        // Not a list under the Library, which is hidden: its rows cannot show the ring.
+        guard let own = rowKeys.window, window == nil || window === own, tableView?.enclosingScrollView?.isHidden != true,
+              model.space(in: context.window).id == spaceID, let stop = keyboardStop(for: id) else { return .notMyRow }
+        guard rowKeys.hold(on: stop) else { return .notMyRow }
+        scrollToVisible(stop)
+        announceKeyboardRow()
+        return .held
+    }
+
+    /// The keyboard's stops in this list's sidebar: the favourites above it, then its rows.
+    func keyboardStops() -> SidebarKeyboardStops {
+        model.sidebarKeyboardStops(rows: rows, in: context.window)
+    }
+
+    private func keyboardStop(for id: UUID) -> UUID? {
+        if keyboardStops().contains(id) { return id }
+        return model.store.splitContaining(tabID: id).map(\.split.id).flatMap { split in
+            rows.contains { $0.id == .item(split) } ? split : nil
+        }
+    }
+
+    /// An arrow key or Return while the keyboard is in this sidebar. Always taken: with
+    /// nowhere to go the key does nothing, and it never reaches the page.
+    func handleKey(_ key: SidebarKeyboardKey) {
+        guard isActive else { return }
+        // Its space slid away (a shortcut, a swipe): the keyboard is the page's again.
+        guard model.space(in: context.window).id == spaceID else { return model.restorePageFocus() }
+        switch keyboardStops().step(key, from: rowKeys.rowID) {
+        case .move(let id):
+            rowKeys.rowID = id
+            scrollToVisible(id)
+            announceKeyboardRow()
+        case .expand(let id):
+            model.setSidebarRowExpanded(id, true, reduceMotion: reduceMotion)
+        case .collapse(let id):
+            model.setSidebarRowExpanded(id, false, reduceMotion: reduceMotion)
+        case .open(let id):
+            model.openSidebarRow(id, reduceMotion: reduceMotion)
+        case .none:
+            break
+        }
+    }
+
+    /// The row the keyboard was on left the list (its tab closed, a click closed the
+    /// folder around it): the keyboard goes to the nearest row still there, or back to
+    /// the page when there is none.
+    private func repairKeyboardRow(after old: SidebarKeyboardStops?) {
+        guard let old, let lost = rowKeys.rowID else { return }
+        let now = keyboardStops()
+        guard !now.contains(lost) else { return }
+        if let next = now.replacement(for: lost, in: old) {
+            rowKeys.rowID = next
+            announceKeyboardRow()
+        } else {
+            model.restorePageFocus()
+        }
+    }
+
+    /// The plain cell of the row the keyboard is on, when that row is on screen as one:
+    /// it is then the accessibility focus. For any other stop (a tab group, a split, an
+    /// easel, a favourite) the key view itself stands for the row.
+    func keyboardRowCell() -> SidebarPlainRowCell? {
+        guard let id = rowKeys.rowID, let table = tableView, let index = rows.firstIndex(where: { $0.id == .item(id) }),
+              index < table.numberOfRows else { return nil }
+        return table.view(atColumn: 0, row: index, makeIfNecessary: false) as? SidebarPlainRowCell
+    }
+
+    /// Where a list row is on screen, for the key view standing for it.
+    private func screenFrame(ofRow id: UUID) -> NSRect? {
+        guard let table = tableView, let window = table.window, let index = rows.firstIndex(where: { $0.id == .item(id) }),
+              index < table.numberOfRows else { return nil }
+        return window.convertToScreen(table.convert(table.rect(ofRow: index), to: nil))
+    }
+
+    /// Tells VoiceOver the keyboard's row changed: it reads the row.
+    private func announceKeyboardRow() {
+        guard rowKeys.window != nil else { return }
+        NSAccessibility.post(element: keyboardRowCell() ?? rowKeys, notification: .focusedUIElementChanged)
     }
 
     // MARK: Keyboard for a selection
@@ -462,6 +549,12 @@ final class SidebarListController: NSObject, NSTableViewDataSource, NSTableViewD
     }
 
     private func rebuild(animated: Bool, reloadAll: Bool = false) {
+        let stops = rowKeys.rowID == nil ? nil : keyboardStops()
+        applyRows(animated: animated, reloadAll: reloadAll)
+        repairKeyboardRow(after: stops)
+    }
+
+    private func applyRows(animated: Bool, reloadAll: Bool) {
         guard isActive else { return }
         let new = observedRows()
         let old = rows
@@ -620,17 +713,54 @@ extension SidebarListHeights {
     }()
 }
 
-/// The responder a list's multi-row selection holds the keyboard with:
-/// Edit › Copy (⌘C) copies the selected rows' links, Esc drops the selection.
-/// Other keys go on up the responder chain.
 /// The sidebar's own place for the keyboard while it is "on a row": after a
 /// row's edit ended with Return, what is typed next is not the page's. It draws
-/// nothing and takes no click. Esc gives the keyboard back to the page; a click
-/// in the page, the command bar or another field takes it as usual.
+/// nothing and takes no click; the row it is on draws the ring. ↑ ↓ ← → and Return
+/// go to `onKey` (`SidebarKeyboardStops`), Esc gives the keyboard back to the page,
+/// and a click in the page, the command bar or another field takes it as usual.
+/// Other keys, Space among them, go on up the responder chain as before.
+///
+/// For VoiceOver the row is the focus: the row's own cell when there is one
+/// (`focusedElement`), else this view under the row's name and place.
 final class SidebarRowKeyView: NSView {
-    /// The row the keyboard is on; nil when this view does not have it.
-    var rowID: UUID?
+    /// The row the keyboard is on; nil when this view does not have the keyboard.
+    var rowID: UUID? {
+        get { holdsKeyboard ? readRow() : nil }
+        set { writeRow(newValue) }
+    }
+    /// Where the row is kept: the model's place for this view's window, so the rows
+    /// that draw the ring read it too. On its own the view keeps it itself.
+    lazy var readRow: () -> UUID? = { [unowned self] in self.ownRow }
+    lazy var writeRow: (UUID?) -> Void = { [unowned self] in self.ownRow = $0 }
+    private var ownRow: UUID?
     var onEscape: () -> Void = {}
+    var onKey: (SidebarKeyboardKey) -> Void = { _ in }
+    /// The row's own accessibility element, if it has one on screen.
+    var focusedElement: () -> Any? = { nil }
+    var rowLabel: (UUID) -> String? = { _ in nil }
+    var rowValue: (UUID) -> String? = { _ in nil }
+    /// The row's frame on screen, when it is known.
+    var rowFrame: (UUID) -> NSRect? = { _ in nil }
+
+    var holdsKeyboard: Bool { window.map { $0.firstResponder === self } ?? false }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        // The row draws Darni's ring; the system's is never drawn for this view.
+        focusRingType = .none
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// Takes the keyboard and puts it on `id`. The view that had it lets go first
+    /// (another list of the same window clears the shared row as it does), so the
+    /// row is written after.
+    func hold(on id: UUID) -> Bool {
+        guard let window, window.makeFirstResponder(self) else { return false }
+        rowID = id
+        return true
+    }
 
     override var acceptsFirstResponder: Bool { true }
 
@@ -641,14 +771,50 @@ final class SidebarRowKeyView: NSView {
 
     override func cancelOperation(_ sender: Any?) { onEscape() }
 
+    /// The key a key-down stands for here, with no ⌘, ⌃, ⌥ or ⇧ held.
+    static func key(for event: NSEvent) -> SidebarKeyboardKey? {
+        guard event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty else { return nil }
+        switch event.keyCode {
+        case 126: return .up
+        case 125: return .down
+        case 123: return .left
+        case 124: return .right
+        case 36, 76: return .open
+        default: return nil
+        }
+    }
+
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 53 { return onEscape() }
+        if let key = Self.key(for: event) { return onKey(key) }
         super.keyDown(with: event)
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    // MARK: Accessibility
+
+    override var accessibilityFocusedUIElement: Any? {
+        guard rowID != nil else { return super.accessibilityFocusedUIElement }
+        return focusedElement() ?? self
+    }
+
+    override func isAccessibilityElement() -> Bool { rowID != nil && focusedElement() == nil }
+    override func accessibilityRole() -> NSAccessibility.Role? { .button }
+    override func accessibilityLabel() -> String? { rowID.flatMap(rowLabel) }
+    override func accessibilityValue() -> Any? { rowID.flatMap(rowValue) }
+    override func isAccessibilityFocused() -> Bool { rowID != nil }
+    override func accessibilityFrame() -> NSRect { rowID.flatMap(rowFrame) ?? super.accessibilityFrame() }
+    override func accessibilityPerformPress() -> Bool {
+        guard rowID != nil else { return false }
+        onKey(.open)
+        return true
+    }
 }
 
+/// The responder a list's multi-row selection holds the keyboard with:
+/// Edit › Copy (⌘C) copies the selected rows' links, Esc drops the selection.
+/// Other keys go on up the responder chain.
 final class SidebarSelectionKeyView: NSView, NSMenuItemValidation {
     var onCopy: () -> Bool = { false }
     var onCancel: () -> Bool = { false }
