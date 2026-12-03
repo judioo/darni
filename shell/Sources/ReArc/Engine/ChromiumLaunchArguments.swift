@@ -112,13 +112,21 @@ enum ChromiumLaunchArguments {
     ///   `MainNodeAnnotations` (accessibility annotations from a server), `ScheduledRestart` (the
     ///   browser restarting itself on a schedule) and `GlicHotkeyLocalScope` (Gemini's hotkey).
     ///   Off, none of them starts; nothing on disk changes.
+    /// - `TransientKeepAlivePolicy` (off by default in Chromium, on in the testing config Darni
+    ///   applies). With it the engine keeps every renderer for 23 seconds after its last page
+    ///   went, with all of its memory, so that a page of the same site opened in that time starts
+    ///   faster; up to 10 at once. Closing heavy tabs then freed nothing for half a minute, and
+    ///   the Task Manager showed their memory in Darni's own figure (owner, 2026-12-03; the
+    ///   figures are in docs/releases/next/task-manager-closed-tabs.md). Off, a closed tab's
+    ///   process ends at once, as in Chrome without the study, unless something of the site
+    ///   still runs in it (a service worker, a shared worker). Nothing on disk changes.
     /// - The engine's AI features, `noAIEngineFeatureNames` (security NA-01).
     static let disabledEngineFeatureNames: [String] = ["SafeBrowsingLocalListsUseSBv5", "LazyBrowserInterfaceBroker", "PreemptiveSodaDownload",
                                                        "RemoveOldDownloadsFromHistory", "TriggerNetworkDataMigration",
                                                        "TopChromeWebUISharedRenderer", "OmniboxEverywhere", "Dictation",
                                                        "RemoteActorCredentialSharing", "RemoteActorCredentialSharingSearch",
                                                        "ContextHub", "AutofillAmbientAutofill", "MainNodeAnnotations",
-                                                       "ScheduledRestart", "GlicHotkeyLocalScope"]
+                                                       "ScheduledRestart", "GlicHotkeyLocalScope", "TransientKeepAlivePolicy"]
         + noAIEngineFeatureNames
     /// Darni ships no AI, so every launch, shipped or not, turns off the engine's AI features:
     /// the list and the ruling are security's, `security/NA-01-no-ai-engine-features.md`

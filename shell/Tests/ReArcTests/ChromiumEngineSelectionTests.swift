@@ -268,7 +268,7 @@ final class ReleaseLaunchSecurityTests: XCTestCase {
         let shipped = "--disable-features=SafeBrowsingLocalListsUseSBv5,LazyBrowserInterfaceBroker,PreemptiveSodaDownload,"
             + "RemoveOldDownloadsFromHistory,TriggerNetworkDataMigration,TopChromeWebUISharedRenderer,OmniboxEverywhere,Dictation,"
             + "RemoteActorCredentialSharing,RemoteActorCredentialSharingSearch,ContextHub,AutofillAmbientAutofill,MainNodeAnnotations,"
-            + "ScheduledRestart,GlicHotkeyLocalScope,"
+            + "ScheduledRestart,GlicHotkeyLocalScope,TransientKeepAlivePolicy,"
             + ChromiumLaunchArguments.noAIEngineFeatureNames.joined(separator: ",")
         XCTAssertTrue(feature.contains("PrepopulatedEnginesMigration") && feature.contains("ApplySearchEngineTypeMigration"))
         XCTAssertEqual(ChromiumLaunchArguments.disabledEngineFeatures, shipped)
@@ -361,6 +361,37 @@ final class ReleaseLaunchSecurityTests: XCTestCase {
                     XCTAssertTrue(off.contains(feature), "argv \(argv), release \(isRelease), shipped \(isShipped): \(last)")
                     if let on = arguments.last(where: { $0.hasPrefix("--enable-features=") }) {
                         XCTAssertFalse(on.split(separator: ",").contains { $0.hasPrefix(feature) }, "argv \(argv), release \(isRelease): \(on)")
+                    }
+                }
+            }
+        }
+    }
+
+    /// Owner, 2026-12-03 ("when I close some heavy tabs, the total is not reduced"): Chromium 159's
+    /// testing config turns on `TransientKeepAlivePolicy`, which keeps every renderer for 23
+    /// seconds after its last page went, with all of its memory. It is in the last
+    /// `--disable-features` of every launch (shipped, verification and development, the bench and
+    /// the self-test, whatever argv carried) and in no `--enable-features` Darni adds, so a closed
+    /// tab's process ends at once. `TrackEmptyRendererProcessesForReuse`, the study's other
+    /// feature, is Chromium's default on a Mac and keeps no process by itself: it stays as it is.
+    func testEveryLaunchLetsAClosedTabsProcessEndAtOnce() throws {
+        XCTAssertFalse(ChromiumLaunchArguments.disabledEngineFeatureNames.contains("TrackEmptyRendererProcessesForReuse"))
+        for feature in ["TransientKeepAlivePolicy"] {
+            for isShipped in [true, false] {
+                XCTAssertTrue(ChromiumLaunchArguments.disabledEngineFeatureNames(isShipped: isShipped).contains(feature))
+            }
+            XCTAssertFalse((ChromiumLaunchArguments.persistedProfileFeatureNames + ChromiumLaunchArguments.enabledEngineFeatureNames).contains(feature))
+            for argv in [["ReArc"], ["ReArc", "--disable-features=Other"], ["ReArc", "--enable-features=\(feature)"]] {
+                for (isRelease, isShipped) in [(false, false), (true, false), (true, true)] {
+                    let launch = ChromiumLaunchArguments.engineArguments(argv, defaultUserDataDir: { "/data" },
+                                                                         keychain: .system, isRelease: isRelease, isShipped: isShipped)
+                    for arguments in [launch, ChromiumLaunchArguments.benchArguments(launch), ChromiumLaunchArguments.selfTestArguments(launch)] {
+                        let last = try XCTUnwrap(arguments.last { $0.hasPrefix("--disable-features=") })
+                        let off = last.dropFirst("--disable-features=".count).split(separator: ",").map { String($0.split(separator: "<")[0]) }
+                        XCTAssertTrue(off.contains(feature), "\(feature): argv \(argv), release \(isRelease), shipped \(isShipped): \(last)")
+                        if let on = arguments.last(where: { $0.hasPrefix("--enable-features=") }) {
+                            XCTAssertFalse(on.split(separator: ",").contains { $0.hasPrefix(feature) }, "\(feature): argv \(argv), release \(isRelease): \(on)")
+                        }
                     }
                 }
             }
