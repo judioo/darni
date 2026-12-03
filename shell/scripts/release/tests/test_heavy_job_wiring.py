@@ -169,6 +169,8 @@ class ReleaseTests(Wiring):
         stub(self.scripts / "release" / "check-rename.sh", "rename-gate")
         stub(self.scripts / "sign-release.sh", "sign")
         stub(self.scripts / "check-launch.sh", "launch-check", '[[ -z ${STUB_LAUNCH_FAILS:-} ]] || exit 1\n')
+        # The self-test's fixture host (release/selftest-openai-host.sh): "<home folder><TAB><cdhash>".
+        stub(self.scripts / "release" / "selftest-openai-host.sh", "fixture-host", 'printf "%s\\t%s\\n" "$1/home" "0000000000000000000000000000000000000000"\n')
         # The keychain access group gate of the bundle as it ships (python3 -I, so a Python stub).
         (self.scripts / "release" / "check-keychain-groups.py").write_text(
             "import sys\nsys.argv[1:] = ['keychain-groups-' + sys.argv[1]]\n" + FAKE_PERF.replace("import os, sys\n", "import os\n"))
