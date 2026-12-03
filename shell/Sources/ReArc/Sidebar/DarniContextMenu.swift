@@ -16,6 +16,9 @@ extension NSMenu {
 }
 
 extension View {
+    /// A stock menu that holds Darni's items alone. For a menu drawn as
+    /// Darni's own, use `darniMenu` (DarniMenu/).
+    ///
     /// A right-click (or ⌃-click) menu built with AppKit when it opens, for a
     /// row whose SwiftUI `contextMenu` macOS adds its own items to (SwiftUI
     /// gives no say over them). `menu` should build on `NSMenu.darniContextMenu()`.

@@ -23,26 +23,32 @@ struct MediaStripInfo: Identifiable {
     var offersPictureInPicture: Bool { videoMoves.contains(.pictureInPicture) }
 }
 
-/// A strip's menu (right-click): the tab, its transport, where its video
-/// shows, and close. The mini sidebar's media icon has the same one.
-struct MediaStripMenuItems: View {
-    let model: BrowserViewModel
-    let info: MediaStripInfo
+/// A strip's menu (right-click, VoiceOver's Show Menu, ⌃Return): the tab, its
+/// transport, where its video shows, and close. The live video card and the
+/// mini sidebar's media icon have the same one. It is a Darni menu
+/// (`View.darniMenu`), never a stock one.
+@MainActor
+enum MediaStripMenu {
+    static func label(for info: MediaStripInfo) -> String { "Menu for \(info.title)" }
 
-    var body: some View {
-        Button("Back to Tab") { model.goToMediaTab(info.id) }
-        Button(info.isPlaying ? "Pause" : "Play") { model.mediaTogglePlayPause(info.id) }
-        if info.canPreviousTrack { Button("Previous Track") { model.mediaPreviousTrack(info.id) } }
-        if info.canNextTrack { Button("Next Track") { model.mediaNextTrack(info.id) } }
-        Button(info.isMuted ? "Unmute" : "Mute") { model.toggleMute(info.id) }
+    static func items(for info: MediaStripInfo, model: BrowserViewModel) -> [DarniMenuItem] {
+        let id = info.id
+        var items = [
+            DarniMenuItem("Back to Tab") { [weak model] in model?.goToMediaTab(id) },
+            DarniMenuItem(info.isPlaying ? "Pause" : "Play") { [weak model] in model?.mediaTogglePlayPause(id) },
+        ]
+        if info.canPreviousTrack { items.append(DarniMenuItem("Previous Track") { [weak model] in model?.mediaPreviousTrack(id) }) }
+        if info.canNextTrack { items.append(DarniMenuItem("Next Track") { [weak model] in model?.mediaNextTrack(id) }) }
+        items.append(DarniMenuItem(info.isMuted ? "Unmute" : "Mute") { [weak model] in model?.toggleMute(id) })
         if !info.videoMoves.isEmpty {
-            Divider()
-            ForEach(info.videoMoves, id: \.self) { place in
-                Button(place.moveTitle) { model.moveVideo(info.id, to: place) }
+            items.append(.separator)
+            items += info.videoMoves.map { place in
+                DarniMenuItem(place.moveTitle) { [weak model] in model?.moveVideo(id, to: place) }
             }
         }
-        Divider()
-        Button("Close Mini Player") { model.closeMediaStrip(info.id) }
+        items.append(.separator)
+        items.append(DarniMenuItem("Close Mini Player") { [weak model] in model?.closeMediaStrip(id) })
+        return items
     }
 }
 
@@ -232,10 +238,10 @@ struct MediaStripCard: View {
         }
         .background(MediaStripBackground())
         .onHover { isHovering = $0 }
-        .contextMenu { MediaStripMenuItems(model: model, info: info) }
         .help("\(info.title)\n\(info.location)")
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Media controls for \(info.title), in \(info.location)")
+        .darniMenu(MediaStripMenu.label(for: info)) { MediaStripMenu.items(for: info, model: model) }
     }
 
     private var titleRow: some View {

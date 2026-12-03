@@ -65,24 +65,8 @@ struct SettingsPopUp<Value: Hashable>: View {
     var minWidth: CGFloat = 110
 
     var body: some View {
-        Menu {
-            if unavailable.isEmpty {
-                Picker(label, selection: $selection) {
-                    ForEach(options, id: \.value) { Text($0.title).tag($0.value) }
-                }
-                .pickerStyle(.inline)
-                .labelsHidden()
-            } else {
-                // An inline picker cannot dim one of its choices; checkmark items can.
-                ForEach(options, id: \.value) { option in
-                    Toggle(option.title, isOn: Binding(
-                        get: { selection == option.value },
-                        set: { if $0 { selection = option.value } }
-                    ))
-                    .disabled(unavailable.contains(option.value))
-                }
-            }
-        } label: {
+        // Darni's own menu under Darni's own button: never a stock pop-up.
+        DarniPopUpButton(label: label, selection: $selection, options: options, unavailable: unavailable) {
             HStack(spacing: 8) {
                 Text(options.first { $0.value == selection }?.title ?? "——").font(.system(size: 13))
                 Spacer(minLength: 0)
@@ -93,13 +77,7 @@ struct SettingsPopUp<Value: Hashable>: View {
             .background(SettingsColors.button, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             .contentShape(Rectangle())
         }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
         .fixedSize()
-        .accessibilityLabel(label)
-        // The label replaces the title the pop-up shows: VoiceOver reads the choice as its value.
-        .accessibilityValue(options.first { $0.value == selection }?.title ?? "")
     }
 }
 
