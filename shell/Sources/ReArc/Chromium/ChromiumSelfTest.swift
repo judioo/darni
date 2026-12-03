@@ -7175,6 +7175,16 @@ extension ChromiumSelfTest {
         try await wait("Open Picture in Picture brought the panel back", timeout: 5) { model.livePanel.isShowing }
         model.dockLiveVideo(tab.id)
         try await wait("docked back in the sidebar", timeout: 5) { video.view.window === window && !model.livePanel.isShowing }
+        // The sidebar card's "–" (Hide Video): out of the sidebar into the strip, and back.
+        model.moveVideo(tab.id, to: LiveVideoControls.moves(for: .sidebar).last!)
+        try await wait("hidden from the sidebar card into the strip", timeout: 5) {
+            model.sidebarLiveVideoTabID(in: nil) == nil && model.mediaStrips(in: nil).contains(tab.id) && !model.livePanel.isShowing
+        }
+        try check(model.videoMoves(for: tab.id).contains(.sidebar), "the strip of a video hidden from the sidebar offers no Show in Sidebar")
+        model.moveVideo(tab.id, to: .sidebar)
+        try await wait("Show in Sidebar brought the card back", timeout: 5) {
+            model.sidebarLiveVideoTabID(in: nil) == tab.id && video.view.window === window
+        }
         let moves = runtime.videoOverlayEvents.dropFirst(eventsBefore).filter { $0.overlayID == overlayID }
         try check(engine.videoOverlay?.overlayID == overlayID && !moves.contains { $0.kind == .hidden || $0.kind == .closed },
                   "moving the video ended its session: \(moves.map { "\($0.kind)" })")
@@ -7195,7 +7205,7 @@ extension ChromiumSelfTest {
             + "the engine's layer starts at the view's top-left corner in the card and in the panel; "
             + "on screen: card \(cardScreen), panel \(panelScreen); "
             + String(format: "hidden tab at %.1f fps (rVFC) with the view's pixels changing (%@); ", videoRate, hex)
-            + "strip pause/play kept the strip; pop-out, minimize, Open Picture in Picture and dock kept overlay \(overlayID); "
+            + "strip pause/play kept the strip; pop-out, minimize, Open Picture in Picture, dock and the card's hide and show kept overlay \(overlayID); "
             + "tab close removed it; frames_advancing=\(liveFramesAdvancing ? "yes" : "no")")
     }
 }

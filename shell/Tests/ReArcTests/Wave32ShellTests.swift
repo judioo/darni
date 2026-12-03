@@ -122,4 +122,33 @@ final class Wave32ShellTests: XCTestCase {
         XCTAssertEqual(model.livePlacements[a.id], .panel, "Arc mode: the floating panel")
         XCTAssertEqual(VideoLeaveMode.stored(in: model.externalLinkDefaults), .pictureInPicture)
     }
+
+    func testTheSidebarVideoCardHidesItsVideoLikeAWindowsMinimizeButton() {
+        XCTAssertEqual(LiveVideoControls.moves(for: .sidebar), [.pictureInPicture, .controlsOnly])
+        XCTAssertEqual(LiveVideoControls.moves(for: .panel), [.sidebar, .controlsOnly])
+        XCTAssertEqual(LiveVideoControls.symbol(for: .controlsOnly), "minus")
+        XCTAssertEqual(LiveVideoControls.help(for: .controlsOnly), "Hide Video")
+        XCTAssertEqual(LiveVideoControls.help(for: .pictureInPicture), "Open Picture in Picture")
+
+        var a: Tab!
+        let model = makeModel { store in
+            a = store.addTab(kind: .today, title: "Video", url: URL(string: "https://video.test")!)
+            let b = store.addTab(kind: .today, title: "News", url: URL(string: "https://news.test")!)
+            store.selectTab(b.id)
+        }
+        model.engineHost.liveVideoSupportOverride = true
+        model.videoLeaveMode = .sidebar
+        model.mediaStateByTab[a.id] = WebMediaState(isPlaying: true, canPictureInPicture: true, isPictureInPicture: true, hasLiveVideo: true)
+        XCTAssertEqual(model.livePlacements[a.id], .sidebar)
+        XCTAssertEqual(model.videoPlace(of: a.id), .sidebar)
+
+        // The card's "–": the video leaves the sidebar, the session and the strip stay.
+        model.moveVideo(a.id, to: LiveVideoControls.moves(for: .sidebar).last!)
+        XCTAssertEqual(model.livePlacements[a.id], .minimized)
+        XCTAssertEqual(model.videoPlace(of: a.id), .controlsOnly)
+        XCTAssertEqual(model.mediaStrips(in: nil), [a.id], "the strip row stays")
+        XCTAssertEqual(model.videoMoves(for: a.id), [.pictureInPicture, .sidebar], "the strip brings it back")
+        XCTAssertEqual(model.videoLeaveMode, .sidebar, "hiding one video leaves the setting alone")
+        // Back in the sidebar needs an engine video: the self-test's live video step.
+    }
 }

@@ -82,7 +82,7 @@ struct LiveVideoStill: View {
 
 /// Hover controls over a live video: scrims, play/pause in the centre (with
 /// previous and next when the video offers them), back to tab and the title
-/// top left, pop out (or dock / minimize) and close top right, and a
+/// top left, pop out (or dock), hide video and close top right, and a
 /// scrubber along the bottom (§5.3). A click elsewhere on the video goes to the tab.
 struct LiveVideoControls: View {
     enum Style { case sidebar, panel }
@@ -123,13 +123,8 @@ struct LiveVideoControls: View {
                         .font(.system(size: 11)).foregroundStyle(.white).lineLimit(1)
                         .allowsHitTesting(false)
                     Spacer(minLength: 0)
-                    switch style {
-                    case .sidebar:
-                        overlayButton("pip.exit", help: "Open Picture in Picture") { model.popOutLiveVideo(tabID) }
-                    case .panel:
-                        // Both, whatever the setting: it decides only where a video starts.
-                        overlayButton("sidebar.left", help: VideoLeaveMode.sidebar.moveTitle) { model.dockLiveVideo(tabID) }
-                        overlayButton("minus", help: VideoLeaveMode.controlsOnly.moveTitle) { model.minimizeLiveVideo(tabID) }
+                    ForEach(Self.moves(for: style), id: \.self) { place in
+                        overlayButton(Self.symbol(for: place), help: Self.help(for: place)) { model.moveVideo(tabID, to: place) }
                     }
                     overlayButton("xmark", help: "Close Player") { model.closeLiveVideo(tabID) }
                 }
@@ -152,6 +147,29 @@ struct LiveVideoControls: View {
                 }
             }
         }
+    }
+
+    /// The other places the top right offers, whatever the setting (it
+    /// decides only where a video starts): the panel docks into the sidebar,
+    /// the sidebar card pops out, and both hide the video into its strip with
+    /// a window's "–" just left of ×.
+    static func moves(for style: Style) -> [VideoLeaveMode] {
+        switch style {
+        case .sidebar: [.pictureInPicture, .controlsOnly]
+        case .panel: [.sidebar, .controlsOnly]
+        }
+    }
+
+    static func symbol(for place: VideoLeaveMode) -> String {
+        switch place {
+        case .pictureInPicture: "pip.exit"
+        case .sidebar: "sidebar.left"
+        case .controlsOnly: "minus"
+        }
+    }
+
+    static func help(for place: VideoLeaveMode) -> String {
+        place == .pictureInPicture ? "Open Picture in Picture" : place.moveTitle
     }
 
     private func centreButton(_ systemName: String, size: CGFloat, help: String, action: @escaping () -> Void) -> some View {
