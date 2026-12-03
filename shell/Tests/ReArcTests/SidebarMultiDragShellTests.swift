@@ -286,10 +286,16 @@ final class SidebarMultiDragShellTests: XCTestCase, SidebarDropHarness {
             @MainActor func title(_ id: UUID) -> String { f.store.tab(withID: id)?.title ?? "?" }
             @MainActor func order() -> [String] { today(f, f.personal).map(title) }
             let ids = Dictionary(uniqueKeysWithValues: [f.maps, f.docs, f.mail, f.notes, f.welcome, f.news].map { ($0.title, $0.id) })
+            @MainActor func profile(of name: String) -> Profile.ID? {
+                f.store.spaceContaining(entryID: ids[name]!).flatMap { f.store.space(withID: $0)?.profileID }
+            }
             @MainActor func dropRow(_ name: String, _ part: SidebarDropPart, of target: String, fromRight: Bool, _ label: String) throws {
                 var want = order().filter { $0 != name }
                 let index = try XCTUnwrap(want.firstIndex(of: target), label)
                 want.insert(name, at: part == .after ? index + 1 : index)
+                // Where the drop was checked for: the target's container and its profile (security, 2026-12-03).
+                let container = try XCTUnwrap(f.store.parent(of: ids[target]!), label)
+                let owner = try XCTUnwrap(profile(of: target), label)
                 f.model.sidebarDragBinding(in: fromRight ? f.right : f.left).wrappedValue = ids[name]
                 settle(fromRight ? right : left)
                 let board = sidebarDrag(of: [ids[name]!])
@@ -300,6 +306,10 @@ final class SidebarMultiDragShellTests: XCTestCase, SidebarDropHarness {
                 XCTAssertTrue(result.performed, label)
                 XCTAssertEqual(order(), want, "\(label): \(name) \(part == .after ? "below" : "above") \(target)")
                 XCTAssertNil(f.model.sidebarDrag, label)
+                // Wherever in the list a rank puts the row, it is the list the drop was aimed at, in that profile.
+                XCTAssertEqual(f.store.parent(of: ids[name]!), container, "\(label): \(name) is in the container of \(target)")
+                XCTAssertEqual(f.store.parent(of: ids[target]!), container, "\(label): \(target) stayed where it was")
+                XCTAssertEqual(profile(of: name), owner, "\(label): \(name) is in the profile of \(target)")
                 let ranks = f.store.content(for: f.personal).today.map(f.store.rank(of:))
                 XCTAssertEqual(Set(ranks).count, ranks.count, "\(label): no two rows share a rank \(ranks)")
             }
