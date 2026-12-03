@@ -144,6 +144,10 @@ public enum TaskManagerInsights {
         + "which ends about 30 seconds after the worker's last work), so only its measured drop counts. "
         + "A process a closed tab left running is listed as “Closed tab: …, still running” until it ends, not in Darni's own figure."
 
+    public static let endRecheckRule = "End task looks again before it ends a process a closed tab left running. "
+        + "The engine can give such a process to a tab of the same site opened since: then nothing is ended, "
+        + "and the process is listed under that tab."
+
     /// Every hint for one stack, most important first.
     public static func insights(for track: TaskManagerStackHistory, in history: TaskManagerHistory,
                                 timeline: TaskManagerTimeline) -> [TaskManagerInsight] {

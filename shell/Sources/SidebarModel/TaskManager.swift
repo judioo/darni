@@ -831,3 +831,61 @@ public struct TaskManagerEndConfirmation: Equatable, Sendable {
 
     static let listedTabs = 4
 }
+
+/// End task on what a closed tab left running, checked again at the moment it
+/// runs (security's merge review, 2026-12-03). The row the person chose is up
+/// to a second old, and Chromium can put a newly opened tab of the same site
+/// in a renderer a service worker keeps alive: ending it then would end that
+/// tab, with what the person typed in it. So the process is ended only while
+/// a reading taken at that moment still lists it as the closed tab's
+/// (`TaskManagerRows.closedTab`).
+public enum TaskManagerEndRecheck: Equatable, Sendable {
+    /// Still the closed tab's process, with no page of the person's: it may end.
+    case closedTab
+    /// It ended by itself meanwhile: nothing to end.
+    case gone
+    /// It now runs open tabs (their titles; a private window's is "a private tab"): it stays.
+    case servesOpenTabs([String])
+    /// The pid is another process now, or one Darni has a name for (a spare page's, an extension's): it stays.
+    case otherProcess
+
+    /// `pid` was a closed tab's process in the reading the person chose from;
+    /// `processes` and `directory` are the reading taken now, the directory
+    /// with the history's closed tabs (`TaskManagerDirectory.closedTabs`).
+    public init(pid: Int32, processes: [TaskManagerProcess], directory: TaskManagerDirectory) {
+        guard let process = processes.first(where: { $0.pid == pid }) else {
+            self = .gone
+            return
+        }
+        if TaskManagerRows.closedTab(of: process, directory: directory) != nil {
+            self = .closedTab
+            return
+        }
+        // The private window's page is named in its own row only (security TP-01).
+        let open = process.tabIDs.compactMap { directory.tabs[$0] }.filter(\.hasPage).map { $0.isPrivate ? "" : $0.title }
+        self = open.isEmpty ? .otherProcess : .servesOpenTabs(open)
+    }
+
+    public var mayEnd: Bool { self == .closedTab }
+
+    /// What the window tells the person when the process was left running;
+    /// nil when there is nothing to say. `name` is the closed tab's title.
+    public func notice(closedTab name: String) -> String? {
+        let process = name.isEmpty ? "the process a closed tab left running" : "the process “\(name)” left running"
+        switch self {
+        case .closedTab, .gone:
+            return nil
+        case .servesOpenTabs(let titles):
+            let named = titles.filter { !$0.isEmpty }
+            let tabs: String
+            if named.count < titles.count {
+                tabs = titles.count == 1 ? "an open private tab" : "\(titles.count) open tabs"
+            } else {
+                tabs = "the open \(named.count == 1 ? "tab" : "tabs") \(TaskManagerEndConfirmation.names(named))"
+            }
+            return "Not ended: \(process) now runs \(tabs). End task on \(titles.count == 1 ? "that tab's" : "those tabs'") row stops it."
+        case .otherProcess:
+            return "Not ended: \(process) is no longer that tab's."
+        }
+    }
+}

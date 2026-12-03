@@ -65,6 +65,15 @@ final class ChromiumTaskManagerSource: TaskManagerSource {
         return TaskManagerProcessControl.terminate(pid)
     }
 
+    /// One reading for both checks, and nothing awaited between `allowed`
+    /// and the signal: what `allowed` saw is what is ended.
+    func endProcess(_ pid: Int32, ifStill allowed: (TaskManagerSample) -> Bool) async -> Bool {
+        let processes = await engineProcesses()
+        let sample = TaskManagerSample(processes: processes.map(Self.process), directory: directory(for: processes))
+        guard allowed(sample), processes.contains(where: { $0.pid == pid && $0.kind != .browser }) else { return false }
+        return TaskManagerProcessControl.terminate(pid)
+    }
+
     /// A tab of a space (not a Little Arc, a private window's or DevTools).
     func canShowTab(_ tab: TaskManagerTabRef) -> Bool {
         shellTabID(tab) != nil

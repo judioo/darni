@@ -23,6 +23,11 @@ protocol TaskManagerSource: AnyObject {
     /// Ends the process as Chrome's End task does. False: it was not ended
     /// (already gone, or not one of the engine's).
     func endProcess(_ pid: Int32) async -> Bool
+    /// The same, but only while a reading taken at that moment passes
+    /// `allowed`: for a process a closed tab left running, which Chromium can
+    /// give to a newly opened tab of the site (`TaskManagerEndRecheck`). The
+    /// reading is handed to `allowed` whether or not the process then ends.
+    func endProcess(_ pid: Int32, ifStill allowed: (TaskManagerSample) -> Bool) async -> Bool
     /// Whether the tab is a page of the shell's (or an unloaded sidebar tab) that can be brought forward.
     func canShowTab(_ tab: TaskManagerTabRef) -> Bool
     /// Brings the last focused browser window forward and selects the tab there, in its space.
@@ -41,6 +46,10 @@ protocol TaskManagerSource: AnyObject {
 
 extension TaskManagerSource {
     func backgroundSample() async -> TaskManagerSample { await sample() }
+    func endProcess(_ pid: Int32, ifStill allowed: (TaskManagerSample) -> Bool) async -> Bool {
+        guard allowed(await sample()) else { return false }
+        return await endProcess(pid)
+    }
     func canShowTab(_ tab: TaskManagerTabRef) -> Bool { false }
     func showTab(_ tab: TaskManagerTabRef) {}
     var isLive: Bool { true }
@@ -137,6 +146,13 @@ final class TaskManagerController {
     /// End task's question, shown as Darni's sheet over the window; nil: none.
     private(set) var endQuestion: TaskManagerEndConfirmation?
     @ObservationIgnored private var endAnswer: ((Bool) -> Void)?
+    /// Why End task left a process running, for the summary strip: the
+    /// process a closed tab left now runs an open tab (`TaskManagerEndRecheck`).
+    /// nil: no line. It goes after `endNoticeShown` seconds, or at the next End task.
+    private(set) var endNotice: String?
+    static let endNoticeShown: TimeInterval = 20
+    /// Bumped at each change of `endNotice`: an older notice's timer clears nothing.
+    @ObservationIgnored private var endNoticeGeneration = 0
     /// List, Heat grid or Memory map; saved when it changes.
     var viewMode: TaskManagerViewMode {
         didSet { if viewMode != oldValue { viewMode.save(to: defaults) } }
@@ -596,10 +612,51 @@ final class TaskManagerController {
         answer?(accepted)
     }
 
+    /// Ends the processes. One a closed tab left running is checked again
+    /// first, on a reading taken at this moment (`TaskManagerEndRecheck`): if
+    /// Chromium meanwhile gave it to an open tab, it is not ended, the rows
+    /// are made again from that reading (the process is then that tab's), and
+    /// the strip says so (`endNotice`).
     private func end(_ targets: [TaskManagerGroup]) {
+        let names = history.closedTabProcesses
+        let closed = Set(targets.filter { $0.tasks.contains { $0.kind == .closedTab } }.map(\.pid))
+        let generation = pollGeneration
+        setEndNotice(nil)
         Task { @MainActor [weak self, source] in
-            for target in targets { _ = await source.endProcess(target.pid) }
-            self?.refresh()
+            var notices: [String] = []
+            var fresh: TaskManagerSample?
+            for target in targets {
+                guard closed.contains(target.pid) else {
+                    _ = await source.endProcess(target.pid)
+                    continue
+                }
+                _ = await source.endProcess(target.pid) { sample in
+                    guard let self else { return false }
+                    let check = TaskManagerEndRecheck(pid: target.pid, processes: sample.processes, directory: self.named(sample.directory))
+                    if let notice = check.notice(closedTab: names[target.pid]?.name ?? "") {
+                        notices.append(notice)
+                        fresh = sample
+                    }
+                    return check.mayEnd
+                }
+            }
+            guard let self else { return }
+            if !notices.isEmpty {
+                if let fresh, generation == self.pollGeneration { self.apply(fresh, at: self.clock()) }
+                self.setEndNotice(notices.joined(separator: " "))
+            }
+            self.refresh()
+        }
+    }
+
+    private func setEndNotice(_ text: String?) {
+        endNoticeGeneration += 1
+        if endNotice != text { endNotice = text }
+        guard text != nil else { return }
+        let generation = endNoticeGeneration
+        schedule(Self.endNoticeShown) { [weak self] in
+            guard let self, self.endNoticeGeneration == generation else { return }
+            self.endNotice = nil
         }
     }
 }

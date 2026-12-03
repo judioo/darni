@@ -114,8 +114,8 @@ struct TaskManagerView: View {
             VStack(spacing: 0) {
                 toolbar
                 Divider()
-                if controller.stacks.contains(where: { $0.kind == .tab }) || controller.closeNote != nil {
-                    TaskManagerSummaryStrip(summary: controller.summary, closeNote: controller.closeNote)
+                if controller.stacks.contains(where: { $0.kind == .tab }) || controller.closeNote != nil || controller.endNotice != nil {
+                    TaskManagerSummaryStrip(summary: controller.summary, closeNote: controller.closeNote, endNotice: controller.endNotice)
                     Divider()
                 }
                 HStack(spacing: 0) {
@@ -328,6 +328,8 @@ struct TaskManagerSummaryStrip: View {
     let summary: TaskManagerTabSleepSummary
     /// What the tabs closed in the last 90 seconds freed (`TaskManagerController.closeNote`); nil: no line.
     var closeNote: String?
+    /// Why End task left a process running (`TaskManagerController.endNotice`); nil: no line.
+    var endNotice: String?
     @Environment(\.taskManagerInk) private var ink
 
     var body: some View {
@@ -347,6 +349,21 @@ struct TaskManagerSummaryStrip: View {
                 .help(TaskManagerInsights.closedRule)
                 .accessibilityElement(children: .combine)
                 .accessibilityHint(TaskManagerInsights.closedRule)
+            }
+            if let endNotice {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .foregroundStyle(ink.accent)
+                        .accessibilityHidden(true)
+                    Text(endNotice)
+                        .font(.callout)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                }
+                .help(TaskManagerInsights.endRecheckRule)
+                .accessibilityElement(children: .combine)
+                .accessibilityHint(TaskManagerInsights.endRecheckRule)
             }
         }
         .padding(.horizontal, TaskManagerMetrics.barPadding)

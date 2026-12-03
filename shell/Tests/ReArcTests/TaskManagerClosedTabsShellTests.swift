@@ -128,6 +128,93 @@ final class TaskManagerClosedTabsShellTests: XCTestCase {
         XCTAssertNil(controller.closeNote)
     }
 
+    /// Security's must-fix (merge review, 2026-12-03). The row is up to a second old. Since that
+    /// reading the person opened a tab of the same site, and the engine put its page in the process
+    /// the site's service worker keeps alive. End task takes a reading of its own first: nothing is
+    /// ended, the row is the open tab's, and the strip says why. By the closed tab's row, and by
+    /// the process's row under it.
+    func testEndTaskLooksAgainAndLeavesAProcessTheEngineGaveToANewTab() async throws {
+        for byProcessRow in [false, true] {
+            let source = makeSource()
+            let controller = TaskManagerController(source: source, defaults: defaults)
+            var now: TimeInterval = 50
+            controller.clock = { now }
+            var timers: [(delay: TimeInterval, work: @MainActor () -> Void)] = []
+            controller.schedule = { timers.append(($0, $1)) }
+            controller.startPolling()
+            defer { controller.stopPolling() }
+            await settle { controller.hasReading }
+            controller.apply(sample(source), at: 51)
+            now = 51.5
+            controller.noteTabClosed(sidebarID: "S3")
+            closeBank(in: source, leaving: 290)
+            now = 52
+            controller.apply(sample(source), at: 52)
+            let stack = try XCTUnwrap(controller.stacks.first { $0.kind == .closedTab })
+            controller.focus(stack)
+            if byProcessRow { controller.selection = [.process(310)] }
+            XCTAssertTrue(controller.canEndSelection)
+            XCTAssertNil(controller.endNotice)
+
+            // Statements opens, in Bank's old process. The window has not read since.
+            source.directory.tabs[4] = .init(title: "Statements", sleep: .init(state: .active, idle: 0, isOnScreen: true), sidebarID: "S4")
+            let index = try XCTUnwrap(source.processes.firstIndex { $0.pid == 310 })
+            source.processes[index].tabIDs = [4]
+            source.processes[index].details = .init(mainFrameTabIDs: [4])
+            XCTAssertTrue(controller.rows.contains { $0.title == "Closed tab: Bank, still running" }, "the row on screen is a reading old")
+            let readings = source.samples
+
+            now = 52.4
+            controller.endTask()
+            XCTAssertNil(controller.endQuestion)
+            await settle("End task's own reading") { controller.endNotice != nil }
+            XCTAssertGreaterThan(source.samples, readings, "End task read the engine again")
+            XCTAssertEqual(source.ended, [], "the open tab's process was not ended (by \(byProcessRow ? "the process's row" : "the closed tab's row"))")
+            XCTAssertTrue(source.processes.contains { $0.pid == 310 })
+            XCTAssertEqual(controller.endNotice,
+                           "Not ended: the process “Bank” left running now runs the open tab “Statements”. End task on that tab's row stops it.")
+            XCTAssertFalse(controller.rows.contains { $0.title.hasPrefix("Closed tab") }, "the row was made again")
+            XCTAssertEqual(controller.rows.first { $0.title == "Tab: Statements" }?.pids, [310])
+            XCTAssertFalse(controller.selection.contains(.row("closed/sidebar/S3")), "the closed tab's row is no longer selected")
+
+            // The line leaves by itself, and an older line's timer takes no newer line away.
+            let timer = try XCTUnwrap(timers.last { $0.delay == TaskManagerController.endNoticeShown })
+            timer.work()
+            XCTAssertNil(controller.endNotice)
+
+            // End task on the open tab's own row is the person's choice, as for any tab.
+            controller.selection = [.row("tab/4")]
+            controller.endTask()
+            await settle("End task on the tab's row") { source.ended == [310] }
+            XCTAssertNil(controller.endNotice)
+        }
+    }
+
+    /// The process ended by itself between the reading and End task: nothing is ended and nothing is said.
+    func testEndTaskOnAClosedTabsProcessThatIsGoneEndsNothing() async throws {
+        let source = makeSource()
+        let controller = TaskManagerController(source: source, defaults: defaults)
+        var now: TimeInterval = 50
+        controller.clock = { now }
+        controller.startPolling()
+        defer { controller.stopPolling() }
+        await settle { controller.hasReading }
+        controller.apply(sample(source), at: 51)
+        now = 51.5
+        controller.noteTabClosed(sidebarID: "S3")
+        closeBank(in: source, leaving: 290)
+        now = 52
+        controller.apply(sample(source), at: 52)
+        controller.focus(try XCTUnwrap(controller.stacks.first { $0.kind == .closedTab }))
+        closeBank(in: source, leaving: nil)
+        let readings = source.samples
+        controller.endTask()
+        await settle("End task's own reading and the one after it") { source.samples >= readings + 2 }
+        XCTAssertEqual(source.ended, [])
+        XCTAssertNil(controller.endNotice)
+        XCTAssertFalse(controller.rows.contains { $0.title.hasPrefix("Closed tab") })
+    }
+
     func testClearingHistoryTakesTheClosedTabsNameOffItsProcess() async throws {
         let source = makeSource()
         let controller = TaskManagerController(source: source, defaults: defaults)

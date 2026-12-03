@@ -214,6 +214,63 @@ final class TaskManagerClosedTabsTests: XCTestCase {
         XCTAssertEqual(TaskManagerEndPlan(selection: [.row(TaskManagerRows.browserStackID)], stacks: stacks).pids, [], "Darni's row still ends nothing")
     }
 
+    /// Security's must-fix (merge review, 2026-12-03): the row is up to a second old, and Chromium
+    /// can put a newly opened tab of the site in the process its service worker keeps alive.
+    func testEndTaskLooksAgainAtAClosedTabsProcess() throws {
+        var (engine, history) = closedMail(leaving: 40 * mb)
+        history.record(engine.stacks(history), at: 1002, source: .window)
+        func check() -> TaskManagerEndRecheck {
+            var directory = engine.directory
+            directory.closedTabs = history.closedTabProcesses
+            return TaskManagerEndRecheck(pid: 10, processes: engine.processes, directory: directory)
+        }
+        XCTAssertEqual(check(), .closedTab)
+        XCTAssertTrue(check().mayEnd)
+        XCTAssertNil(check().notice(closedTab: "Mail"))
+
+        // A new tab of the site, in the kept process.
+        let index = try XCTUnwrap(engine.processes.firstIndex { $0.pid == 10 })
+        engine.processes[index].tabIDs = [3]
+        engine.processes[index].details?.mainFrameTabIDs = [3]
+        engine.directory.tabs[3] = tab("Drafts", "C")
+        XCTAssertEqual(check(), .servesOpenTabs(["Drafts"]))
+        XCTAssertFalse(check().mayEnd)
+        XCTAssertEqual(check().notice(closedTab: "Mail"),
+                       "Not ended: the process “Mail” left running now runs the open tab “Drafts”. End task on that tab's row stops it.")
+        XCTAssertEqual(check().notice(closedTab: ""),
+                       "Not ended: the process a closed tab left running now runs the open tab “Drafts”. End task on that tab's row stops it.")
+        XCTAssertEqual(engine.stacks(history).first { $0.pids == [10] }?.title, "Tab: Drafts", "the row made from that reading is the open tab's")
+        // Two of them; a private window's page is not named outside its own row.
+        engine.processes[index].tabIDs = [3, 4]
+        engine.processes[index].details?.mainFrameTabIDs = [3, 4]
+        engine.directory.tabs[4] = tab("Sent", "D")
+        XCTAssertEqual(check().notice(closedTab: "Mail"),
+                       "Not ended: the process “Mail” left running now runs the open tabs “Drafts” and “Sent”. End task on those tabs' row stops it.")
+        engine.processes[index].tabIDs = [3]
+        engine.processes[index].details?.mainFrameTabIDs = [3]
+        engine.directory.tabs[4] = nil
+        engine.directory.tabs[3] = tab("Drafts", "C", isPrivate: true)
+        XCTAssertEqual(check(), .servesOpenTabs([""]))
+        XCTAssertEqual(check().notice(closedTab: "Mail"),
+                       "Not ended: the process “Mail” left running now runs an open private tab. End task on that tab's row stops it.")
+
+        // Another process got the pid (its CPU total starts again): not the closed tab's, and not ended as one.
+        engine.processes[index].tabIDs = []
+        engine.processes[index].details?.mainFrameTabIDs = []
+        engine.directory.tabs[3] = nil
+        XCTAssertEqual(check(), .closedTab)
+        engine.processes[index].cpuMicros = 10
+        XCTAssertEqual(check(), .otherProcess)
+        XCTAssertFalse(check().mayEnd)
+        XCTAssertEqual(check().notice(closedTab: "Mail"), "Not ended: the process “Mail” left running is no longer that tab's.")
+
+        // It ended by itself: nothing to end and nothing to say.
+        engine.processes.remove(at: index)
+        XCTAssertEqual(check(), .gone)
+        XCTAssertFalse(check().mayEnd)
+        XCTAssertNil(check().notice(closedTab: "Mail"))
+    }
+
     // MARK: What the close freed
 
     func testACloseIsMeasuredAtOnceWhenEveryProcessHasEnded() throws {
