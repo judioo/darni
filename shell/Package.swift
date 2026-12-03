@@ -36,7 +36,9 @@ if let chromiumOut, let engineInclude {
 
 let package = Package(
     name: "ReArcShell",
-    platforms: [.macOS(.v14)],
+    // SidebarModel also builds for iOS: the iPhone and iPad apps in ../ios use it (docs/IOS-APPS.md).
+    // The other targets are Mac only and are never built for iOS.
+    platforms: [.macOS(.v14), .iOS(.v17)],
     products: [
         .executable(name: "rearc", targets: ["ReArc"]),
         .library(name: "SidebarModel", targets: ["SidebarModel"]),

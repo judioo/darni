@@ -51,9 +51,17 @@ public enum CloudKitSyncAvailability {
     }
 
     /// An entitlement of the running process's code signature.
+    ///
+    /// iOS has no API that reads the app's own entitlements, so there this answers nothing and
+    /// sync stays unavailable. The iOS app gets its own answer when it turns sync on
+    /// (docs/IOS-APPS.md, milestone 5).
     public static func signedEntitlement(_ key: String) -> Any? {
+        #if os(macOS)
         guard let task = SecTaskCreateFromSelf(kCFAllocatorDefault) else { return nil }
         return SecTaskCopyValueForEntitlement(task, key as CFString, nil)
+        #else
+        return nil
+        #endif
     }
 
     /// The app's sync engine: inert `UnavailableSyncEngine` unless entitled.

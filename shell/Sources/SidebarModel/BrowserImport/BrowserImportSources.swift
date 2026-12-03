@@ -182,7 +182,11 @@ public enum ImportBrowser: String, CaseIterable, Identifiable, Codable, Sendable
     /// Launch Services instead (`NSWorkspace`); this is the fallback, which
     /// needs no AppKit.
     public var isInstalledAtStandardLocation: Bool {
+        #if os(macOS)
         let home = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications").path
+        #else
+        let home = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Applications").path
+        #endif
         return appNames.contains { app in
             ["/Applications", home].contains { FileManager.default.fileExists(atPath: "\($0)/\(app).app") }
         }
