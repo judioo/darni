@@ -1274,7 +1274,7 @@ final class BrowserViewModel {
     func releaseEngine(for id: Tab.ID) {
         // The tab is gone from the sidebar (closed, archived, cleared), not unloaded: the
         // Task Manager measures what the close frees and names a process it leaves running.
-        if store.tab(withID: id) == nil { taskManager.noteTabClosed(sidebarID: id.uuidString) }
+        if store.tab(withID: id) == nil { taskManager.noteTabControl(.closed, sidebarID: id.uuidString, cause: .closed) }
         reader.forget(tabID: id)
         endPageReturn(id)
         faviconObservedEngines[id] = nil

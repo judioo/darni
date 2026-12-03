@@ -212,7 +212,7 @@ final class TaskManagerInsightsLookTests: XCTestCase {
             if !docsGone { source.directory.tabs[7] = tab("Docs – Example Pay", "K", idle: 80 * 60, url: "https://pay.example/docs") }
             if closingMail, !mailClosed, before * 60 <= 40 {
                 mailClosed = true
-                controller.noteTabClosed(sidebarID: "I")
+                controller.noteTabControl(.closed, sidebarID: "I", cause: .closed)
                 if let index = source.processes.firstIndex(where: { $0.pid == 20 }) {
                     source.processes[index].tabIDs = []
                     source.processes[index].details = .init(site: "https://mail.example")

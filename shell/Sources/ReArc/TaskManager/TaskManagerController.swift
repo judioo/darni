@@ -375,10 +375,13 @@ final class TaskManagerController {
     // MARK: Tab sleep's events
 
     /// Tab sleep or the person did something to a sidebar tab (or a private
-    /// window's page). Kept while the window is open, or while the history
-    /// is kept with it closed. An unload with the window closed gets a
-    /// reading a few seconds later, so its effect is measured, and one more
-    /// at the end of the measuring window, for memory that comes back late.
+    /// window's page), or the tab was closed (`.closed`: it left the sidebar, or
+    /// its window went). Kept while the window is open, or while the history
+    /// is kept with it closed. An unload or a close with the window closed gets
+    /// a reading a few seconds later, so its effect is measured, and one more
+    /// at the end of the measuring window, for memory that comes back late. A
+    /// close gets one more at the end of its own longer window, while a process
+    /// it left running may still end.
     func noteTabControl(_ kind: TaskManagerTabEvent.Kind, sidebarID: String, cause: TaskManagerTabEvent.Cause) {
         let closed = !isPolling
         guard !closed || isReadingInBackground else { return }
@@ -391,23 +394,9 @@ final class TaskManagerController {
         if closed, event.effect == .measuring {
             schedule(TaskManagerHistory.remeasureWindow - 2) { [weak self] in self?.readInBackground() }
         }
-    }
-
-    /// A tab was closed (not unloaded: it left the sidebar, or its window
-    /// went). Noted like tab sleep's events: the readings after it measure
-    /// what the close gave back, and a process the tab left running is listed
-    /// as the closed tab's. With the window closed, readings follow as after
-    /// an unload, and one more at the end of the close's measuring window.
-    func noteTabClosed(sidebarID: String) {
-        let closed = !isPolling
-        guard !closed || isReadingInBackground else { return }
-        let key = TaskManagerStack.historyKey(sidebarID: sidebarID)
-        guard let event = history.note(.closed, key: key, cause: .closed, at: clock(), whileClosed: closed) else { return }
-        historyRevision &+= 1
-        guard closed, event.effect == .measuring else { return }
-        schedule(TaskManagerHistory.settleDelay + 0.5) { [weak self] in self?.readInBackground() }
-        schedule(TaskManagerHistory.remeasureWindow - 2) { [weak self] in self?.readInBackground() }
-        schedule(TaskManagerHistory.closeRemeasureWindow - 2) { [weak self] in self?.readInBackground() }
+        if closed, event.kind == .closed, event.effect == .measuring {
+            schedule(TaskManagerHistory.closeRemeasureWindow - 2) { [weak self] in self?.readInBackground() }
+        }
     }
 
     /// History was cleared: closed tabs are forgotten now, not after 10 minutes.
