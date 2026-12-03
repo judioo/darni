@@ -7000,7 +7000,8 @@ extension ChromiumSelfTest {
                   "the plain page's renderer \(plainPID) is not its own: tabs \(manager.groups.first { $0.pid == plainPID }?.tabIDs ?? [])")
         let plainClosed = uptime()
         model.closeTab(plain.id)
-        let plainEnded = await eventually(timeout: 5) { !isRunning(plainPID) }
+        // Security 2026-12-03: 2 s (first on-screen run measured 0.05 s).
+        let plainEnded = await eventually(timeout: 2) { !isRunning(plainPID) }
         let plainTook = uptime() - plainClosed
         try check(plainEnded, String(format: "the closed plain page's renderer (pid %d) is still running %.1f s after its tab closed: "
                                      + "with TransientKeepAlivePolicy off it ends at once", plainPID, plainTook))
@@ -7091,8 +7092,8 @@ extension ChromiumSelfTest {
         } else {
             manager.startPolling()
             model.closeTab(again.id)
-            let againEnded = await eventually(timeout: 5) { !isRunning(againPID) }
-            try check(againEnded, "the site's second page had process \(againPID) to itself, and it is still running 5 s after its tab closed")
+            let againEnded = await eventually(timeout: 2) { !isRunning(againPID) }
+            try check(againEnded, "the site's second page had process \(againPID) to itself, and it is still running 2 s after its tab closed")
             try await wait("the closed tab's row after the window read again", timeout: 5) { closedRow()?.title == closedTitle }
         }
         try check(isRunning(workerPID), "the worker's process \(workerPID) ended before End task")
