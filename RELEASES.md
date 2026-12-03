@@ -24,6 +24,45 @@ that adds the entry, so write it as the last commit before the release, with
 Merged since the last release and not yet in a build. The next release's entry takes these
 lines and this section starts empty again.
 
+## Darni 2026.1204.1940 — 2026-12-04
+
+**New**
+- Move around the sidebar with the keyboard. ↑ and ↓ move between rows, through open folders and tab
+  groups and up into your Favourites; ← and → close and open a folder or group; Return shows the tab;
+  Esc gives the keyboard back to the page. A thin line in your space's colour shows which row has the
+  keyboard. View › Reveal Current Tab puts the keyboard in the sidebar on the tab you're looking at.
+- Drag several tabs at once. Select them with ⌘-click or ⇧-click, even tabs that aren't next to each
+  other, and drag: they move together, in order, into a space, a folder or your Favourites. Moving
+  them into another profile's space asks first, and another profile's Favourites don't take them.
+  ⌃⇧-click a selected tab to take just that one out of the selection.
+- Splits can live in folders. Drag a split onto a folder, or make one inside a folder the usual ways,
+  and it stays there. With Sync Sidebar on, a split in a folder syncs like the folder's other tabs.
+- Darni's own menus. Every pop-up in Settings and the media strip's menu now look like the rest of
+  Darni, and work from the keyboard: the arrows move, Return picks and Esc closes.
+- The sidebar video has a "–" button beside ×, as the floating video has. It hides the video and
+  leaves its controls in the sidebar; Show in Sidebar brings it back.
+- Task Manager names a closed tab that's still running: "Closed tab: <title>, still running", with
+  its memory and End task. For a short while after you close tabs, its summary line says how much
+  memory they freed.
+
+**Changed**
+- Closing a tab frees its memory at once. Since Darni moved to Chromium 159, a closed tab's process
+  stayed for about 23 seconds with all its memory, and Task Manager counted it as Darni's own. A site
+  that runs a background worker can still keep its process for about 30 seconds after you close it,
+  as in Chrome; Task Manager now lists that as the closed tab.
+- Tab groups are now on unless you turned them off (Settings › General › Tab groups). With Sync
+  Sidebar on, the addresses of a group's tabs sync to your other Macs as they change.
+- Darni no longer makes an empty "Chromium Apps" folder in the Applications folder of your home
+  folder. Earlier builds could leave one after blocking was switched off or an extension was
+  removed. If you don't use Chromium, it's safe to delete; Darni never deletes it.
+
+**Fixed**
+- Clicking a tab in the sidebar gives its page the keyboard. Before, typing and the arrow keys went
+  nowhere until you clicked the page.
+- When the address bar completes what you type (for example "devel" to developer.apple.com), Tab
+  takes the completion instead of offering to search another site whose name starts the same way.
+- A link clicked in the reader no longer shows its address before the page opens.
+
 ## Darni 2026.1203.1807 — 2026-12-03
 
 **New**
