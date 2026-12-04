@@ -85,12 +85,15 @@ final class ClosedTabClearingTests: XCTestCase {
         let sidebar = folder.appendingPathComponent("sidebar.json")
         let iCloud = try SidebarBackup.write(store.makeSnapshot(), besides: sidebar, reason: "before-icloud")
         // A copy from the duplicate-space repair, with a key from a later build.
-        let repair = folder.appendingPathComponent("sidebar.before-arc-twin-repair-20261204-120000.json")
+        // Named as the writers name them (`SidebarBackup.arcTwinRepairCopy`, `corruptCopy`).
+        let repair = SidebarBackup.arcTwinRepairCopy(besides: sidebar, stamp: "20261204-120000")
+        XCTAssertEqual(repair.lastPathComponent, "sidebar.before-arc-twin-repair-20261204-120000.json")
         var object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(store.makeSnapshot())) as? [String: Any])
         object["fromALaterBuild"] = ["kept": true]
         try JSONSerialization.data(withJSONObject: object).write(to: repair)
         // A damaged file the recovery set aside: left as it is, and said so.
-        let corrupt = folder.appendingPathComponent("sidebar.corrupt-1764800000.json")
+        let corrupt = SidebarBackup.corruptCopy(besides: sidebar, stamp: "1764800000")
+        XCTAssertEqual(corrupt.lastPathComponent, "sidebar.corrupt-1764800000.json")
         try Data("{\"closedTabStack\": https://mine.test".utf8).write(to: corrupt)
         // Not a copy of the sidebar: never read.
         let other = folder.appendingPathComponent("History.json")
