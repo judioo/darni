@@ -1,0 +1,303 @@
+From: ReArc Authors
+Subject: [PATCH] P-TAB-001 the host is asked before an extension changes a tab's group (ABI 1.82)
+
+Security PRE-tab-122-extension-tab-group-ask.md (tab/122, ABI 1.82; ruling of 2026-12-04). The owner's
+rule for splits in tab groups is "keep splits together": an extension must not take one pane of a
+Darni split into a group, or out of one. The engine knows nothing of Darni's splits or pins (a bridge
+tab's `pinned` is false and its `splitViewId` -1), so since tab/116 an extension's tabs.group on a
+pane or a pinned tab succeeded in the engine while the host refused to show it, and the two disagreed.
+
+Now the host is asked, and the call fails at the API:
+- ReArcEngineSetTabGroupAskCallback(callback, context). The callback takes the engine's tab id and
+  an action (0 join, tabs.group; 1 leave, tabs.ungroup) and answers 0 allow, 1 a pane of a split
+  view, 2 pinned. No struct and no string crosses in either direction.
+- It is called from GroupExtensionTabs and UngroupExtensionTabs only, after every check that exists
+  (the tab exists and the caller may see it, the group is the caller's, the window, the caller is an
+  extension) and before the first change. A tab the call would not change is not asked.
+- The first refused tab fails the whole call: no group made, no tab moved, no event to the host or
+  to an extension. The error is fixed here and names the id the extension passed and the reason:
+  "Tab N is in a split view and can't be grouped on its own.", "Tab N is pinned and can't be
+  grouped.", "Tab N is in a split view and can't be ungrouped."; any other answer (a host fault, or
+  pinned on a leave, where the host answers split only) fails closed with "Tab N can't be grouped.".
+- An action that is neither join nor leave is refused without asking.
+- The host's own calls never ask: the person's drag or menu choice goes through ReArcTabSetGroup.
+- With no callback nothing is asked: the behaviour of ABI 1.81.
+- It is the one callback of the ABI that is synchronous and returns a value: on main, inside the
+  extension function. While it runs, ReArcTabSetGroup, ReArcTabGroupSetProperties,
+  ReArcTabGroupRemove and ReArcTabSetExtensionWindow answer REARC_BUSY and the setter is ignored.
+  Any later callback of this kind needs its own PRE.
+- A refusal writes one line to the engine's log with the caller's extension ID and the answer; no
+  address and no title.
+
+ABI 1.82, feature extension_tab_group_ask, bridge 0.96.0. Nothing persisted. tabs.remove is not
+touched: closing a pane closes that tab, as before.
+
+Tested: not built. Type-checked on 2026-12-04 with the tree's clang against out/ReArc-codecs-arm64
+(-fsyntax-only, the objects' own commands, the patched files in a scratch include overlay):
+rearc_extension_windows.cc, rearc_engine_abi.mm and rearc_engine_entry_mac.mm compile; a copy with a
+wrong call fails. Owed with the build: run_c_abi.py extension_tab_groups (the host test's ask cases),
+check_abi182_imports.py, replay_overlay.py, and the self-test step extensionTabGroupAskChecks on
+screen.
+
+Touches: rearc_extension_windows.cc, rearc_engine_abi.{h,mm}, rearc_engine_entry_mac.mm,
+framework.exports, framework.order.
+
+Written: 2026-12-04 onto Chromium 159.0.8154.59 (overlay 71de974a1b), after tab/121.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+
+diff --git a/chrome/app/framework.exports b/chrome/app/framework.exports
+index 535f805..01a01ca 100644
+--- a/chrome/app/framework.exports
++++ b/chrome/app/framework.exports
+@@ -83,6 +83,7 @@ _ReArcTabGroupSetProperties
+ _ReArcTabSetGroup
+ _ReArcTabGroupRemove
+ _ReArcTabGroupsGet
++_ReArcEngineSetTabGroupAskCallback
+ _ReArcEngineSetDownloadHistoryCallback
+ _ReArcDownloadSetHistoryPolicy
+ _ReArcDownloadLoadHistory
+diff --git a/chrome/app/framework.order b/chrome/app/framework.order
+index 6e7adfc..ccd2c94 100644
+--- a/chrome/app/framework.order
++++ b/chrome/app/framework.order
+@@ -92,6 +92,7 @@ _ReArcTabGroupSetProperties
+ _ReArcTabSetGroup
+ _ReArcTabGroupRemove
+ _ReArcTabGroupsGet
++_ReArcEngineSetTabGroupAskCallback
+ _ReArcEngineSetDownloadHistoryCallback
+ _ReArcDownloadSetHistoryPolicy
+ _ReArcDownloadLoadHistory
+diff --git a/chrome/browser/rearc_bridge/rearc_engine_abi.h b/chrome/browser/rearc_bridge/rearc_engine_abi.h
+index 826de01..d952477 100644
+--- a/chrome/browser/rearc_bridge/rearc_engine_abi.h
++++ b/chrome/browser/rearc_bridge/rearc_engine_abi.h
+@@ -42,7 +42,7 @@ enum {
+   REARC_SCRIPT_ERROR = 17,
+   REARC_TIMEOUT = 18
+ };
+-enum { REARC_ABI_VERSION = 1, REARC_ABI_MINOR_VERSION = 81, REARC_MAX_BLOB_BYTES = 16777216 };
++enum { REARC_ABI_VERSION = 1, REARC_ABI_MINOR_VERSION = 82, REARC_MAX_BLOB_BYTES = 16777216 };
+ 
+ // kind: 0 created, 1 updated, 2 closed, 3 navigation committed, 4 failed.
+ // ABI 1.25 adds kind 5 discarded, 6 discard cleared (also on state refresh).
+@@ -2434,6 +2434,50 @@ REARC_ENGINE_EXPORT ReArcStatus ReArcTabGroupRemove(int32_t group_id);
+ // invalid_argument.
+ REARC_ENGINE_EXPORT ReArcStatus ReArcTabGroupsGet(ReArcTabGroupCallback each,
+                                                 void* context);
++// extension_tab_group_ask (ABI 1.82, tab/122, bridge 0.96.0; security
++// PRE-tab-122-extension-tab-group-ask.md): before an extension's tabs.group
++// or tabs.ungroup changes a tab's group, the host is asked, tab by tab, and
++// may refuse: the host keeps a split view's panes together and a pinned tab
++// out of an extension's group.
++// - action: 0 the tab would join a group (tabs.group), 1 it would leave its
++//   group (tabs.ungroup). A tab the call would not change (already in the
++//   target group, or in no group on a leave) is not asked.
++// - answer: 0 allow; 1 refuse, a pane of a split view (join and leave);
++//   2 refuse, pinned (join only). Any other answer refuses too (a host fault
++//   fails closed).
++// - The first refused tab fails the whole call: no group is made, no tab
++//   moves, no event goes to the host or to an extension. The error is fixed
++//   here and names the tab id the extension passed and the reason, nothing
++//   else: "Tab N is in a split view and can't be grouped on its own.",
++//   "Tab N is pinned and can't be grouped.", "Tab N is in a split view and
++//   can't be ungrouped.", and for any other answer "Tab N can't be grouped.".
++//   No string of the host's reaches an extension.
++// - Asked after every check of ABI 1.50 and 1.81 (the tab exists and the
++//   caller may see it, the group is the caller's, the window, the caller is
++//   an extension), so a refusal says nothing about a tab or a group the
++//   caller could not have changed anyway.
++// - Never asked for the host's own calls (ReArcTabSetGroup,
++//   ReArcTabGroupSetProperties, ReArcTabGroupRemove,
++//   ReArcTabSetExtensionWindow): the person's acts do not go through it.
++// - No callback (null, or never set): nothing is asked, as before 1.82.
++// THE ONE SYNCHRONOUS CALLBACK THAT RETURNS A VALUE. Every other callback of
++// this ABI is posted and returns nothing; this one runs on main, inside the
++// extension's call, and the engine waits for its answer. The host answers
++// from memory and returns: it calls no engine function, shows nothing and
++// spins no run loop. While an ask runs, the four host calls named above
++// answer REARC_BUSY and change nothing, and a call to the setter is ignored.
++// Any later callback of this kind needs its own security PRE.
++enum {
++  REARC_TAB_GROUP_ALLOW = 0,
++  REARC_TAB_GROUP_REFUSE_SPLIT = 1,
++  REARC_TAB_GROUP_REFUSE_PINNED = 2
++};
++enum { REARC_TAB_GROUP_ACTION_JOIN = 0, REARC_TAB_GROUP_ACTION_LEAVE = 1 };
++typedef uint32_t (*ReArcTabGroupAskCallback)(void* context,
++                                             uint64_t tab_id,
++                                             uint32_t action);
++REARC_ENGINE_EXPORT void ReArcEngineSetTabGroupAskCallback(
++    ReArcTabGroupAskCallback callback, void* context);
+ 
+ #ifdef __cplusplus
+ }  // extern "C"
+diff --git a/chrome/browser/rearc_bridge/rearc_engine_abi.mm b/chrome/browser/rearc_bridge/rearc_engine_abi.mm
+index 8bf8512..1e400d0 100644
+--- a/chrome/browser/rearc_bridge/rearc_engine_abi.mm
++++ b/chrome/browser/rearc_bridge/rearc_engine_abi.mm
+@@ -967,6 +967,7 @@ bool ReArcEngineHasFeature(const char* feature) {
+          std::string(feature) == "extension_tab_move" ||
+          std::string(feature) == "extension_disable" ||
+          std::string(feature) == "extension_tab_groups_host" ||
++         std::string(feature) == "extension_tab_group_ask" ||
+          std::string(feature) == "extension_tab_groups" ||
+          std::string(feature) == "autofill_save_prompts" ||
+          std::string(feature) == "http_auth" ||
+diff --git a/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm b/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm
+index 55a1dec..6c86298 100644
+--- a/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm
++++ b/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm
+@@ -45,7 +45,7 @@ bool HandleTerminateCancel() override {
+ 
+ const char* ReArcEngineBridgeVersion(void) {
+   CHECK([NSThread isMainThread]);
+-  return "0.95.0";
++  return "0.96.0";
+ }
+ 
+ void ReArcEngineSetLifecycleCallbacks(
+diff --git a/chrome/browser/rearc_bridge/rearc_extension_windows.cc b/chrome/browser/rearc_bridge/rearc_extension_windows.cc
+index 854b80c..0771379 100644
+--- a/chrome/browser/rearc_bridge/rearc_extension_windows.cc
++++ b/chrome/browser/rearc_bridge/rearc_extension_windows.cc
+@@ -7,8 +7,10 @@
+ #include <map>
+ #include <optional>
+ #include <set>
++#include "base/auto_reset.h"
+ #include "base/check.h"
+ #include "base/functional/bind.h"
++#include "base/logging.h"
+ #include "base/no_destructor.h"
+ #include "base/strings/pattern.h"
+ #include "base/strings/string_number_conversions.h"
+@@ -78,6 +80,29 @@ void PostGroup(uint32_t kind, int id, const Group& g, uint64_t tab) {
+     group_host(group_context, &e);
+   }, group_epoch, GroupEvent(kind, id, g, tab), HostTitle(g.title), g.creator));
+ }
++// tab/122 (extension_tab_group_ask; security
++// PRE-tab-122-extension-tab-group-ask.md): before an extension's tabs.group or
++// tabs.ungroup changes a tab's group, the host is asked. Synchronous, on main,
++// inside the extension function: the one callback of the ABI that returns a
++// value. Never asked for the host's own calls.
++ReArcTabGroupAskCallback group_ask = nullptr;
++void* group_ask_context = nullptr;
++// True while the host is answering: its group and window calls answer busy.
++bool group_asking = false;
++// The error for a refused tab: the id the extension passed and the reason,
++// nothing else. The texts are fixed here; no string of the host's is used.
++// Any answer that is not a defined refusal for the action gets the text with
++// no reason.
++std::string GroupRefusal(int id, uint32_t action, uint32_t answer) {
++  const std::string tab = "Tab " + base::NumberToString(id);
++  if (answer == REARC_TAB_GROUP_REFUSE_SPLIT && action == REARC_TAB_GROUP_ACTION_JOIN)
++    return tab + " is in a split view and can't be grouped on its own.";
++  if (answer == REARC_TAB_GROUP_REFUSE_SPLIT && action == REARC_TAB_GROUP_ACTION_LEAVE)
++    return tab + " is in a split view and can't be ungrouped.";
++  if (answer == REARC_TAB_GROUP_REFUSE_PINNED && action == REARC_TAB_GROUP_ACTION_JOIN)
++    return tab + " is pinned and can't be grouped.";
++  return tab + " can't be grouped.";
++}
+ auto& States() { static base::NoDestructor<std::map<uint64_t, State>> s; return *s; }
+ int focused_window = 0;
+ ReArcExtensionTabRequestCallback host = nullptr;
+@@ -453,6 +478,36 @@ bool TabsChangeable(ExtensionFunction* f, const std::vector<uint64_t>& tabs, std
+   }
+   return true;
+ }
++// tab/122: asks the host for each tab the call would move (`tabs[i]` is the
++// tab the extension named `ids[i]`). `target`: the group the tabs would join;
++// none for a new group or a leave. False, with `error` set, at the first
++// refusal: the caller returns before anything has changed, so the whole call
++// fails. An action that is neither join nor leave is refused without asking.
++bool HostAllowsGroupChange(ExtensionFunction* f, const std::vector<uint64_t>& tabs, const std::vector<int>& ids,
++                           uint32_t action, std::optional<int> target, std::string* error) {
++  if (!group_ask || tabs.empty()) return true;
++  if (action != REARC_TAB_GROUP_ACTION_JOIN && action != REARC_TAB_GROUP_ACTION_LEAVE) {
++    *error = GroupRefusal(ids[0], action, REARC_TAB_GROUP_ALLOW);
++    return false;
++  }
++  for (size_t i = 0; i < tabs.size(); ++i) {
++    const int current = States().at(tabs[i]).group;
++    // Nothing would change for this tab: not asked.
++    if (action == REARC_TAB_GROUP_ACTION_LEAVE ? current < 0 : (target && current == *target)) continue;
++    uint32_t answer;
++    {
++      base::AutoReset<bool> asking(&group_asking, true);
++      answer = group_ask(group_ask_context, tabs[i], action);
++    }
++    if (answer == REARC_TAB_GROUP_ALLOW) continue;
++    // The caller's ID for the engine's own log; no address, no title.
++    LOG(INFO) << "rearc: tab group " << (action == REARC_TAB_GROUP_ACTION_LEAVE ? "leave" : "join")
++              << " refused by the host (answer " << answer << ") for extension " << Caller(f);
++    *error = GroupRefusal(ids[i], action, answer);
++    return false;
++  }
++  return true;
++}
+ }  // namespace
+ int GroupExtensionTabs(ExtensionFunction* f, const std::vector<int>& ids, std::optional<int> group_id, std::optional<int> window_id, std::string* error) {
+   std::vector<uint64_t> tabs;
+@@ -471,6 +526,8 @@ int GroupExtensionTabs(ExtensionFunction* f, const std::vector<int>& ids, std::o
+   auto* contents = TabRegistry::Get().FindSession(tabs[0])->web_contents();
+   int group = group_id.value_or(0);
+   if (!group_id && Caller(f).empty()) { *error = "Tabs can only be grouped by an extension."; return -1; }
++  // tab/122: after every check above and before the first change.
++  if (!HostAllowsGroupChange(f, tabs, ids, REARC_TAB_GROUP_ACTION_JOIN, group_id, error)) return -1;
+   if (!group_id) {
+     std::set<groups::Color> used;
+     for (const auto& [id, g] : Groups()) used.insert(g.color);
+@@ -489,6 +546,8 @@ int GroupExtensionTabs(ExtensionFunction* f, const std::vector<int>& ids, std::o
+ bool UngroupExtensionTabs(ExtensionFunction* f, const std::vector<int>& ids, std::string* error) {
+   std::vector<uint64_t> tabs;
+   if (!MappedTabs(f, ids, &tabs, error) || !TabsChangeable(f, tabs, error)) return false;
++  // tab/122: one pane of a split view does not leave its group on its own.
++  if (!HostAllowsGroupChange(f, tabs, ids, REARC_TAB_GROUP_ACTION_LEAVE, std::nullopt, error)) return false;
+   for (auto tab : tabs) SetGroup(tab, -1, true);
+   return true;
+ }
+@@ -563,6 +622,8 @@ void UpdateExtensionWindow(ExtensionFunction* f, int window, const extensions::a
+ }
+ ReArcStatus ReArcTabSetExtensionWindow(uint64_t id, int32_t window, bool active, bool focused) {
+   CHECK(pthread_main_np());
++  // tab/122: not from inside the host's answer to a group ask.
++  if (rearc::group_asking) return REARC_BUSY;
+   rearc::TabSession* s; if (auto status = rearc::ABICheckTab(id,&s)) return status;
+   if (!rearc::ExtensionSession(s->web_contents())) return REARC_UNSUPPORTED;
+   if (window < 0 || (!window && (active || focused))) return REARC_INVALID_ARGUMENT;
+@@ -761,8 +822,16 @@ void ReArcEngineSetTabGroupCallback(ReArcTabGroupCallback callback, void* contex
+   rearc::group_host = callback;
+   rearc::group_context = context;
+ }
++void ReArcEngineSetTabGroupAskCallback(ReArcTabGroupAskCallback callback, void* context) {
++  CHECK(pthread_main_np());
++  // Ignored from inside an answer: the ask that is running keeps its callback.
++  if (rearc::group_asking) return;
++  rearc::group_ask = callback;
++  rearc::group_ask_context = context;
++}
+ ReArcStatus ReArcTabGroupSetProperties(int32_t group_id, const char* title, int32_t color, int32_t collapsed) {
+   CHECK(pthread_main_np());
++  if (rearc::group_asking) return REARC_BUSY;
+   auto it = rearc::Groups().find(group_id);
+   if (it == rearc::Groups().end()) return REARC_NOT_FOUND;
+   if (color < -1 || color > 8 || collapsed < -1 || collapsed > 1) return REARC_INVALID_ARGUMENT;
+@@ -778,6 +847,7 @@ ReArcStatus ReArcTabGroupSetProperties(int32_t group_id, const char* title, int3
+ }
+ ReArcStatus ReArcTabSetGroup(uint64_t tab_id, int32_t group_id) {
+   CHECK(pthread_main_np());
++  if (rearc::group_asking) return REARC_BUSY;
+   rearc::TabSession* s; if (auto status = rearc::ABICheckTab(tab_id, &s)) return status;
+   auto state = rearc::States().find(tab_id);
+   if (state == rearc::States().end()) return REARC_INVALID_STATE;
+@@ -792,6 +862,7 @@ ReArcStatus ReArcTabSetGroup(uint64_t tab_id, int32_t group_id) {
+ }
+ ReArcStatus ReArcTabGroupRemove(int32_t group_id) {
+   CHECK(pthread_main_np());
++  if (rearc::group_asking) return REARC_BUSY;
+   if (!rearc::Groups().contains(group_id)) return REARC_NOT_FOUND;
+   std::vector<uint64_t> tabs;
+   for (const auto& [tab, state] : rearc::States()) if (state.group == group_id) tabs.push_back(tab);

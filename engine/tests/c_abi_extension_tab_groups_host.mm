@@ -1,6 +1,7 @@
 #import <AppKit/AppKit.h>
 #include "rearc_engine_abi.h"
 #include <assert.h>
+#include <ctype.h>
 #include <stdio.h>
 #include <unistd.h>
 #include <algorithm>
@@ -32,6 +33,26 @@
 //    hears nothing, and one can no longer address the group.
 // 7. one ungroups the last tab of a new group: tab left, then removed.
 // 8. The host closes the last tab of a group in window 2: tab left, removed.
+//
+// Then, on an engine with extension_tab_group_ask (ABI 1.82, tab/122; security
+// PRE-tab-122-extension-tab-group-ask.md), the ask. Everything above has run
+// with no ask callback set, so it is also the check that an engine with the
+// feature and no callback behaves as 1.81 did.
+//  9. A join refused (a pane of a split view, pinned, an answer that is no
+//     defined value): the exact text with the id the extension passed, the
+//     whole call fails, no group, no tab moved, no event to the host or to
+//     the extension.
+// 10. A join allowed; a tab already in the target group is not asked; another
+//     extension's group and an unknown tab are refused as before, not asked.
+// 11. From inside an answer the host's group and window calls answer busy and
+//     the setter is ignored. The host's own ReArcTabSetGroup is never asked.
+// 12. A leave refused for a pane (the exact text, the whole call fails, no
+//     event); a leave allowed for a tab the host calls pinned; a host answer
+//     that is no defined value for a leave fails closed.
+// 13. Every refusal carries only the id and the fixed words; every action
+//     asked was 0 or 1 (an unknown action cannot be made by an extension's
+//     call; the engine refuses one without asking). With the callback
+//     cleared nothing is asked.
 //
 // Nothing is shown: a borderless window far off every screen, transparent,
 // ordered behind, in a process with no Dock tile or menu bar. A release engine
@@ -101,6 +122,8 @@ static NSString* tabs_json(std::initializer_list<const char*> names) {
 }
 static const Seen& at(size_t i) { assert(i < seen.size()); return seen[i]; }
 
+static void ask_stage();
+
 static void finish() {
   ReArcEngineSetTabGroupCallback(nullptr, nullptr);
   if (getenv("REARC_GRP_SKIP_SHUTDOWN")) {
@@ -119,6 +142,303 @@ static void finish() {
 
 static int G, G2, G3;
 
+// MARK: The ask (tab/122, ABI 1.82)
+
+struct Asked { uint64_t tab; uint32_t action; };
+static std::vector<Asked> asked;
+// The host's answers, by tab and action; a tab not named is allowed.
+static std::map<std::pair<uint64_t, uint32_t>, uint32_t> answers;
+// Run once from inside the next answer.
+static std::function<void()> inside_ask;
+static std::vector<std::string> refusals;
+static int GA;
+
+static uint32_t ask(void*, uint64_t tab, uint32_t action) {
+  asked.push_back({tab, action});
+  printf("GRP ask #%zu tab=%llu action=%u\n", asked.size(), tab, action);
+  if (inside_ask) {
+    auto f = std::move(inside_ask);
+    inside_ask = nullptr;
+    f();
+  }
+  auto it = answers.find({tab, action});
+  return it == answers.end() ? (uint32_t)REARC_TAB_GROUP_ALLOW : it->second;
+}
+
+// A call that must fail with exactly `want`.
+static void expect_error(const std::string& id, NSString* message, NSString* want, std::function<void()> then) {
+  call(id, message, [message, want, then](NSDictionary* r) {
+    printf("GRP ask %s -> %s\n", message.UTF8String, [[r description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "].UTF8String);
+    assert(![r[@"ok"] boolValue]);
+    assert([r[@"error"] isEqualToString:want]);
+    if ([want hasPrefix:@"Tab "]) refusals.push_back(want.UTF8String);
+    then();
+  });
+}
+static void expect_ok(const std::string& id, NSString* message, std::function<void(NSDictionary*)> then) {
+  call(id, message, [message, then](NSDictionary* r) {
+    if (![r[@"ok"] boolValue]) printf("GRP ask %s -> %s\n", message.UTF8String, [[r description] UTF8String]);
+    assert([r[@"ok"] boolValue]);
+    then(r);
+  });
+}
+// Each tab's groupId as the extension sees it, by name.
+static void group_ids(std::function<void(std::map<std::string, int>)> then) {
+  call(one_id, @"{op:'tabs'}", [then](NSDictionary* r) {
+    assert([r[@"ok"] boolValue]);
+    std::map<std::string, int> ids;
+    for (NSDictionary* t in r[@"value"]) {
+      for (const auto& [name, id] : ext_tab) if ([t[@"id"] intValue] == id) ids[name] = [t[@"groupId"] intValue];
+    }
+    then(ids);
+  });
+}
+// The extension's log since it was last read holds no group event.
+static void expect_quiet_log(std::function<void()> then) {
+  call(one_id, @"{op:'log'}", [then](NSDictionary* l) {
+    NSArray* log = log_of(l);
+    if (log.count) printf("GRP ask: one's log: %s\n", [[log description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "].UTF8String);
+    assert(log.count == 0);
+    then();
+  });
+}
+static NSString* tab_text(const char* name, const char* words) {
+  return [NSString stringWithFormat:@"Tab %d %s", ext_tab.at(name), words];
+}
+static const char* const kSplitJoin = "is in a split view and can't be grouped on its own.";
+static const char* const kPinnedJoin = "is pinned and can't be grouped.";
+static const char* const kSplitLeave = "is in a split view and can't be ungrouped.";
+static const char* const kNoReason = "can't be grouped.";
+
+static std::vector<std::function<void(std::function<void()>)>> ask_steps;
+static void run_ask(size_t i) {
+  if (i == ask_steps.size()) {
+    puts("GRP ask: every step PASS");
+    finish();
+    return;
+  }
+  ask_steps[i]([i] { run_ask(i + 1); });
+}
+
+static void ask_stage() {
+  if (!ReArcEngineHasFeature("extension_tab_group_ask")) {
+    puts("GRP ask: extension_tab_group_ask not advertised: not run");
+    finish();
+    return;
+  }
+  assert(ReArcEngineABIMinorVersion() >= 82);
+  // Tabs a, b and c are left, in window 1, in no group (steps 6 to 8 ended every group).
+  ask_steps = {
+    [](auto next) {
+      group_ids([next](auto ids) {
+        assert(ids.size() == 3 && ids.at("a") == -1 && ids.at("b") == -1 && ids.at("c") == -1);
+        call(one_id, @"{op:'log'}", [next](NSDictionary*) {
+          ReArcEngineSetTabGroupAskCallback(ask, nullptr);
+          next();
+        });
+      });
+    },
+    // 9. A join refused for the second tab named: the whole call fails.
+    [](auto next) {
+      const size_t quiet = seen.size();
+      answers = {{{b, REARC_TAB_GROUP_ACTION_JOIN}, REARC_TAB_GROUP_REFUSE_SPLIT}};
+      expect_error(one_id, [NSString stringWithFormat:@"{op:'group',tabIds:%@}", tabs_json({"a", "b"})], tab_text("b", kSplitJoin), [next, quiet] {
+        assert(asked.size() == 2 && asked[0].tab == a && asked[0].action == REARC_TAB_GROUP_ACTION_JOIN && asked[1].tab == b &&
+               asked[1].action == REARC_TAB_GROUP_ACTION_JOIN);
+        later(0.5, [next, quiet] {
+          assert(seen.size() == quiet);
+          call(one_id, @"{op:'query'}", [next](NSDictionary* q) {
+            assert([q[@"ok"] boolValue] && [q[@"value"] count] == 0);
+            group_ids([next](auto ids) {
+              assert(ids.at("a") == -1 && ids.at("b") == -1);
+              expect_quiet_log([next] {
+                puts("GRP 9: a join refused for a pane: the exact text with the id the extension passed; no group, the other tab "
+                     "not moved, no event to the host or to the extension PASS");
+                next();
+              });
+            });
+          });
+        });
+      });
+    },
+    [](auto next) {
+      const size_t quiet = seen.size();
+      answers = {{{a, REARC_TAB_GROUP_ACTION_JOIN}, REARC_TAB_GROUP_REFUSE_PINNED}};
+      expect_error(one_id, [NSString stringWithFormat:@"{op:'group',tabIds:%@}", tabs_json({"a"})], tab_text("a", kPinnedJoin), [next, quiet] {
+        // An answer that is no defined value: a host fault fails closed, with no reason.
+        answers = {{{a, REARC_TAB_GROUP_ACTION_JOIN}, 7}};
+        expect_error(one_id, [NSString stringWithFormat:@"{op:'group',tabIds:%@}", tabs_json({"a"})], tab_text("a", kNoReason), [next, quiet] {
+          later(0.5, [next, quiet] {
+            assert(seen.size() == quiet);
+            expect_quiet_log([next] {
+              puts("GRP 9: a join refused for a pinned tab, and for an answer that is no defined value (no reason given) PASS");
+              next();
+            });
+          });
+        });
+      });
+    },
+    // 10. Allowed; a tab already in the target group is not asked.
+    [](auto next) {
+      const size_t start = seen.size(), before = asked.size();
+      answers.clear();
+      expect_ok(one_id, [NSString stringWithFormat:@"{op:'group',tabIds:%@}", tabs_json({"a", "b"})], [next, start, before](NSDictionary* r) {
+        GA = [r[@"value"] intValue];
+        assert(asked.size() == before + 2);
+        after([start] { return seen.size() >= start + 3; }, [next, start] {
+          assert(at(start).event.kind == 0 && at(start).event.group_id == GA && at(start + 1).event.kind == 3 && at(start + 2).event.kind == 3);
+          const size_t n = asked.size();
+          expect_ok(one_id, [NSString stringWithFormat:@"{op:'group',tabIds:%@,groupId:%d}", tabs_json({"a"}), GA], [next, n](NSDictionary*) {
+            assert(asked.size() == n);
+            // One more tab into the group: only that tab is asked.
+            expect_ok(one_id, [NSString stringWithFormat:@"{op:'group',tabIds:%@,groupId:%d}", tabs_json({"a", "c"}), GA], [next, n](NSDictionary*) {
+              assert(asked.size() == n + 1 && asked.back().tab == c && asked.back().action == REARC_TAB_GROUP_ACTION_JOIN);
+              puts("GRP 10: an allowed join makes the group as before; a tab already in the target group is not asked PASS");
+              next();
+            });
+          });
+        });
+      });
+    },
+    // Refused as before, and before the host is asked.
+    [](auto next) {
+      const size_t n = asked.size();
+      expect_error(two_id, [NSString stringWithFormat:@"{op:'group',tabIds:%@,groupId:%d}", tabs_json({"c"}), GA],
+                   [NSString stringWithFormat:@"No group with id: %d.", GA], [next, n] {
+        expect_error(two_id, [NSString stringWithFormat:@"{op:'ungroup',tabIds:%@}", tabs_json({"a"})],
+                     [NSString stringWithFormat:@"No group with id: %d.", GA], [next, n] {
+          expect_error(one_id, @"{op:'group',tabIds:[999999]}", @"No tab with id: 999999.", [next, n] {
+            expect_error(one_id, @"{op:'ungroup',tabIds:[999999]}", @"No tab with id: 999999.", [next, n] {
+              assert(asked.size() == n);
+              puts("GRP 10: another extension's group and an id that names no tab answer as before, and the host is not asked PASS");
+              next();
+            });
+          });
+        });
+      });
+    },
+    // 11. From inside an answer.
+    [](auto next) {
+      static ReArcStatus set_group, set_properties, remove, set_window;
+      static bool ran;
+      ran = false;
+      inside_ask = [] {
+        set_group = ReArcTabSetGroup(c, -1);
+        set_properties = ReArcTabGroupSetProperties(GA, "inside", -1, -1);
+        remove = ReArcTabGroupRemove(GA);
+        set_window = ReArcTabSetExtensionWindow(c, 1, false, true);
+        ReArcEngineSetTabGroupAskCallback(nullptr, nullptr);  // ignored
+        ran = true;
+      };
+      const size_t start = seen.size(), n = asked.size();
+      answers.clear();
+      expect_ok(one_id, [NSString stringWithFormat:@"{op:'ungroup',tabIds:%@}", tabs_json({"c"})], [next, start, n](NSDictionary*) {
+        assert(ran && set_group == REARC_BUSY && set_properties == REARC_BUSY && remove == REARC_BUSY && set_window == REARC_BUSY);
+        assert(asked.size() == n + 1 && asked.back().tab == c && asked.back().action == REARC_TAB_GROUP_ACTION_LEAVE);
+        after([start] { return seen.size() >= start + 1; }, [next, start] {
+          assert(at(start).event.kind == 4 && at(start).event.tab_id == c && at(start).event.group_id == GA);
+          const size_t m = asked.size();
+          // The setter was ignored: the next call is still asked.
+          expect_ok(one_id, [NSString stringWithFormat:@"{op:'group',tabIds:%@,groupId:%d}", tabs_json({"c"}), GA], [next, m](NSDictionary*) {
+            assert(asked.size() == m + 1);
+            puts("GRP 11: from inside an answer ReArcTabSetGroup, ReArcTabGroupSetProperties, ReArcTabGroupRemove and "
+                 "ReArcTabSetExtensionWindow answer busy and change nothing, and the setter is ignored PASS");
+            next();
+          });
+        });
+      });
+    },
+    // The host's own call (the person's act) is never asked, and posts no host event.
+    [](auto next) {
+      after([] { return true; }, [next] {
+        later(0.5, [next] {
+          const size_t n = asked.size(), quiet = seen.size();
+          assert(ReArcTabSetGroup(c, -1) == REARC_OK);
+          assert(ReArcTabSetGroup(c, GA) == REARC_OK);
+          assert(ReArcTabGroupSetProperties(GA, "Person", -1, -1) == REARC_OK);
+          later(0.5, [next, n, quiet] {
+            assert(asked.size() == n && seen.size() == quiet);
+            call(one_id, @"{op:'log'}", [next](NSDictionary*) {
+              puts("GRP 11: the host's own ReArcTabSetGroup and ReArcTabGroupSetProperties are never asked PASS");
+              next();
+            });
+          });
+        });
+      });
+    },
+    // 12. A leave refused for a pane: the whole call fails.
+    [](auto next) {
+      const size_t quiet = seen.size(), n = asked.size();
+      answers = {{{c, REARC_TAB_GROUP_ACTION_LEAVE}, REARC_TAB_GROUP_REFUSE_SPLIT}};
+      expect_error(one_id, [NSString stringWithFormat:@"{op:'ungroup',tabIds:%@}", tabs_json({"a", "c"})], tab_text("c", kSplitLeave), [next, quiet, n] {
+        assert(asked.size() == n + 2 && asked[n].tab == a && asked[n].action == REARC_TAB_GROUP_ACTION_LEAVE && asked[n + 1].tab == c &&
+               asked[n + 1].action == REARC_TAB_GROUP_ACTION_LEAVE);
+        later(0.5, [next, quiet] {
+          assert(seen.size() == quiet);
+          group_ids([next](auto ids) {
+            assert(ids.at("a") == GA && ids.at("c") == GA);
+            expect_quiet_log([next] {
+              puts("GRP 12: a leave refused for a pane: the exact text; the other tab named stays in the group; no tabs.onUpdated, "
+                   "no event to the host PASS");
+              next();
+            });
+          });
+        });
+      });
+    },
+    [](auto next) {
+      // On a leave the host answers split only: pinned there is no defined value, and fails closed.
+      answers = {{{c, REARC_TAB_GROUP_ACTION_LEAVE}, REARC_TAB_GROUP_REFUSE_PINNED}};
+      expect_error(one_id, [NSString stringWithFormat:@"{op:'ungroup',tabIds:%@}", tabs_json({"c"})], tab_text("c", kNoReason), [next] {
+        // A tab the host calls pinned: refused for a join, allowed for a leave.
+        answers = {{{a, REARC_TAB_GROUP_ACTION_JOIN}, REARC_TAB_GROUP_REFUSE_PINNED}};
+        const size_t start = seen.size();
+        expect_ok(one_id, [NSString stringWithFormat:@"{op:'ungroup',tabIds:%@}", tabs_json({"a"})], [next, start](NSDictionary*) {
+          after([start] { return seen.size() >= start + 1; }, [next, start] {
+            assert(at(start).event.kind == 4 && at(start).event.tab_id == a && at(start).event.group_id == GA);
+            expect_error(one_id, [NSString stringWithFormat:@"{op:'group',tabIds:%@,groupId:%d}", tabs_json({"a"}), GA], tab_text("a", kPinnedJoin), [next] {
+              // A tab in no group is not asked on a leave: nothing would change.
+              const size_t n = asked.size();
+              expect_ok(one_id, [NSString stringWithFormat:@"{op:'ungroup',tabIds:%@}", tabs_json({"a"})], [next, n](NSDictionary*) {
+                assert(asked.size() == n);
+                puts("GRP 12: a leave is allowed for a tab the host calls pinned and refused for its join; an answer that is no "
+                     "defined value for a leave fails closed; a tab in no group is not asked PASS");
+                next();
+              });
+            });
+          });
+        });
+      });
+    },
+    // 13. The messages and the actions; then no callback.
+    [](auto next) {
+      assert(refusals.size() >= 6);
+      for (const auto& text : refusals) {
+        // "Tab <digits> <one of the four fixed endings>" and nothing else.
+        assert(text.rfind("Tab ", 0) == 0);
+        size_t i = 4;
+        while (i < text.size() && isdigit((unsigned char)text[i])) ++i;
+        assert(i > 4 && i < text.size() && text[i] == ' ');
+        const std::string rest = text.substr(i + 1);
+        assert(rest == kSplitJoin || rest == kPinnedJoin || rest == kSplitLeave || rest == kNoReason);
+      }
+      for (const auto& one : asked) assert(one.action == REARC_TAB_GROUP_ACTION_JOIN || one.action == REARC_TAB_GROUP_ACTION_LEAVE);
+      puts("GRP 13: every refusal carries only the id and the fixed words; every action asked was join or leave (an extension's "
+           "call cannot make another: the engine refuses an unknown action without asking, which no host can drive) PASS");
+      ReArcEngineSetTabGroupAskCallback(nullptr, nullptr);
+      answers = {{{a, REARC_TAB_GROUP_ACTION_JOIN}, REARC_TAB_GROUP_REFUSE_SPLIT}};
+      const size_t n = asked.size();
+      expect_ok(one_id, [NSString stringWithFormat:@"{op:'group',tabIds:%@,groupId:%d}", tabs_json({"a"}), GA], [next, n](NSDictionary*) {
+        assert(asked.size() == n);
+        puts("GRP 13: with the callback cleared nothing is asked and the call is allowed, as in ABI 1.81 PASS");
+        assert(ReArcTabGroupRemove(GA) == REARC_OK);
+        next();
+      });
+    },
+  };
+  run_ask(0);
+}
+
 // 8: the host closes the last tab of a group in window 2.
 static void step8() {
   // Counted before the call: the engine posts the group's events before the extension's answer.
@@ -133,7 +453,7 @@ static void step8() {
         assert(at(start + 2).event.kind == 4 && at(start + 2).event.tab_id == d && at(start + 2).event.group_id == G3);
         assert(at(start + 3).event.kind == 2 && at(start + 3).event.group_id == G3);
         puts("GRP 8: the last tab of a group closes: tab left, then removed PASS");
-        finish();
+        ask_stage();
       });
     });
   });
