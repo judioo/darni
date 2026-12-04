@@ -34,7 +34,7 @@ extension SidebarStore {
             let siblings = entries(in: holder)
             guard let index = siblings.firstIndex(where: { $0.id == tabID }), case .tab(let tab) = siblings[index] else { return nil }
             // Where a pane goes back to is kept for a section's rows. In a folder the panes
-            // come apart where the split is (`unsplitInFolder`), so no place is kept.
+            // come apart where the split is (`unsplitInPlace`), so no place is kept.
             if case .section = holder { placements[tabID] = placement(for: location, index: index) }
             places.append(index)
             tabs.append(tab)
@@ -157,7 +157,7 @@ extension SidebarStore {
     public func unsplit(_ splitID: SplitViewItem.ID) -> Bool {
         guard let split = split(withID: splitID),
               let location = locateSplit(splitID), let parent = parent(of: splitID) else { return false }
-        if comesApartInPlace(parent) { return unsplitInFolder(split, parent: parent) }
+        if comesApartInPlace(parent) { return unsplitInPlace(split, parent: parent) }
         var entries = sectionEntries(for: location.section, spaceID: location.spaceID)
         guard let splitIndex = entries.firstIndex(where: { $0.id == splitID }) else { return false }
         entries.remove(at: splitIndex)
@@ -183,7 +183,7 @@ extension SidebarStore {
     /// panes take its place there, in pane order (in a group they stay the
     /// group's tabs). The places they were split from (`memberPlacements`)
     /// are a section's.
-    private func unsplitInFolder(_ split: SplitViewItem, parent: ItemParent) -> Bool {
+    private func unsplitInPlace(_ split: SplitViewItem, parent: ItemParent) -> Bool {
         var siblings = entries(in: parent)
         guard let splitIndex = siblings.firstIndex(where: { $0.id == split.id }) else { return false }
         siblings.remove(at: splitIndex)
