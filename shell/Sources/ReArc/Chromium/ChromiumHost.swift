@@ -1386,7 +1386,9 @@ final class ChromiumShell: NSObject, BrowserWindowPresenting, NSWindowDelegate {
         main.addSubmenu(app, title: "Darni")
 
         let file = NSMenu(title: "File")
-        file.addItem(target.item("New Tab", "t") { model.newTab() })
+        // New Tab, Open Command Bar and Close Tab are the key window's: off under a question of Darni's.
+        let inKeyWindow = { ShellMenus.keyWindowTakesCommands(model) }
+        file.addItem(target.item("New Tab", "t", isEnabled: inKeyWindow) { model.newTab() })
         file.addItem(target.item("New Window", "n") { [weak self] in self?.openBrowserWindow() })
         // Arc's Blank Window (⌃⌘N): a ReArc window always shows a space, so it is a new window.
         file.addItem(target.item("New Blank Window", "n", [.command, .control]) { [weak self] in self?.openBrowserWindow() })
@@ -1397,7 +1399,7 @@ final class ChromiumShell: NSObject, BrowserWindowPresenting, NSWindowDelegate {
             })
         }
         target.add(ShellMenus.reopenClosedTab(model), to: file)
-        file.addItem(target.item("Open Command Bar", "l") { model.focusLocation() })
+        file.addItem(target.item("Open Command Bar", "l", isEnabled: inKeyWindow) { model.focusLocation() })
         target.add(ShellMenus.peek(model), to: file)
         file.addItem(.separator())
         target.add(ShellMenus.documents(model), to: file)
@@ -1481,7 +1483,7 @@ final class ChromiumShell: NSObject, BrowserWindowPresenting, NSWindowDelegate {
         main.addSubmenu(view, title: "View")
 
         let tabs = NSMenu(title: "Tabs")
-        let close = target.item("Close Tab", "w") { [weak self] in
+        let close = target.item("Close Tab", "w", isEnabled: inKeyWindow) { [weak self] in
             // A private window: its selected tab, and with one tab left the window. It is
             // "another key window" below, where ⌘W closed it with every tab it had.
             if let privateWindow = model.keyPrivateWindow {
@@ -1606,7 +1608,17 @@ final class ChromiumMenuTarget: NSObject, NSMenuItemValidation, NSMenuDelegate {
         return item
     }
 
+    /// An item that can act only while `isEnabled` says so, as a shared one's `ShellMenuItem.isEnabled`.
+    func item(_ title: String, _ key: String, _ modifiers: NSEvent.ModifierFlags = .command,
+              isEnabled: @escaping () -> Bool, action: @escaping () -> Void) -> NSMenuItem {
+        let item = item(title, key, modifiers, action: action)
+        enabled[item.tag] = isEnabled
+        return item
+    }
+
     @objc private func runAction(_ sender: NSMenuItem) {
+        // Asked again here: whatever sent the action, an item that is off does nothing.
+        guard enabled[sender.tag]?() ?? true else { return }
         actions[sender.tag]?()
     }
 

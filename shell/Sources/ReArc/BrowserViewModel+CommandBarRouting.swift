@@ -150,28 +150,44 @@ extension BrowserViewModel {
         guard tabSwitcherMonitor == nil else { return }
         tabSwitcherMonitor = ShellKeyMonitor(handle: { [weak self] event in
             guard let self else { return event }
-            // A key or a button going down is the user's: an extension may follow it (`ExtensionFocusGate`).
-            if [.keyDown, .leftMouseDown, .rightMouseDown].contains(event.type) { self.noteUserInput() }
-            // A click outside an open Peek's card closes it and goes no further.
-            if self.handlePeekMouse(event) { return nil }
-            if event.type != .leftMouseDown, event.type.isMouse { return event }
-            if event.type == .leftMouseDown {
-                // ⌥⌘-click routing on Chromium reads this (BrowserViewModel+LittleArcChrome).
-                self.noteMouseDown(modifiers: event.modifierFlags)
-                // A click in another browser window closes the bar and brings that window forward.
-                self.handleCommandBarMouseDown(in: event.window)
-                return event
-            }
-            if self.handleFullscreenEscape(event) { return nil }
-            if self.handlePeekEscape(event) { return nil }
-            if self.handleCommandBarKey(event) { return nil }
-            if self.handleAddressFieldCopy(event) { return nil }
-            if self.handleTabSwitcherEvent(event) { return nil }
-            if self.handleDownloadsTrayEscape(event) { return nil }
-            if self.handleLibraryEscape(event, pageHasFocus: self.shortcutRouter.pageHasFocus(event)) { return nil }
-            return self.shortcutRouter.handleKeyDown(event) ? nil : event
+            return self.shellMonitorEvent(event)
         }, onInterrupt: { [weak self] in self?.cancelTabSwitcher() })
         shortcutRouter.onPrompt = { [weak self] in self?.showShortcutPrompt($0) }
+    }
+
+    /// What the app-wide monitor does with an event: nil when the shell took it.
+    func shellMonitorEvent(_ event: NSEvent) -> NSEvent? {
+        // A key or a button going down is the user's: an extension may follow it (`ExtensionFocusGate`).
+        if [.keyDown, .leftMouseDown, .rightMouseDown].contains(event.type) { noteUserInput() }
+        // A click outside an open Peek's card closes it and goes no further.
+        if handlePeekMouse(event) { return nil }
+        if event.type != .leftMouseDown, event.type.isMouse { return event }
+        if event.type == .leftMouseDown {
+            // ⌥⌘-click routing on Chromium reads this (BrowserViewModel+LittleArcChrome).
+            noteMouseDown(modifiers: event.modifierFlags)
+            // A click in another browser window closes the bar and brings that window forward.
+            handleCommandBarMouseDown(in: event.window)
+            return event
+        }
+        if questionTakesKey(event) { return event }
+        if handleFullscreenEscape(event) { return nil }
+        if handlePeekEscape(event) { return nil }
+        if handleCommandBarKey(event) { return nil }
+        if handleAddressFieldCopy(event) { return nil }
+        if handleTabSwitcherEvent(event) { return nil }
+        if handleDownloadsTrayEscape(event) { return nil }
+        if handleLibraryEscape(event, pageHasFocus: shortcutRouter.pageHasFocus(event)) { return nil }
+        return shortcutRouter.handleKeyDown(event) ? nil : event
+    }
+
+    /// A key pressed in a window a question of Darni's is up in is the question's, as it
+    /// was the sheet's: Return, Esc and ⌘. reach its key view, and nothing of the shell's
+    /// takes the key first (the tab switcher's ⌃Tab, the Esc of a Peek, the Library or
+    /// the downloads tray, the shortcut router). Each of those stood back for a sheet.
+    func questionTakesKey(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown, DarniQuestions.shared.isUp(in: event.window) else { return false }
+        cancelTabSwitcher()
+        return true
     }
 
     /// True when the event was the switcher's.

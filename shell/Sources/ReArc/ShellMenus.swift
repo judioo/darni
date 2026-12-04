@@ -113,13 +113,28 @@ struct ShellMenuItem: Identifiable {
     /// Library, Peek, captures, DevTools): off, key included, while a private
     /// window has the keyboard (`BrowserViewModel.browserWindowHasCommands`).
     /// It used to act on the browser window behind the private one.
+    /// Off under a question of Darni's too, as every command of a window is (`inKeyWindow`).
     func inBrowserWindowOnly(_ model: BrowserViewModel) -> ShellMenuItem {
+        only(model) { $0.browserWindowHasCommands && !$0.keyWindowHoldsQuestion }
+    }
+
+    /// The item as a command of the window that has the keyboard (its page, its tabs,
+    /// its sidebar and spaces): off, key included, while a question of Darni's is up in
+    /// that window (`DarniConfirm`, `BrowserViewModel.keyWindowHoldsQuestion`), as it was
+    /// under the system's sheet. ⌘W, ⌘T, ⌘1 to ⌘9 and the rest then change nothing the
+    /// question is about (security, 2026-12-04). Another window's commands stay its own.
+    func inKeyWindow(_ model: BrowserViewModel) -> ShellMenuItem {
+        only(model) { !$0.keyWindowHoldsQuestion }
+    }
+
+    /// The item, enabled and acting only while `allowed` holds.
+    private func only(_ model: BrowserViewModel, while allowed: @escaping (BrowserViewModel) -> Bool) -> ShellMenuItem {
         let isEnabled = isEnabled
         let action = action
         return ShellMenuItem(title, key, modifiers, alternate: isAlternate, liveTitle: liveTitle,
-                             isEnabled: { [weak model] in (model?.browserWindowHasCommands ?? false) && (isEnabled?() ?? true) },
+                             isEnabled: { [weak model] in (model.map(allowed) ?? false) && (isEnabled?() ?? true) },
                              action: { [weak model] in
-                                 guard model?.browserWindowHasCommands == true else { return }
+                                 guard let model, allowed(model) else { return }
                                  action()
                              })
     }
@@ -157,6 +172,11 @@ extension Array where Element == [ShellMenuItem] {
     func inBrowserWindowOnly(_ model: BrowserViewModel) -> [[ShellMenuItem]] {
         map { $0.map { $0.inBrowserWindowOnly(model) } }
     }
+
+    /// Every item a command of the window that has the keyboard (`ShellMenuItem.inKeyWindow`).
+    func inKeyWindow(_ model: BrowserViewModel) -> [[ShellMenuItem]] {
+        map { $0.map { $0.inKeyWindow(model) } }
+    }
 }
 
 /// Wave 17 menu groups (dividers between groups). Arc's evidenced commands
@@ -170,7 +190,18 @@ extension Array where Element == [ShellMenuItem] {
 /// the Library, Peek, captures, DevTools, the mini sidebar) are off
 /// (`inBrowserWindowOnly`); Chromium's own pages open in a browser window that
 /// comes forward (`openBrowserPageFromMenu`); the rest are the app's.
+///
+/// While a question of Darni's is up in the window that has the keyboard, every command
+/// of that window is off, a browser window's and a private window's alike (`inKeyWindow`,
+/// `inBrowserWindowOnly`). The app's own stay: Settings, the Task Manager, import, a new
+/// window, the Little Darni windows, Quit.
 enum ShellMenus {
+    /// Whether New Tab, Open Command Bar and Close Tab, which each menu bar builds for
+    /// itself, can act now: not under a question in the window that has the keyboard.
+    static func keyWindowTakesCommands(_ model: BrowserViewModel) -> Bool {
+        !model.keyWindowHoldsQuestion
+    }
+
     /// File and Tabs menus: Reopen Closed Tab (⇧⌘T). A private window keeps no closed tabs.
     static func reopenClosedTab(_ model: BrowserViewModel) -> [[ShellMenuItem]] {
         [[ShellMenuItem("Reopen Closed Tab", "t", [.command, .shift]) { model.reopenClosedTab() }]].inBrowserWindowOnly(model)
@@ -184,6 +215,7 @@ enum ShellMenus {
         [[ShellMenuItem("Hide Sidebar", .character("s"), liveTitle: { model.sidebarMenuTitle },
                         isEnabled: { model.canToggleSidebar }) { model.toggleSidebar() }] + miniSidebar(model)
             + [ShellMenuItem("Reveal Current Tab", isEnabled: { model.canToggleSidebar }) { model.revealCurrentTabInSidebar() }]]
+            .inKeyWindow(model)
     }
 
     /// View menu: View Page Source (⌥⌘U) opens a tab in a browser window.
@@ -208,7 +240,7 @@ enum ShellMenus {
             ShellMenuItem("Reload Page", "r") { model.reload() },
             ShellMenuItem("Reload Ignoring Cache", "r", [.command, .shift]) { model.reload(ignoringCache: true) },
             ShellMenuItem("Stop Loading", ".") { model.stopLoading() },
-        ]]
+        ]].inKeyWindow(model)
     }
 
     /// View menu: Show Reader / Hide Reader, ⌥⌘R as in Firefox. No Arc
@@ -218,7 +250,7 @@ enum ShellMenus {
             ShellMenuItem("Show Reader", .character(BrowserViewModel.readerMenuKey), BrowserViewModel.readerMenuModifiers,
                           liveTitle: { model.readerMenuTitle(in: model.store.keyWindowID) },
                           isEnabled: { model.canToggleReader(in: model.store.keyWindowID) }) { model.toggleReader() },
-        ]]
+        ]].inKeyWindow(model)
     }
 
     /// Edit menu: find in page (Chrome/Safari shortcuts). Esc and Return live in the bar.
@@ -228,7 +260,7 @@ enum ShellMenus {
             ShellMenuItem("Find Next", "g") { model.findNext(forward: true) },
             ShellMenuItem("Find Previous", "g", [.command, .shift]) { model.findNext(forward: false) },
             ShellMenuItem("Jump to Selection", "j") { model.jumpToSelection() },
-        ]]
+        ]].inKeyWindow(model)
     }
 
     /// File menu, after Open Command Bar: Darni's Peek at URL… (⇧⌘P). The
@@ -257,7 +289,7 @@ enum ShellMenus {
             ShellMenuItem("Zoom Out", "-") { model.zoom(.zoomOut) },
             ShellMenuItem("Zoom Out", "-", [.command, .shift], alternate: true) { model.zoom(.zoomOut) },
             ShellMenuItem("Actual Size", "0") { model.zoom(.reset) },
-        ]]
+        ]].inKeyWindow(model)
     }
 
     /// Tabs menu: Arc's Next/Previous Tab (⌥⌘↓ / ⌥⌘↑, sidebar order) and Cycle
@@ -268,7 +300,7 @@ enum ShellMenus {
             ShellMenuItem("Previous Tab", .upArrow, [.command, .option]) { model.selectPreviousTab() },
             ShellMenuItem("Cycle Tab Backward", .leftArrow, [.command, .control]) { model.cycleTabHistory(forward: false) },
             ShellMenuItem("Cycle Tab Forward", .rightArrow, [.command, .control]) { model.cycleTabHistory(forward: true) },
-        ]]
+        ]].inKeyWindow(model)
     }
 
     /// View menu, as Arc's: Add Split View (⌃⇧=), Close this Split Pane (⌃⇧-),
@@ -302,7 +334,7 @@ enum ShellMenus {
         [[
             ShellMenuItem("Export as PDF…") { model.exportPageAsPDF() },
             ShellMenuItem("Print…", "p") { model.printPage() },
-        ]]
+        ]].inKeyWindow(model)
     }
 
     /// File menu: import. ReArc's own window for Arc, Chrome and Brave
@@ -336,7 +368,7 @@ enum ShellMenus {
     static func pictureInPicture(_ model: BrowserViewModel) -> [[ShellMenuItem]] {
         [[
             ShellMenuItem("Picture in Picture") { model.togglePictureInPicture() },
-        ]]
+        ]].inKeyWindow(model)
     }
 
     /// View menu, after Show/Hide Sidebar: ReArc's mini sidebar (⇧⌘S). The
@@ -365,7 +397,7 @@ enum ShellMenus {
             ShellMenuItem("Downloads", "l", [.command, .option]) { model.openBrowserPageFromMenu(.downloads) },
             ShellMenuItem("Passwords") { model.openBrowserPageFromMenu(.passwords) },
             ShellMenuItem("Manage Extensions…") { model.openBrowserPageFromMenu(.extensions) },
-        ]]
+        ]].inKeyWindow(model)
     }
 
     /// View > Developer, Chromium with `devtools` (ABI 1.40): the page's
@@ -395,7 +427,7 @@ enum ShellMenus {
         [[
             ShellMenuItem("Tab Switcher (Forward)", "\t", .control) { model.cycleRecentTabs(forward: true) },
             ShellMenuItem("Tab Switcher (Backward)", "\t", [.control, .shift]) { model.cycleRecentTabs(forward: false) },
-        ]]
+        ]].inKeyWindow(model)
     }
 
     /// Tabs menu: Cmd+1…8 select that sidebar row (favorites, pinned, Today),
@@ -405,7 +437,7 @@ enum ShellMenus {
             ShellMenuItem(number == 9 ? "Last Tab" : "Tab \(number)", Character("\(number)")) {
                 model.selectItem(atPosition: number)
             }
-        }]
+        }].inKeyWindow(model)
     }
 
     /// Spaces menu: Ctrl+1…9, next/previous, and space management.
@@ -452,7 +484,7 @@ enum ShellMenus {
             ShellMenuItem("Copy URL", "c", [.command, .shift]) { model.copyURL() },
             ShellMenuItem("Copy URL as Markdown", "c", [.command, .shift, .option]) { model.copyURL(format: .markdown) },
             ShellMenuItem("Copy URL as Quote", "c", [.command, .shift, .control]) { model.copyURL(format: .quote) },
-        ]]
+        ]].inKeyWindow(model)
     }
 
     /// Tabs menu additions: pin/favorite, item commands, folders, archive.

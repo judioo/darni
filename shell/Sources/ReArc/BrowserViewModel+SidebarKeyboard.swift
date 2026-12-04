@@ -75,6 +75,9 @@ extension BrowserViewModel {
             // A later change in the same window asks for itself.
             guard let self, let host, ask == self.pageKeyboardAsks[sidebar],
                   !self.isCommandBarPresented, !self.sidebarFieldKeepsFocus else { return }
+            // A question of Darni's over the window is somebody: it has the keyboard, or
+            // takes it back, and the page under its dimming takes none.
+            if DarniQuestions.shared.keepKeyboard(in: host) { return }
             if Self.keyboardIsNobodys(in: host) {
                 // A Peek over the window has the page in front: the page under it takes nothing.
                 if !self.peekCovers(sidebar), let engine = self.shownEngine(inSidebar: sidebar) {

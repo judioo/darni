@@ -70,14 +70,17 @@ struct ReArcApp: App {
             }
             // Cmd+T — new tab, replacing File > New (window).
             CommandGroup(replacing: .newItem) {
-                Button("New Tab") { model.newTab() }
+                // New Tab, Open Command Bar and Close Tab are the key window's: off under a question of Darni's.
+                Button("New Tab") { if ShellMenus.keyWindowTakesCommands(model) { model.newTab() } }
                     .keyboardShortcut("t")
+                    .disabled(!ShellMenus.keyWindowTakesCommands(model))
                 Button("New Private Window") { model.openPrivateWindow() }
                     .keyboardShortcut("n", modifiers: [.command, .shift])
                 Button("New Little Darni Window") { model.openBlankLittleArc() }
                     .keyboardShortcut("n", modifiers: [.command, .option])
-                Button("Open Command Bar") { model.focusLocation() }
+                Button("Open Command Bar") { if ShellMenus.keyWindowTakesCommands(model) { model.focusLocation() } }
                     .keyboardShortcut("l")
+                    .disabled(!ShellMenus.keyWindowTakesCommands(model))
                 ShellMenuButtons(groups: ShellMenus.peek(model), overrides: model.shortcutOverrides)
                 Divider()
                 ShellMenuButtons(groups: ShellMenus.documents(model), overrides: model.shortcutOverrides)
@@ -121,6 +124,7 @@ struct ReArcApp: App {
                 // its key equivalent on launch, leaving this the sole ⌘W.
                 // Named for what it does to the selected tab ("Archive Tab" in Today).
                 Button(model.closeTabMenuTitle) {
+                    guard ShellMenus.keyWindowTakesCommands(model) else { return }
                     // A browser window that shows nothing closes (`closeShortcutClosesWindow`);
                     // here the windows are SwiftUI's own, so the key window closes itself.
                     if model.closeShortcutClosesWindow(in: model.store.keyWindowID) {
@@ -130,6 +134,7 @@ struct ReArcApp: App {
                     }
                 }
                 .keyboardShortcut("w")
+                .disabled(!ShellMenus.keyWindowTakesCommands(model))
                 ShellMenuButtons(groups: ShellMenus.reopenClosedTab(model), overrides: model.shortcutOverrides)
                 Divider()
                 ShellMenuButtons(groups: ShellMenus.tabNavigation(model), overrides: model.shortcutOverrides)

@@ -484,8 +484,11 @@ final class BrowserViewModel {
     var pendingDeletion: SidebarDeletionRequest?
     /// A space waiting for confirmation to move to another profile.
     var pendingSpaceProfileChange: SpaceProfileChange?
-    /// Rows moving to a space of another profile, waiting for confirmation.
-    var pendingProfileMove: SidebarProfileMove?
+    /// Rows moving to a space of another profile, as the question about them was last
+    /// stored. Read and write `pendingProfileMove`, which leaves out rows that have gone.
+    var askedProfileMove: SidebarProfileMove?
+    /// The latest watch on those rows (`watchProfileMoveRows`); an older one does nothing.
+    @ObservationIgnored var profileMoveWatch = 0
     @ObservationIgnored var autoArchiveTimer: Timer?
     /// Engine whose favicon is being tracked, per tab.
     @ObservationIgnored var faviconObservedEngines: [Tab.ID: ObjectIdentifier] = [:]

@@ -53,6 +53,8 @@ extension BrowserViewModel {
     func restorePageFocus(attempts: Int = 10) {
         DispatchQueue.main.asyncAfter(deadline: .now() + (attempts == 10 ? 0 : 0.1)) { [weak self] in
             guard let self, !self.isCommandBarPresented, !self.sidebarFieldKeepsFocus else { return }
+            // Under a question of Darni's the keyboard is the question's, not the page's.
+            if DarniQuestions.shared.keepKeyboard(in: self.keyWindowProvider()) { return }
             if self.focusShownPage() || attempts <= 1 { return }
             self.restorePageFocus(attempts: attempts - 1)
         }
