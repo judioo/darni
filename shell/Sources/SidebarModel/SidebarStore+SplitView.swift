@@ -118,7 +118,7 @@ extension SidebarStore {
             // group): the place it was split from is a section's.
             var siblings = entries(in: parent)
             let index = (siblings.firstIndex(where: { $0.id == splitID }) ?? siblings.count - 1) + 1
-            tab.sortRank = rankInside(siblings, at: index)
+            tab.sortRank = rankForNewItem(in: siblings, atIndex: index)
             siblings.insert(.tab(tab), at: index)
             setEntries(siblings, in: parent)
         } else {
@@ -190,7 +190,7 @@ extension SidebarStore {
         for (offset, pane) in split.tabs.enumerated() {
             var tab = pane
             // The first pane keeps the split's own rank; the others follow it, before the next row.
-            tab.sortRank = offset == 0 && !split.sortRank.isEmpty ? split.sortRank : rankInside(siblings, at: splitIndex + offset)
+            tab.sortRank = offset == 0 && !split.sortRank.isEmpty ? split.sortRank : rankForNewItem(in: siblings, atIndex: splitIndex + offset)
             siblings.insert(.tab(tab), at: splitIndex + offset)
         }
         setEntries(siblings, in: parent)
@@ -199,18 +199,6 @@ extension SidebarStore {
         }
         notifyGroupOrPlain(parent)
         return true
-    }
-
-    /// A rank for a new row at `index` of `siblings`, strictly between its
-    /// neighbours' when they leave room. `LexoRank.between` gives the left
-    /// rank again when that one is the longer ("TU" before "U"), so rows put
-    /// in one after another would share a rank; `SyncRanks.between` does not.
-    private func rankInside(_ siblings: [SidebarEntry], at index: Int) -> String {
-        if index > 0, index < siblings.count,
-           let between = SyncRanks.between(rank(of: siblings[index - 1]), rank(of: siblings[index])) {
-            return between
-        }
-        return rankForNewItem(in: siblings, atIndex: index)
     }
 
     // MARK: - Private split helpers

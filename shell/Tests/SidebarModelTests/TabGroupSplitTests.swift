@@ -841,4 +841,37 @@ final class TabGroupSplitTests: XCTestCase {
         let again = try XCTUnwrap(f.store.createSplit(tabIDs: [f["News"], f["Wiki"]], orientation: .horizontal, in: f.home)).id
         namesTheGroupOnly(entries { f.store.closeSplit(again) }, "closed", splitID: again)
     }
+
+    /// The same in a tab group (`rankForNewItem`, as in a folder: see
+    /// `SplitInFolderTests.testPanesPutBackAgainAndAgainKeepTheFoldersRanksInOrder_ranksStayOrderedInFolder`).
+    /// Panes put back one after another into the same gap leave the group's tabs in strict rank order.
+    func testPanesPutBackAgainAndAgainKeepTheGroupsRanksInOrder_ranksStayOrderedInGroup() throws {
+        let f = try makeFixture(grouped: ["Docs", "News"], split: [])
+        var expected = ["Docs", "News"]
+        func assertOrdered(_ step: String, file: StaticString = #filePath, line: UInt = #line) {
+            XCTAssertEqual(f.flat, expected, step, file: file, line: line)
+            let ranks = f.model.tabs.map(\.sortRank)
+            XCTAssertFalse(ranks.contains(""), step, file: file, line: line)
+            XCTAssertTrue(zip(ranks, ranks.dropFirst()).allSatisfy { $0 < $1 }, "\(step): \(ranks)", file: file, line: line)
+            assertSound(f.store, file: file, line: line)
+        }
+        assertOrdered("start")
+        for round in 1 ... 12 {
+            let t = f.store.addTab(kind: .today, title: "T\(round)", url: url("t\(round).test"), in: f.home)
+            let u = f.store.addTab(kind: .today, title: "U\(round)", url: url("u\(round).test"), in: f.home)
+            for tab in [t, u] { XCTAssertTrue(f.store.moveItem(tab.id, to: .tabGroup(f.group), index: f.model.members.count)) }
+            // A split of Docs and the two new tabs, at Docs's place: the group's first member.
+            let split = try XCTUnwrap(f.store.createSplit(tabIDs: [f["Docs"], t.id, u.id], orientation: .horizontal, in: f.home))
+            XCTAssertEqual(f.members.first, "[Docs|T\(round)|U\(round)]")
+            // One pane leaves: it lands just below the split, above the tabs of the rounds before.
+            XCTAssertTrue(f.store.removeTabFromSplit(splitID: split.id, tabID: u.id))
+            XCTAssertEqual(Array(f.members.prefix(2)), ["[Docs|T\(round)]", "U\(round)"])
+            // The split comes apart where it sits: its other pane goes between Docs and that one.
+            XCTAssertTrue(f.store.unsplit(split.id))
+            expected.insert(contentsOf: ["T\(round)", "U\(round)"], at: 1)
+            assertOrdered("round \(round), separated")
+            XCTAssertEqual(f.members, expected, "plain tabs of the group again")
+        }
+        XCTAssertEqual(expected.count, 26)
+    }
 }
