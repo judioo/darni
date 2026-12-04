@@ -20,16 +20,13 @@ struct TabGroupDeletionPrompt: ViewModifier {
 
     func body(content: Content) -> some View {
         let question = isOwner ? model.shownTabGroupDeletionQuestion : nil
-        content
-            .overlay {
-                if let question {
-                    TabGroupDeletionCard(model: model, window: window, question: question)
-                        // A new question is a new card: its tick starts off.
-                        .id(question.group.id)
-                        .transition(.opacity)
-                }
+        content.darniQuestion(isUp: question != nil) {
+            if let question {
+                TabGroupDeletionCard(model: model, window: window, question: question)
+                    // A new question is a new card: its tick starts off.
+                    .id(question.group.id)
             }
-            .animation(.easeOut(duration: 0.14), value: question != nil)
+        }
     }
 }
 

@@ -28,14 +28,11 @@ struct SessionCrossingPrompt: ViewModifier {
 
     func body(content: Content) -> some View {
         let text = isPresented() ? text : nil
-        content
-            .overlay {
-                if let text {
-                    DarniConfirm(symbol: Self.symbol, title: text.title, message: text.message, action: text.action, cancel: cancel, confirm: confirm, gone: gone)
-                        .transition(.opacity)
-                }
+        content.darniQuestion(isUp: text != nil) {
+            if let text {
+                DarniConfirm(symbol: Self.symbol, title: text.title, message: text.message, action: text.action, cancel: cancel, confirm: confirm, gone: gone)
             }
-            .animation(.easeOut(duration: 0.14), value: text != nil)
+        }
     }
 }
 

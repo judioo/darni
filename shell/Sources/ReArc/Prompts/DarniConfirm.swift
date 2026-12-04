@@ -308,3 +308,20 @@ struct DarniConfirmKeys: NSViewRepresentable {
         coordinator.gone()
     }
 }
+
+extension DarniConfirm {
+    /// How a question's card comes and goes, as a page's sheets do (`PagePromptViews`).
+    static let fade = Animation.easeOut(duration: 0.14)
+}
+
+extension View {
+    /// A question of Darni's over this view's window: `card` (a `DarniConfirm`, or a
+    /// view that makes one) fades in while `isUp`, and out when it is answered or
+    /// withdrawn. Every question takes the same way on and off.
+    func darniQuestion<Card: View>(isUp: Bool, @ViewBuilder card: () -> Card) -> some View {
+        overlay {
+            if isUp { card().transition(.opacity) }
+        }
+        .animation(DarniConfirm.fade, value: isUp)
+    }
+}
