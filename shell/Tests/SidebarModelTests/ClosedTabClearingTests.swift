@@ -102,7 +102,7 @@ final class ClosedTabClearingTests: XCTestCase {
         XCTAssertEqual(Set(SidebarBackup.copies(besides: sidebar).map(\.lastPathComponent)),
                        [iCloud.lastPathComponent, repair.lastPathComponent, corrupt.lastPathComponent])
 
-        let result = SidebarBackup.forgetClosedTabs(besides: sidebar, ofProfile: personal)
+        let result = SidebarBackup.forgetForClear(besides: sidebar, ofProfile: personal)
         XCTAssertEqual(result.count, 4, "Mine and Pinned in each of the two readable copies")
         XCTAssertEqual(Set(result.rewritten.map(\.lastPathComponent)), [iCloud.lastPathComponent, repair.lastPathComponent])
         XCTAssertEqual(result.unreadable.map(\.lastPathComponent), [corrupt.lastPathComponent])
@@ -117,12 +117,12 @@ final class ClosedTabClearingTests: XCTestCase {
         XCTAssertEqual(try text(corrupt), "{\"closedTabStack\": https://mine.test")
 
         // Nothing left of Personal's: nothing written again.
-        let again = SidebarBackup.forgetClosedTabs(besides: sidebar, ofProfile: personal)
+        let again = SidebarBackup.forgetForClear(besides: sidebar, ofProfile: personal)
         XCTAssertEqual(again.count, 0)
         XCTAssertTrue(again.rewritten.isEmpty)
 
         // A clear of every profile takes Work's too.
-        let all = SidebarBackup.forgetClosedTabs(besides: sidebar, ofProfile: nil)
+        let all = SidebarBackup.forgetForClear(besides: sidebar, ofProfile: nil)
         XCTAssertEqual(all.count, 2)
         for copy in [iCloud, repair] {
             // Only the Archive (the person's own list) still names them.
@@ -137,16 +137,16 @@ final class ClosedTabClearingTests: XCTestCase {
 
     func testNoCopiesIsNothingToDo() throws {
         let folder = try folder()
-        let result = SidebarBackup.forgetClosedTabs(besides: folder.appendingPathComponent("sidebar.json"), ofProfile: nil)
-        XCTAssertEqual(result, SidebarBackup.ClosedTabsForgotten())
+        let result = SidebarBackup.forgetForClear(besides: folder.appendingPathComponent("sidebar.json"), ofProfile: nil)
+        XCTAssertEqual(result, SidebarBackup.ClearedCopies())
     }
 
     func testATestNeverRewritesThePersonsOwnFolder() {
         // The person's own sidebar file: a test process leaves every copy of it alone (QD-01).
         let own = ShellDataLocation.defaultRoot.appendingPathComponent("sidebar.json")
-        XCTAssertEqual(SidebarBackup.forgetClosedTabs(besides: own, ofProfile: nil), SidebarBackup.ClosedTabsForgotten())
-        XCTAssertEqual(SidebarBackup.forgetClosedTabs(besides: own, ofProfile: nil, clearsArchive: { _ in true }, deletingDamagedCopies: true),
-                       SidebarBackup.ClosedTabsForgotten())
+        XCTAssertEqual(SidebarBackup.forgetForClear(besides: own, ofProfile: nil), SidebarBackup.ClearedCopies())
+        XCTAssertEqual(SidebarBackup.forgetForClear(besides: own, ofProfile: nil, clearsArchive: { _ in true }, deletingDamagedCopies: true),
+                       SidebarBackup.ClearedCopies())
     }
 
     // MARK: Also clear the Archive
@@ -190,7 +190,7 @@ final class ClosedTabClearingTests: XCTestCase {
         try Data("not json".utf8).write(to: oddBackup)
 
         // A profile's clear with its tick on: its closed and archived tabs; damaged copies left.
-        let mine = SidebarBackup.forgetClosedTabs(besides: sidebar, ofProfile: personal, clearsArchive: { $0 == nil || $0 == personal })
+        let mine = SidebarBackup.forgetForClear(besides: sidebar, ofProfile: personal, clearsArchive: { $0 == nil || $0 == personal })
         XCTAssertEqual(mine.count, 2)
         XCTAssertEqual(mine.archived, 2)
         XCTAssertEqual(mine.rewritten.map(\.lastPathComponent), [iCloud.lastPathComponent])
@@ -201,7 +201,7 @@ final class ClosedTabClearingTests: XCTestCase {
         XCTAssertEqual(afterMine.closedTabStack.records.map(\.tab.title), ["Theirs"])
 
         // A full clear with the Archive kept: closed tabs only, and the damaged copy goes.
-        let all = SidebarBackup.forgetClosedTabs(besides: sidebar, ofProfile: nil, deletingDamagedCopies: true)
+        let all = SidebarBackup.forgetForClear(besides: sidebar, ofProfile: nil, deletingDamagedCopies: true)
         XCTAssertEqual(all.count, 1)
         XCTAssertEqual(all.archived, 0)
         XCTAssertEqual(all.deleted.map(\.lastPathComponent), [corrupt.lastPathComponent])

@@ -1,22 +1,28 @@
 import Foundation
 
 /// Clearing browsing data, for the sidebar's own files: the closed tabs
-/// (⇧⌘T's stack) are the only page addresses the sidebar keeps that are not
-/// the person's own lists. Open tabs, pinned tabs, folders, favourites and the
-/// Archive stay. The sync journal in `sidebar.json` holds ids only.
+/// (⇧⌘T's stack) always, and the Archive with "Also clear the Archive". Open
+/// tabs, pinned tabs, folders and favourites stay, as the person's own lists.
+/// The sync journal in `sidebar.json` holds ids only.
 extension SidebarSnapshot {
+    /// The profile of each space, as a clear tells whose a closed or archived tab
+    /// is (`ClosedTabRecord.storageProfileID`, `forgetForClear(where:profileOfSpace:)`).
+    var profileOfSpace: [Space.ID: Profile.ID] {
+        Dictionary(spaces.map { ($0.id, $0.profileID) }, uniquingKeysWith: { first, _ in first })
+    }
+
     /// Forgets the closed tabs of `profileID`'s storage, or every closed tab
     /// when it is nil, as `SidebarStore.forgetClosedTabs(ofProfile:)` does.
     @discardableResult
     public mutating func forgetClosedTabs(ofProfile profileID: Profile.ID?) -> Int {
-        let profileOfSpace = Dictionary(spaces.map { ($0.id, $0.profileID) }, uniquingKeysWith: { first, _ in first })
-        return closedTabStack.forgetForClear(ofProfile: profileID) { profileOfSpace[$0] }
+        let profiles = profileOfSpace
+        return closedTabStack.forgetForClear(ofProfile: profileID) { profiles[$0] }
     }
 }
 
 extension SidebarBackup {
     /// What a clear did to the copies of the sidebar file kept beside it.
-    public struct ClosedTabsForgotten: Equatable {
+    public struct ClearedCopies: Equatable {
         /// Closed tabs forgotten across the copies.
         public var count = 0
         /// Archived tabs forgotten across the copies ("Also clear the Archive").
@@ -58,10 +64,10 @@ extension SidebarBackup {
     /// some. `deletingDamagedCopies` (a full clear) deletes the damaged
     /// copies that are not JSON at all.
     @discardableResult
-    public static func forgetClosedTabs(besides fileURL: URL, ofProfile profileID: Profile.ID?,
+    public static func forgetForClear(besides fileURL: URL, ofProfile profileID: Profile.ID?,
                                         clearsArchive: (Profile.ID?) -> Bool = { _ in false },
-                                        deletingDamagedCopies: Bool = false) -> ClosedTabsForgotten {
-        var result = ClosedTabsForgotten()
+                                        deletingDamagedCopies: Bool = false) -> ClearedCopies {
+        var result = ClearedCopies()
         // A test never rewrites the person's own files (security QD-01).
         let ownFolder = ShellDataLocation.defaultRoot.standardizedFileURL.path + "/"
         guard !(ShellFileLog.isTestProcess && fileURL.standardizedFileURL.path.hasPrefix(ownFolder)) else { return result }
@@ -78,39 +84,54 @@ extension SidebarBackup {
             }
             let profiles = profileOfSpace(in: object)
             var changed = false
-            if let stackObject = object["closedTabStack"], let stackData = try? JSONSerialization.data(withJSONObject: stackObject) {
-                if var stack = try? JSONDecoder().decode(ClosedTabStack.self, from: stackData) {
-                    let forgotten = stack.forgetForClear(ofProfile: profileID) { profiles[$0] }
-                    if forgotten > 0, let encoded = try? JSONEncoder().encode(stack),
-                       let encodedObject = try? JSONSerialization.jsonObject(with: encoded) {
-                        object["closedTabStack"] = encodedObject
-                        result.count += forgotten
-                        changed = true
-                    }
-                } else {
-                    // Closed tabs this build can't read: none can be told apart, so all go.
-                    object["closedTabStack"] = ["records": [Any]()]
-                    changed = true
-                }
+            switch forget(in: &object, "closedTabStack", as: ClosedTabStack.self, { $0.forgetForClear(ofProfile: profileID) { profiles[$0] } }) {
+            case .forgot(let forgotten):
+                result.count += forgotten
+                changed = true
+            case .unreadable:
+                // Closed tabs this build can't read: none can be told apart, so all go.
+                object["closedTabStack"] = ["records": [Any]()]
+                changed = true
+            case .unchanged:
+                break
             }
-            if let archiveObject = object["archivedTabs"], let archiveData = try? JSONSerialization.data(withJSONObject: archiveObject) {
-                if var archive = try? JSONDecoder().decode([ArchivedTabRecord].self, from: archiveData) {
-                    let forgotten = archive.forgetForClear(where: clearsArchive) { profiles[$0] }
-                    if forgotten > 0, let encoded = try? JSONEncoder().encode(archive),
-                       let encodedObject = try? JSONSerialization.jsonObject(with: encoded) {
-                        object["archivedTabs"] = encodedObject
-                        result.archived += forgotten
-                        changed = true
-                    }
-                } else if clearsArchive(nil) {
-                    // An archive this build can't read: none of it can be told apart.
-                    object["archivedTabs"] = [Any]()
-                    changed = true
-                }
+            switch forget(in: &object, "archivedTabs", as: [ArchivedTabRecord].self, { $0.forgetForClear(where: clearsArchive) { profiles[$0] } }) {
+            case .forgot(let forgotten):
+                result.archived += forgotten
+                changed = true
+            case .unreadable where clearsArchive(nil):
+                // An archive this build can't read: none of it can be told apart.
+                object["archivedTabs"] = [Any]()
+                changed = true
+            case .unreadable, .unchanged:
+                break
             }
             if changed, write(object, to: copy) { result.rewritten.append(copy) }
         }
         return result
+    }
+
+    /// What `forget(in:_:as:_:)` did to one list of a copy.
+    private enum ListForgetting {
+        /// Nothing was forgotten, or the list isn't in the copy.
+        case unchanged
+        /// The list is there but this build can't read it.
+        case unreadable
+        /// This many went, and the list in `object` is written without them.
+        case forgot(Int)
+    }
+
+    /// Reads `object[key]` as a `List`, lets `forget` take records out of it, and puts
+    /// it back only when some went. Everything else in `object` stays as it was.
+    private static func forget<List: Codable>(in object: inout [String: Any], _ key: String, as type: List.Type,
+                                              _ forget: (inout List) -> Int) -> ListForgetting {
+        guard let value = object[key], let data = try? JSONSerialization.data(withJSONObject: value) else { return .unchanged }
+        guard var list = try? JSONDecoder().decode(List.self, from: data) else { return .unreadable }
+        let forgotten = forget(&list)
+        guard forgotten > 0, let encoded = try? JSONEncoder().encode(list),
+              let encodedObject = try? JSONSerialization.jsonObject(with: encoded) else { return .unchanged }
+        object[key] = encodedObject
+        return .forgot(forgotten)
     }
 
     /// The profile of each space in a copy, read from its `spaces` list.
@@ -146,8 +167,8 @@ extension SidebarSnapshot {
     /// As `SidebarStore.forgetArchivedTabs(where:)` does.
     @discardableResult
     public mutating func forgetArchivedTabs(where shouldForget: (Profile.ID?) -> Bool) -> Int {
-        let profileOfSpace = Dictionary(spaces.map { ($0.id, $0.profileID) }, uniquingKeysWith: { first, _ in first })
-        return archivedTabs.forgetForClear(where: shouldForget) { profileOfSpace[$0] }
+        let profiles = profileOfSpace
+        return archivedTabs.forgetForClear(where: shouldForget) { profiles[$0] }
     }
 }
 
