@@ -1234,17 +1234,24 @@ public final class SidebarStore {
 
     /// Forgets the closed tabs of a profile's spaces, so none of them can be
     /// reopened: their addresses go with the profile's website data (iOS,
-    /// "Clear website data"). A closed tab whose space is gone is forgotten
-    /// too: nothing says whose it was. Other profiles' closed tabs stay.
-    /// Returns how many were forgotten.
+    /// "Clear website data"; the Mac's Clear Browsing Data). A closed favourite
+    /// counts as its strip owner's. A closed tab whose space is gone is
+    /// forgotten too: nothing says whose it was. Other profiles' closed tabs
+    /// stay. Returns how many were forgotten.
     @discardableResult
     public func forgetClosedTabs(ofProfile profileID: Profile.ID) -> Int {
-        let before = closedTabStack.records.count
-        closedTabStack.records.removeAll { record in
-            guard let space = space(withID: record.spaceID) else { return true }
-            return space.profileID == profileID
-        }
-        let forgotten = before - closedTabStack.records.count
+        forgetClosedTabsForClear(ofProfile: profileID)
+    }
+
+    /// Forgets every profile's closed tabs (the Mac's Clear History, which
+    /// clears every profile's history). Returns how many were forgotten.
+    @discardableResult
+    public func forgetAllClosedTabs() -> Int {
+        forgetClosedTabsForClear(ofProfile: nil)
+    }
+
+    private func forgetClosedTabsForClear(ofProfile profileID: Profile.ID?) -> Int {
+        let forgotten = closedTabStack.forgetForClear(ofProfile: profileID) { space(withID: $0)?.profileID }
         // Saved with the sidebar, not journaled for sync.
         if forgotten > 0 { notifyMutation() }
         return forgotten

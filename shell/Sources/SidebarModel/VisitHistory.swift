@@ -139,6 +139,27 @@ public struct VisitHistory: Codable, Equatable, Sendable {
         searchIndex = VisitHistorySearchIndex(records: [:])
     }
 
+    /// One profile's browsing data was cleared: what its tabs visited goes.
+    /// A page another profile visited too stays, for that profile only. A
+    /// record from before visits kept their profile counts as the default
+    /// profile's, as `visible(to:defaultProfileID:)` shows it. Returns how
+    /// many pages went.
+    @discardableResult
+    public mutating func forgetVisits(ofProfile profileID: UUID, defaultProfileID: UUID) -> Int {
+        var removed = 0
+        for (key, record) in records where record.isVisible(to: profileID, defaultProfileID: defaultProfileID) {
+            let others = (record.profileIDs ?? [defaultProfileID]).filter { $0 != profileID }
+            if others.isEmpty {
+                records[key] = nil
+                removed += 1
+            } else {
+                records[key]?.profileIDs = others
+            }
+            searchIndex.update(records[key], for: key)
+        }
+        return removed
+    }
+
     private mutating func evictIfNeeded() {
         guard records.count > Self.capacity else { return }
         let overflow = records.count - Self.capacity
