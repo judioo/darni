@@ -344,37 +344,121 @@ final class TabGroupSplitShellTests: XCTestCase, SidebarDropHarness {
 
     // MARK: - The menus
 
+    private typealias GroupItems = TabGroupMemberMenuItems
+
+    private func titles(_ id: UUID, _ f: Fixture) -> [String] {
+        GroupItems.choice(for: id, model: f.model).titles(GroupItems.noun(for: id, in: f.store))
+    }
+
+    /// One rule for a tab and for a split (`TabGroupMemberMenuItems`), here for a split.
     func testTheSplitsMenuHasItsGroupItems_menusForSplit() throws {
         let f = try makeFixture()
+        XCTAssertEqual(GroupItems.noun(for: f.split.id, in: f.store), .split)
         // Outside a group: Add Split to New Group, and Add Split to Group ▸ with the groups that can take it.
-        XCTAssertEqual(TabGroupSplitMenuItems.choice(for: f.split.id, model: f.model), .add(groups: [f.group]))
-        XCTAssertEqual(TabGroupSplitMenuItems.choice(for: f.split.id, model: f.model).titles, ["Add Split to New Group", "Add Split to Group"])
+        XCTAssertEqual(GroupItems.choice(for: f.split.id, model: f.model), .add(groups: [f.group]))
+        XCTAssertEqual(titles(f.split.id, f), ["Add Split to New Group", "Add Split to Group"])
         // Add Split to Group ▸ Trip.
         XCTAssertTrue(f.model.addTab(f.split.id, toGroup: f.group))
         XCTAssertEqual(f.members, [f.docs.id, f.news.id, f.split.id])
-        // Inside a group: Remove from Group, and nothing else of these.
-        XCTAssertEqual(TabGroupSplitMenuItems.choice(for: f.split.id, model: f.model), .removeFromGroup)
-        XCTAssertEqual(TabGroupSplitMenuItems.choice(for: f.split.id, model: f.model).titles, ["Remove from Group"])
-        // Remove from Group: just below the group's row, whole.
-        f.model.removeTabFromGroup(f.split.id, in: f.window)
-        XCTAssertEqual(f.today, [f.maps.id, f.row, f.split.id])
+        // Inside a group with no other group: Add Split to New Group and Remove from Group, no submenu.
+        XCTAssertEqual(GroupItems.choice(for: f.split.id, model: f.model), .member(otherGroups: []))
+        XCTAssertEqual(titles(f.split.id, f), ["Add Split to New Group", "Remove from Group"])
+        // With another group: Move to Group ▸ lists it, and never the split's own.
+        let other = try XCTUnwrap(f.store.createTabGroup(name: "Work", in: f.space, containing: [f.maps.id]))
+        XCTAssertEqual(GroupItems.choice(for: f.split.id, model: f.model), .member(otherGroups: [other.groupID]))
+        XCTAssertEqual(titles(f.split.id, f), ["Add Split to New Group", "Move to Group", "Remove from Group"])
+        // Move to Group ▸ Work: the split goes whole, to the end of that group.
+        XCTAssertTrue(f.model.addTab(f.split.id, toGroup: other.groupID))
         XCTAssertEqual(f.members, [f.docs.id, f.news.id])
-        XCTAssertNotNil(f.store.split(withID: f.split.id))
-        // Add Split to New Group: a new group holding the split, its editor open.
+        XCTAssertEqual(f.store.tabGroup(withID: other.groupID)?.members.map(\.id), [f.maps.id, f.split.id])
+        XCTAssertEqual(f.store.split(withID: f.split.id)?.tabs.map(\.id), [f.a.id, f.b.id], "one unit: its panes together")
+        XCTAssertEqual(GroupItems.choice(for: f.split.id, model: f.model), .member(otherGroups: [f.group]))
+        XCTAssertTrue(f.asked.questions.isEmpty, "neither group lost its last tab")
+        // Add Split to New Group, from inside a group: out of it, into a new one, whole, its editor open.
         let made = try XCTUnwrap(f.model.newTabGroup(in: f.space, containing: [f.split.id]))
         XCTAssertEqual(f.store.tabGroup(withID: made.groupID)?.members.map(\.id), [f.split.id])
         XCTAssertEqual(f.store.tabGroup(withID: made.groupID)?.displayName, "2 Tabs", "a split counts its panes")
+        XCTAssertEqual(f.store.tabGroup(withID: other.groupID)?.members.map(\.id), [f.maps.id])
+        XCTAssertEqual(f.store.split(withID: f.split.id)?.tabs.map(\.id), [f.a.id, f.b.id])
         XCTAssertEqual(f.model.tabGroupEditor?.groupID, made.groupID)
-        // With no other group to go to there is no submenu; with the setting off, nothing to add.
-        // (The split is its new group's only member: taking it out asks, and Delete Group is the answer.)
+        XCTAssertEqual(Set(try XCTUnwrap(otherGroups(of: f.split.id, f))), [f.group, other.groupID])
+        // Remove from Group. The split is its new group's only member: taking it out asks, and
+        // Delete Group is the answer. It lands whole, a row of Today.
         f.asked.answer = TabGroupDeletionAnswer(delete: true)
         f.model.removeTabFromGroup(f.split.id, in: f.window)
         XCTAssertEqual(f.asked.questions.last?.title, "Remove tabs and delete group?")
         XCTAssertNil(f.store.tabGroup(withID: made.groupID))
+        XCTAssertNil(f.store.tabGroupID(holding: f.split.id))
+        XCTAssertTrue(f.today.contains(f.split.id))
+        XCTAssertNotNil(f.store.split(withID: f.split.id))
+        // With no group to go to there is no submenu; with the setting off, nothing to add.
         f.model.deleteTabGroup(f.group)
-        XCTAssertEqual(TabGroupSplitMenuItems.choice(for: f.split.id, model: f.model).titles, ["Add Split to New Group"])
+        f.model.deleteTabGroup(other.groupID)
+        XCTAssertEqual(titles(f.split.id, f), ["Add Split to New Group"])
         f.model.tabGroupsEnabled = false
-        XCTAssertEqual(TabGroupSplitMenuItems.choice(for: f.split.id, model: f.model), TabGroupSplitMenuItems.Choice.none)
+        XCTAssertEqual(GroupItems.choice(for: f.split.id, model: f.model), GroupItems.Choice.none)
+        XCTAssertEqual(titles(f.split.id, f), [])
+    }
+
+    private func otherGroups(of id: UUID, _ f: Fixture) -> [TabGroup.ID]? {
+        if case .member(let groups) = GroupItems.choice(for: id, model: f.model) { return groups }
+        return nil
+    }
+
+    /// The same rule for a plain tab: in no group it is offered what it was; in a group, Add Tab
+    /// to New Group, Move to Group ▸ with the other groups, and Remove from Group.
+    func testATabsMenuHasTheSameGroupItems_menusForTab() throws {
+        let f = try makeFixture()
+        XCTAssertEqual(GroupItems.noun(for: f.maps.id, in: f.store), .tab)
+        // In no group: Add Tab to New Group, and Add Tab to Group ▸ with the groups that can take it.
+        XCTAssertEqual(GroupItems.choice(for: f.maps.id, model: f.model), .add(groups: [f.group]))
+        XCTAssertEqual(titles(f.maps.id, f), ["Add Tab to New Group", "Add Tab to Group"])
+        // In a group, the only one: no submenu.
+        XCTAssertEqual(GroupItems.choice(for: f.docs.id, model: f.model), .member(otherGroups: []))
+        XCTAssertEqual(titles(f.docs.id, f), ["Add Tab to New Group", "Remove from Group"])
+        // In a group, with another: Move to Group ▸ lists the other, never its own.
+        let other = try XCTUnwrap(f.store.createTabGroup(name: "Work", in: f.space, containing: [f.maps.id]))
+        XCTAssertEqual(GroupItems.choice(for: f.docs.id, model: f.model), .member(otherGroups: [other.groupID]))
+        XCTAssertEqual(titles(f.docs.id, f), ["Add Tab to New Group", "Move to Group", "Remove from Group"])
+        XCTAssertEqual(GroupItems.choice(for: f.maps.id, model: f.model), .member(otherGroups: [f.group]))
+        // Move to Group ▸ Work.
+        XCTAssertTrue(f.model.addTab(f.docs.id, toGroup: other.groupID))
+        XCTAssertEqual(f.members, [f.news.id])
+        XCTAssertEqual(f.store.tabGroup(withID: other.groupID)?.members.map(\.id), [f.maps.id, f.docs.id])
+        // Add Tab to New Group, from inside a group: out of it, into a new one.
+        let made = try XCTUnwrap(f.model.newTabGroup(in: f.space, containing: [f.docs.id]))
+        XCTAssertEqual(f.store.tabGroup(withID: made.groupID)?.members.map(\.id), [f.docs.id])
+        XCTAssertEqual(f.store.tabGroup(withID: other.groupID)?.members.map(\.id), [f.maps.id])
+        XCTAssertEqual(Set(try XCTUnwrap(otherGroups(of: f.docs.id, f))), [f.group, other.groupID])
+        XCTAssertTrue(f.asked.questions.isEmpty, "no group lost its last tab")
+        // Remove from Group: a plain tab of Today again.
+        f.model.removeTabFromGroup(f.maps.id, in: f.window)
+        XCTAssertEqual(f.asked.questions.last?.title, "Remove tab and delete group?", "it was Work's last tab")
+        f.asked.answer = TabGroupDeletionAnswer(delete: true)
+        f.model.removeTabFromGroup(f.maps.id, in: f.window)
+        XCTAssertNil(f.store.tabGroupID(holding: f.maps.id))
+        XCTAssertTrue(f.today.contains(f.maps.id))
+        // A pane is not a row of its own: its split has the items.
+        XCTAssertEqual(GroupItems.choice(for: f.a.id, model: f.model), .add(groups: []))
+    }
+
+    /// With Settings › General › Tab groups off, a member keeps Remove from Group and nothing else
+    /// is offered, for a tab and for a split alike.
+    func testWithTheSettingOffAMemberKeepsRemoveFromGroupAlone_menusWithSettingOff() throws {
+        let f = try makeFixture()
+        XCTAssertTrue(f.model.addTab(f.split.id, toGroup: f.group))
+        f.model.tabGroupsEnabled = false
+        for member in [f.docs.id, f.split.id] {
+            XCTAssertEqual(GroupItems.choice(for: member, model: f.model), .removeOnly)
+            XCTAssertEqual(titles(member, f), ["Remove from Group"])
+        }
+        XCTAssertEqual(GroupItems.choice(for: f.maps.id, model: f.model), GroupItems.Choice.none)
+        XCTAssertEqual(titles(f.maps.id, f), [])
+        // Remove from Group still works: the split leaves whole, to just below the group's row.
+        f.model.removeTabFromGroup(f.split.id, in: f.window)
+        XCTAssertEqual(f.today, [f.maps.id, f.row, f.split.id])
+        XCTAssertEqual(f.members, [f.docs.id, f.news.id])
+        XCTAssertNotNil(f.store.split(withID: f.split.id))
     }
 
     /// A selection's menu counts tabs: "Add 3 Tabs to New Group" for one tab and one split of two.

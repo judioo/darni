@@ -82,8 +82,8 @@ extension SidebarStore {
         }
     }
 
-    /// The groups a tab could move into (Add Tab to Group ▸): its profile's, less its own.
-    /// The same for a split (Add Split to Group ▸).
+    /// The groups a tab could move into (Add Tab to Group ▸, and Move to Group ▸ for a
+    /// tab in a group): its profile's, less its own. The same for a split.
     public func tabGroupsAccepting(_ id: UUID) -> [TabGroup] {
         guard let entry = entry(withID: id), TabGroupMember(entry) != nil else { return [] }
         let own = tabGroupID(holding: id)

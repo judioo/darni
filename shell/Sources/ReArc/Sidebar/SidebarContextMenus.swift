@@ -36,7 +36,7 @@ struct TabContextMenu: View {
             Button("Add to Favorites") { model.addToFavorites(tab.id) }
         }
         if kind != .favorite, !inSplit {
-            TabGroupTabMenuItems(model: model, tabID: tab.id)
+            TabGroupMemberMenuItems(model: model, id: tab.id)
         }
         if kind == .pinned, !inSplit {
             Divider()
@@ -210,7 +210,7 @@ struct SectionItemContextMenu: View {
             }
         }
         if case .split(let split) = entry {
-            TabGroupSplitMenuItems(model: model, splitID: split.id)
+            TabGroupMemberMenuItems(model: model, id: split.id)
             Button("Rename…") { model.beginSplitRename(split.id) }
         }
         ItemIconMenu(model: model, itemID: entry.id)

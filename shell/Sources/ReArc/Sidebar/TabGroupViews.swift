@@ -346,88 +346,98 @@ struct TabGroupCommandBarMenu: View {
     }
 }
 
-/// A split's group items: Add Split to New Group and Add Split to Group ▸
-/// outside a group, Remove from Group inside one (the split leaves whole, to
-/// just below the group's row). While Settings › General › Tab groups is
-/// off only Remove from Group shows, for groups made earlier.
-struct TabGroupSplitMenuItems: View {
+/// A row's tab group items, for a tab and for a split: one view and one rule
+/// (2026-12-04; they were two views that offered a split in a group less
+/// than a tab in one). A split goes as one unit, its panes together.
+/// - In no group: Add Tab to New Group, and Add Tab to Group ▸ with the
+///   groups that can take it. "Split" in both titles for a split.
+/// - In a group: Add Tab to New Group (out of its group, into a new one),
+///   Move to Group ▸ with the other groups, and Remove from Group (the row
+///   goes just below the group's row).
+/// - A submenu with no group to list is not shown.
+/// - While Settings › General › Tab groups is off only Remove from Group
+///   shows, for groups made earlier.
+struct TabGroupMemberMenuItems: View {
     let model: BrowserViewModel
-    let splitID: SplitViewItem.ID
+    /// A tab's id or a split's.
+    let id: UUID
     @Environment(\.sidebarWindow) private var window
 
-    /// What the menu offers for a split.
+    /// What the row is called in the titles.
+    enum Noun: String {
+        case tab = "Tab", split = "Split"
+    }
+
+    /// What the menu offers for a row.
     enum Choice: Equatable {
-        /// In a group: Remove from Group.
-        case removeFromGroup
-        /// Outside one, with the setting on: Add Split to New Group, and Add Split to
-        /// Group ▸ with these groups when there are any.
+        /// In no group: Add to New Group, and Add to Group ▸ with these groups when there are any.
         case add(groups: [TabGroup.ID])
-        /// Outside one, with the setting off: nothing.
+        /// In a group: Add to New Group, Move to Group ▸ with these other groups when
+        /// there are any, and Remove from Group.
+        case member(otherGroups: [TabGroup.ID])
+        /// In a group, with the setting off: Remove from Group alone.
+        case removeOnly
+        /// In no group, with the setting off: nothing.
         case none
 
-        var titles: [String] {
+        var isMember: Bool {
+            if case .member = self { true } else { false }
+        }
+
+        func titles(_ noun: Noun) -> [String] {
             switch self {
-            case .removeFromGroup: ["Remove from Group"]
-            case .add(let groups): ["Add Split to New Group"] + (groups.isEmpty ? [] : ["Add Split to Group"])
+            case .add(let groups):
+                [TabGroupMemberMenuItems.newGroupTitle(noun)] + (groups.isEmpty ? [] : [TabGroupMemberMenuItems.addToGroupTitle(noun)])
+            case .member(let groups):
+                [TabGroupMemberMenuItems.newGroupTitle(noun)] + (groups.isEmpty ? [] : [TabGroupMemberMenuItems.moveToGroupTitle])
+                    + [TabGroupMemberMenuItems.removeTitle]
+            case .removeOnly: [TabGroupMemberMenuItems.removeTitle]
             case .none: []
             }
         }
     }
 
-    static func choice(for splitID: SplitViewItem.ID, model: BrowserViewModel) -> Choice {
-        if model.store.tabGroupID(holding: splitID) != nil { return .removeFromGroup }
-        guard model.tabGroupsEnabled else { return .none }
-        return .add(groups: model.store.tabGroupsAccepting(splitID).map(\.id))
+    static func newGroupTitle(_ noun: Noun) -> String { "Add \(noun.rawValue) to New Group" }
+    static func addToGroupTitle(_ noun: Noun) -> String { "Add \(noun.rawValue) to Group" }
+    /// As Move to Folder, Move to Space and Move to Profile: the row is not named.
+    static let moveToGroupTitle = "Move to Group"
+    static let removeTitle = "Remove from Group"
+
+    static func noun(for id: UUID, in store: SidebarStore) -> Noun {
+        store.split(withID: id) == nil ? .tab : .split
+    }
+
+    static func choice(for id: UUID, model: BrowserViewModel) -> Choice {
+        let inGroup = model.store.tabGroupID(holding: id) != nil
+        guard model.tabGroupsEnabled else { return inGroup ? .removeOnly : .none }
+        // The groups of its profile that can take it, less its own.
+        let groups = model.store.tabGroupsAccepting(id).map(\.id)
+        return inGroup ? .member(otherGroups: groups) : .add(groups: groups)
     }
 
     var body: some View {
         let store = model.store
-        switch Self.choice(for: splitID, model: model) {
-        case .removeFromGroup:
-            Button("Remove from Group") { model.removeTabFromGroup(splitID, in: window) }
-        case .add(let groups):
-            Button("Add Split to New Group") {
-                model.newTabGroup(in: store.spaceContaining(entryID: splitID) ?? model.space(in: window).id, containing: [splitID])
+        let noun = Self.noun(for: id, in: store)
+        let choice = Self.choice(for: id, model: model)
+        switch choice {
+        case .add(let groups), .member(let groups):
+            Button(Self.newGroupTitle(noun)) {
+                model.newTabGroup(in: store.spaceContaining(entryID: id) ?? model.space(in: window).id, containing: [id])
             }
             if !groups.isEmpty {
-                Menu("Add Split to Group") {
+                Menu(choice.isMember ? Self.moveToGroupTitle : Self.addToGroupTitle(noun)) {
                     ForEach(groups.compactMap { store.tabGroup(withID: $0) }) { group in
-                        Button(group.displayName) { model.addTab(splitID, toGroup: group.id) }
+                        Button(group.displayName) { model.addTab(id, toGroup: group.id) }
                     }
                 }
             }
+            if choice.isMember {
+                Button(Self.removeTitle) { model.removeTabFromGroup(id, in: window) }
+            }
+        case .removeOnly:
+            Button(Self.removeTitle) { model.removeTabFromGroup(id, in: window) }
         case .none:
             EmptyView()
-        }
-    }
-}
-
-/// A tab's group items: Add Tab to New Group, Add Tab to Group ▸, and for a
-/// tab already in a group, Remove from Group. While Settings › General › Tab
-/// groups is off only Remove from Group shows, for groups made earlier.
-struct TabGroupTabMenuItems: View {
-    let model: BrowserViewModel
-    let tabID: Tab.ID
-    @Environment(\.sidebarWindow) private var window
-
-    var body: some View {
-        let store = model.store
-        let own = store.tabGroupID(holding: tabID)
-        if model.tabGroupsEnabled {
-            Button("Add Tab to New Group") {
-                model.newTabGroup(in: store.spaceContaining(tabID: tabID) ?? model.space(in: window).id, containing: [tabID])
-            }
-            let groups = store.tabGroupsAccepting(tabID)
-            if !groups.isEmpty {
-                Menu("Add Tab to Group") {
-                    ForEach(groups) { group in
-                        Button(group.displayName) { model.addTab(tabID, toGroup: group.id) }
-                    }
-                }
-            }
-        }
-        if own != nil {
-            Button("Remove from Group") { model.removeTabFromGroup(tabID, in: window) }
         }
     }
 }

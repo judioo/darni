@@ -84,7 +84,7 @@ extension BrowserViewModel {
     /// (`newTabGroup`): past the menu's closing and the page's taking focus.
     static let tabGroupEditorSettleDelay: TimeInterval = 0.35
 
-    /// Add Tab to Group ▸, Add Split to Group ▸ and a drop on a group's row:
+    /// Add Tab to Group ▸, Add Split to Group ▸, Move to Group ▸ and a drop on a group's row:
     /// the tab, or the split whole, joins the end of the group, in every
     /// space that shows it. False when it did not join, or has not yet: a
     /// tab that was another group's last one asks first.
