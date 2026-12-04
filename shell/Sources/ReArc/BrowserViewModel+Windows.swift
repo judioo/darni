@@ -25,6 +25,9 @@ extension BrowserViewModel {
         keyLittleArcID = nil
         keyPrivateWindowID = nil
         store.windowBecameKey(window)
+        // A question waiting for its answer shows here now: the keyboard is the question's
+        // before this window's page acts on being in front.
+        questionWindowBecameKey(window)
         reconcileEngineOwnership()
         loadSelectedIfNeeded()
     }
@@ -34,6 +37,8 @@ extension BrowserViewModel {
     /// forgotten here, not in the view.
     func forgetBrowserWindow(_ window: SidebarWindowID) {
         if peekSession?.windowID == window { dismissPeek(animated: false) }
+        // Before the store forgets which window is the key one.
+        withdrawQuestions(closing: window)
         store.unregisterWindow(window)
         pinnedSectionCollapse.forgetWindow(window)
         splitMaximize.forgetWindow(window)
@@ -49,6 +54,7 @@ extension BrowserViewModel {
 
     /// `BrowserView` tells which NSWindow it sits in (nil: it left it).
     func noteBrowserWindow(_ window: NSWindow?, id: SidebarWindowID) {
+        if window != nil, !browserWindowRefs.contains(where: { $0.id == id && $0.window != nil }) { withdrawQuestionsOfNoWindow() }
         browserWindowRefs.removeAll { $0.window == nil || $0.id == id }
         if let window { browserWindowRefs.append(BrowserWindowRef(window: window, id: id)) }
     }

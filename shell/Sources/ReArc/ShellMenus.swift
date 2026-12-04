@@ -195,11 +195,45 @@ extension Array where Element == [ShellMenuItem] {
 /// of that window is off, a browser window's and a private window's alike (`inKeyWindow`,
 /// `inBrowserWindowOnly`). The app's own stay: Settings, the Task Manager, import, a new
 /// window, the Little Darni windows, Quit.
+///
+/// Off with them since the on-screen run of 2026-12-04 (r3), by security's ruling: Close
+/// Window (it closed the question's window), the Chrome Web Store, Clear Browsing Data…
+/// and About Chromium Engine (each opens a tab in that window), and Air Traffic Control….
+/// Enter Full Screen stays on: it changes the window's frame and nothing the question is
+/// about, and the card is drawn again at the new size. So do the system's own Edit items.
 enum ShellMenus {
     /// Whether New Tab, Open Command Bar and Close Tab, which each menu bar builds for
     /// itself, can act now: not under a question in the window that has the keyboard.
     static func keyWindowTakesCommands(_ model: BrowserViewModel) -> Bool {
         !model.keyWindowHoldsQuestion
+    }
+
+    /// File menu, engine menu bar: Close Window (⇧⌘W) closes the window that has the
+    /// keyboard, whichever kind it is, by the menu bar's own `close`. Not under a question:
+    /// its window stays until it is answered.
+    static func closeWindow(_ model: BrowserViewModel, close: @escaping () -> Void) -> [[ShellMenuItem]] {
+        [[ShellMenuItem("Close Window", .character("w"), [.command, .shift], action: close)]].inKeyWindow(model)
+    }
+
+    /// Darni menu, engines with Chromium's own pages: Clear Browsing Data… (⇧⌘⌫) and About
+    /// Chromium Engine. Each opens a tab in the key browser window; from a private window,
+    /// in a browser window that comes forward (`openBrowserPageFromMenu`).
+    static func enginePages(_ model: BrowserViewModel) -> [[ShellMenuItem]] {
+        [[
+            ShellMenuItem("Clear Browsing Data…", .character("\u{8}"), [.command, .shift]) { model.openBrowserPageFromMenu(.clearBrowsingData) },
+            ShellMenuItem("About Chromium Engine") { model.openBrowserPageFromMenu(.version) },
+        ]].inKeyWindow(model)
+    }
+
+    /// View menu, engines with an extension toolbar: the Chrome Web Store, in a new tab of
+    /// the key browser window.
+    static func chromeWebStore(_ model: BrowserViewModel) -> [[ShellMenuItem]] {
+        [[ShellMenuItem("Chrome Web Store") { model.openChromeWebStoreFromMenu() }]].inKeyWindow(model)
+    }
+
+    /// Darni menu, both menu bars: the Air Traffic Control window.
+    static func airTrafficControl(_ model: BrowserViewModel) -> [[ShellMenuItem]] {
+        [[ShellMenuItem("Air Traffic Control…") { model.showAirTrafficControl() }]].inKeyWindow(model)
     }
 
     /// File and Tabs menus: Reopen Closed Tab (⇧⌘T). A private window keeps no closed tabs.

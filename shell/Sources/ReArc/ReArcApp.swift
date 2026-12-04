@@ -58,7 +58,7 @@ struct ReArcApp: App {
             CommandGroup(after: .appInfo) {
                 ShellMenuButtons(groups: ShellMenus.finishSetup(model), overrides: model.shortcutOverrides)
                 Button("Set Darni as Default Browser…") { model.setAsDefaultBrowser() }
-                Button("Air Traffic Control…") { model.showAirTrafficControl() }
+                ShellMenuButtons(groups: ShellMenus.airTrafficControl(model), overrides: model.shortcutOverrides)
             }
             // Warn before quitting: only ⌘Q asks.
             CommandGroup(replacing: .appTermination) {

@@ -247,12 +247,22 @@ extension BrowserViewModel {
     /// closed itself, another Mac, ⌘W before the window's commands went off) is no longer
     /// asked about or moved, and with no row left, or the space gone, nothing is asked:
     /// the question names what is left or goes (security, RC run condition 2, 2026-12-04).
+    ///
+    /// Setting it asks: the question is the key browser window's from then, and goes when
+    /// that window closes (`profileMoveAsked`).
     var pendingProfileMove: SidebarProfileMove? {
         get { askedProfileMove.flatMap(standing) }
         set {
-            if askedProfileMove != newValue { askedProfileMove = newValue }
-            watchProfileMoveRows()
+            storeProfileMove(newValue)
+            if newValue != nil { profileMoveAsked() }
         }
+    }
+
+    /// The question as it is now: asked, narrowed to the rows that are left, or gone.
+    private func storeProfileMove(_ move: SidebarProfileMove?) {
+        if askedProfileMove != move { askedProfileMove = move }
+        if move == nil { profileMoveAnswered() }
+        watchProfileMoveRows()
     }
 
     /// `move` as it stands now: its rows that are still in the sidebar, in the order
@@ -280,7 +290,7 @@ extension BrowserViewModel {
             // The change has not happened yet here.
             DispatchQueue.main.async {
                 guard let self, self.profileMoveWatch == watch else { return }
-                self.pendingProfileMove = self.pendingProfileMove
+                self.storeProfileMove(self.pendingProfileMove)
             }
         }
     }

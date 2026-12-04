@@ -14,6 +14,9 @@ import SwiftUI
 /// `ShellMenuItem.inKeyWindow`), and nothing takes the keyboard from it. `gone` is called
 /// when the card has left its window, answered or not, once the keyboard is back with
 /// whoever had it.
+///
+/// The card is drawn a moment after it is asked for. Whoever asks can hold the window for
+/// it at once (`DarniQuestions.expect`), so no key reaches the page in between.
 struct DarniConfirm: View {
     let symbol: String
     let title: String
@@ -77,6 +80,12 @@ struct DarniConfirm: View {
 /// The question also keeps the keyboard while it is counted (`keepKeyboard`): whatever
 /// shows a page under the card (a tab shown by a key, the command bar closing) asks here
 /// before it gives that page the keyboard, and finds that somebody has it.
+///
+/// A window is also counted from the moment a question is asked of it, before its card is
+/// drawn (`expect`): a hold, a key view with no card, takes the keyboard in that same turn
+/// and the card takes over from it. On screen, 2026-12-04, three repeats of the Return that
+/// chose Move to Profile reached the page before the card had the keyboard, and the page
+/// had it for 36 to 54 ms each time the question's window became the key one again.
 @Observable
 final class DarniQuestions {
     static let shared = DarniQuestions()
@@ -97,6 +106,47 @@ final class DarniQuestions {
     func end(_ view: DarniConfirmKeyView) {
         guard asked[ObjectIdentifier(view)] != nil else { return }
         asked[ObjectIdentifier(view)] = nil
+    }
+
+    // MARK: Asked, and not drawn yet
+
+    /// How long a window is held for a card that does not come.
+    static var holdLifetime: TimeInterval = 1
+
+    /// A question has just been asked of `window`, or `window` has just become the key one
+    /// with a question to show. Its card is drawn a turn or more later, so the keyboard is
+    /// taken now, in this call: by the card if it is there, else by a hold that the card
+    /// takes over from (`DarniConfirmKeyView.takeKeyboard`). The hold swallows every key,
+    /// gives the keyboard to nothing else, and counts as the question for the window's
+    /// commands. It lets go, back to whoever had the keyboard, when `stillDue` says the
+    /// question has gone or moved to another window (`reviewHolds`), and after
+    /// `holdLifetime` if no card came.
+    func expect(in window: NSWindow, stillDue: @escaping () -> Bool) {
+        if keepKeyboard(in: window) { return }
+        guard let content = window.contentView else { return }
+        let hold = DarniConfirmKeyView(frame: .zero)
+        hold.isHold = true
+        hold.stillDue = stillDue
+        content.addSubview(hold)
+        hold.takeKeyboard()
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.holdLifetime) { [weak hold] in hold?.endHold() }
+    }
+
+    /// The hold on `window`, if it is held for a card.
+    func hold(in window: NSWindow) -> DarniConfirmKeyView? {
+        asked.values.first { $0.window === window && $0.view?.isHold == true }?.view
+    }
+
+    /// A question was answered or withdrawn, or another window is the key one: a window
+    /// held for a card that will not come now is let go.
+    func reviewHolds() {
+        for hold in asked.values.compactMap(\.view) where hold.isHold && !hold.stillDue() { hold.endHold() }
+    }
+
+    /// Another question asked in `window` than `view`'s: two questions at once, or the
+    /// same one drawn again while its first card is still leaving.
+    func other(than view: DarniConfirmKeyView, in window: NSWindow) -> DarniConfirmKeyView? {
+        asked.values.first { $0.window === window && $0.view !== view && $0.view?.isAsked == true }?.view
     }
 
     /// Whether a question is up in `window`, or in the window it is a sheet, a popover
@@ -152,6 +202,12 @@ final class DarniConfirmKeyboard {
 /// under the dimming taking Return, Esc and every other key. A page, a field or the
 /// command bar that asks for the keyboard in this window is refused while it is asked.
 ///
+/// When its window becomes the key one it takes the keyboard in that same call
+/// (`windowBecameKey`), before the page's view can act on the window being key.
+///
+/// A hold (`isHold`) is this view with no card: `DarniQuestions.expect` puts it in a window
+/// the moment a question is asked of it, and the card's own key view takes over from it.
+///
 /// Return and Enter answer nothing for `confirmDelay` after it takes the keyboard, and
 /// after its window becomes the key window again with the question still up (it waited
 /// while another window or app was in front). A Return pressed for something else, on its
@@ -170,7 +226,11 @@ final class DarniConfirmKeyView: NSView {
     /// When the question last got the keyboard, or its window last became the key one.
     private var keyboardSince: TimeInterval?
     /// In a window and not yet answered: the keyboard stays here.
-    private var isAsked = false
+    private(set) var isAsked = false
+    /// It stands in for a card that is on its way (`DarniQuestions.expect`), and answers nothing.
+    var isHold = false
+    /// For a hold: the question it waits for is still to be shown in its window.
+    var stillDue: () -> Bool = { true }
 
     /// Return and Enter are the answer now.
     var takesConfirm: Bool {
@@ -210,8 +270,10 @@ final class DarniConfirmKeyView: NSView {
         !isAsked && super.resignFirstResponder()
     }
 
-    /// The question is in front again: it is read again before Return answers it.
+    /// The question is in front again: it has the keyboard before anything under it can
+    /// take a key, and it is read again before Return answers it.
     @objc func windowBecameKey() {
+        takeKeyboard()
         if holdsKeyboard { keyboardSince = Self.clock() }
     }
 
@@ -224,7 +286,11 @@ final class DarniConfirmKeyView: NSView {
 
     func takeKeyboard() {
         guard isAsked, let window, window.firstResponder !== self else { return }
-        let owner = window.firstResponder
+        // The window was held for this card: the card takes over, and owes the keyboard
+        // to whoever had it before the hold.
+        let hold = isHold ? nil : DarniQuestions.shared.hold(in: window)
+        let owner = hold != nil ? hold?.letGo() : window.firstResponder
+        defer { hold?.removeFromSuperview() }
         guard window.makeFirstResponder(self) else { return }
         // Taken back from something that got it under the question: who had it before
         // the question is still the one it goes back to.
@@ -232,8 +298,40 @@ final class DarniConfirmKeyView: NSView {
         host = window
     }
 
+    /// A hold gives way to the card. Who had the keyboard before the hold; the window
+    /// itself when nobody had.
+    private func letGo() -> NSResponder? {
+        isAsked = false
+        DarniQuestions.shared.end(self)
+        guard let host, host.firstResponder === self else { return window?.firstResponder }
+        return previousOwner ?? host
+    }
+
+    /// A hold ends with no card to take over: the card never came, or what was asked has
+    /// gone. The keyboard goes back to whoever had it.
+    func endHold() {
+        guard isHold, superview != nil else { return }
+        answered()
+        removeFromSuperview()
+    }
+
+    /// The keyboard from a question that leaves this window while this one is still asked
+    /// in it, with what that one owed.
+    private func takeOver(owing owner: NSResponder?, in window: NSWindow) -> Bool {
+        guard isAsked, self.window === window, window.makeFirstResponder(self) else { return false }
+        if host !== window { previousOwner = owner }
+        host = window
+        return true
+    }
+
     func giveKeyboardBack() {
         guard let host, host.firstResponder === self else { return }
+        // Another question is asked in this window: it has the keyboard from here, never
+        // the page for a moment in between.
+        if DarniQuestions.shared.other(than: self, in: host)?.takeOver(owing: previousOwner, in: host) == true {
+            previousOwner = nil
+            return
+        }
         let back = (previousOwner as? NSView).flatMap { $0.window === host && !$0.isHiddenOrHasHiddenAncestor ? $0 : nil }
         previousOwner = nil
         if back.map({ host.makeFirstResponder($0) }) != true { host.makeFirstResponder(nil) }
