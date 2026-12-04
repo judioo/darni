@@ -27,7 +27,17 @@ enum TabGroupMetrics {
     /// both place theirs here, so the bars join into one line.
     static func barX(depth: Int, isMini: Bool) -> CGFloat {
         if isMini { return max(1, CGFloat(MiniSidebarLayout.highlight(depth: depth).x) - barWidth - 1) }
-        return SidebarMetrics.rowInset + CGFloat(depth) * 14 - 14 + barInset - barWidth / 2
+        return SidebarMetrics.rowInset + SidebarMetrics.indent(depth: depth - 1) + barInset - barWidth / 2
+    }
+
+    /// The same bar for a row drawn in SwiftUI (`SidebarEntryRow`, a group's
+    /// split), from the leading edge of that row's own content: the cell
+    /// holds the row `SidebarMetrics.rowInset` in from its left edge
+    /// (`SidebarListCell`), and the content is its depth's indent further in.
+    /// Without the cell's inset a split's bar sat 8 pt to the right of the
+    /// tabs' bars and the line broke (seen on screen, 2026-12-04).
+    static func barX(inEntryRowAtDepth depth: Int, isMini: Bool) -> CGFloat {
+        barX(depth: depth, isMini: isMini) - SidebarMetrics.rowInset - SidebarMetrics.rowIndent(depth: depth, isMini: isMini)
     }
 }
 

@@ -565,6 +565,10 @@ final class TabGroupSplitShellTests: XCTestCase, SidebarDropHarness {
                        SidebarMetrics.rowInset + TabGroupMetrics.barInset - TabGroupMetrics.barWidth / 2, "under the group's header")
         XCTAssertEqual(TabGroupMetrics.barX(depth: 1, isMini: true),
                        max(1, CGFloat(MiniSidebarLayout.highlight(depth: 1).x) - TabGroupMetrics.barWidth - 1))
+        // One level in is one number: the bar steps as the rows do (`SidebarMetrics.depthIndent`).
+        XCTAssertEqual(SidebarMetrics.depthIndent, 14)
+        XCTAssertEqual(SidebarMetrics.indent(depth: 2), 28)
+        XCTAssertEqual(TabGroupMetrics.barX(depth: 2, isMini: false) - TabGroupMetrics.barX(depth: 1, isMini: false), SidebarMetrics.depthIndent)
         XCTAssertEqual(SidebarListHeights.sidebar.fixed(.item(SidebarOutlineRow(node: SidebarOutlineNode(id: f.split.id, kind: .split), depth: 1), section: .unpinned)),
                        Double(SidebarMetrics.rowPitch), "the row height does not change")
         // Closed, the group shows none of its rows, a selected split included.
@@ -665,6 +669,87 @@ final class TabGroupSplitShellTests: XCTestCase, SidebarDropHarness {
         f.model.setTabGroupExpanded(f.row, false)
         XCTAssertNil(f.store.selectedItemID(in: f.window))
         for pane in [f.a, f.b] { XCTAssertNotNil(f.model.engineHost.engine(forTabID: pane.id, profileID: profile)) }
+    }
+
+    // MARK: - The bar
+
+    /// Seen on screen 2026-12-04 (the owed list's item 9): a group's split had its bar 8 pt to the
+    /// right of the bars of the group's tabs (x 21.5 to 24.5 against 13.5 to 16.5), in the full and
+    /// the mini sidebar, light and dark, so the bars did not join. A tab's bar is a layer of its cell
+    /// (`SidebarPlainRowCell`); a split's is drawn in SwiftUI inside the cell's 8 pt inset, which its
+    /// x left out. Here both are measured in a real table's cells: the tab's from its layer, the
+    /// split's from the cell's drawn pixels.
+    func testAGroupsSplitHasItsBarWhereTheGroupsTabsHaveTheirs_barsJoin() throws {
+        for (isMini, dark) in [(false, false), (false, true), (true, false), (true, true)] {
+            let name = "\(isMini ? "mini" : "full") sidebar, \(dark ? "dark" : "light")"
+            let f = try makeFixture()
+            XCTAssertTrue(f.model.addTab(f.split.id, toGroup: f.group))
+            let chrome = ThemeChromeColors(theme: .default, dark: dark)
+            let context = SidebarListCellContext(chrome: chrome, window: f.window, pager: nil, colorScheme: dark ? .dark : .light, tint: .blue)
+            context.isMini = isMini
+            let controller = SidebarListController(model: f.model, spaceID: f.space, context: context)
+            controller.reduceMotion = true
+            let scroll = controller.makeScrollView()
+            scroll.frame = NSRect(x: 0, y: 0, width: isMini ? CGFloat(MiniSidebarLayout.width) : 228, height: 600)
+            let window = OffscreenWindow(contentRect: NSRect(x: -30000, y: -30000, width: 400, height: 700),
+                                         styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            window.contentView?.addSubview(scroll)
+            defer {
+                controller.invalidate()
+                window.close()
+            }
+            scroll.layoutSubtreeIfNeeded()
+            TestWait.forMainQueue(turns: 3)
+            let table = try XCTUnwrap(controller.tableView)
+            func cell(_ id: UUID) throws -> NSView {
+                let index = try XCTUnwrap(controller.rows.firstIndex { $0.id == .item(id) }, name)
+                return try XCTUnwrap(table.view(atColumn: 0, row: index, makeIfNecessary: true), name)
+            }
+            let expected = TabGroupMetrics.barX(depth: 1, isMini: isMini)
+
+            // The tab's bar, in its cell.
+            let tabCell = try XCTUnwrap(try cell(f.docs.id) as? SidebarPlainRowCell, name)
+            tabCell.layoutSubtreeIfNeeded()
+            let tabBar = try XCTUnwrap(tabCell.layer?.sublayers?.first {
+                !$0.isHidden && $0.backgroundColor != nil && abs($0.frame.width - TabGroupMetrics.barWidth) < 0.01
+                    && abs($0.frame.height - tabCell.bounds.height) < 0.01
+            }, "\(name): the tab's bar").frame
+            XCTAssertEqual(tabBar.minX, expected, accuracy: 0.01, name)
+
+            // The split's bar, in its cell: the columns of the cell's picture in the group's colour.
+            let splitCell = try cell(f.split.id)
+            XCTAssertFalse(splitCell is SidebarPlainRowCell, "a split's row is drawn in SwiftUI")
+            XCTAssertEqual(splitCell.frame.minX, tabCell.frame.minX, accuracy: 0.01, "\(name): the cells start at the same x")
+            Build1164TestSupport.settle(splitCell)
+            let bounds = splitCell.bounds
+            let rep = try XCTUnwrap(splitCell.bitmapImageRepForCachingDisplay(in: bounds), name)
+            splitCell.cacheDisplay(in: bounds, to: rep)
+            let scale = CGFloat(rep.pixelsWide) / bounds.width
+            let ink = try XCTUnwrap(NSColor(TabGroupColor.green.color(dark: chrome.isDark)).usingColorSpace(.sRGB))
+            func isBar(_ x: Int, _ y: Int) -> Bool {
+                guard let pixel = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB), pixel.alphaComponent > 0.9 else { return false }
+                return abs(pixel.redComponent - ink.redComponent) < 0.06 && abs(pixel.greenComponent - ink.greenComponent) < 0.06
+                    && abs(pixel.blueComponent - ink.blueComponent) < 0.06
+            }
+            // Left of the row's own content (its highlight starts one level in), so only the bar is here.
+            let columns = 0 ..< min(rep.pixelsWide, Int(30 * scale))
+            let middle = rep.pixelsHigh / 2
+            let drawn = columns.filter { isBar($0, middle) }
+            let first = try XCTUnwrap(drawn.first, "\(name): the split's row has no bar in the group's colour")
+            let last = try XCTUnwrap(drawn.last)
+            XCTAssertEqual(CGFloat(first) / scale, tabBar.minX, accuracy: 1, "\(name): the split's bar starts where the tab's does")
+            XCTAssertEqual(CGFloat(last + 1) / scale, tabBar.maxX, accuracy: 1, "\(name): and ends where it does")
+            XCTAssertEqual(drawn.count, last - first + 1, "\(name): one bar")
+            // The whole pitch tall, so the bars of the rows join.
+            for y in [Int(3 * scale), rep.pixelsHigh - Int(3 * scale)] {
+                XCTAssertTrue(columns.contains { isBar($0, y) }, "\(name): the bar reaches line \(y) of \(rep.pixelsHigh)")
+            }
+            // The rule behind it: the cell's inset, then the row's indent, then the bar.
+            XCTAssertEqual(SidebarMetrics.rowInset + SidebarMetrics.rowIndent(depth: 1, isMini: isMini)
+                               + TabGroupMetrics.barX(inEntryRowAtDepth: 1, isMini: isMini), expected, accuracy: 0.01, name)
+        }
     }
 
     /// The person's drop on a tab of an extension's group is the person's edit: the group's creator

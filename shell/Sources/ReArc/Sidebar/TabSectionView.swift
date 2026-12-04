@@ -80,7 +80,7 @@ struct SidebarEntryRow: View, Equatable {
                 // A tab group's split has the group's bar beside it, as the group's tabs do
                 // (`SidebarPlainRowCell` draws theirs).
                 if case .split = entry, let color = model.store.tabGroupColor(holding: id) {
-                    TabGroupMemberBar(color: color, x: TabGroupMetrics.barX(depth: depth, isMini: isMini) - leadingIndent)
+                    TabGroupMemberBar(color: color, x: TabGroupMetrics.barX(inEntryRowAtDepth: depth, isMini: isMini))
                 }
             }
             .modifier(ItemIconPopover(model: model, itemID: id))
@@ -98,7 +98,7 @@ struct SidebarEntryRow: View, Equatable {
 
     /// The row's indent for its depth.
     private var leadingIndent: CGFloat {
-        isMini ? CGFloat(MiniSidebarLayout.indent(depth: depth)) : CGFloat(depth) * 14
+        SidebarMetrics.rowIndent(depth: depth, isMini: isMini)
     }
 
     /// From the row's pitch in to its highlight: 36 pt of the 41, a group's header 30,
