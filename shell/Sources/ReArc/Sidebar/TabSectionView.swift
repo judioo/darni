@@ -137,7 +137,8 @@ struct SidebarEntryRow: View, Equatable {
                 onRename: { model.beginRename(.tab(tab.id)) },
                 rename: SidebarRowRename(row: tab.id, model: model),
                 isMultiSelected: isMultiSelected(tab.id),
-                isKeptFromAutoArchive: model.store.isKeptFromAutoArchive(tab.id)
+                isKeptFromAutoArchive: model.store.isKeptFromAutoArchive(tab.id),
+                showsHelp: !model.questionCovers(sidebar: window)
             ) {
                 TabContextMenu(model: model, tab: tab)
             }

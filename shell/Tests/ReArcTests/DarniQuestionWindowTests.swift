@@ -95,6 +95,7 @@ final class DarniQuestionWindowTests: XCTestCase {
         let realClock = DarniConfirmKeyView.clock
         DarniConfirmKeyView.clock = { [clock] in clock.now }
         addTeardownBlock { @MainActor in DarniConfirmKeyView.clock = realClock }
+        KeyRepeatGate.shared.reset()
         return Shop(model: model, tab: tab, home: home, workSpace: store.spaces(in: work.id)[0].id)
     }
 
@@ -165,8 +166,9 @@ final class DarniQuestionWindowTests: XCTestCase {
         RunLoop.main.run(until: Date().addingTimeInterval(0.3))
     }
 
-    private func key(_ keyCode: UInt16, repeated: Bool = false, characters: String = "", in window: NSWindow? = nil) -> NSEvent {
-        NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window?.windowNumber ?? 0, context: nil,
+    private func key(_ keyCode: UInt16, repeated: Bool = false, characters: String = "", in window: NSWindow? = nil,
+                     at timestamp: TimeInterval = 0) -> NSEvent {
+        NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: timestamp, windowNumber: window?.windowNumber ?? 0, context: nil,
                          characters: characters, charactersIgnoringModifiers: characters, isARepeat: repeated, keyCode: keyCode)!
     }
 
@@ -437,9 +439,10 @@ final class DarniQuestionWindowTests: XCTestCase {
         let pressed = [key(36, repeated: true, in: a.window), key(36, repeated: true, in: a.window), key(36, repeated: true, in: a.window),
                        key(76, repeated: true, in: a.window), key(36, in: a.window), key(0, characters: "x", in: a.window), key(53, in: a.window)]
         for event in pressed {
-            // The shell's own key handling hands it on, as under the card.
-            XCTAssertTrue(shop.model.shellMonitorEvent(event) === event)
-            a.window.firstResponder?.keyDown(with: event)
+            // The shell's own key handling hands it on, as under the card, or drops a repeat of a press it never saw.
+            guard let passed = shop.model.shellMonitorEvent(event) else { continue }
+            XCTAssertTrue(passed === event)
+            a.window.firstResponder?.keyDown(with: passed)
         }
         XCTAssertTrue(a.page.keys.isEmpty, "no key reached the page")
         XCTAssertEqual(a.page.tookKeyboard, 0)
@@ -533,7 +536,7 @@ final class DarniQuestionWindowTests: XCTestCase {
         XCTAssertTrue(held.isHold)
         XCTAssertFalse(a.window.makeFirstResponder(a.page), "the page is refused the keyboard")
         for event in [key(0, characters: "x", in: a.window), key(36, in: a.window), key(36, repeated: true, in: a.window)] {
-            XCTAssertTrue(shop.model.shellMonitorEvent(event) === event)
+            XCTAssertTrue(shop.model.shellMonitorEvent(event) === event, "a press and its own repeat are handed on")
             a.window.firstResponder?.keyDown(with: event)
         }
         XCTAssertTrue(a.page.keys.isEmpty, "a key pressed as the window came forward reached no page")
@@ -644,6 +647,145 @@ final class DarniQuestionWindowTests: XCTestCase {
         second.answered()
         XCTAssertTrue(a.pageHasKeyboard, "and the last one gives it back to whoever had it before the first")
         XCTAssertFalse(DarniQuestions.shared.isUp(in: a.window))
+    }
+
+    // MARK: A key held to choose the menu row that asks (r4, check 4; security's condition b)
+
+    /// What the app does with one key event, as AppKit sends it to a window: the shell's
+    /// monitor first, then whoever has the keyboard. False: the monitor kept it.
+    @discardableResult
+    private func send(_ event: NSEvent, to win: Win, _ shop: Shop) -> Bool {
+        guard let passed = shop.model.shellMonitorEvent(event) else { return false }
+        win.window.firstResponder?.keyDown(with: passed)
+        return true
+    }
+
+    /// Return held: one press, then repeats 30 ms apart from 30 ms on, as in r4's fastest hold.
+    private func heldReturn(in window: NSWindow, from start: TimeInterval, count: Int) -> [NSEvent] {
+        (1 ... count).map { key(36, repeated: true, characters: "\r", in: window, at: start + 0.03 * Double($0)) }
+    }
+
+    /// On screen (r4): Return held on Move to Profile › Beta › Beta One, a stock context
+    /// menu. The menu read the press in its own loop; its repeats at 30, 58 and 103 ms
+    /// came to the window before the row's action had asked the question, and page T1
+    /// took them as Enter. Here the menu is AppKit's notification that a menu began, and
+    /// its press is never sent, as AppKit's own loop keeps it.
+    func testTheRepeatsOfAReturnThatChoseAStockMenuRowReachNoPage() throws {
+        let shop = makeShop()
+        let a = open(shop)
+        becomeKey(a, shop)
+        // Control: a key pressed and held in the page reaches it, its repeats too.
+        XCTAssertTrue(send(key(125, in: a.window, at: 1), to: a, shop))
+        XCTAssertTrue(send(key(125, repeated: true, in: a.window, at: 1.3), to: a, shop))
+        XCTAssertEqual(a.page.keys, [125, 125], "a key the page saw go down repeats there")
+        a.page.keys = []
+
+        // The row's menu opens (a right-click), and Return goes down inside its loop.
+        NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: NSMenu(title: "T6"))
+        // Its repeats, before the menu's action has run: nothing is asked yet.
+        let repeats = heldReturn(in: a.window, from: 2, count: 8)
+        for event in repeats.prefix(4) { XCTAssertFalse(send(event, to: a, shop), "a repeat of the menu's press is the menu's") }
+        XCTAssertNil(shop.model.pendingProfileMove, "the action has not run")
+        // The row's action: Move to Profile asks, and the window is held for the card.
+        shop.ask()
+        for event in repeats.suffix(4) { send(event, to: a, shop) }
+        XCTAssertTrue(a.page.keys.isEmpty, "no repeat reached the page, before the action or after it")
+        XCTAssertEqual(a.page.tookKeyboard, 0)
+
+        // Repeats go on after the card has come: none answers it, none reaches the page.
+        let keys = try waitForCard(in: a)
+        for event in heldReturn(in: a.window, from: 3, count: 20) { send(event, to: a, shop) }
+        XCTAssertNotNil(shop.model.pendingProfileMove, "the question still waits")
+        XCTAssertFalse(shop.moved)
+        XCTAssertTrue(a.page.keys.isEmpty)
+        // A new press is a press: Return now answers the question (r2, H7).
+        XCTAssertTrue(send(key(36, characters: "\r", in: a.window, at: 5), to: a, shop))
+        XCTAssertTrue(shop.moved)
+        XCTAssertNil(shop.model.pendingProfileMove)
+        _ = keys
+        // The page has its keyboard back; a key pressed there repeats there again.
+        XCTAssertTrue(send(key(125, in: a.window, at: 6), to: a, shop))
+        XCTAssertTrue(send(key(125, repeated: true, in: a.window, at: 6.3), to: a, shop))
+        XCTAssertEqual(a.page.keys, [125, 125])
+    }
+
+    /// The same press held while a key went down in the page before the menu: the page's
+    /// key does not let the menu's repeats through, even when it is the same key.
+    func testAPressThePageSawBeforeTheMenuOpenedLetsNoRepeatThrough() throws {
+        let shop = makeShop()
+        let a = open(shop)
+        becomeKey(a, shop)
+        XCTAssertTrue(send(key(36, characters: "\r", in: a.window, at: 1), to: a, shop), "Return pressed in the page")
+        XCTAssertEqual(a.page.keys, [36])
+        a.page.keys = []
+        NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: NSMenu(title: "T6"))
+        for event in heldReturn(in: a.window, from: 2, count: 3) { XCTAssertFalse(send(event, to: a, shop)) }
+        XCTAssertTrue(a.page.keys.isEmpty)
+    }
+
+    /// A Darni menu reads its keys in a loop of its own too (`DarniMenuPresenter.track`):
+    /// the row's action runs inside it, and the repeats after it reach no page either.
+    func testTheRepeatsOfAReturnThatChoseADarniMenuRowReachNoPage() throws {
+        let shop = makeShop()
+        let a = open(shop)
+        becomeKey(a, shop)
+        XCTAssertTrue(send(key(125, in: a.window, at: 1), to: a, shop))
+        a.page.keys = []
+
+        let presenter = DarniMenuPresenter()
+        addTeardownBlock { @MainActor in presenter.close() }
+        let state = try XCTUnwrap(presenter.show([DarniMenuItem("Beta One") { shop.ask() }], label: "Move to Profile",
+                                                 anchor: .point(.zero), from: a.page, highlighted: 0))
+        // Return goes down in the menu's loop: the menu chooses, closes, and the row asks.
+        XCTAssertTrue(presenter.takes(key(36, characters: "\r", in: a.window, at: 2)), "the press is the menu's")
+        XCTAssertTrue(state.isClosed)
+        XCTAssertNotNil(shop.model.pendingProfileMove, "the row asked")
+        for event in heldReturn(in: a.window, from: 2, count: 8) { XCTAssertFalse(send(event, to: a, shop), "its repeats go nowhere") }
+        XCTAssertTrue(a.page.keys.isEmpty)
+        try waitForCard(in: a)
+        XCTAssertFalse(shop.moved)
+        XCTAssertTrue(a.page.keys.isEmpty)
+    }
+
+    func testTheGateListensForEveryMenuAndTheMonitorAsksIt() throws {
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/ReArc")
+        let monitor = try String(contentsOf: sources.appendingPathComponent("BrowserViewModel+CommandBarRouting.swift"), encoding: .utf8)
+        let gate = try XCTUnwrap(monitor.range(of: "guard KeyRepeatGate.shared.passes(event) else { return nil }"))
+        let question = try XCTUnwrap(monitor.range(of: "if questionTakesKey(event) { return event }"))
+        XCTAssertTrue(gate.lowerBound < question.lowerBound, "before any of the shell's key handling")
+        XCTAssertTrue(monitor.contains("_ = KeyRepeatGate.shared"), "listening from the moment the monitor is")
+        let menu = try String(contentsOf: sources.appendingPathComponent("DarniMenu/DarniMenuPanel.swift"), encoding: .utf8)
+        XCTAssertTrue(menu.contains("KeyRepeatGate.shared.menuOpened()"), "a Darni menu says it opened")
+        let code = try String(contentsOf: sources.appendingPathComponent("KeyRepeatGate.swift"), encoding: .utf8)
+        XCTAssertTrue(code.contains("forName: NSMenu.didBeginTrackingNotification, object: nil"), "every stock menu")
+    }
+
+    // MARK: A row's tooltip (r4, found on the way 2)
+
+    /// On screen (r4): the row's own tooltip, its title and full address, still showed
+    /// over the dimming. A row asks the same rule as the hover card.
+    func testARowShowsNoTooltipWhileAQuestionDimsItsWindow() throws {
+        let shop = makeShop()
+        let a = open(shop), b = open(shop)
+        becomeKey(a, shop)
+        XCTAssertFalse(shop.model.questionCovers(sidebar: a.id))
+        shop.ask()
+        XCTAssertTrue(shop.model.questionCovers(sidebar: a.id), "from the call that asks")
+        XCTAssertFalse(shop.model.questionCovers(sidebar: b.id), "another window's rows keep theirs")
+        try waitForCard(in: a).keyDown(with: key(53))
+        XCTAssertFalse(shop.model.questionCovers(sidebar: a.id), "answered: the tooltips are back")
+
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/ReArc")
+        let row = try String(contentsOf: sources.appendingPathComponent("Sidebar/TabRowView.swift"), encoding: .utf8)
+        XCTAssertFalse(row.contains(".help("), "every tooltip of the row goes through rowHelp")
+        XCTAssertTrue(row.contains(".rowHelp(showsHelp, tooltip)"), "the title and address")
+        XCTAssertTrue(row.contains("help(shown ? text : \"\")"))
+        let section = try String(contentsOf: sources.appendingPathComponent("Sidebar/TabSectionView.swift"), encoding: .utf8)
+        XCTAssertTrue(section.contains("showsHelp: !model.questionCovers(sidebar: window)"), "a browser window's rows")
+        let privateRows = try String(contentsOf: sources.appendingPathComponent("Private/PrivateBrowserView.swift"), encoding: .utf8)
+        XCTAssertTrue(privateRows.contains("showsHelp: !model.questionCovers(sidebar: window.sidebarID)"), "a private window's rows")
     }
 
     // MARK: A row's hover card (r3, finding 4)

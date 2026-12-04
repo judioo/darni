@@ -85,6 +85,12 @@ extension BrowserViewModel {
         return browserWindowRefs.contains { $0.id == window && $0.window != nil }
     }
 
+    /// A question of Darni's dims the window a sidebar is in: its rows show no tooltip and
+    /// no hover card. Read in a view's body, it is observed (`DarniQuestions`).
+    func questionCovers(sidebar: SidebarWindowID?) -> Bool {
+        DarniQuestions.shared.isUp(in: hostWindow(ofSidebar: sidebar))
+    }
+
     /// A new browser window is here (`noteBrowserWindow`). A question that is no window's
     /// (asked with no browser window on record as the key one, and none has become key
     /// since) is not one for a window that opens later: it is withdrawn.

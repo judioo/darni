@@ -147,6 +147,8 @@ final class DarniMenuPresenter {
         close()
         closingButton = nil
         guard let window = view.window, items.contains(where: { !$0.isSeparator }) else { return nil }
+        // The keys are the menu's from here: a key held to choose a row sends its repeats nowhere after it.
+        KeyRepeatGate.shared.menuOpened()
         var width = minWidth
         if case .below(let control) = anchor { width = max(width, control.width) }
         let state = DarniMenuState(label: label, items: items, highlighted: highlighted)

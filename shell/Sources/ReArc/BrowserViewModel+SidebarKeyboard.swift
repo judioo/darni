@@ -151,7 +151,7 @@ extension BrowserViewModel {
 
     /// The window a sidebar is in: a private window's own, a browser window's, and for the
     /// one window that has no id the key window.
-    private func hostWindow(ofSidebar sidebar: SidebarWindowID?) -> NSWindow? {
+    func hostWindow(ofSidebar sidebar: SidebarWindowID?) -> NSWindow? {
         if let sidebar {
             if let window = privateWindows.values.first(where: { $0.sidebarID == sidebar }) { return window.hostWindow }
             if let ref = browserWindowRefs.first(where: { $0.id == sidebar }) { return ref.window }
