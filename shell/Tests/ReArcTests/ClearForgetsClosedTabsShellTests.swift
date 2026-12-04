@@ -199,7 +199,7 @@ final class ClearForgetsClosedTabsShellTests: XCTestCase {
     // MARK: Settings
 
     func testSettingsSayWhatAClearKeeps() {
-        XCTAssertEqual(BrowserViewModel.clearKeepsNote,
+        XCTAssertEqual(ClearBrowsingDataText.keeps,
                        "Clearing also forgets recently closed tabs. Open and pinned tabs, folders, Favorites and the Archive stay, and the Archive includes tabs you closed.")
     }
 }

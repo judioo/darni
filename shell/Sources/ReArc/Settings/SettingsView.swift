@@ -557,7 +557,7 @@ struct ProfilesSettingsPane: View {
             .padding(.vertical, 5)
             .settingsBox()
             if dataRows.contains(where: { $0.0 == .clearBrowsingData }) {
-                SettingsFootnote(text: BrowserViewModel.clearKeepsNote)
+                SettingsFootnote(text: ClearBrowsingDataText.keeps)
             }
         }
     }

@@ -37,11 +37,8 @@ enum BrowsingDataClearScope: Equatable {
 ///
 /// Kept, as the person's own lists: open and pinned tabs, folders, Favorites,
 /// the Archive, Little Darni windows and their archive. Settings says so
-/// (`clearKeepsNote`).
+/// (`ClearBrowsingDataText.keeps`).
 extension BrowserViewModel {
-    /// Settings' line under Clear Browsing Data.
-    static let clearKeepsNote = "Clearing also forgets recently closed tabs. Open and pinned tabs, folders, Favorites and the Archive stay, and the Archive includes tabs you closed."
-
     func forgetClearedBrowsingData(_ scope: BrowsingDataClearScope) {
         taskManager.forgetClosedTabs()
 

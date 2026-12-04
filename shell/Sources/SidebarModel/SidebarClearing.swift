@@ -96,3 +96,10 @@ extension SidebarBackup {
         return (try? data.write(to: url, options: [.atomic])) != nil
     }
 }
+
+/// What Settings says about Clear Browsing Data, in Darni's words; kept out
+/// of the views so tests can read it.
+public enum ClearBrowsingDataText {
+    /// The line under Clear Browsing Data, for a profile and a container.
+    public static let keeps = "Clearing also forgets recently closed tabs. Open and pinned tabs, folders, Favorites and the Archive stay, and the Archive includes tabs you closed."
+}
