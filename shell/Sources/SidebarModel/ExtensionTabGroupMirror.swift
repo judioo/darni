@@ -154,7 +154,14 @@ public final class ExtensionTabGroupMirror {
         }
         if let groupID = mapped[event.group], let group = store.tabGroup(withID: groupID) {
             guard store.tabGroupID(holding: tabID) != groupID, group.extensionOwnerID != nil else { return }
-            _ = store.moveItem(tabID, to: .tabGroup(groupID), index: group.members.count)
+            // The other way to hide a page: its tab joins a group that is closed. `moveItem`
+            // opens the group for the key window's selected tab; a window behind that shows the
+            // tab gets the same (`setCollapsed`'s rule: the windows share one store).
+            let shownIn = Set(store.shownInWindows.filter { $0.itemID == tabID }.map(\.spaceID))
+            guard store.moveItem(tabID, to: .tabGroup(groupID), index: group.members.count) else { return }
+            for place in store.tabGroupPlaces(of: groupID) where shownIn.contains(place.spaceID) {
+                store.setTabGroupExpanded(place.referenceID, true)
+            }
             return
         }
         guard let created = pending.removeValue(forKey: event.group) else { return }

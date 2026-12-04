@@ -630,6 +630,22 @@ final class ExtensionTabGroupMirrorTests: XCTestCase {
         XCTAssertEqual(store.selectedItemID(in: w.front), other.id)
     }
 
+    /// The other way to hide a page: its tab joins a group that is closed already.
+    func testATabAWindowBehindShowsJoiningAClosedGroupKeepsItsPage_joinClosedGroupFromOtherWindow() throws {
+        let f = try agentGroup()
+        let x = todayTab("x"), other = todayTab("other")
+        let w = twoWindows()
+        store.selectTab(other.id)
+        event(.updated, collapsed: true)
+        XCTAssertFalse(try isOpen(f.group))
+        show(x.id, in: w.behind, thenKey: w.front)
+        XCTAssertEqual(store.selectedItemID(in: w.front), other.id)
+        event(.tabJoined, tab: x.id)
+        XCTAssertEqual(store.tabGroupID(holding: x.id), f.group)
+        XCTAssertEqual(store.selectedItemID(in: w.behind), x.id, "the window behind keeps its page")
+        XCTAssertEqual(store.selectedItemID(in: w.front), other.id)
+    }
+
     /// A window that has closed shows nothing, so it holds no group open.
     func testAClosedWindowHoldsNoGroupOpen() throws {
         let f = try agentGroup()
