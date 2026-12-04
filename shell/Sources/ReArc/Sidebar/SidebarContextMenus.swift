@@ -210,6 +210,7 @@ struct SectionItemContextMenu: View {
             }
         }
         if case .split(let split) = entry {
+            TabGroupSplitMenuItems(model: model, splitID: split.id)
             Button("Rename…") { model.beginSplitRename(split.id) }
         }
         ItemIconMenu(model: model, itemID: entry.id)
@@ -261,6 +262,19 @@ struct SelectionContextMenu: View {
     let model: BrowserViewModel
     let ids: [UUID]
 
+    /// The rows of a selection that Add to New Group takes: plain tabs and
+    /// splits (a split goes whole), and how many tabs that is.
+    static func groupableRows(_ ids: [UUID], in store: SidebarStore) -> (rows: [UUID], tabCount: Int) {
+        let rows = store.topmostEntries(ids).filter { id in
+            switch store.entry(withID: id) {
+            case .tab: store.splitContaining(tabID: id) == nil
+            case .split: true
+            default: false
+            }
+        }
+        return (rows, rows.reduce(0) { $0 + (store.split(withID: $1)?.tabs.count ?? 1) })
+    }
+
     var body: some View {
         let store = model.store
         let tabs = store.plainTabIDs(ids).filter { store.splitContaining(tabID: $0) == nil }
@@ -287,10 +301,13 @@ struct SelectionContextMenu: View {
             Button("Open in Split View") { model.openInSplitView(ids) }
         }
         AddToSplitViewMenu(model: model, ids: ids)
-        if model.tabGroupsEnabled, !tabs.isEmpty, let spaceID {
-            Button(tabs.count == 1 ? "Add Tab to New Group" : "Add \(tabs.count) Tabs to New Group") {
+        // Tabs and splits of the selection, in order; the count is of tabs ("Add 3 Tabs to
+        // New Group" for one tab and one split of two).
+        let groupable = SelectionContextMenu.groupableRows(ids, in: store)
+        if model.tabGroupsEnabled, !groupable.rows.isEmpty, let spaceID {
+            Button(groupable.tabCount == 1 ? "Add Tab to New Group" : "Add \(groupable.tabCount) Tabs to New Group") {
                 model.store.clearMultiSelection(in: model.store.keyWindowID)
-                model.newTabGroup(in: spaceID, containing: tabs)
+                model.newTabGroup(in: spaceID, containing: groupable.rows)
             }
         }
         // Sleep and Unload, as the row menu's (same order): N counts the tabs each

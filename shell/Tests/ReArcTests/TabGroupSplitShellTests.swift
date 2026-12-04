@@ -1,0 +1,580 @@
+import AppKit
+import SwiftUI
+import XCTest
+@testable import ReArc
+@testable import SidebarModel
+
+/// Splits in tab groups in the shell (docs/FEATURE-SPECS/SPLITS-IN-TAB-GROUPS.md §5 and §6): the
+/// sidebar's real drop targets with no screen (`SidebarDropHarness`), the menus' commands, the list's
+/// rows and the keyboard's stops, the questions before a group loses its last tabs.
+@MainActor
+final class TabGroupSplitShellTests: XCTestCase, SidebarDropHarness {
+    private func url(_ host: String) -> URL { URL(string: "https://\(host).test/")! }
+
+    var pasteboards: [NSPasteboard] = []
+
+    override func tearDown() {
+        pasteboards.forEach { $0.releaseGlobally() }
+        pasteboards = []
+        super.tearDown()
+    }
+
+    private final class Asked {
+        var questions: [TabGroupDeletionQuestion] = []
+        var answer = TabGroupDeletionAnswer(delete: false)
+    }
+
+    /// Today: Maps (on show), the group "Trip" (open) holding Docs and News, then a split of A and B.
+    private struct Fixture {
+        let model: BrowserViewModel
+        let store: SidebarStore
+        let window = SidebarWindowID()
+        let space: Space.ID
+        let maps: SidebarModel.Tab, docs: SidebarModel.Tab, news: SidebarModel.Tab
+        let a: SidebarModel.Tab, b: SidebarModel.Tab
+        let group: TabGroup.ID
+        let row: UUID
+        let split: SplitViewItem
+        let asked: Asked
+
+        var members: [UUID] { store.tabGroup(withID: group)?.members.map(\.id) ?? [] }
+        var tabs: [UUID] { store.tabGroup(withID: group)?.tabs.map(\.id) ?? [] }
+        var today: [UUID] { store.outline(for: space).today.map(\.id) }
+    }
+
+    private func makeFixture() throws -> Fixture {
+        let store = SidebarStore(spaces: [Space(name: "Personal", sortRank: "a")])
+        let space = store.activeSpaceID
+        let b = store.addTab(kind: .today, title: "B", url: url("b"))
+        let a = store.addTab(kind: .today, title: "A", url: url("a"))
+        let news = store.addTab(kind: .today, title: "News", url: url("news"))
+        let docs = store.addTab(kind: .today, title: "Docs", url: url("docs"))
+        let maps = store.addTab(kind: .today, title: "Maps", url: url("maps"))
+        let row = try XCTUnwrap(store.createTabGroup(name: "Trip", color: .green, in: space, containing: [docs.id, news.id]))
+        let split = try XCTUnwrap(store.createSplit(tabIDs: [a.id, b.id], orientation: .horizontal))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("darni-split-in-group-\(UUID().uuidString)")
+        let model = BrowserViewModel(
+            store: store,
+            persistence: SidebarFilePersistence(fileURL: directory.appendingPathComponent("sidebar.json")),
+            syncEngine: LocalSyncEngine(),
+            faviconStore: FaviconStore(directory: nil)
+        )
+        model.tabUnloadDefaults = UserDefaults(suiteName: "darni-split-in-group-\(UUID().uuidString)")!
+        model.externalLinkDefaults = UserDefaults(suiteName: "darni-split-in-group-links-\(UUID().uuidString)")!
+        model.sidebarWidth = 228
+        model.tabGroupsEnabled = true
+        model.asksBeforeDeletingTabGroup = true
+        let asked = Asked()
+        model.answerTabGroupDeletion = { question in
+            asked.questions.append(question)
+            return asked.answer
+        }
+        let f = Fixture(model: model, store: store, space: space, maps: maps, docs: docs, news: news, a: a, b: b,
+                        group: row.groupID, row: row.id, split: split, asked: asked)
+        store.registerWindow(f.window, spaceID: space)
+        store.windowBecameKey(f.window)
+        model.selectTab(maps.id)
+        XCTAssertEqual(f.today, [maps.id, row.id, split.id])
+        XCTAssertEqual(f.members, [docs.id, news.id])
+        return f
+    }
+
+    private func withSidebar(_ f: Fixture, _ body: (_ host: NSView, _ window: NSWindow) throws -> Void) throws {
+        try Build1164TestSupport.hosted(WindowSidebar(model: f.model, window: f.window), size: NSSize(width: 228, height: 700)) { host, window in
+            try body(host, window)
+        }
+    }
+
+    // MARK: - The drag
+
+    /// A split's row dropped on a group's row joins the end of the group, whole.
+    func testASplitDroppedOnAGroupsRowJoinsItWhole_dropIntoGroupOffered() throws {
+        let f = try makeFixture()
+        try withSidebar(f) { host, window in
+            f.model.sidebarDragBinding(in: f.window).wrappedValue = f.split.id
+            settle(host)
+            let board = sidebarDrag(of: f.split.id)
+            let result = try drop(board, at: point(.middle, of: try frame(of: .item(f.row), in: host, space: f.space)), host: host, window: window)
+            XCTAssertEqual(result.operation, .move, "the group's row offers “into” for a split")
+            XCTAssertTrue(result.performed)
+            XCTAssertEqual(f.members, [f.docs.id, f.news.id, f.split.id])
+            XCTAssertEqual(f.today, [f.maps.id, f.row])
+            XCTAssertEqual(f.store.split(withID: f.split.id)?.tabs.map(\.id), [f.a.id, f.b.id])
+            XCTAssertNil(f.model.sidebarDrag, "the drop ends the drag")
+            XCTAssertTrue(f.asked.questions.isEmpty)
+
+            // The list shows it as the group's third row, one level in.
+            settle(host)
+            let rows = try list(in: host, space: f.space).controller.rows.map(\.id)
+            let groupAt = try XCTUnwrap(rows.firstIndex(of: .item(f.row)))
+            XCTAssertEqual(Array(rows[groupAt ... groupAt + 3]), [.item(f.row), .item(f.docs.id), .item(f.news.id), .item(f.split.id)])
+        }
+    }
+
+    /// The same drag in and out again: beside a member, then out onto a section's row.
+    func testAFakeDragOfASplitIntoAGroupAndOutAgain_headlessDropInAndOut() throws {
+        let f = try makeFixture()
+        try withSidebar(f) { host, window in
+            // In: before News, a member of the group.
+            f.model.sidebarDragBinding(in: f.window).wrappedValue = f.split.id
+            settle(host)
+            var result = try drop(sidebarDrag(of: f.split.id), at: point(.before, of: try frame(of: .item(f.news.id), in: host, space: f.space)),
+                                  host: host, window: window)
+            XCTAssertTrue(result.performed)
+            XCTAssertEqual(f.members, [f.docs.id, f.split.id, f.news.id], "at that place")
+            XCTAssertEqual(f.store.tabGroupID(holding: f.split.id), f.group)
+
+            // Reorder inside the group: after News.
+            settle(host)
+            f.model.sidebarDragBinding(in: f.window).wrappedValue = f.split.id
+            settle(host)
+            result = try drop(sidebarDrag(of: f.split.id), at: point(.after, of: try frame(of: .item(f.news.id), in: host, space: f.space)),
+                              host: host, window: window)
+            XCTAssertTrue(result.performed)
+            XCTAssertEqual(f.members, [f.docs.id, f.news.id, f.split.id])
+            XCTAssertTrue(f.asked.questions.isEmpty, "a move inside the group asks nothing")
+
+            // Out: before Maps, a row of Today. The split leaves whole and is a split row of the section.
+            settle(host)
+            f.model.sidebarDragBinding(in: f.window).wrappedValue = f.split.id
+            settle(host)
+            result = try drop(sidebarDrag(of: f.split.id), at: point(.before, of: try frame(of: .item(f.maps.id), in: host, space: f.space)),
+                              host: host, window: window)
+            XCTAssertTrue(result.performed)
+            XCTAssertEqual(f.members, [f.docs.id, f.news.id])
+            XCTAssertEqual(f.today, [f.split.id, f.maps.id, f.row])
+            XCTAssertNil(f.store.tabGroupID(holding: f.split.id))
+            XCTAssertEqual(f.store.split(withID: f.split.id)?.tabs.map(\.id), [f.a.id, f.b.id])
+        }
+    }
+
+    /// Owner, 2026-12-03 (decision 3): a tab held on the middle of a tab inside a group makes a split
+    /// there, and the dropped tab joins the group as a pane.
+    func testATabHeldOnAGroupsTabMakesASplitInTheGroup() throws {
+        let f = try makeFixture()
+        try withSidebar(f) { host, window in
+            f.model.sidebarDragBinding(in: f.window).wrappedValue = f.maps.id
+            settle(host)
+            let board = sidebarDrag(of: f.maps.id)
+            let middle = point(.middle, of: try frame(of: .item(f.news.id), in: host, space: f.space))
+            try enter(board, at: middle, host: host, window: window)
+            // Stacking waits for the pointer to rest on the row's middle (`SidebarGroupingDwell`).
+            RunLoop.main.run(until: Date().addingTimeInterval(SidebarGroupingDwell.delay + 0.1))
+            let result = try drop(board, at: point(.middle, of: try frame(of: .item(f.news.id), in: host, space: f.space)), host: host, window: window)
+            XCTAssertEqual(result.operation, .move)
+            XCTAssertTrue(result.performed)
+            let split = try XCTUnwrap(f.store.splitContaining(tabID: f.news.id)?.split, "the drop made no split (it only moved the row)")
+            XCTAssertEqual(split.tabs.map(\.id), [f.news.id, f.maps.id])
+            XCTAssertEqual(f.members, [f.docs.id, split.id], "in the group, where News was")
+            XCTAssertEqual(f.store.tabGroupID(holding: f.maps.id), f.group, "Maps joined the group as a pane")
+            XCTAssertEqual(f.today, [f.row, f.split.id])
+            XCTAssertEqual(f.store.selectedItemID(in: f.window), split.id)
+            XCTAssertTrue(f.asked.questions.isEmpty)
+
+            // The list shows the split as a row of the group, one level in, and the keys stop on it.
+            settle(host)
+            let stops = try list(in: host, space: f.space).controller.keyboardStops()
+            XCTAssertEqual(stops.rows.first { $0.id == split.id }?.depth, 1)
+            XCTAssertEqual(stops.step(.down, from: f.docs.id), .move(split.id))
+        }
+    }
+
+    /// Two of the group's own tabs: held on each other they stack, in the group.
+    func testAGroupsTabHeldOnAnotherOfItsTabsMakesASplitInTheGroup() throws {
+        let f = try makeFixture()
+        try withSidebar(f) { host, window in
+            f.model.sidebarDragBinding(in: f.window).wrappedValue = f.news.id
+            settle(host)
+            let board = sidebarDrag(of: f.news.id)
+            try enter(board, at: point(.middle, of: try frame(of: .item(f.docs.id), in: host, space: f.space)), host: host, window: window)
+            RunLoop.main.run(until: Date().addingTimeInterval(SidebarGroupingDwell.delay + 0.1))
+            let result = try drop(board, at: point(.middle, of: try frame(of: .item(f.docs.id), in: host, space: f.space)), host: host, window: window)
+            XCTAssertTrue(result.performed)
+            let split = try XCTUnwrap(f.store.splitContaining(tabID: f.docs.id)?.split)
+            XCTAssertEqual(split.tabs.map(\.id), [f.docs.id, f.news.id])
+            XCTAssertEqual(f.members, [split.id])
+            XCTAssertEqual(f.tabs.count, 2, "the group still has its two tabs")
+        }
+    }
+
+    /// A quick pass over the middle of a group's tab still only moves the row beside it, into the group.
+    func testATabDroppedOnAGroupsTabWithoutRestingThereOnlyMoves() throws {
+        let f = try makeFixture()
+        try withSidebar(f) { host, window in
+            f.model.sidebarDragBinding(in: f.window).wrappedValue = f.maps.id
+            settle(host)
+            let result = try drop(sidebarDrag(of: f.maps.id), at: point(.before, of: try frame(of: .item(f.news.id), in: host, space: f.space)),
+                                  host: host, window: window)
+            XCTAssertTrue(result.performed)
+            XCTAssertNil(f.store.splitContaining(tabID: f.news.id))
+            XCTAssertEqual(f.members, [f.docs.id, f.maps.id, f.news.id])
+        }
+    }
+
+    /// A tab held on a split that is in a group becomes its last pane, and joins the group.
+    func testATabHeldOnAGroupsSplitAddsAPane() throws {
+        let f = try makeFixture()
+        XCTAssertTrue(f.model.addTab(f.split.id, toGroup: f.group))
+        try withSidebar(f) { host, window in
+            f.model.sidebarDragBinding(in: f.window).wrappedValue = f.maps.id
+            settle(host)
+            let board = sidebarDrag(of: f.maps.id)
+            let spot = point(.middle, of: try frame(of: .item(f.split.id), in: host, space: f.space))
+            try enter(board, at: spot, host: host, window: window)
+            RunLoop.main.run(until: Date().addingTimeInterval(SidebarGroupingDwell.delay + 0.1))
+            let result = try drop(board, at: spot, host: host, window: window)
+            XCTAssertTrue(result.performed)
+            XCTAssertEqual(f.store.split(withID: f.split.id)?.tabs.map(\.id), [f.a.id, f.b.id, f.maps.id])
+            XCTAssertEqual(f.store.tabGroupID(holding: f.maps.id), f.group)
+            XCTAssertEqual(f.members, [f.docs.id, f.news.id, f.split.id])
+        }
+    }
+
+    // MARK: - Security: one profile per split, no private tab
+
+    /// A tab of another profile held on the middle of a group's tab makes no split and joins no
+    /// group: the group takes tabs of its own profile only, so the drop has no place there.
+    func testAnotherProfilesTabHeldOnAGroupsTabMakesNoSplitAndJoinsNoGroup() throws {
+        let f = try makeFixture()
+        let work = f.store.addProfile(name: "Work")
+        let workSpace = try XCTUnwrap(f.store.spaces(in: work.id).first).id
+        let report = f.store.addTab(kind: .today, title: "Report", url: url("report"), in: workSpace)
+        let workWindow = SidebarWindowID()
+        f.store.registerWindow(workWindow, spaceID: workSpace)
+        let before = f.store.makeSnapshot().tabGroups
+        try withSidebar(f) { host, window in
+            for target in [f.news.id, f.docs.id] {
+                f.model.beginSidebarDrag(report.id, in: workWindow)
+                let board = sidebarDrag(of: report.id)
+                try enter(board, at: point(.middle, of: try frame(of: .item(target), in: host, space: f.space)), host: host, window: window)
+                RunLoop.main.run(until: Date().addingTimeInterval(SidebarGroupingDwell.delay + 0.1))
+                _ = try drop(board, at: point(.middle, of: try frame(of: .item(target), in: host, space: f.space)), host: host, window: window)
+                settle(host)
+            }
+            XCTAssertNil(f.store.splitContaining(tabID: f.news.id), "no split with another profile's tab")
+            XCTAssertNil(f.store.splitContaining(tabID: report.id))
+            XCTAssertNil(f.store.tabGroupID(holding: report.id), "and it is in no group")
+            XCTAssertEqual(f.store.makeSnapshot().tabGroups, before, "the group is as it was")
+            XCTAssertEqual(f.store.profileID(ofTab: report.id), work.id, "its pages stay in its own profile")
+            // If the drop asked, saying yes still makes no pane and puts no tab of another profile in the group.
+            if f.model.pendingProfileMove != nil { f.model.confirmProfileMove() }
+            XCTAssertNil(f.store.splitContaining(tabID: report.id))
+            XCTAssertNil(f.store.tabGroupID(holding: report.id))
+            for tab in f.store.tabGroup(withID: f.group)?.tabs ?? [] {
+                XCTAssertEqual(f.store.profileID(ofTab: tab.id), f.store.tabGroup(withID: f.group)?.profileID)
+            }
+        }
+    }
+
+    /// The same onto a split that sits in the group: it takes no pane from another profile.
+    func testAnotherProfilesTabHeldOnAGroupsSplitJoinsNoSplit() throws {
+        let f = try makeFixture()
+        XCTAssertTrue(f.model.addTab(f.split.id, toGroup: f.group))
+        let work = f.store.addProfile(name: "Work")
+        let workSpace = try XCTUnwrap(f.store.spaces(in: work.id).first).id
+        let report = f.store.addTab(kind: .today, title: "Report", url: url("report"), in: workSpace)
+        let workWindow = SidebarWindowID()
+        f.store.registerWindow(workWindow, spaceID: workSpace)
+        try withSidebar(f) { host, window in
+            f.model.beginSidebarDrag(report.id, in: workWindow)
+            let board = sidebarDrag(of: report.id)
+            let spot = point(.middle, of: try frame(of: .item(f.split.id), in: host, space: f.space))
+            try enter(board, at: spot, host: host, window: window)
+            RunLoop.main.run(until: Date().addingTimeInterval(SidebarGroupingDwell.delay + 0.1))
+            _ = try drop(board, at: spot, host: host, window: window)
+            if f.model.pendingProfileMove != nil { f.model.confirmProfileMove() }
+            XCTAssertEqual(f.store.split(withID: f.split.id)?.tabs.map(\.id), [f.a.id, f.b.id], "no pane from another profile")
+            XCTAssertNil(f.store.tabGroupID(holding: report.id))
+            XCTAssertNil(f.store.splitContaining(tabID: report.id))
+        }
+    }
+
+    /// No private tab can be a pane of a group's split. A private window's tabs are not rows of the
+    /// sidebar's store: a drag that carries a private tab's id has no row to move, on a group's tab,
+    /// on its split or on its row.
+    func testAPrivateTabNeverBecomesAPaneOfAGroupsSplit() throws {
+        let f = try makeFixture()
+        XCTAssertTrue(f.model.addTab(f.split.id, toGroup: f.group))
+        let privateTab = UUID()
+        let before = f.store.makeSnapshot()
+        try withSidebar(f) { host, window in
+            for target in [f.news.id, f.split.id, f.row] {
+                let board = sidebarDrag(of: privateTab)
+                let spot = point(.middle, of: try frame(of: .item(target), in: host, space: f.space))
+                try enter(board, at: spot, host: host, window: window)
+                RunLoop.main.run(until: Date().addingTimeInterval(SidebarGroupingDwell.delay + 0.1))
+                _ = try drop(board, at: spot, host: host, window: window)
+                settle(host)
+            }
+            XCTAssertEqual(f.store.makeSnapshot().tabGroups, before.tabGroups)
+            XCTAssertEqual(f.store.makeSnapshot().splitsByID, before.splitsByID)
+            XCTAssertNil(f.store.tab(withID: privateTab))
+        }
+        // The commands refuse it too.
+        f.model.combineIntoSplit(privateTab, onto: f.news.id)
+        f.model.combineIntoSplit(privateTab, onto: f.split.id)
+        XCTAssertFalse(f.model.addTab(privateTab, toGroup: f.group))
+        f.model.addTabs([privateTab], toGroup: f.group)
+        XCTAssertEqual(f.store.makeSnapshot().tabGroups, before.tabGroups)
+    }
+
+    // MARK: - The menus
+
+    func testTheSplitsMenuHasItsGroupItems_menusForSplit() throws {
+        let f = try makeFixture()
+        // Outside a group: Add Split to New Group, and Add Split to Group ▸ with the groups that can take it.
+        XCTAssertEqual(TabGroupSplitMenuItems.choice(for: f.split.id, model: f.model), .add(groups: [f.group]))
+        XCTAssertEqual(TabGroupSplitMenuItems.choice(for: f.split.id, model: f.model).titles, ["Add Split to New Group", "Add Split to Group"])
+        // Add Split to Group ▸ Trip.
+        XCTAssertTrue(f.model.addTab(f.split.id, toGroup: f.group))
+        XCTAssertEqual(f.members, [f.docs.id, f.news.id, f.split.id])
+        // Inside a group: Remove from Group, and nothing else of these.
+        XCTAssertEqual(TabGroupSplitMenuItems.choice(for: f.split.id, model: f.model), .removeFromGroup)
+        XCTAssertEqual(TabGroupSplitMenuItems.choice(for: f.split.id, model: f.model).titles, ["Remove from Group"])
+        // Remove from Group: just below the group's row, whole.
+        f.model.removeTabFromGroup(f.split.id, in: f.window)
+        XCTAssertEqual(f.today, [f.maps.id, f.row, f.split.id])
+        XCTAssertEqual(f.members, [f.docs.id, f.news.id])
+        XCTAssertNotNil(f.store.split(withID: f.split.id))
+        // Add Split to New Group: a new group holding the split, its editor open.
+        let made = try XCTUnwrap(f.model.newTabGroup(in: f.space, containing: [f.split.id]))
+        XCTAssertEqual(f.store.tabGroup(withID: made.groupID)?.members.map(\.id), [f.split.id])
+        XCTAssertEqual(f.store.tabGroup(withID: made.groupID)?.displayName, "2 Tabs", "a split counts its panes")
+        XCTAssertEqual(f.model.tabGroupEditor?.groupID, made.groupID)
+        // With no other group to go to there is no submenu; with the setting off, nothing to add.
+        // (The split is its new group's only member: taking it out asks, and Delete Group is the answer.)
+        f.asked.answer = TabGroupDeletionAnswer(delete: true)
+        f.model.removeTabFromGroup(f.split.id, in: f.window)
+        XCTAssertEqual(f.asked.questions.last?.title, "Remove tabs and delete group?")
+        XCTAssertNil(f.store.tabGroup(withID: made.groupID))
+        f.model.deleteTabGroup(f.group)
+        XCTAssertEqual(TabGroupSplitMenuItems.choice(for: f.split.id, model: f.model).titles, ["Add Split to New Group"])
+        f.model.tabGroupsEnabled = false
+        XCTAssertEqual(TabGroupSplitMenuItems.choice(for: f.split.id, model: f.model), TabGroupSplitMenuItems.Choice.none)
+    }
+
+    /// A selection's menu counts tabs: "Add 3 Tabs to New Group" for one tab and one split of two.
+    func testASelectionsNewGroupCountsTabsAndTakesTheSplitWhole() throws {
+        let f = try makeFixture()
+        let rows = SelectionContextMenu.groupableRows([f.maps.id, f.split.id, f.row], in: f.store)
+        XCTAssertEqual(rows.rows, [f.maps.id, f.split.id], "a tab and a split; not a group's row")
+        XCTAssertEqual(rows.tabCount, 3)
+        let made = try XCTUnwrap(f.model.newTabGroup(in: f.space, containing: rows.rows))
+        XCTAssertEqual(f.store.tabGroup(withID: made.groupID)?.members.map(\.id), [f.maps.id, f.split.id])
+        XCTAssertEqual(f.store.tabGroup(withID: made.groupID)?.tabs.count, 3)
+        // A pane is not a row of its own.
+        XCTAssertEqual(SelectionContextMenu.groupableRows([f.a.id], in: f.store).rows, [])
+    }
+
+    /// Several rows dropped on a group's row go row by row.
+    func testSeveralRowsDroppedOnAGroupGoRowByRow() throws {
+        let f = try makeFixture()
+        let folder = try XCTUnwrap(f.store.createFolder(title: "Folder", in: f.space))
+        f.model.addTabs([f.maps.id, f.split.id, folder.id], toGroup: f.group)
+        XCTAssertEqual(f.members, [f.docs.id, f.news.id, f.maps.id, f.split.id])
+        XCTAssertNotNil(f.store.folder(withID: folder.id), "the folder stays where it was")
+    }
+
+    // MARK: - The last member
+
+    /// Close Split View on the group's only member asks "Close tabs and delete group?"; Cancel leaves both.
+    func testCloseSplitViewOnTheOnlyMemberAsksAndCancelLeavesEverything() throws {
+        let f = try makeFixture()
+        XCTAssertTrue(f.model.addTab(f.split.id, toGroup: f.group))
+        f.store.closeTab(f.docs.id)
+        f.store.closeTab(f.news.id)
+        XCTAssertEqual(f.members, [f.split.id])
+        f.model.closeSplit(f.split.id)
+        XCTAssertEqual(f.asked.questions.count, 1)
+        XCTAssertEqual(f.asked.questions.first?.title, "Close tabs and delete group?", "tabs: the split is two")
+        XCTAssertEqual(f.members, [f.split.id], "Cancel leaves the split and the group as they were")
+        XCTAssertNotNil(f.store.split(withID: f.split.id))
+
+        // Closing one pane of it asks nothing: one tab is left.
+        f.model.closeTab(f.a.id)
+        XCTAssertEqual(f.asked.questions.count, 1)
+        XCTAssertEqual(f.members, [f.b.id])
+    }
+
+    func testCloseSplitViewWithDeleteGroupClosesBoth() throws {
+        let f = try makeFixture()
+        XCTAssertTrue(f.model.addTab(f.split.id, toGroup: f.group))
+        f.store.closeTab(f.docs.id)
+        f.store.closeTab(f.news.id)
+        f.asked.answer = TabGroupDeletionAnswer(delete: true)
+        f.model.closeSplit(f.split.id)
+        XCTAssertEqual(f.asked.questions.count, 1)
+        XCTAssertNil(f.store.split(withID: f.split.id))
+        XCTAssertNil(f.store.tabGroup(withID: f.group), "the group went with its last tabs")
+        // With another member in the group there is no question.
+        let g = try makeFixture()
+        XCTAssertTrue(g.model.addTab(g.split.id, toGroup: g.group))
+        g.model.closeSplit(g.split.id)
+        XCTAssertTrue(g.asked.questions.isEmpty)
+        XCTAssertEqual(g.members, [g.docs.id, g.news.id])
+        // And a split outside any group closes as it always did.
+        let h = try makeFixture()
+        h.model.closeSplit(h.split.id)
+        XCTAssertTrue(h.asked.questions.isEmpty)
+        XCTAssertNil(h.store.split(withID: h.split.id))
+    }
+
+    /// Dragging the group's only member out, when it is a split, asks "Remove tabs and delete group?".
+    func testRemovingTheOnlyMemberASplitAsks() throws {
+        let f = try makeFixture()
+        XCTAssertTrue(f.model.addTab(f.split.id, toGroup: f.group))
+        f.store.closeTab(f.docs.id)
+        f.store.closeTab(f.news.id)
+        f.model.removeTabFromGroup(f.split.id, in: f.window)
+        XCTAssertEqual(f.asked.questions.first?.title, "Remove tabs and delete group?")
+        XCTAssertEqual(f.members, [f.split.id], "Cancel: nothing moved")
+        f.model.moveItem(f.split.id, to: .section(spaceID: f.space, section: .unpinned), index: 0)
+        XCTAssertEqual(f.asked.questions.count, 2)
+        XCTAssertEqual(f.members, [f.split.id])
+        f.asked.answer = TabGroupDeletionAnswer(delete: true)
+        f.model.removeTabFromGroup(f.split.id, in: f.window)
+        XCTAssertNil(f.store.tabGroup(withID: f.group))
+        XCTAssertEqual(f.store.split(withID: f.split.id)?.tabs.map(\.id), [f.a.id, f.b.id], "the split stays open, whole")
+    }
+
+    // MARK: - The list, the keyboard, the bar
+
+    /// The outline row for a group lists a split child, and the split's row has the group's colour bar.
+    func testTheGroupsOutlineListsASplitChildWithTheColourBar_outlineShowsSplitChild() throws {
+        let f = try makeFixture()
+        XCTAssertTrue(f.model.addTab(f.split.id, toGroup: f.group))
+        let node = try XCTUnwrap(f.store.outline(for: f.space).today.first { $0.id == f.row })
+        XCTAssertEqual(node.children.map(\.id), [f.docs.id, f.news.id, f.split.id])
+        XCTAssertEqual(node.children.map(\.kind), [.tab, .tab, .split])
+        let listed = SidebarRowItem.rows(f.store.content(for: f.space).today, expanded: [f.row], selected: nil)
+        XCTAssertEqual(listed.map(\.id), [f.maps.id, f.row, f.docs.id, f.news.id, f.split.id])
+        XCTAssertEqual(listed.map(\.depth), [0, 0, 1, 1, 1])
+        // The bar: the group's colour, for the split as for the group's tabs, at the same place.
+        XCTAssertEqual(f.store.tabGroupColor(holding: f.split.id), .green)
+        let chrome = ThemeChromeColors(theme: .default, dark: false)
+        XCTAssertEqual(PlainRowState.read(id: f.docs.id, model: f.model, spaceID: f.space, chrome: chrome).groupColor, .green)
+        XCTAssertEqual(TabGroupMetrics.barX(depth: 1, isMini: false),
+                       SidebarMetrics.rowInset + TabGroupMetrics.barInset - TabGroupMetrics.barWidth / 2, "under the group's header")
+        XCTAssertEqual(TabGroupMetrics.barX(depth: 1, isMini: true),
+                       max(1, CGFloat(MiniSidebarLayout.highlight(depth: 1).x) - TabGroupMetrics.barWidth - 1))
+        XCTAssertEqual(SidebarListHeights.sidebar.fixed(.item(SidebarOutlineRow(node: SidebarOutlineNode(id: f.split.id, kind: .split), depth: 1), section: .unpinned)),
+                       Double(SidebarMetrics.rowPitch), "the row height does not change")
+        // Closed, the group shows none of its rows, a selected split included.
+        f.model.selectSplit(f.split.id)
+        f.model.setTabGroupExpanded(f.row, false)
+        XCTAssertNil(f.store.selectedItemID(in: f.window), "the blank page")
+        try withSidebar(f) { host, _ in
+            let rows = try list(in: host, space: f.space).controller.rows.map(\.id)
+            XCTAssertFalse(rows.contains(.item(f.split.id)))
+            XCTAssertFalse(rows.contains(.item(f.docs.id)))
+        }
+    }
+
+    /// The sidebar's arrow keys treat a group's split as a folder's: ↑ and ↓ move row to row, and ←
+    /// from a member goes to the group's row.
+    func testArrowKeysStepThroughAGroupsSplit_arrowKeysThroughGroupSplit() throws {
+        let f = try makeFixture()
+        XCTAssertTrue(f.model.addTab(f.split.id, toGroup: f.group))
+        try withSidebar(f) { host, _ in
+            let stops = try list(in: host, space: f.space).controller.keyboardStops()
+            let row = try XCTUnwrap(stops.rows.first { $0.id == f.split.id }, "the split's row is a stop")
+            XCTAssertEqual(row.depth, 1)
+            XCTAssertNil(row.isExpanded, "a split does not open")
+            XCTAssertEqual(stops.step(.down, from: f.news.id), .move(f.split.id))
+            XCTAssertEqual(stops.step(.up, from: f.split.id), .move(f.news.id))
+            XCTAssertEqual(stops.step(.left, from: f.split.id), .move(f.row))
+            XCTAssertFalse(stops.rows.contains { $0.id == f.a.id }, "a pane is not a stop")
+            // Return on it shows the split.
+            f.model.openSidebarRow(f.split.id)
+            XCTAssertEqual(f.store.selectedItemID(in: f.window), f.split.id)
+        }
+    }
+
+    /// ⌘1 to ⌘9 count the rows on screen: a group's split is one row, and a closed group's has no number.
+    func testNumberKeysCountAGroupsSplitOnce_numberKeysCountSplitOnce() throws {
+        let f = try makeFixture()
+        XCTAssertTrue(f.model.addTab(f.split.id, toGroup: f.group))
+        // Maps, Docs, News, the split.
+        f.model.selectItem(atPosition: 4)
+        XCTAssertEqual(f.store.selectedItemID(in: f.window), f.split.id)
+        f.model.selectItem(atPosition: 9)
+        XCTAssertEqual(f.store.selectedItemID(in: f.window), f.split.id, "⌘9: the last row")
+        f.model.selectItem(atPosition: 5)
+        XCTAssertEqual(f.store.selectedItemID(in: f.window), f.split.id, "there is no fifth row: a pane has no number")
+        f.model.selectTab(f.maps.id)
+        f.model.setTabGroupExpanded(f.row, false)
+        f.model.selectItem(atPosition: 2)
+        XCTAssertEqual(f.store.selectedItemID(in: f.window), f.maps.id, "a closed group's rows have no number")
+        // Next Tab steps over it, one stop for the split while open.
+        f.model.setTabGroupExpanded(f.row, true)
+        f.store.selectTab(f.news.id)
+        f.store.selectNextTab()
+        XCTAssertEqual(f.store.selectedItemID, f.split.id)
+    }
+
+    /// ⌃Tab's switcher lists a group's split once, as one entry.
+    func testTheSwitcherListsAGroupsSplitOnce_switcherCountsGroupSplitOnce() throws {
+        let f = try makeFixture()
+        XCTAssertTrue(f.model.addTab(f.split.id, toGroup: f.group))
+        let work = f.store.addSpace(name: "Work")
+        _ = try f.store.addTabGroup(f.group, to: work.id).get()
+        let items = f.store.recentTabSwitcherItems(limit: 50)
+        let panes = items.filter { $0.id == f.a.id || $0.id == f.b.id }
+        XCTAssertEqual(panes.count, 1, "one entry for the split, though two spaces show its group")
+        XCTAssertEqual(panes.first?.title, "A | B")
+        XCTAssertEqual(items.filter { $0.id == f.docs.id }.count, 1)
+        // Closed where it is shown: not on screen.
+        for place in f.store.tabGroupPlaces(of: f.group) { f.store.setTabGroupExpanded(place.referenceID, false) }
+        XCTAssertFalse(f.store.recentTabSwitcherItems(limit: 50, onScreenOnly: true).contains { $0.id == f.a.id || $0.id == f.b.id })
+    }
+
+    /// The command bar's chip counts the group's tabs, panes included.
+    func testTheCommandBarChipCountsPanes_chipCountsPanes() throws {
+        let f = try makeFixture()
+        XCTAssertTrue(f.model.addTab(f.split.id, toGroup: f.group))
+        let work = f.store.addSpace(name: "Work")
+        let rows = TabGroupCommandBarRow.rows(in: f.store, spaceID: work.id, query: "", enabled: true)
+        XCTAssertEqual(rows.map(\.tabCount), [4])
+        XCTAssertEqual(rows.first?.chipCount, "4")
+        f.store.renameTabGroup(f.group, to: "")
+        XCTAssertEqual(TabGroupCommandBarRow.rows(in: f.store, spaceID: work.id, query: "", enabled: true).first?.name, "4 Tabs")
+    }
+
+    /// Each pane of a group's split is a tab with a page of its own, as a pane of any split is: the
+    /// Task Manager's rows are tabs and processes, and it names neither groups nor splits.
+    func testEachPaneOfAGroupsSplitHasItsPage_taskManagerListsPanes() throws {
+        let f = try makeFixture()
+        XCTAssertTrue(f.model.addTab(f.split.id, toGroup: f.group))
+        f.model.selectSplit(f.split.id, focusTabID: f.b.id)
+        XCTAssertEqual(f.store.selectedItemID(in: f.window), f.split.id)
+        XCTAssertEqual(f.store.selectedTabID, f.b.id)
+        let profile = try XCTUnwrap(f.store.space(withID: f.space)?.profileID)
+        for pane in [f.a, f.b] {
+            XCTAssertNotNil(f.model.engineHost.engine(forTabID: pane.id, profileID: profile), "\(pane.title) has its page")
+            XCTAssertEqual(f.model.profileID(for: try XCTUnwrap(f.store.tab(withID: pane.id))), profile)
+        }
+        // Closing the group leaves the space blank and the panes' pages loaded.
+        f.model.setTabGroupExpanded(f.row, false)
+        XCTAssertNil(f.store.selectedItemID(in: f.window))
+        for pane in [f.a, f.b] { XCTAssertNotNil(f.model.engineHost.engine(forTabID: pane.id, profileID: profile)) }
+    }
+
+    /// The person's drop on a tab of an extension's group is the person's edit: the group's creator
+    /// is told the dropped tab joined. An extension cannot make a split.
+    func testADropThatMakesASplitInAnExtensionsGroupIsThePersonsEdit() throws {
+        let f = try makeFixture()
+        var sent: [ExtensionTabGroupMirror.Command] = []
+        let mirror = ExtensionTabGroupMirror(store: f.store, send: { sent.append($0) }, toast: { _ in })
+        let agent = "fcoeoabgfenejglbffodgkkbkcdhcgfn"
+        let x = f.store.addTab(kind: .today, title: "X", url: url("x"))
+        mirror.handle(.init(kind: .created, group: 7, extensionID: agent))
+        mirror.handle(.init(kind: .tabJoined, group: 7, tab: x.id, extensionID: agent))
+        let groupID = try XCTUnwrap(mirror.darniGroup(for: 7))
+        sent = []
+        f.model.combineIntoSplit(f.maps.id, onto: x.id)
+        XCTAssertEqual(f.store.tabGroupID(holding: f.maps.id), groupID)
+        XCTAssertNotNil(f.store.paneSplitID(of: f.maps.id))
+        XCTAssertEqual(sent, [.setTab(f.maps.id, group: 7)], "the engine is told, as for the person's drag of a tab into the group")
+        XCTAssertNotNil(f.store.tabGroup(withID: groupID)?.extensionOwnerID, "still the extension's group")
+    }
+}

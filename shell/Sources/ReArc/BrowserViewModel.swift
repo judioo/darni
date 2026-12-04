@@ -1297,7 +1297,14 @@ final class BrowserViewModel {
         refreshNowPlaying()
     }
 
+    /// Close Split View. A tab group's only member asks first, as its last
+    /// tab does ("Close tabs and delete group?"): the count is of tabs.
     func closeSplit(_ splitID: SplitViewItem.ID) {
+        guard store.tabGroupID(holding: splitID) != nil else { return closeSplitNow(splitID) }
+        takingFromTabGroups([splitID], closing: true) { [weak self] in self?.closeSplitNow(splitID) }
+    }
+
+    private func closeSplitNow(_ splitID: SplitViewItem.ID) {
         if let split = store.split(withID: splitID) {
             split.tabs.forEach { tab in
                 engineHost.remove(tab.id)

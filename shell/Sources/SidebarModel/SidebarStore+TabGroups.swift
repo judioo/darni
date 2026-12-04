@@ -125,6 +125,11 @@ extension SidebarStore {
         }
     }
 
+    /// How many tabs of `groupID` taking `ids` out takes: a split's id is all of its panes.
+    public func tabCount(of ids: [UUID], inTabGroup groupID: TabGroup.ID) -> Int {
+        ids.filter { tabGroupID(holding: $0) == groupID }.reduce(0) { $0 + (split(withID: $1)?.tabs.count ?? 1) }
+    }
+
     /// The colour of the group a tab is in: the bar beside its row.
     public func tabGroupColor(holding tabID: Tab.ID) -> TabGroupColor? {
         guard let groupID = tabGroupID(holding: tabID) else { return nil }

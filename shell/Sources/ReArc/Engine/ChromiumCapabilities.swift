@@ -95,6 +95,9 @@ struct ChromiumCapabilities: Equatable {
     /// tab/115: Turn Off on the debugger strip (`ReArcProfileDisableExtension`; nothing turns one on).
     static let extensionDisableFeature = "extension_disable"
     static let extensionTabGroupsHostFeature = "extension_tab_groups_host"
+    /// tab/122: the engine asks the shell before an extension's tabs.group or tabs.ungroup
+    /// changes a tab's group (`ReArcEngineSetTabGroupAskCallback`).
+    static let extensionTabGroupAskFeature = "extension_tab_group_ask"
     static let extensionCurrentWindowIncognitoFeature = "extension_current_window_incognito"
 
     /// ABI minor version that introduced each adopted feature (C-ABI.md).
@@ -176,6 +179,7 @@ struct ChromiumCapabilities: Equatable {
         extensionTabMoveFeature: 79,
         extensionDisableFeature: 80,
         extensionTabGroupsHostFeature: 81,
+        extensionTabGroupAskFeature: 82,
         // Bridge 0.95.0 (tab/118): where the embedded video's layer sits, no new call or minor.
         // Only the feature's name says an engine has it.
         pipEmbeddedInViewFeature: 43,
@@ -339,6 +343,9 @@ struct ChromiumCapabilities: Equatable {
     var extensionDisable: Bool
     /// tab/116: extensions' tab groups told to the shell, the person's edits told back. Requires `extensionWindows`.
     var extensionTabGroupsHost: Bool
+    /// tab/122: the shell answers the engine's question about a tab an extension would group or
+    /// ungroup (a split's pane and a pinned tab are refused at the API). Requires `extensionTabGroupsHost`.
+    var extensionTabGroupAsk: Bool
     var pageThemeColor: Bool
     /// `ReArcEngineGetProcessDetails`: what the Task Manager shows besides
     /// the process list (pages and frames apart, extension and service
@@ -470,6 +477,7 @@ struct ChromiumCapabilities: Equatable {
         extensionTabMove = extensionWindows && adopted(Self.extensionTabMoveFeature)
         extensionDisable = debuggerSessions && adopted(Self.extensionDisableFeature)
         extensionTabGroupsHost = extensionWindows && adopted(Self.extensionTabGroupsHostFeature)
+        extensionTabGroupAsk = extensionTabGroupsHost && adopted(Self.extensionTabGroupAskFeature)
     }
 
     /// Inspect in the page menu: the shell opens a hosted frontend itself
@@ -573,6 +581,7 @@ struct ChromiumCapabilities: Equatable {
             (Self.extensionTabMoveFeature, extensionTabMove),
             (Self.extensionDisableFeature, extensionDisable),
             (Self.extensionTabGroupsHostFeature, extensionTabGroupsHost),
+            (Self.extensionTabGroupAskFeature, extensionTabGroupAsk),
             (Self.pageThemeColorFeature, pageThemeColor),
             (Self.devToolsDockingFeature, devToolsDocking),
             (Self.extensionBackgroundTabsFeature, extensionBackgroundTabs),

@@ -505,6 +505,35 @@ final class ReleaseLaunchSecurityTests: XCTestCase {
         }
     }
 
+    /// Chromium 159 has an extension API for Chrome's own split tabs (`tabs.createSplit`,
+    /// `tabs.unsplit`, `splitWithTabId`), on by default behind `ApiTabsSplitView`. An extension
+    /// can't make or end a Darni split: every launch, shipped or not, turns the feature off, in
+    /// the one `--disable-features` Chromium keeps, and nothing turns it on (security,
+    /// PRE-splits-in-tab-groups, 2026-12-03).
+    func testNoLaunchGivesExtensionsTheSplitTabsAPI() throws {
+        XCTAssertTrue(ChromiumLaunchArguments.disabledEngineFeatureNames.contains("ApiTabsSplitView"))
+        for isShipped in [true, false] {
+            XCTAssertTrue(ChromiumLaunchArguments.disabledEngineFeatureNames(isShipped: isShipped).contains("ApiTabsSplitView"))
+            XCTAssertTrue(ChromiumLaunchArguments.disabledEngineFeatures(isShipped: isShipped).split(separator: ",").contains("ApiTabsSplitView"))
+        }
+        for (isRelease, isShipped) in [(false, false), (true, false), (true, true)] {
+            // Whatever the launch was given: another off list, or an attempt to turn the feature on.
+            for given in [["ReArc"], ["ReArc", "--disable-features=Other"], ["ReArc", "--enable-features=ApiTabsSplitView"]] {
+                let launch = ChromiumLaunchArguments.engineArguments(given, defaultUserDataDir: { "/data" },
+                                                                     keychain: .system, isRelease: isRelease, isShipped: isShipped)
+                for arguments in [launch, ChromiumLaunchArguments.benchArguments(launch), ChromiumLaunchArguments.selfTestArguments(launch)] {
+                    let last = try XCTUnwrap(arguments.last { $0.hasPrefix("--disable-features=") })
+                    let features = last.dropFirst("--disable-features=".count).split(separator: ",").map(String.init)
+                    XCTAssertTrue(features.contains("ApiTabsSplitView"), "release \(isRelease), shipped \(isShipped): \(last)")
+                    // Chromium's rule: a feature named in both lists is off (`--disable-features` wins).
+                    if given.count == 1 || given[1].hasPrefix("--disable") {
+                        XCTAssertFalse(arguments.contains { $0.hasPrefix("--enable-features=") && $0.contains("ApiTabsSplitView") })
+                    }
+                }
+            }
+        }
+    }
+
     /// Chromium 159's testing config turns on `TriggerNetworkDataMigration` on the Mac: a one-way
     /// move of each profile's cookies and other network files into a `Network` folder. Every
     /// launch turns it off, so a profile keeps the layout every release so far uses.

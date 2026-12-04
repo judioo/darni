@@ -84,15 +84,16 @@ extension BrowserViewModel {
     /// (`newTabGroup`): past the menu's closing and the page's taking focus.
     static let tabGroupEditorSettleDelay: TimeInterval = 0.35
 
-    /// Add Tab to Group ▸ and a drop on a group's row: the tab joins the end
-    /// of the group, in every space that shows it. False when it did not
-    /// join, or has not yet: a tab that was another group's last one asks first.
+    /// Add Tab to Group ▸, Add Split to Group ▸ and a drop on a group's row:
+    /// the tab, or the split whole, joins the end of the group, in every
+    /// space that shows it. False when it did not join, or has not yet: a
+    /// tab that was another group's last one asks first.
     @discardableResult
-    func addTab(_ tabID: Tab.ID, toGroup groupID: TabGroup.ID) -> Bool {
+    func addTab(_ tabID: UUID, toGroup groupID: TabGroup.ID) -> Bool {
         var joined = false
         takingFromTabGroups([tabID], to: .tabGroup(groupID)) { [self] in
             guard let group = store.tabGroup(withID: groupID),
-                  store.moveItem(tabID, to: .tabGroup(groupID), index: group.tabs.count) else { return }
+                  store.moveItem(tabID, to: .tabGroup(groupID), index: group.members.count) else { return }
             joined = true
             revealTabGroup(groupID)
             reconcileEngineOwnership()
@@ -105,14 +106,16 @@ extension BrowserViewModel {
         return joined
     }
 
-    /// A dragged selection dropped on a group's row: its plain tabs join, in order.
+    /// A dragged selection dropped on a group's row: taken row by row. Each
+    /// tab and each split that can go joins, in order; a row the group cannot
+    /// take (a folder, a split of another profile) stays where it was.
     func addTabs(_ ids: [UUID], toGroup groupID: TabGroup.ID) {
-        let tabs = store.plainTabIDs(ids)
+        let tabs = store.entriesThatCanGo(ids, into: .tabGroup(groupID))
         guard !tabs.isEmpty else { return }
         takingFromTabGroups(tabs, to: .tabGroup(groupID)) { [self] in
             store.clearMultiSelection(in: store.keyWindowID)
             for id in tabs {
-                let count = store.tabGroup(withID: groupID)?.tabs.count ?? 0
+                let count = store.tabGroup(withID: groupID)?.members.count ?? 0
                 store.moveItem(id, to: .tabGroup(groupID), index: count)
             }
             revealTabGroup(groupID)
@@ -127,8 +130,8 @@ extension BrowserViewModel {
         setTabGroupExpanded(row.id, true)
     }
 
-    /// Remove from Group: the tab becomes a row of its own below the group's.
-    func removeTabFromGroup(_ tabID: Tab.ID, in window: SidebarWindowID? = nil) {
+    /// Remove from Group: the tab, or the split whole, becomes a row of its own below the group's.
+    func removeTabFromGroup(_ tabID: UUID, in window: SidebarWindowID? = nil) {
         let spaceID = space(in: window).id
         takingFromTabGroups([tabID]) { [self] in
             guard store.removeTabFromGroup(tabID, in: spaceID) else { return }
@@ -148,7 +151,7 @@ extension BrowserViewModel {
     func joinCommandBarTabGroup(_ tabID: Tab.ID) {
         guard let groupID = commandBarNewTabGroupID, let group = store.tabGroup(withID: groupID) else { return }
         commandBarNewTabGroupID = nil
-        guard store.personsGroupEdit({ store.moveItem(tabID, to: .tabGroup(groupID), index: group.tabs.count) }) else { return }
+        guard store.personsGroupEdit({ store.moveItem(tabID, to: .tabGroup(groupID), index: group.members.count) }) else { return }
         revealTabGroup(groupID)
     }
 
@@ -321,7 +324,8 @@ extension BrowserViewModel {
             for group in groups {
                 // As the group is now: an earlier answer in this loop may have changed nothing, but time has passed.
                 guard let group = store.tabGroup(withID: group.id) else { continue }
-                let count = ids.filter { store.tabGroupID(holding: $0) == group.id }.count
+                // Tabs, not rows: a split is its panes ("Close tabs and delete group?").
+                let count = store.tabCount(of: ids, inTabGroup: group.id)
                 guard confirmsTabGroupDeletion(of: group, reason: closing ? .closingLastTabs(count) : .removingLastTabs(count)) else { return }
             }
             ran = true
