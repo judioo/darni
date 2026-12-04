@@ -34,10 +34,10 @@ extension SidebarBackup {
         let directory = fileURL.deletingLastPathComponent()
         let beside = ((try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []).filter {
             let name = $0.lastPathComponent
-            return name.hasSuffix(".json") && (name.hasPrefix("sidebar.before-arc-twin-repair-") || name.hasPrefix("sidebar.corrupt-"))
+            return name.hasSuffix(".json") && (name.hasPrefix(arcTwinRepairPrefix) || name.hasPrefix(corruptPrefix))
         }
         let backups = ((try? fm.contentsOfDirectory(at: folder(besides: fileURL), includingPropertiesForKeys: nil)) ?? []).filter {
-            $0.lastPathComponent.hasPrefix("sidebar-") && $0.pathExtension == "json"
+            $0.lastPathComponent.hasPrefix(backupPrefix) && $0.pathExtension == "json"
         }
         return (beside + backups).sorted { $0.path < $1.path }
     }
