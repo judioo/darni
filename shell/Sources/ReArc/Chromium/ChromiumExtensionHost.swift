@@ -274,8 +274,12 @@ final class ChromiumExtensionHost: ExtensionToolbarBackend {
             return decline(request, "move rate")
         }
         reconcileWindows()
-        guard let engine = runtime.engine(forTab: request.tabID), engine.role == .tab,
-              case .tab(let tab)? = store.entry(withID: engine.shellID) else { return decline(request, "not a sidebar tab") }
+        guard let engine = runtime.engine(forTab: request.tabID), engine.role == .tab else { return decline(request, "not a sidebar tab") }
+        // A pane of a split never moves by an extension's request: tabs.move to another window, or
+        // windows.create with its tabId, would take it out of its split and of its group
+        // (security, tab/122 addition A). The request fails as any declined move does.
+        if let refusal = ExtensionTabMove.refusal(forTab: engine.shellID, in: store) { return decline(request, refusal) }
+        guard case .tab(let tab)? = store.entry(withID: engine.shellID) else { return decline(request, "not a sidebar tab") }
         let sourceSpace = store.spaceContaining(tabID: tab.id)
         let targetKey = reporter.key(forWindowID: request.windowID)
         // A space's own window (not an extension's window inside one).

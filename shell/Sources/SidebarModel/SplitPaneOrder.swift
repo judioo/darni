@@ -196,11 +196,16 @@ extension SidebarStore {
     /// The splits a tab's "Add to Split View" menu lists: those of the
     /// tabs' space with room for all of them, in sidebar order. The rules
     /// are Split with Current Tab's: plain tabs of one space, no favorites,
-    /// no tab group's tabs, none already a pane. Empty when any row given
-    /// is not such a tab.
+    /// none already a pane. Empty when any row given is not such a tab.
+    /// For a tab group's tab: the group's own splits with room, in the
+    /// group's order, and no others (a split in a section would take the tab
+    /// out of its group).
     public func splitsAccepting(_ ids: [UUID]) -> [SplitViewItem] {
         guard let first = ids.first, Set(ids).count == ids.count,
               let spaceID = spaceContaining(tabID: first) else { return [] }
+        if let groupID = tabGroupID(holding: first) {
+            return (tabGroup(withID: groupID)?.splits ?? []).filter { canAdd(ids, toSplit: $0.id) }
+        }
         let content = content(for: spaceID)
         return (content.pinned + content.today).compactMap { entry -> SplitViewItem? in
             guard case .split(let split) = entry, canAdd(ids, toSplit: split.id) else { return nil }

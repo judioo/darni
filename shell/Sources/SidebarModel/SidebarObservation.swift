@@ -73,7 +73,7 @@ enum SidebarObservationKey: Hashable {
 public struct SidebarOutlineNode: Identifiable, Equatable {
     public enum Kind: Equatable {
         case tab, split, easel, folder
-        /// A tab group's row; its children are the group's tabs.
+        /// A tab group's row; its children are the group's members: tabs, and splits (one row each).
         case tabGroup
 
         /// A row that holds other rows and opens and closes.
@@ -97,7 +97,7 @@ public struct SidebarOutlineNode: Identifiable, Equatable {
         case .easel(let ref): self.init(id: ref.id, kind: .easel)
         case .folder(let folder): self.init(id: folder.id, kind: .folder, children: folder.children.map(SidebarOutlineNode.init))
         case .tabGroup(let reference):
-            self.init(id: reference.id, kind: .tabGroup, children: reference.group.tabs.map { SidebarOutlineNode(id: $0.id, kind: .tab) })
+            self.init(id: reference.id, kind: .tabGroup, children: reference.group.members.map { SidebarOutlineNode($0.entry) })
         }
     }
 
@@ -135,6 +135,18 @@ final class SidebarLookupCache {
         /// A tab group's tab. It has no one space: every space with a
         /// reference to the group shows it (`SidebarStore.shownReference`).
         case groupTab(groupID: TabGroup.ID)
+        /// A split that is a member of a tab group (the entry is the split).
+        case groupSplit(groupID: TabGroup.ID)
+        /// A pane of a tab group's split.
+        case groupPane(groupID: TabGroup.ID, splitID: UUID)
+
+        /// The tab group holding the entry: as a tab, a split or a pane of one.
+        var tabGroupID: TabGroup.ID? {
+            switch self {
+            case .groupTab(let groupID), .groupSplit(let groupID), .groupPane(let groupID, _): return groupID
+            case .favorite, .tree, .splitPane: return nil
+            }
+        }
     }
 
     struct Item {
@@ -214,13 +226,21 @@ struct SpaceSummary {
                     items[pane.id] = Item(value: .tab(pane), place: .splitPane(spaceID: spaceID, section: section, splitID: split.id))
                 }
             case .tabGroup(var reference):
-                // The row without its tabs (they are items of their own): its name, colour and rank.
-                let tabs = reference.group.tabs
-                reference.group.tabs = []
+                // The row without its members (they are items of their own): its name, colour and rank.
+                let members = reference.group.members
+                reference.group.members = []
                 items[reference.id] = items[reference.id] ?? Item(value: .tabGroup(reference), place: place)
-                for tab in tabs {
-                    signature.append(Row(id: tab.id, parent: reference.id, pinned: section == .pinned, rank: tab.sortRank))
-                    items[tab.id] = items[tab.id] ?? Item(value: .tab(tab), place: .groupTab(groupID: reference.groupID))
+                for member in members {
+                    signature.append(Row(id: member.id, parent: reference.id, pinned: section == .pinned, rank: member.sortRank))
+                    switch member {
+                    case .tab(let tab):
+                        items[tab.id] = items[tab.id] ?? Item(value: .tab(tab), place: .groupTab(groupID: reference.groupID))
+                    case .split(let split):
+                        items[split.id] = items[split.id] ?? Item(value: .split(split), place: .groupSplit(groupID: reference.groupID))
+                        for pane in split.tabs where items[pane.id] == nil {
+                            items[pane.id] = Item(value: .tab(pane), place: .groupPane(groupID: reference.groupID, splitID: split.id))
+                        }
+                    }
                 }
             case .tab, .easel:
                 items[entry.id] = items[entry.id] ?? Item(value: entry, place: place)

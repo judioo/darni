@@ -143,9 +143,10 @@ struct BrowserView: View {
             }
         }
         .overlay(alignment: .topLeading) { BrowserProbeMarkers(model: model, window: windowID, pager: pager) }
-        // The questions before a page changes session, over the whole window and inside its
-        // theme. One model serves every window, so the key window alone asks.
-        .modifier(BrowserSessionCrossingPrompts(model: model, window: windowID, isOwner: isKeyWindowSheetOwner))
+        // Darni's own questions, over the whole window and inside its theme: before a page
+        // changes session, and "Delete tab group?". One model serves every window, so the
+        // key window alone asks.
+        .modifier(BrowserWindowQuestions(model: model, window: windowID, isOwner: isKeyWindowSheetOwner))
         .task { await SiteControlsPreview.openWhenReady(in: model) }
         .tint(model.themeColor(in: windowID))
         .environment(\.themeChrome, themeChrome)

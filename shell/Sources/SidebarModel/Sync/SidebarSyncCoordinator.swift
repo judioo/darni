@@ -617,6 +617,11 @@ public final class SidebarSyncCoordinator {
         }
         for (name, record) in state.records where !joining && record.payload.isAlive && bodies[name] == nil
             && SidebarSyncProjection.canMaterialize(name, record.payload) {
+            // A tab group's split that is not shown here is tombstoned only once its group
+            // is deleted or every pane is accounted for: one that arrived before its panes
+            // waits (security S-3).
+            if record.payload.kind == .tabGroupSplit,
+               !SidebarSyncProjection.isSpentTabGroupSplit(record.payload, records: { state.records[$0]?.payload }) { continue }
             var deleted = record
             deleted.payload.tombstone = clock.tick(now: at)
             deleted.pending = true
@@ -669,6 +674,8 @@ public final class SidebarSyncCoordinator {
             case .space: return owned(body.values["profileID"]) ? name : nil
             case .spaceStyle, .spaceArchive, .spaceIcon: return spaces.contains(id.uuidString.lowercased()) ? name : nil
             case .boost, .tabGroup: return owned(body.values["profileID"]) ? name : nil
+            case .tabGroupSplit:
+                return body.values["group"]?.stringValue.flatMap(UUID.init(uuidString:)).map(groups.contains) == true ? name : nil
             case .item:
                 if let space = body.values["space"]?.stringValue, spaces.contains(space.lowercased()) { return name }
                 switch body.values["parent"]?.stringValue.flatMap(SidebarSyncProjection.Parent.init(key:)) {

@@ -26,7 +26,7 @@ struct SidebarRowItem: Identifiable {
             let children: [SidebarEntry]
             switch entry {
             case .folder(let folder): children = folder.children
-            case .tabGroup(let reference): children = reference.group.tabs.map { .tab($0) }
+            case .tabGroup(let reference): children = reference.group.members.map(\.entry)
             case .tab, .split, .easel: return [SidebarRowItem(entry: entry, depth: depth)]
             }
             let header = SidebarRowItem(entry: entry, depth: depth)
@@ -76,6 +76,13 @@ struct SidebarEntryRow: View, Equatable {
                     entryRow(entry)
                 }
             }
+            .overlay(alignment: .leading) {
+                // A tab group's split has the group's bar beside it, as the group's tabs do
+                // (`SidebarPlainRowCell` draws theirs).
+                if case .split = entry, let color = model.store.tabGroupColor(holding: id) {
+                    TabGroupMemberBar(color: color, x: TabGroupMetrics.barX(inEntryRowAtDepth: depth, isMini: isMini))
+                }
+            }
             .modifier(ItemIconPopover(model: model, itemID: id))
             .modifier(TabGroupEditorPopover(model: model, anchorID: id, referenceID: id))
             .overlay {
@@ -85,8 +92,13 @@ struct SidebarEntryRow: View, Equatable {
                     SidebarKeyboardRing().padding(.vertical, Self.ringInset(entry))
                 }
             }
-            .padding(.leading, isMini ? CGFloat(MiniSidebarLayout.indent(depth: depth)) : CGFloat(depth) * 14)
+            .padding(.leading, leadingIndent)
         }
+    }
+
+    /// The row's indent for its depth.
+    private var leadingIndent: CGFloat {
+        SidebarMetrics.rowIndent(depth: depth, isMini: isMini)
     }
 
     /// From the row's pitch in to its highlight: 36 pt of the 41, a group's header 30,

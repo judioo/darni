@@ -120,13 +120,23 @@ enum ChromiumLaunchArguments {
     ///   figures are in docs/releases/next/task-manager-closed-tabs.md). Off, a closed tab's
     ///   process ends at once, as in Chrome without the study, unless something of the site
     ///   still runs in it (a service worker, a shared worker). Nothing on disk changes.
+    /// - `ApiTabsSplitView` (on by default in Chromium 159): the extension API for Chrome's own
+    ///   split tabs, `chrome.tabs.createSplit` and `chrome.tabs.unsplit`, and `splitWithTabId`
+    ///   in `chrome.tabs.create`. Darni does not use Chrome's split tabs: each pane of a Darni
+    ///   split is a normal engine tab and the shell lays the panes out, so those calls fail
+    ///   today only because a bridge tab has no tab strip. Off, the two functions are not in
+    ///   the API at all and the create branch is not reached, so nothing but the bridge no
+    ///   longer stands between an extension and Chrome's splits, and an engine bump cannot
+    ///   turn them on unnoticed (security, PRE-splits-in-tab-groups, 2026-12-03). An extension
+    ///   can't see, make or end a Darni split. Nothing on disk changes.
     /// - The engine's AI features, `noAIEngineFeatureNames` (security NA-01).
     static let disabledEngineFeatureNames: [String] = ["SafeBrowsingLocalListsUseSBv5", "LazyBrowserInterfaceBroker", "PreemptiveSodaDownload",
                                                        "RemoveOldDownloadsFromHistory", "TriggerNetworkDataMigration",
                                                        "TopChromeWebUISharedRenderer", "OmniboxEverywhere", "Dictation",
                                                        "RemoteActorCredentialSharing", "RemoteActorCredentialSharingSearch",
                                                        "ContextHub", "AutofillAmbientAutofill", "MainNodeAnnotations",
-                                                       "ScheduledRestart", "GlicHotkeyLocalScope", "TransientKeepAlivePolicy"]
+                                                       "ScheduledRestart", "GlicHotkeyLocalScope", "TransientKeepAlivePolicy",
+                                                       "ApiTabsSplitView"]
         + noAIEngineFeatureNames
     /// Darni ships no AI, so every launch, shipped or not, turns off the engine's AI features:
     /// the list and the ruling are security's, `security/NA-01-no-ai-engine-features.md`

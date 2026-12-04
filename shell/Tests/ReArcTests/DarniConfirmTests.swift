@@ -916,13 +916,19 @@ final class DarniConfirmTests: XCTestCase {
         let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources/ReArc")
         func text(_ path: String) throws -> String { try String(contentsOf: sources.appendingPathComponent(path), encoding: .utf8) }
-        for path in ["Prompts/SessionCrossingPrompt.swift", "Prompts/DarniConfirm.swift"] {
+        for path in ["Prompts/SessionCrossingPrompt.swift", "Prompts/DarniConfirm.swift", "Prompts/TabGroupDeletionPrompt.swift"] {
             let code = try text(path).split(separator: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("///") }.joined(separator: "\n")
             for stock in [".alert(", "NSAlert", ".confirmationDialog(", ".sheet("] {
                 XCTAssertFalse(code.contains(stock), "\(path) uses \(stock)")
             }
         }
-        XCTAssertTrue(try text("BrowserView.swift").contains("BrowserSessionCrossingPrompts(model: model, window: windowID, isOwner: isKeyWindowSheetOwner)"))
+        // A browser window asks through one modifier, which holds its session questions and "Delete tab group?".
+        XCTAssertTrue(try text("BrowserView.swift").contains(".modifier(BrowserWindowQuestions(model: model, window: windowID, isOwner: isKeyWindowSheetOwner))"))
+        let questions = try text("Prompts/TabGroupDeletionPrompt.swift")
+        XCTAssertTrue(questions.contains(".modifier(BrowserSessionCrossingPrompts(model: model, window: window, isOwner: isOwner))"))
+        XCTAssertTrue(questions.contains(".modifier(TabGroupDeletionPrompt(model: model, window: window, isOwner: isOwner))"))
+        // "Delete tab group?" has no alert left to run.
+        XCTAssertFalse(try text("BrowserViewModel+TabGroups.swift").contains("NSAlert"))
         XCTAssertTrue(try text("Sidebar/SpaceEditorView.swift").contains(".modifier(SessionCrossingPrompt("))
         XCTAssertTrue(try text("LittleArc/LittleArcWindowView.swift").contains(".modifier(SessionCrossingPrompt("))
         // The old wrapper round the system's alert is gone everywhere.

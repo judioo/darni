@@ -25,6 +25,12 @@ struct DarniConfirm: View {
     let cancel: () -> Void
     let confirm: () -> Void
     var gone: () -> Void = {}
+    /// A tick under the message, for a question that has one ("Don't ask again").
+    var tick: (title: String, isOn: Binding<Bool>)? = nil
+    /// The action destroys something (Delete Group). Cancel is then the answer Return
+    /// and Enter give and the button drawn as the default, as in the alert this stands
+    /// for: the action takes a click on its own button.
+    var isDestructive = false
     @Environment(\.themeChrome) private var chrome
     @State private var keyboard = DarniConfirmKeyboard()
 
@@ -46,18 +52,23 @@ struct DarniConfirm: View {
                     .foregroundStyle(chrome.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                if let tick {
+                    Toggle(tick.title, isOn: tick.isOn)
+                        .toggleStyle(PromptCheckboxStyle())
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
                 HStack(spacing: 8) {
                     Spacer()
                     Button("Cancel") { answer(cancel) }
-                        .buttonStyle(PromptButtonStyle(large: true))
+                        .buttonStyle(PromptButtonStyle(prominent: isDestructive, large: true))
                     Button(action) { answer(confirm) }
-                        .buttonStyle(PromptButtonStyle(prominent: true, large: true))
+                        .buttonStyle(PromptButtonStyle(prominent: !isDestructive, large: true))
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .ignoresSafeArea()
-        .background(DarniConfirmKeys(keyboard: keyboard, cancel: { answer(cancel) }, confirm: { answer(confirm) }, gone: gone))
+        .background(DarniConfirmKeys(keyboard: keyboard, cancel: { answer(cancel) }, confirm: { answer(isDestructive ? cancel : confirm) }, gone: gone))
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isModal)
         .accessibilityLabel(title)
@@ -393,5 +404,22 @@ struct DarniConfirmKeys: NSViewRepresentable {
     static func dismantleNSView(_ view: DarniConfirmKeyView, coordinator: Coordinator) {
         view.answered()
         coordinator.gone()
+    }
+}
+
+extension DarniConfirm {
+    /// How a question's card comes and goes, as a page's sheets do (`PagePromptViews`).
+    static let fade = Animation.easeOut(duration: 0.14)
+}
+
+extension View {
+    /// A question of Darni's over this view's window: `card` (a `DarniConfirm`, or a
+    /// view that makes one) fades in while `isUp`, and out when it is answered or
+    /// withdrawn. Every question takes the same way on and off.
+    func darniQuestion<Card: View>(isUp: Bool, @ViewBuilder card: () -> Card) -> some View {
+        overlay {
+            if isUp { card().transition(.opacity) }
+        }
+        .animation(DarniConfirm.fade, value: isUp)
     }
 }

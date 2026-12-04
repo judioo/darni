@@ -83,3 +83,57 @@ extension SidebarSnapshot {
         return saved
     }
 }
+
+// tab/122 (engine ABI 1.82 `extension_tab_group_ask`; security PRE-tab-122-extension-tab-group-ask.md):
+// before an extension's tabs.group or tabs.ungroup changes a tab's group, the engine asks the shell.
+
+/// What an extension's call would do to the tab. The values are the engine's.
+public enum ExtensionTabGroupAction: UInt32, Sendable {
+    /// tabs.group: the tab would join a group.
+    case join = 0
+    /// tabs.ungroup: the tab would leave its group.
+    case leave = 1
+}
+
+/// The shell's answer. The values are the engine's (`REARC_TAB_GROUP_ALLOW` and the two
+/// refusals): the engine turns a refusal into its own fixed error text, which names the tab's id
+/// and the reason and nothing else. No string of the shell's reaches an extension.
+public enum ExtensionTabGroupAnswer: UInt32, Equatable, Sendable {
+    case allow = 0
+    /// A pane of a split view: it can't be grouped, or ungrouped, on its own.
+    case splitPane = 1
+    /// Pinned: a pinned tab, a tab in a pinned folder, or a Favorite.
+    case pinned = 2
+}
+
+extension SidebarStore {
+    /// The answer to the engine's question (the owner's rule: keep splits together).
+    ///
+    /// - A pane of a split, wherever the split is (a section, a folder, a tab group), is refused
+    ///   for both actions: an extension can't take one pane into a group, or out of one. After
+    ///   the person separates the split, the tab is a plain tab and the answer is allow.
+    /// - A pinned tab or a Favorite is refused for a join. A leave is allowed: it can only bring
+    ///   the engine back in line with the sidebar, where a pinned tab is never in an
+    ///   extension's group.
+    /// - Anything else is allowed, a tab in one of the person's own groups included: a refusal
+    ///   there would tell the extension about a group it must never see. The mirror still does
+    ///   not show that join (`ExtensionTabGroupMirror.takeable`).
+    /// - A tab the sidebar does not list (a Little Darni window, a private window's tab, an
+    ///   unknown id) is allowed: the mirror does not map it, so nothing is shown.
+    ///
+    /// Called synchronously from inside the engine: it reads the lookup index and nothing else,
+    /// registers no observation, writes nothing and notifies no one.
+    public func extensionTabGroupAnswer(forTab tabID: Tab.ID, action: ExtensionTabGroupAction = .join) -> ExtensionTabGroupAnswer {
+        guard let item = lookupIndex()[tabID] else { return .allow }
+        switch item.place {
+        case .splitPane, .groupPane:
+            return .splitPane
+        case .favorite:
+            return action == .join ? .pinned : .allow
+        case .tree(_, .pinned, _):
+            return action == .join ? .pinned : .allow
+        case .tree(_, .unpinned, _), .groupTab, .groupSplit:
+            return .allow
+        }
+    }
+}

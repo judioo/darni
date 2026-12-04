@@ -399,7 +399,8 @@ extension BrowserViewModel {
     /// (`SidebarStore.canStackEntries`): they make a split with the tab, or
     /// join the split, in order.
     func stackDraggedRows(_ ids: [UUID], onto targetID: UUID) {
-        guard store.stackEntries(ids, onto: targetID) != nil else { return }
+        // The person's own act (see `combineIntoSplit`).
+        guard store.personsGroupEdit({ store.stackEntries(ids, onto: targetID) }) != nil else { return }
         loadSelectedIfNeeded()
     }
 
@@ -419,7 +420,7 @@ extension BrowserViewModel {
 
     /// Open in Split View: two to four selected tabs become one split.
     func openInSplitView(_ ids: [UUID]) {
-        guard let split = store.split(selection: ids) else { return }
+        guard let split = store.personsGroupEdit({ store.split(selection: ids) }) else { return }
         store.selectSplit(split.id)
         loadSelectedIfNeeded()
     }

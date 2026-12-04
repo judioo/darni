@@ -7708,6 +7708,9 @@ enum SelfTestExtensionFixture {
     static let debuggerName = "ReArc selftest debugger"
     /// tab/116: groups the clicked tab, then reads its group back (badge says each).
     static let groupsName = "ReArc selftest groups"
+    /// tab/122: groups, ungroups and moves tabs it finds by their address (`/tg122-<mark>`); its badge
+    /// says "<click><how it went>" (`extensionTabGroupAskChecks`).
+    static let groupAskName = "ReArc selftest group ask"
     /// PK-01: closes every tab at a `/pk01-remove` address with tabs.remove; its badge says
     /// "<click>:<tabs closed>" (`extensionTabsRemoveChecks`).
     static let removeName = "ReArc selftest remove"
@@ -7924,6 +7927,64 @@ enum SelfTestExtensionFixture {
           } catch (e) { chrome.action.setBadgeText({text: 'e' + clicks}); }
         });
         """)
+        // tab/122 (security PRE-tab-122-extension-tab-group-ask.md): each click is one step on the tabs
+        // at /tg122-a, -c, -p and -far, and its badge is the click's number and how it went:
+        // 1s the group of a pane refused with the exact text, the tab still ungrouped, and no split
+        //    API (1a: all that but chrome.tabs.createSplit or unsplit exists);
+        // 2g the same tab grouped once it is no pane;  3p a pinned tab refused with the exact text;
+        // 4q the same tab grouped once unpinned;  5j the panes c and d report the group;
+        // 6u the ungroup of a pane refused with the exact text, the tab still grouped;
+        // 7m the move of a pane to another window refused, the tab still in its window and group.
+        // Anything else ends in x, or e for a step that threw.
+        let groupAsk = root.appendingPathComponent("groupask")
+        file(groupAsk, "manifest.json", """
+        {"name":"\(groupAskName)","version":"1.0","manifest_version":3,"background":{"service_worker":"bg.js"},
+         "permissions":["tabs","tabGroups"],"action":{"default_title":"\(groupAskName)"}}
+        """)
+        file(groupAsk, "bg.js", """
+        let n = 0, group = -1;
+        const find = async (mark) => (await chrome.tabs.query({})).find((t) => t.url && t.url.includes('/tg122-' + mark));
+        const said = async (call) => { try { await call(); return ''; } catch (e) { return String((e && e.message) || e); } };
+        chrome.action.onClicked.addListener(async () => {
+          const click = ++n;
+          const badge = (how) => chrome.action.setBadgeText({text: click + how});
+          try {
+            if (click === 1) {
+              const a = await find('a');
+              const error = await said(() => chrome.tabs.group({tabIds: [a.id]}));
+              const exact = error === 'Tab ' + a.id + " is in a split view and can't be grouped on its own.";
+              const ungrouped = (await chrome.tabs.get(a.id)).groupId === -1;
+              const noSplitAPI = typeof chrome.tabs.createSplit === 'undefined' && typeof chrome.tabs.unsplit === 'undefined';
+              badge(exact && ungrouped ? (noSplitAPI ? 's' : 'a') : 'x');
+            } else if (click === 2) {
+              const a = await find('a');
+              group = await chrome.tabs.group({tabIds: [a.id]});
+              await chrome.tabGroups.update(group, {title: 'Ask', color: 'cyan'});
+              badge('g');
+            } else if (click === 3) {
+              const p = await find('p');
+              const error = await said(() => chrome.tabs.group({tabIds: [p.id], groupId: group}));
+              badge(error === 'Tab ' + p.id + " is pinned and can't be grouped." && (await chrome.tabs.get(p.id)).groupId === -1 ? 'p' : 'x');
+            } else if (click === 4) {
+              const p = await find('p');
+              await chrome.tabs.group({tabIds: [p.id], groupId: group});
+              badge((await chrome.tabs.get(p.id)).groupId === group ? 'q' : 'x');
+            } else if (click === 5) {
+              const c = await find('c'), d = await find('d');
+              badge(c.groupId === group && d.groupId === group ? 'j' : 'x');
+            } else if (click === 6) {
+              const c = await find('c');
+              const error = await said(() => chrome.tabs.ungroup([c.id]));
+              badge(error === 'Tab ' + c.id + " is in a split view and can't be ungrouped." && (await chrome.tabs.get(c.id)).groupId === group ? 'u' : 'x');
+            } else {
+              const c = await find('c'), far = await find('far');
+              const error = await said(() => chrome.tabs.move(c.id, {windowId: far.windowId, index: -1}));
+              const after = await chrome.tabs.get(c.id);
+              badge(error !== '' && far.windowId !== c.windowId && after.windowId === c.windowId && after.groupId === group ? 'm' : 'x');
+            }
+          } catch (e) { badge('e'); }
+        });
+        """)
         // PK-01 (security MERGE-ef8ecd29e..33ee8c8e3 condition 1): each click closes, with tabs.remove,
         // every tab whose address has /pk01-remove, once the count has held for a moment (the shell
         // tells the engine a tab's window after its page loads). Badge "<click>:<closed>".
@@ -7971,7 +8032,7 @@ enum SelfTestExtensionFixture {
             });
             """)
         }
-        return [popup, click, front, flood, debugger, groups, native, nativeOther, remove]
+        return [popup, click, front, flood, debugger, groups, native, nativeOther, remove, groupAsk]
     }
 
     private static func png(_ size: Int) -> Data {
@@ -9462,7 +9523,146 @@ extension ChromiumSelfTest {
         } else {
             log("ABI-GAP extension_tab_groups_host not advertised: an extension's tab group is not shown (tab/116)")
         }
+        if runtime.capabilities.extensionTabGroupAsk {
+            try await extensionTabGroupAskChecks(model: model, store: store, tab: tab, engine: engine, base: base)
+        } else {
+            log("ABI-GAP extension_tab_group_ask not advertised: an extension's tabs.group on a pane of a split or on a pinned tab is not "
+                + "refused at the API; the sidebar refuses to show it (tab/122)")
+        }
         try await extensionTabsRemoveChecks(model: model, store: store, tab: tab, engine: engine, base: base)
+    }
+
+    /// tab/122 (security PRE-tab-122-extension-tab-group-ask.md), with the group-ask fixture and
+    /// nobody at the keyboard. An extension's `tabs.group` on a pane of a split, or on a pinned tab,
+    /// fails with the engine's exact text and changes nothing; after the person separates the split
+    /// or unpins the tab, it succeeds. The person's own drag of a split into the extension's group
+    /// is never asked. `tabs.ungroup` on a pane and `tabs.move` of a pane to another window are
+    /// refused, with the split and the group as they were. The split-tabs API is not there.
+    @MainActor
+    private func extensionTabGroupAskChecks(model: BrowserViewModel, store: SidebarStore, tab: Tab, engine: ChromiumEngine,
+                                            base: String) async throws {
+        let controller = model.extensions
+        let name = SelfTestExtensionFixture.groupAskName
+        func action() -> ExtensionActionItem? { controller.actions(for: engine).first { $0.name == name } }
+        /// One click of the fixture: its badge once it starts with this click's number.
+        func click(_ number: Int, _ label: String) async throws -> String {
+            guard let item = action() else { throw Failure(description: "group ask: \(label): the fixture's action is gone") }
+            controller.run(item.id, for: engine, anchor: nil)
+            var badge = ""
+            try await waitAsync("group ask: \(label): the fixture's badge", timeout: 30) {
+                controller.refresh(engine, scale: 2)
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                badge = action()?.badgeText ?? ""
+                return badge.hasPrefix("\(number)")
+            }
+            return badge
+        }
+        func showMainTab(_ label: String) async throws {
+            model.selectTab(tab.id)
+            try await wait("group ask: \(label): the first tab shown", timeout: 15) {
+                store.selectedTab?.id == tab.id && engine.leaseHolder?.window != nil
+            }
+        }
+        /// Loads `item` by showing it: the engine has made its tab and committed `path` in it.
+        func load(_ item: Tab, path: String) async throws {
+            model.selectTab(item.id)
+            try await wait("group ask: \(path) loaded", timeout: 20) {
+                guard let page = model.engineHost.engine(forTabID: item.id, profileID: model.profileID(for: item)) as? ChromiumEngine else { return false }
+                return page.tabID != 0 && runtime.liveEngineTabs[page.tabID] == page.engineProfileID
+                    && page.committedURL?.path == path && page.currentURL?.path == path && !page.isLoading
+            }
+        }
+        func page(_ mark: String, in space: Space.ID? = nil) throws -> Tab {
+            store.addTab(kind: .today, title: "tg122 \(mark)", url: try XUnwrap(URL(string: "\(base)/tg122-\(mark)"), "url"), in: space)
+        }
+        try await showMainTab("start")
+        try await waitAsync("group ask: the fixture's action", timeout: 20) {
+            controller.refresh(engine, scale: 2)
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            return action() != nil
+        }
+        let home = store.activeSpaceID
+
+        // The tabs, each loaded: a and b (a split), c and d (a split later), p (pinned), and one in
+        // another space, whose window is the move's target.
+        let a = try page("a"), b = try page("b"), c = try page("c"), d = try page("d"), p = try page("p")
+        try check(store.pinTab(p.id), "group ask: the tab could not be pinned")
+        for (item, mark) in [(a, "a"), (b, "b"), (c, "c"), (d, "d"), (p, "p")] { try await load(item, path: "/tg122-\(mark)") }
+        let other = store.addSpace(name: "Group ask elsewhere", profileID: store.activeProfileID)
+        let far = try page("far", in: other.id)
+        model.selectSpace(other.id)
+        try await load(far, path: "/tg122-far")
+        model.selectSpace(home)
+        let split = try XUnwrap(store.createSplit(tabIDs: [a.id, b.id], orientation: .horizontal), "the split of a and b")
+        try await showMainTab("before the asks")
+        let asked = ChromiumExtensionTabGroups.askCount
+
+        // 1. tabs.group on a pane: the exact text, the split unchanged, the pane's groupId still -1.
+        let one = try await click(1, "group a pane")
+        try check(one == "1s", "group ask: tabs.group on a pane answered '\(one)' (1a: the split-tabs API is there; 1x: not refused as it must be)")
+        try check(store.split(withID: split.id)?.tabs.map(\.id) == [a.id, b.id] && store.tabGroupID(holding: a.id) == nil,
+                  "group ask: the split changed, or its pane joined a group")
+        try check(ChromiumExtensionTabGroups.askCount > asked, "group ask: the engine did not ask the shell")
+        log("PASS group ask (1): tabs.group on a pane of a split fails with the engine's exact text; the split is unchanged, the pane's "
+            + "groupId is -1, and chrome.tabs has no createSplit or unsplit")
+
+        // 2. After Separate: the call succeeds and the group appears.
+        model.unsplit(split.id)
+        let two = try await click(2, "group it once it is no pane")
+        try check(two == "2g", "group ask: tabs.group after Separate answered '\(two)'")
+        try await wait("group ask: the group shown", timeout: 10) {
+            store.tabGroupID(holding: a.id).flatMap { store.tabGroup(withID: $0) }?.name == "Ask"
+        }
+        let groupID = try XUnwrap(store.tabGroupID(holding: a.id), "the group")
+        log("PASS group ask (2): after Separate the same call succeeds and the group shows in the sidebar")
+
+        // 3. tabs.group on a pinned tab: the exact text; 4. after Unpin: it joins.
+        let three = try await click(3, "group a pinned tab")
+        try check(three == "3p", "group ask: tabs.group on a pinned tab answered '\(three)'")
+        try check(store.kind(of: p.id) == .pinned && store.tabGroupID(holding: p.id) == nil, "group ask: the pinned tab moved or joined")
+        try check(store.unpinTab(p.id), "group ask: the tab could not be unpinned")
+        let four = try await click(4, "group it once it is unpinned")
+        try check(four == "4q", "group ask: tabs.group after Unpin answered '\(four)'")
+        try await wait("group ask: the unpinned tab in the group", timeout: 10) { store.tabGroupID(holding: p.id) == groupID }
+        log("PASS group ask (3, 4): tabs.group on a pinned tab fails with the engine's exact text, and succeeds after Unpin")
+
+        // 5. The person drags a split into the extension's group: both panes report the group's
+        // id, and the engine did not ask (the person's acts never reach the ask).
+        let second = try XUnwrap(store.createSplit(tabIDs: [c.id, d.id], orientation: .horizontal), "the split of c and d")
+        try await showMainTab("before the person's drag")
+        let before = ChromiumExtensionTabGroups.askCount
+        try check(model.addTab(second.id, toGroup: groupID), "group ask: the split did not join the extension's group")
+        try check(store.tabGroupID(holding: second.id) == groupID && store.split(withID: second.id)?.tabs.map(\.id) == [c.id, d.id],
+                  "group ask: the split is not in the group whole")
+        let five = try await click(5, "read the panes' group")
+        try check(five == "5j", "group ask: the panes' groupId answered '\(five)'")
+        try check(ChromiumExtensionTabGroups.askCount == before, "group ask: the person's own drag was asked")
+        try check(store.tabGroup(withID: groupID)?.extensionOwnerID != nil, "group ask: the group is no longer the extension's")
+        log("PASS group ask (5): the person's drag of a split into the extension's group gives both panes the group's id, and the engine "
+            + "did not ask the shell")
+
+        // 6. tabs.ungroup on a pane: the exact text, the split and the group unchanged.
+        let six = try await click(6, "ungroup a pane")
+        try check(six == "6u", "group ask: tabs.ungroup on a pane answered '\(six)'")
+        try check(store.tabGroupID(holding: second.id) == groupID && store.split(withID: second.id)?.tabs.map(\.id) == [c.id, d.id],
+                  "group ask: the split or the group changed after the refused ungroup")
+        log("PASS group ask (6): tabs.ungroup on a pane fails with the engine's exact text; the split and the group are unchanged")
+
+        // 7. tabs.move of a pane to another window: refused, the split unchanged.
+        let seven = try await click(7, "move a pane to another window")
+        try check(seven == "7m", "group ask: tabs.move of a pane answered '\(seven)'")
+        try check(store.tabGroupID(holding: second.id) == groupID && store.split(withID: second.id)?.tabs.map(\.id) == [c.id, d.id]
+                  && store.spaceContaining(tabID: c.id) == home, "group ask: the pane moved, or its split or group changed")
+        log("PASS group ask (7): tabs.move of a pane to another window is refused; the split is unchanged")
+
+        // Back to how it was: the group and its tabs go, and the other space.
+        store.selectTab(tab.id)
+        _ = store.ungroupTabGroup(groupID, in: home)
+        if store.split(withID: second.id) != nil { model.closeSplit(second.id) }
+        for item in [a, b, p] { model.deleteTab(item.id) }
+        model.deleteTab(far.id)
+        _ = store.removeSpace(other.id)
+        try await showMainTab("after the asks")
     }
 
     /// PK-01 on screen (security MERGE-ef8ecd29e..33ee8c8e3, condition 1), with the remove fixture

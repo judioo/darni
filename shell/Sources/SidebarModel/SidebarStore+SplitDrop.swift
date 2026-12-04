@@ -52,16 +52,30 @@ extension SidebarStore {
         return kind(of: anchorID) == .pinned || kind(of: anchorID) == .today
     }
 
-    /// A plain tab of the anchor's space, not a favorite or another split's
-    /// pane. A tab group's tab is not one, on either side: a split is a row
-    /// of one space, and the group's tabs show in every space with the group.
+    /// A plain tab that can share a split with the anchor: not a favorite
+    /// or another split's pane, and
+    ///
+    /// - when the anchor is in a tab group (as a tab or as a pane of its
+    ///   split): a tab of that group, or a tab of no group that the group can
+    ///   take, so one of the group's own profile (`canPlace`, which asks
+    ///   `profileID(ofTab:)`). It joins the group as a pane. The split
+    ///   belongs to the group, and is the same in every space that shows it;
+    /// - otherwise: a tab of the anchor's space that is in no group.
+    ///
+    /// A tab of another group is not one: it leaves its group first (a move,
+    /// which asks before it empties a group). Either way both panes are of
+    /// one profile: there is never a split across profiles (security,
+    /// 2026-12-03).
     func isSplitCandidate(_ tabID: Tab.ID, joining anchorID: Tab.ID) -> Bool {
-        tabID != anchorID
-            && tabGroupID(holding: tabID) == nil && tabGroupID(holding: anchorID) == nil
-            && entry(withID: tabID).map { if case .tab = $0 { true } else { false } } == true
-            && kind(of: tabID) != .favorite && kind(of: tabID) != nil
-            && splitContaining(tabID: tabID) == nil
-            && spaceContaining(tabID: tabID).map { $0 == spaceContaining(tabID: anchorID) } == true
+        guard tabID != anchorID, case .tab(let tab)? = entry(withID: tabID),
+              kind(of: tabID) != .favorite, kind(of: tabID) != nil, paneSplitID(of: tabID) == nil,
+              lookupIndex()[anchorID] != nil else { return false }
+        let own = tabGroupID(holding: tabID)
+        if let groupID = tabGroupID(holding: anchorID) {
+            return (own == nil || own == groupID) && canPlace(.tab(tab), in: .tabGroup(groupID))
+        }
+        guard own == nil, let space = spaceContaining(tabID: tabID), space == spaceContaining(tabID: anchorID) else { return false }
+        return profileID(ofTab: tabID) == profileID(ofTab: anchorID)
     }
 
     /// Drag-to-split: `tabID` becomes a pane on `edge` of what the anchor
@@ -80,7 +94,7 @@ extension SidebarStore {
         split.focusTabID = tabID
         replaceSplit(split)
         selectSplit(split.id, focusTabID: tabID)
-        notifyMutation(.upsertItem(id: split.id))
-        return split
+        notifyMutation(.upsertItem(id: tabGroupID(holding: split.id) ?? split.id))
+        return self.split(withID: split.id) ?? split
     }
 }

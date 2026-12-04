@@ -11,9 +11,12 @@ extension BrowserViewModel {
         showToast(SplitViewItem.fullMessage, systemImage: "")
     }
 
-    /// A tab dropped on the middle of a tab or split row.
+    /// A tab dropped on the middle of a tab or split row. On a tab group's
+    /// tab or split the split is made in the group, and the dropped tab
+    /// joins the group as a pane: the person's own act, so an extension's
+    /// group is told (tab/116). An extension can't make a split.
     func combineIntoSplit(_ draggedID: Tab.ID, onto targetID: UUID) {
-        switch store.combineIntoSplit(draggedID, onto: targetID) {
+        switch store.personsGroupEdit({ store.combineIntoSplit(draggedID, onto: targetID) }) {
         case .combined: loadSelectedIfNeeded()
         case .full: showSplitFullToast()
         case .refused: break

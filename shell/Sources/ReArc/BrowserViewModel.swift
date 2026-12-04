@@ -245,8 +245,11 @@ final class BrowserViewModel {
     /// The bar's width on screen: where its Tab Groups chips wrap.
     var commandBarWidth = CommandBarOverlay.arcWidth
     /// Answers "Delete tab group?" and "Close tab and delete group?" in the
-    /// alert's place (tests).
+    /// question's place, at once (tests).
     @ObservationIgnored var answerTabGroupDeletion: ((TabGroupDeletionQuestion) -> TabGroupDeletionAnswer)?
+    /// The "Delete tab group?" question that is up in the key window, and what
+    /// follows its answer (`askTabGroupDeletion`, `TabGroupDeletionPrompt`).
+    var pendingTabGroupDeletion: PendingTabGroupDeletion?
     /// Settings › Advanced: reopen every window of the last session at launch.
     var restoresWindows = WindowRestorePreference.isEnabled(in: .standard) {
         didSet { externalLinkDefaults.set(restoresWindows, forKey: WindowRestorePreference.defaultsKey) }
@@ -1320,7 +1323,14 @@ final class BrowserViewModel {
         refreshNowPlaying()
     }
 
+    /// Close Split View. A tab group's only member asks first, as its last
+    /// tab does ("Close tabs and delete group?"): the count is of tabs.
     func closeSplit(_ splitID: SplitViewItem.ID) {
+        guard store.tabGroupID(holding: splitID) != nil else { return closeSplitNow(splitID) }
+        takingFromTabGroups([splitID], closing: true) { [weak self] in self?.closeSplitNow(splitID) }
+    }
+
+    private func closeSplitNow(_ splitID: SplitViewItem.ID) {
         if let split = store.split(withID: splitID) {
             split.tabs.forEach { tab in
                 engineHost.remove(tab.id)
@@ -1352,6 +1362,12 @@ final class BrowserViewModel {
         if store.selectedTab == nil {
             newTab()
         }
+        // The person's own command: a blank pane that joins a split in an extension's tab
+        // group is told to the engine as their edit (tab/116), as a drag into the group is.
+        store.personsGroupEdit { addSplitViewNow(orientation: orientation) }
+    }
+
+    private func addSplitViewNow(orientation: SplitLayoutOrientation) {
         guard let anchorTab = store.selectedTab else { return }
         let sectionKind: Tab.Kind = anchorTab.kind == .pinned ? .pinned : .today
         if let existing = store.splitContaining(tabID: anchorTab.id)?.split {
@@ -1964,7 +1980,7 @@ final class BrowserViewModel {
         guard let session = peekSession, let anchor = peekSplitAnchor,
               let space = store.spaceContaining(tabID: anchor) else { return }
         let tab = adoptPeekAsTab(session, in: space)
-        if let split = store.splitTab(tab.id, with: anchor) {
+        if let split = store.personsGroupEdit({ store.splitTab(tab.id, with: anchor) }) {
             store.setSplitFocus(splitID: split.id, tabID: tab.id)
         } else {
             store.selectTab(tab.id)

@@ -191,6 +191,13 @@ public enum SyncRecordKind: String, Codable, CaseIterable, Sendable {
     /// the profile. A record of its own kind, so builds from before blocking
     /// drop it and never write it.
     case contentBlocking = "SidebarContentBlockingRecord"
+    /// A split view inside a tab group (docs/FEATURE-SPECS/SPLITS-IN-TAB-GROUPS.md): the
+    /// group, the panes by id, the orientation, widths, name and icon. Each pane stays what
+    /// it was, an item record of type `tab` under the group. A record of its own kind, so a
+    /// build from before it drops it, shows the panes as plain tabs and never writes or
+    /// deletes it (security S-1, S-2). Its name starts `tabgroupsplit_`, which the
+    /// `tabgroup_` prefix does not match.
+    case tabGroupSplit = "SidebarTabGroupSplitRecord"
 
     var namePrefix: String {
         switch self {
@@ -203,6 +210,7 @@ public enum SyncRecordKind: String, Codable, CaseIterable, Sendable {
         case .spaceIcon: return "spaceicon_"
         case .tabGroup: return "tabgroup_"
         case .contentBlocking: return "contentblocking_"
+        case .tabGroupSplit: return "tabgroupsplit_"
         }
     }
 

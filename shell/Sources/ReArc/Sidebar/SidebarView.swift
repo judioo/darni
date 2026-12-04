@@ -263,6 +263,18 @@ enum SidebarMetrics {
     static let width: CGFloat = 228
     /// Row highlight inset from the sidebar's edges.
     static let rowInset: CGFloat = 8
+    /// One level in, for a row inside a folder or a tab group, in the full
+    /// sidebar (the mini sidebar steps by `MiniSidebarLayout.indent`). The
+    /// one number for a row's highlight (`SidebarPlainRowCell`), a SwiftUI
+    /// row's leading space (`SidebarEntryRow`) and a group's bar
+    /// (`TabGroupMetrics.barX`), so the three stay together.
+    static let depthIndent: CGFloat = 14
+    /// A row's indent at `depth` in the full sidebar.
+    static func indent(depth: Int) -> CGFloat { CGFloat(depth) * depthIndent }
+    /// A row's indent at `depth`, in the full sidebar or the mini one.
+    static func rowIndent(depth: Int, isMini: Bool) -> CGFloat {
+        isMini ? CGFloat(MiniSidebarLayout.indent(depth: depth)) : indent(depth: depth)
+    }
     /// Icon start inside a row (18 − 8).
     static let iconLeading: CGFloat = 10
     static let iconSize: CGFloat = 16

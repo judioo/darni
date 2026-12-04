@@ -20,6 +20,44 @@ enum TabGroupMetrics {
     static let editorWidth: CGFloat = 250
     /// The group's tile in the mini sidebar.
     static let miniTile: CGFloat = SidebarMetrics.iconSize + 8
+
+    /// The bar's left edge beside a member at `depth`, from the row's left
+    /// edge: one level in from the member, under the group's header. The
+    /// group's tabs (`SidebarPlainRowCell`) and its splits (`SidebarEntryRow`)
+    /// both place theirs here, so the bars join into one line.
+    static func barX(depth: Int, isMini: Bool) -> CGFloat {
+        if isMini { return max(1, CGFloat(MiniSidebarLayout.highlight(depth: depth).x) - barWidth - 1) }
+        return SidebarMetrics.rowInset + SidebarMetrics.indent(depth: depth - 1) + barInset - barWidth / 2
+    }
+
+    /// The same bar for a row drawn in SwiftUI (`SidebarEntryRow`, a group's
+    /// split), from the leading edge of that row's own content: the cell
+    /// holds the row `SidebarMetrics.rowInset` in from its left edge
+    /// (`SidebarListCell`), and the content is its depth's indent further in.
+    /// Without the cell's inset a split's bar sat 8 pt to the right of the
+    /// tabs' bars and the line broke (seen on screen, 2026-12-04).
+    static func barX(inEntryRowAtDepth depth: Int, isMini: Bool) -> CGFloat {
+        barX(depth: depth, isMini: isMini) - SidebarMetrics.rowInset - SidebarMetrics.rowIndent(depth: depth, isMini: isMini)
+    }
+}
+
+/// The bar in the group's colour beside one of its members: the whole row's
+/// pitch tall, so the bars of a group's rows join into one line.
+struct TabGroupMemberBar: View {
+    let color: TabGroupColor
+    /// From the leading edge of the view it is laid over.
+    let x: CGFloat
+    @Environment(\.themeChrome) private var chrome
+
+    var body: some View {
+        Capsule()
+            .fill(color.color(dark: chrome.isDark))
+            .frame(width: TabGroupMetrics.barWidth)
+            .frame(maxHeight: .infinity)
+            .offset(x: x)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
 }
 
 extension TabGroupColor {
@@ -313,37 +351,107 @@ struct TabGroupCommandBarMenu: View {
                 model.ungroupTabGroup(groupID)
             }
             .help("Its tabs become plain tabs in this space")
-            Button("Delete Group…", role: .destructive) { model.requestTabGroupDeletion(groupID) }
+            Button("Delete Group…", role: .destructive) {
+                // The question is a card over the window: the bar goes first, as for Ungroup.
+                model.dismissCommandBar()
+                model.requestTabGroupDeletion(groupID)
+            }
         }
     }
 }
 
-/// A tab's group items: Add Tab to New Group, Add Tab to Group ▸, and for a
-/// tab already in a group, Remove from Group. While Settings › General › Tab
-/// groups is off only Remove from Group shows, for groups made earlier.
-struct TabGroupTabMenuItems: View {
+/// A row's tab group items, for a tab and for a split: one view and one rule
+/// (2026-12-04; they were two views that offered a split in a group less
+/// than a tab in one). A split goes as one unit, its panes together.
+/// - In no group: Add Tab to New Group, and Add Tab to Group ▸ with the
+///   groups that can take it. "Split" in both titles for a split.
+/// - In a group: Add Tab to New Group (out of its group, into a new one),
+///   Move to Group ▸ with the other groups, and Remove from Group (the row
+///   goes just below the group's row).
+/// - A submenu with no group to list is not shown.
+/// - While Settings › General › Tab groups is off only Remove from Group
+///   shows, for groups made earlier.
+struct TabGroupMemberMenuItems: View {
     let model: BrowserViewModel
-    let tabID: Tab.ID
+    /// A tab's id or a split's.
+    let id: UUID
     @Environment(\.sidebarWindow) private var window
+
+    /// What the row is called in the titles.
+    enum Noun: String {
+        case tab = "Tab", split = "Split"
+    }
+
+    /// What the menu offers for a row.
+    enum Choice: Equatable {
+        /// In no group: Add to New Group, and Add to Group ▸ with these groups when there are any.
+        case add(groups: [TabGroup.ID])
+        /// In a group: Add to New Group, Move to Group ▸ with these other groups when
+        /// there are any, and Remove from Group.
+        case member(otherGroups: [TabGroup.ID])
+        /// In a group, with the setting off: Remove from Group alone.
+        case removeOnly
+        /// In no group, with the setting off: nothing.
+        case none
+
+        var isMember: Bool {
+            if case .member = self { true } else { false }
+        }
+
+        func titles(_ noun: Noun) -> [String] {
+            switch self {
+            case .add(let groups):
+                [TabGroupMemberMenuItems.newGroupTitle(noun)] + (groups.isEmpty ? [] : [TabGroupMemberMenuItems.addToGroupTitle(noun)])
+            case .member(let groups):
+                [TabGroupMemberMenuItems.newGroupTitle(noun)] + (groups.isEmpty ? [] : [TabGroupMemberMenuItems.moveToGroupTitle])
+                    + [TabGroupMemberMenuItems.removeTitle]
+            case .removeOnly: [TabGroupMemberMenuItems.removeTitle]
+            case .none: []
+            }
+        }
+    }
+
+    static func newGroupTitle(_ noun: Noun) -> String { "Add \(noun.rawValue) to New Group" }
+    static func addToGroupTitle(_ noun: Noun) -> String { "Add \(noun.rawValue) to Group" }
+    /// As Move to Folder, Move to Space and Move to Profile: the row is not named.
+    static let moveToGroupTitle = "Move to Group"
+    static let removeTitle = "Remove from Group"
+
+    static func noun(for id: UUID, in store: SidebarStore) -> Noun {
+        store.split(withID: id) == nil ? .tab : .split
+    }
+
+    static func choice(for id: UUID, model: BrowserViewModel) -> Choice {
+        let inGroup = model.store.tabGroupID(holding: id) != nil
+        guard model.tabGroupsEnabled else { return inGroup ? .removeOnly : .none }
+        // The groups of its profile that can take it, less its own.
+        let groups = model.store.tabGroupsAccepting(id).map(\.id)
+        return inGroup ? .member(otherGroups: groups) : .add(groups: groups)
+    }
 
     var body: some View {
         let store = model.store
-        let own = store.tabGroupID(holding: tabID)
-        if model.tabGroupsEnabled {
-            Button("Add Tab to New Group") {
-                model.newTabGroup(in: store.spaceContaining(tabID: tabID) ?? model.space(in: window).id, containing: [tabID])
+        let noun = Self.noun(for: id, in: store)
+        let choice = Self.choice(for: id, model: model)
+        switch choice {
+        case .add(let groups), .member(let groups):
+            Button(Self.newGroupTitle(noun)) {
+                model.newTabGroup(in: store.spaceContaining(entryID: id) ?? model.space(in: window).id, containing: [id])
             }
-            let groups = store.tabGroupsAccepting(tabID)
             if !groups.isEmpty {
-                Menu("Add Tab to Group") {
-                    ForEach(groups) { group in
-                        Button(group.displayName) { model.addTab(tabID, toGroup: group.id) }
+                Menu(choice.isMember ? Self.moveToGroupTitle : Self.addToGroupTitle(noun)) {
+                    ForEach(groups.compactMap { store.tabGroup(withID: $0) }) { group in
+                        Button(group.displayName) { model.addTab(id, toGroup: group.id) }
                     }
                 }
             }
-        }
-        if own != nil {
-            Button("Remove from Group") { model.removeTabFromGroup(tabID, in: window) }
+            if choice.isMember {
+                Button(Self.removeTitle) { model.removeTabFromGroup(id, in: window) }
+            }
+        case .removeOnly:
+            Button(Self.removeTitle) { model.removeTabFromGroup(id, in: window) }
+        case .none:
+            EmptyView()
         }
     }
 }
