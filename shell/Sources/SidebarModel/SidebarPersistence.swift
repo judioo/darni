@@ -29,15 +29,20 @@ public final class SidebarFilePersistence: SidebarPersisting {
     private let decoder: JSONDecoder
     private let debounceInterval: TimeInterval
     private let queue: DispatchQueue
+    /// How the sidebar file is written. The Mac's is atomic. iOS adds its file protection
+    /// class, so the file can't be read while the device is locked after a restart.
+    public let writeOptions: Data.WritingOptions
     private var store: SidebarStore?
     private var pendingWrite: DispatchWorkItem?
 
     public init(
         fileURL: URL = SidebarFilePersistence.defaultFileURL,
         debounceInterval: TimeInterval = 0.35,
-        queue: DispatchQueue = DispatchQueue(label: "net.rearc.sidebar.persistence")
+        queue: DispatchQueue = DispatchQueue(label: "net.rearc.sidebar.persistence"),
+        writeOptions: Data.WritingOptions = [.atomic]
     ) {
         self.fileURL = fileURL
+        self.writeOptions = writeOptions
         self.debounceInterval = debounceInterval
         self.queue = queue
         self.encoder = JSONEncoder()
@@ -308,7 +313,7 @@ public final class SidebarFilePersistence: SidebarPersisting {
             guard let data = try? encoder.encode(snapshot) else { return }
             let directory = fileURL.deletingLastPathComponent()
             try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            try? data.write(to: fileURL, options: [.atomic])
+            try? data.write(to: fileURL, options: writeOptions)
         }
     }
 
