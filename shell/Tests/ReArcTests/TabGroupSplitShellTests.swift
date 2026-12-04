@@ -601,4 +601,59 @@ final class TabGroupSplitShellTests: XCTestCase, SidebarDropHarness {
         XCTAssertEqual(sent, [.setTab(f.maps.id, group: 7)], "the engine is told, as for the person's drag of a tab into the group")
         XCTAssertNotNil(f.store.tabGroup(withID: groupID)?.extensionOwnerID, "still the extension's group")
     }
+
+    /// Security E-2 in the shell: one model serves every window, and an extension's collapse of its
+    /// group leaves the page of each window on screen, the key window's and the one behind it.
+    func testAnExtensionsCollapseLeavesEveryWindowsPage_collapseKeepsPagesInAllWindows() throws {
+        let f = try makeFixture()
+        let mirror = ExtensionTabGroupMirror(store: f.store, send: { _ in }, toast: { _ in })
+        let agent = "fcoeoabgfenejglbffodgkkbkcdhcgfn"
+        let tabs = ["z", "y", "x"].map { f.store.addTab(kind: .today, title: $0, url: url($0)) }
+        let (z, y, x) = (tabs[0], tabs[1], tabs[2])
+        mirror.handle(.init(kind: .created, group: 7, extensionID: agent))
+        for tab in [x, y, z] { mirror.handle(.init(kind: .tabJoined, group: 7, tab: tab.id, extensionID: agent)) }
+        let groupID = try XCTUnwrap(mirror.darniGroup(for: 7))
+        let split = try XCTUnwrap(f.store.createSplit(tabIDs: [x.id, y.id], orientation: .horizontal))
+        XCTAssertEqual(f.store.tabGroup(withID: groupID)?.members.map(\.id), [split.id, z.id])
+        let row = try XCTUnwrap(f.store.tabGroupReference(ofGroup: groupID)).id
+        let behind = SidebarWindowID()
+        f.store.registerWindow(behind, spaceID: f.space)
+        func collapse() { mirror.handle(.init(kind: .updated, group: 7, collapsed: true, extensionID: agent)) }
+
+        // The window behind shows the group's split, the key window a tab outside the group.
+        f.model.windowBecameKey(behind)
+        f.model.selectSplit(split.id)
+        f.model.windowBecameKey(f.window)
+        f.model.selectTab(f.maps.id)
+        collapse()
+        XCTAssertTrue(f.store.isTabGroupExpanded(row))
+        XCTAssertEqual(f.model.visibleTabIDs(in: behind), [x.id, y.id], "both panes stay on screen behind")
+        XCTAssertEqual(f.model.visibleTabIDs(in: f.window), [f.maps.id])
+
+        // The window behind shows the group's plain tab.
+        f.model.windowBecameKey(behind)
+        f.model.selectTab(z.id)
+        f.model.windowBecameKey(f.window)
+        collapse()
+        XCTAssertTrue(f.store.isTabGroupExpanded(row))
+        XCTAssertEqual(f.model.visibleTabIDs(in: behind), [z.id])
+        XCTAssertTrue(f.model.isTabInAWindow(z.id))
+
+        // Both windows show a row of the group.
+        f.model.selectSplit(split.id)
+        collapse()
+        XCTAssertTrue(f.store.isTabGroupExpanded(row))
+        XCTAssertEqual(f.model.visibleTabIDs(in: f.window), [x.id, y.id])
+        XCTAssertEqual(f.model.visibleTabIDs(in: behind), [z.id])
+
+        // Neither does: the group closes, and no window's page changed for it.
+        f.model.selectTab(f.maps.id)
+        f.model.windowBecameKey(behind)
+        f.model.selectTab(f.docs.id)
+        f.model.windowBecameKey(f.window)
+        collapse()
+        XCTAssertFalse(f.store.isTabGroupExpanded(row))
+        XCTAssertEqual(f.model.visibleTabIDs(in: f.window), [f.maps.id])
+        XCTAssertEqual(f.model.visibleTabIDs(in: behind), [f.docs.id])
+    }
 }

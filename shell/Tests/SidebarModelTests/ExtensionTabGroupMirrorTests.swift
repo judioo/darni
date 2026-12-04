@@ -487,6 +487,180 @@ final class ExtensionTabGroupMirrorTests: XCTestCase {
         XCTAssertEqual(store.selectedItemID, other.id)
     }
 
+    // MARK: - A collapse and every window (security E-2, the should-fix of the splits-in-tab-groups merge review)
+
+    /// Two windows on the group's space: `front` is the key window, `behind` is not.
+    private func twoWindows() -> (front: SidebarWindowID, behind: SidebarWindowID) {
+        let front = SidebarWindowID(), behind = SidebarWindowID()
+        store.registerWindow(front)
+        store.registerWindow(behind)
+        store.windowBecameKey(front)
+        return (front, behind)
+    }
+
+    /// `window` comes forward, the person picks `row` there, and `back` is the key window again.
+    private func show(_ row: UUID, in window: SidebarWindowID, thenKey back: SidebarWindowID) {
+        store.windowBecameKey(window)
+        if store.split(withID: row) != nil { store.selectSplit(row) } else { store.selectTab(row) }
+        store.windowBecameKey(back)
+    }
+
+    private func isOpen(_ group: TabGroup.ID) throws -> Bool {
+        // The group's one row, whatever space the key window is on.
+        store.isTabGroupExpanded(try XCTUnwrap(store.tabGroupPlaces(of: group).first).referenceID)
+    }
+
+    func testACollapseIsNotAppliedWhileAWindowBehindShowsTheGroupsTab_collapseSkippedForTabInOtherWindow() throws {
+        let f = try agentGroup()
+        let other = todayTab("other"), elsewhere = todayTab("elsewhere")
+        let w = twoWindows()
+        show(f.c.id, in: w.behind, thenKey: w.front)
+        store.selectTab(other.id)
+        XCTAssertEqual(store.selectedItemID(in: w.behind), f.c.id)
+        event(.updated, collapsed: true)
+        XCTAssertTrue(try isOpen(f.group), "an extension cannot blank the page of a window behind")
+        XCTAssertEqual(store.selectedItemID(in: w.behind), f.c.id)
+        XCTAssertEqual(store.selectedTab(in: w.behind)?.id, f.c.id)
+        XCTAssertEqual(store.selectedItemID(in: w.front), other.id, "the key window is as it was")
+        XCTAssertEqual(sent, [], "no echo")
+        // The window behind moves off the group: now the collapse goes through.
+        show(elsewhere.id, in: w.behind, thenKey: w.front)
+        event(.updated, title: "x", collapsed: true)
+        XCTAssertFalse(try isOpen(f.group))
+        XCTAssertEqual(store.selectedItemID(in: w.behind), elsewhere.id)
+        XCTAssertEqual(store.selectedItemID(in: w.front), other.id)
+    }
+
+    func testACollapseIsNotAppliedWhileAWindowBehindShowsTheGroupsSplit_collapseSkippedForSplitInOtherWindow() throws {
+        let f = try agentGroup()
+        let split = try XCTUnwrap(store.createSplit(tabIDs: [f.a.id, f.b.id], orientation: .horizontal))
+        let other = todayTab("other"), elsewhere = todayTab("elsewhere")
+        let w = twoWindows()
+        show(split.id, in: w.behind, thenKey: w.front)
+        store.selectTab(other.id)
+        XCTAssertEqual(store.selectedItemID(in: w.behind), split.id)
+        event(.updated, collapsed: true)
+        XCTAssertTrue(try isOpen(f.group), "an extension cannot blank the split of a window behind")
+        XCTAssertEqual(store.selectedItemID(in: w.behind), split.id)
+        XCTAssertEqual(store.selectedTab(in: w.behind)?.id, split.focusTabID)
+        XCTAssertEqual(store.selectedItemID(in: w.front), other.id)
+        XCTAssertEqual(sent, [])
+        show(elsewhere.id, in: w.behind, thenKey: w.front)
+        event(.updated, title: "x", collapsed: true)
+        XCTAssertFalse(try isOpen(f.group))
+        XCTAssertTrue(store.isInClosedTabGroup(split.id))
+        XCTAssertEqual(store.selectedItemID(in: w.behind), elsewhere.id)
+    }
+
+    /// Both windows show a row of the group: the split in one, a plain tab in the other, each way round.
+    /// The collapse waits for both to move off.
+    func testACollapseIsNotAppliedWhileBothWindowsShowRowsOfTheGroup_collapseSkippedForBothWindows() throws {
+        let f = try agentGroup()
+        let split = try XCTUnwrap(store.createSplit(tabIDs: [f.a.id, f.b.id], orientation: .horizontal))
+        let other = todayTab("other"), elsewhere = todayTab("elsewhere")
+        let w = twoWindows()
+        for (front, behind) in [(split.id, f.c.id), (f.c.id, split.id)] {
+            show(behind, in: w.behind, thenKey: w.front)
+            show(front, in: w.front, thenKey: w.front)
+            XCTAssertEqual(store.selectedItemID(in: w.front), front)
+            XCTAssertEqual(store.selectedItemID(in: w.behind), behind)
+            event(.updated, collapsed: true)
+            XCTAssertTrue(try isOpen(f.group))
+            // The key window moves off: the window behind still holds the group open.
+            store.selectTab(other.id)
+            event(.updated, collapsed: true)
+            XCTAssertTrue(try isOpen(f.group), "the window behind still shows a row of the group")
+            XCTAssertEqual(store.selectedItemID(in: w.behind), behind)
+            // The window behind moves off, the key window comes back to the group: still open.
+            show(elsewhere.id, in: w.behind, thenKey: w.front)
+            show(front, in: w.front, thenKey: w.front)
+            event(.updated, collapsed: true)
+            XCTAssertTrue(try isOpen(f.group), "the key window shows a row of the group")
+            XCTAssertEqual(store.selectedItemID(in: w.front), front)
+            // Neither shows it: the collapse goes through.
+            store.selectTab(other.id)
+            event(.updated, collapsed: true)
+            XCTAssertFalse(try isOpen(f.group))
+            XCTAssertEqual(store.selectedItemID(in: w.front), other.id)
+            XCTAssertEqual(store.selectedItemID(in: w.behind), elsewhere.id)
+            event(.updated, collapsed: false)
+            XCTAssertTrue(try isOpen(f.group))
+        }
+        XCTAssertEqual(sent, [])
+    }
+
+    /// The window behind is on the group's space and the key window on another: the key window's
+    /// selection says nothing of the group's space.
+    func testACollapseIsNotAppliedWhileAWindowOnAnotherSpaceShowsTheGroupsRow_collapseSkippedAcrossSpaces() throws {
+        let f = try agentGroup()
+        let split = try XCTUnwrap(store.createSplit(tabIDs: [f.a.id, f.b.id], orientation: .horizontal))
+        let personal = store.activeSpaceID
+        let work = try XCTUnwrap(store.spaces.first { $0.id != personal }).id
+        let front = SidebarWindowID(), behind = SidebarWindowID()
+        store.registerWindow(behind, spaceID: personal)
+        store.registerWindow(front, spaceID: work)
+        for row in [split.id, f.c.id] {
+            store.windowBecameKey(behind)
+            if row == split.id { store.selectSplit(row) } else { store.selectTab(row) }
+            store.windowBecameKey(front)
+            XCTAssertEqual(store.activeSpaceID, work)
+            XCTAssertEqual(store.selectedItemID(in: behind), row)
+            event(.updated, collapsed: true)
+            XCTAssertTrue(try isOpen(f.group))
+            XCTAssertEqual(store.selectedItemID(in: behind), row, "the window behind keeps its page")
+            XCTAssertEqual(store.activeSpaceID, work, "nothing an extension does switches space")
+        }
+        // The window comes forward again and finds its row.
+        store.windowBecameKey(behind)
+        XCTAssertEqual(store.selectedItemID, f.c.id)
+    }
+
+    /// A group made closed (`chrome.tabs.group` then `update({collapsed: true})` before its first tab is shown).
+    func testAGroupMadeClosedOpensWhileAWindowBehindShowsItsTab_newClosedGroupOverTabInOtherWindow() throws {
+        let a = todayTab("a"), other = todayTab("other")
+        let w = twoWindows()
+        show(a.id, in: w.behind, thenKey: w.front)
+        store.selectTab(other.id)
+        event(.created, collapsed: true)
+        event(.tabJoined, tab: a.id)
+        let group = try darni()
+        XCTAssertEqual(group.tabs.map(\.id), [a.id])
+        XCTAssertTrue(try isOpen(group.id))
+        XCTAssertEqual(store.selectedItemID(in: w.behind), a.id)
+        XCTAssertEqual(store.selectedItemID(in: w.front), other.id)
+    }
+
+    /// A window that has closed shows nothing, so it holds no group open.
+    func testAClosedWindowHoldsNoGroupOpen() throws {
+        let f = try agentGroup()
+        let other = todayTab("other")
+        let w = twoWindows()
+        show(f.c.id, in: w.behind, thenKey: w.front)
+        store.selectTab(other.id)
+        store.unregisterWindow(w.behind)
+        event(.updated, collapsed: true)
+        XCTAssertFalse(try isOpen(f.group))
+        XCTAssertEqual(store.selectedItemID(in: w.front), other.id)
+    }
+
+    /// The rule that stays: a space no window shows does not hold the group open. Back on screen it
+    /// shows nothing (as when the person closes the group from another space).
+    func testASpaceNoWindowShowsHoldsNoGroupOpen() throws {
+        let f = try agentGroup()
+        let personal = store.activeSpaceID
+        let work = try XCTUnwrap(store.spaces.first { $0.id != personal }).id
+        let window = SidebarWindowID()
+        store.registerWindow(window)
+        store.windowBecameKey(window)
+        store.selectTab(f.c.id)
+        store.selectSpace(work)
+        event(.updated, collapsed: true)
+        XCTAssertFalse(try isOpen(f.group))
+        XCTAssertEqual(store.activeSpaceID, work)
+        store.selectSpace(personal)
+        XCTAssertNil(store.selectedItemID, "nothing loads by itself")
+    }
+
     func testTheGroupEndingLeavesTheSplitWholeInTodayWithNoQuestion_groupEndKeepsSplit() throws {
         let f = try agentGroup()
         let split = try XCTUnwrap(store.createSplit(tabIDs: [f.a.id, f.b.id], orientation: .horizontal))

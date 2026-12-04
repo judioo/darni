@@ -17,8 +17,8 @@ import Foundation
 /// - Only the person's own drag or menu choice (`SidebarStore.personsGroupEdit`) moves a tab into
 ///   or out of an extension's group for the engine.
 /// - Nothing an extension does selects a tab, switches space or brings a window forward. Closing
-///   is not applied while the group holds the selected tab or split of the space on screen, so an
-///   extension cannot blank the person's page.
+///   is not applied while the group holds the tab or split that any window shows, the key window
+///   or one behind it (`setCollapsed`), so an extension cannot blank the person's page.
 /// - A split stays together (owner, 2026-12-03). An extension can't group one pane of a split, or
 ///   a pinned tab: the engine refuses the call at the API when it has `extension_tab_group_ask`
 ///   (tab/122), and this mirror refuses to show the join in any case (the second line, for an
@@ -206,12 +206,24 @@ public final class ExtensionTabGroupMirror {
         setCollapsed(event.group, event.collapsed)
     }
 
+    /// An extension's collapse and the windows (security E-2). The windows share one store, and
+    /// the key window's selection is only one of the pages on screen, so the question is asked
+    /// of every window (`shownInWindows`): while any of them shows a row of the group, the
+    /// collapse is not applied. A window behind does what the key window always did: the group
+    /// stays open, in every space that shows it, and each window keeps its page. Nothing is
+    /// told back, so the engine holds the group closed and a later collapse, once no window
+    /// shows a row of it, goes through.
+    /// - A row is a tab or a split: a selected split's id is the split's, not a tab's.
+    /// - Closing it in the other windows' spaces only was not chosen: the group has one open or
+    ///   closed state for its extension, and the key window's rule was the whole group's already.
+    /// - A space that no window shows holds nothing open. If it remembers a row of the group,
+    ///   it shows nothing when it comes back, as when the person closes the group from elsewhere.
     private func setCollapsed(_ group: Int32, _ collapsed: Bool) {
         guard let groupID = mapped[group], let model = store.tabGroup(withID: groupID) else { return }
-        // A selected split's id is the split's, not a tab's: it counts as the group's selected
-        // row too (security E-2), else the collapse would go through and the space go blank.
-        if collapsed, let selected = store.selectedItemID,
-           model.member(withID: selected) != nil || model.tabs.contains(where: { $0.id == selected }) { return }
+        if collapsed {
+            let rows = Set(model.members.map(\.id)).union(model.tabs.map(\.id))
+            guard !store.shownInWindows.contains(where: { $0.itemID.map(rows.contains) ?? false }) else { return }
+        }
         for place in store.tabGroupPlaces(of: groupID) {
             store.setTabGroupExpanded(place.referenceID, !collapsed)
         }
