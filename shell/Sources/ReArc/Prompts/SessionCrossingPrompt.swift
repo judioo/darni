@@ -21,12 +21,15 @@ struct SessionCrossingPrompt: ViewModifier {
     let cancel: () -> Void
     let confirm: () -> Void
 
+    /// A page moving from one session to another.
+    static let symbol = "arrow.left.arrow.right"
+
     func body(content: Content) -> some View {
         let text = isPresented() ? text : nil
         content
             .overlay {
                 if let text {
-                    DarniConfirm(title: text.title, message: text.message, action: text.action, cancel: cancel, confirm: confirm)
+                    DarniConfirm(symbol: Self.symbol, title: text.title, message: text.message, action: text.action, cancel: cancel, confirm: confirm)
                         .transition(.opacity)
                 }
             }

@@ -7,7 +7,10 @@ import SwiftUI
 /// click, and the card sits near its top in the space's theme. While it shows it has the
 /// keyboard (`DarniConfirmKeyView`), and whoever had it gets it back with the answer.
 /// A view shows it in an overlay of the whole window, inside the window's `\.themeChrome`.
+/// `symbol` is the question's own glyph beside the title (a page changing session:
+/// `SessionCrossingPrompt`), so the next question of this kind brings its own.
 struct DarniConfirm: View {
+    let symbol: String
     let title: String
     let message: String
     let action: String
@@ -23,7 +26,7 @@ struct DarniConfirm: View {
         GeometryReader { geometry in
             PageSheet(width: Self.width(in: geometry.size.width)) {
                 HStack(spacing: 10) {
-                    PromptGlyph(systemName: "arrow.left.arrow.right")
+                    PromptGlyph(systemName: symbol)
                     Text(title)
                         .font(.headline)
                         .lineLimit(2)
