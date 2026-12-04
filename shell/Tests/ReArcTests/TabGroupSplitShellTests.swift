@@ -817,6 +817,248 @@ final class TabGroupSplitShellTests: XCTestCase, SidebarDropHarness {
         XCTAssertNotNil(f.store.tabGroup(withID: groupID)?.extensionOwnerID, "still the extension's group")
     }
 
+    // MARK: - The question about a group's last tabs, a Darni prompt
+
+    /// The group's only member is the split of A and B.
+    private func leaveOnlyTheSplit(_ f: Fixture) {
+        XCTAssertTrue(f.model.addTab(f.split.id, toGroup: f.group))
+        f.store.closeTab(f.docs.id)
+        f.store.closeTab(f.news.id)
+        XCTAssertEqual(f.members, [f.split.id])
+    }
+
+    /// Seen on screen 2026-12-04 (item 7): Close Split View on a group's only member asked in the
+    /// system's alert. The question waits in the model now and is drawn in the window
+    /// (`TabGroupDeletionPrompt`); nothing is modal, and nothing closes before the answer.
+    func testCloseSplitViewOnTheOnlyMemberAsksInTheWindow_closeSplitAsksInWindow() throws {
+        _ = NSApplication.shared
+        let f = try makeFixture()
+        leaveOnlyTheSplit(f)
+        f.model.answerTabGroupDeletion = nil
+        f.model.closeSplit(f.split.id)
+        let question = try XCTUnwrap(f.model.shownTabGroupDeletionQuestion)
+        XCTAssertEqual(question.title, "Close tabs and delete group?")
+        XCTAssertEqual(question.reason, .closingLastTabs(2), "tabs, not rows")
+        XCTAssertNil(NSApp.modalWindow, "no alert")
+        XCTAssertNotNil(f.store.split(withID: f.split.id), "nothing closes before the answer")
+        XCTAssertTrue(f.model.holdsQuestionForOtherApps, "a question is up")
+        // Cancel.
+        f.model.answerPendingTabGroupDeletion(delete: false)
+        XCTAssertNil(f.model.pendingTabGroupDeletion)
+        XCTAssertEqual(f.members, [f.split.id])
+        XCTAssertNotNil(f.store.tabGroup(withID: f.group))
+        // Delete Group.
+        f.model.closeSplit(f.split.id)
+        f.model.answerPendingTabGroupDeletion(delete: true)
+        XCTAssertNil(f.store.split(withID: f.split.id))
+        XCTAssertNil(f.store.tabGroup(withID: f.group))
+        XCTAssertTrue(f.model.asksBeforeDeletingTabGroup, "no tick, so it asks next time")
+    }
+
+    /// Seen on screen 2026-12-04: a group's only member dragged out of the group moved nowhere
+    /// and asked nothing, a split and a plain tab alike. The drop asks "Remove tabs and delete
+    /// group?" and the row moves when the answer is Delete Group.
+    func testDraggingAGroupsOnlyMemberOutAsks_dragOnlyMemberOutAsks() throws {
+        for plain in [false, true] {
+            let f = try makeFixture()
+            let member: UUID
+            if plain {
+                f.store.closeTab(f.news.id)
+                member = f.docs.id
+            } else {
+                leaveOnlyTheSplit(f)
+                member = f.split.id
+            }
+            XCTAssertEqual(f.members, [member])
+            f.model.answerTabGroupDeletion = nil
+            let name = plain ? "a plain tab" : "a split"
+            try withSidebar(f) { host, window in
+                @MainActor func dragOut() throws {
+                    settle(host)
+                    f.model.sidebarDragBinding(in: f.window).wrappedValue = member
+                    settle(host)
+                    let result = try drop(sidebarDrag(of: member), at: point(.before, of: try frame(of: .item(f.maps.id), in: host, space: f.space)),
+                                          host: host, window: window)
+                    XCTAssertTrue(result.performed, "\(name): the drop is taken")
+                }
+                try dragOut()
+                let question = try XCTUnwrap(f.model.shownTabGroupDeletionQuestion, "\(name): the drop asks")
+                XCTAssertEqual(question.title, plain ? "Remove tab and delete group?" : "Remove tabs and delete group?")
+                XCTAssertEqual(question.group.id, f.group)
+                XCTAssertEqual(f.members, [member], "\(name): nothing moves before the answer")
+                // Cancel: as it was.
+                f.model.answerPendingTabGroupDeletion(delete: false)
+                XCTAssertEqual(f.members, [member], name)
+                XCTAssertNil(f.model.pendingTabGroupDeletion)
+                // Again, and Delete Group: the row is out, before Maps, and the group is gone.
+                try dragOut()
+                XCTAssertNotNil(f.model.shownTabGroupDeletionQuestion, name)
+                f.model.answerPendingTabGroupDeletion(delete: true)
+                XCTAssertNil(f.store.tabGroup(withID: f.group), name)
+                XCTAssertNil(f.store.tabGroupID(holding: member), name)
+                XCTAssertEqual(Array(f.today.prefix(2)), [member, f.maps.id], name)
+                if !plain { XCTAssertEqual(f.store.split(withID: f.split.id)?.tabs.map(\.id), [f.a.id, f.b.id], "whole") }
+            }
+        }
+    }
+
+    /// One question at a time, and a question about a group that has gone is not shown.
+    func testANewQuestionTakesThePlaceOfOneNotAnswered_oneQuestionAtATime() throws {
+        let f = try makeFixture()
+        f.model.answerTabGroupDeletion = nil
+        let other = try XCTUnwrap(f.store.createTabGroup(name: "Work", in: f.space, containing: [f.maps.id]))
+        f.model.requestTabGroupDeletion(f.group)
+        XCTAssertEqual(f.model.shownTabGroupDeletionQuestion?.group.id, f.group)
+        XCTAssertEqual(f.model.shownTabGroupDeletionQuestion?.title, "Delete tab group?")
+        f.model.requestTabGroupDeletion(other.groupID)
+        XCTAssertEqual(f.model.shownTabGroupDeletionQuestion?.group.id, other.groupID)
+        f.model.answerPendingTabGroupDeletion(delete: true)
+        XCTAssertNil(f.store.tabGroup(withID: other.groupID))
+        XCTAssertNotNil(f.store.tabGroup(withID: f.group), "the first question counted as cancelled")
+        XCTAssertNil(f.model.pendingTabGroupDeletion)
+        // The group goes while its question waits (an extension ended it, another Mac deleted it).
+        f.model.requestTabGroupDeletion(f.group)
+        XCTAssertNotNil(f.model.shownTabGroupDeletionQuestion)
+        f.store.ungroupTabGroup(f.group)
+        XCTAssertNil(f.model.shownTabGroupDeletionQuestion, "its question goes with it")
+        f.model.answerPendingTabGroupDeletion(delete: true)
+        XCTAssertNotNil(f.store.tab(withID: f.docs.id), "an answer that came late closes nothing")
+    }
+
+    /// Every label and text value under `root`, as an assistive client reads them.
+    private func said(under root: Any) -> [String] {
+        func walk(_ root: Any, _ depth: Int) -> [String] {
+            let node = root as AnyObject
+            guard depth < 20 else { return [] }
+            let value = (node as? NSObject)?.value(forKey: "accessibilityValue") as? String
+            var found = [node.accessibilityLabel?() as String?, value].compactMap { $0 }
+            for child in (node.accessibilityChildren?() as [Any]?) ?? [] { found += walk(child, depth + 1) }
+            return found
+        }
+        return walk(root, 0)
+    }
+
+    private func find<V: NSView>(_ type: V.Type, in view: NSView?) -> V? {
+        guard let view else { return nil }
+        if let match = view as? V { return match }
+        for child in view.subviews { if let match = find(type, in: child) { return match } }
+        return nil
+    }
+
+    /// The card: Chrome's words, the "Don't ask again" tick, Cancel as the default (Return never
+    /// deletes), Esc cancels, and Delete Group by its own button. Hosted in a window off every
+    /// screen; a key is handed to the window's first responder, as AppKit hands it.
+    func testTheQuestionIsADarniCardAndReturnNeverDeletes_questionCard() throws {
+        _ = NSApplication.shared
+        let f = try makeFixture()
+        f.model.answerTabGroupDeletion = nil
+        let window = OffscreenWindow(contentRect: NSRect(x: -30000, y: -30000, width: 900, height: 600),
+                                     styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: Color.clear.modifier(TabGroupDeletionPrompt(model: f.model, window: nil, isOwner: true)))
+        host.frame = NSRect(x: 0, y: 0, width: 900, height: 600)
+        window.contentView?.addSubview(host)
+        f.model.keyWindowProvider = { [weak window] in window }
+        var now: TimeInterval = 1000
+        let realClock = DarniConfirmKeyView.clock
+        DarniConfirmKeyView.clock = { now }
+        defer {
+            window.close()
+            DarniConfirmKeyView.clock = realClock
+        }
+        func key(_ keyCode: UInt16) -> NSEvent {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                             characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: keyCode)!
+        }
+        func ask(_ groupID: TabGroup.ID) throws -> DarniConfirmKeyView {
+            f.model.requestTabGroupDeletion(groupID)
+            XCTAssertNotNil(f.model.shownTabGroupDeletionQuestion)
+            XCTAssertTrue(TestWait.until("the question is in the window", timeout: 5) {
+                self.find(DarniConfirmKeyView.self, in: window.contentView)?.holdsKeyboard == true
+            })
+            now += 1
+            return try XCTUnwrap(find(DarniConfirmKeyView.self, in: window.contentView))
+        }
+        func waitUntilGone() {
+            XCTAssertTrue(TestWait.until("the question left the window", timeout: 5) {
+                self.find(DarniConfirmKeyView.self, in: window.contentView) == nil
+            })
+        }
+        func element(_ label: String, _ role: NSAccessibility.Role) -> AnyObject? {
+            AccessibilityTree.elements(labelled: label, in: host, maxDepth: 20).first { ($0.accessibilityRole?() as NSAccessibility.Role?) == role }
+        }
+
+        // Return and Enter are Cancel: the default button of the alert this stands for.
+        var keys = try ask(f.group)
+        XCTAssertNil(NSApp.modalWindow, "no alert")
+        XCTAssertTrue(window.sheets.isEmpty, "and no sheet")
+        keys.keyDown(with: key(36))
+        XCTAssertNil(f.model.pendingTabGroupDeletion, "Return answered")
+        XCTAssertNotNil(f.store.tabGroup(withID: f.group), "and deleted nothing")
+        waitUntilGone()
+        keys = try ask(f.group)
+        keys.keyDown(with: key(76))
+        XCTAssertNotNil(f.store.tabGroup(withID: f.group), "Enter on the keypad neither")
+        waitUntilGone()
+        // Esc.
+        keys = try ask(f.group)
+        keys.keyDown(with: key(53))
+        XCTAssertNil(f.model.pendingTabGroupDeletion)
+        XCTAssertNotNil(f.store.tabGroup(withID: f.group))
+        waitUntilGone()
+
+        // What it says, and its buttons.
+        _ = try ask(f.group)
+        AccessibilityTree.setAssistiveClient(true)
+        defer { AccessibilityTree.setAssistiveClient(false) }
+        XCTAssertTrue(TestWait.until("the buttons are in the accessibility tree", timeout: 5) { element("Delete Group", .button) != nil })
+        XCTAssertNotNil(element("Cancel", .button))
+        let said = said(under: try XCTUnwrap(window.contentView))
+        let question = try XCTUnwrap(f.model.shownTabGroupDeletionQuestion)
+        XCTAssertTrue(said.contains(question.title), "the title is read: \(said)")
+        XCTAssertTrue(said.contains(question.message(syncOn: f.model.isSyncEnabled)), "the message is read: \(said)")
+        XCTAssertTrue(said.contains("Don't ask again"), "the tick is read: \(said)")
+        // Delete Group, by its own button, with the tick off: asked again next time.
+        XCTAssertEqual(element("Delete Group", .button)?.accessibilityPerformPress?(), true)
+        XCTAssertNil(f.store.tabGroup(withID: f.group))
+        XCTAssertTrue(f.model.asksBeforeDeletingTabGroup)
+        waitUntilGone()
+
+        // The tick, then Delete Group: not asked again.
+        let other = try XCTUnwrap(f.store.createTabGroup(name: "Work", in: f.space, containing: [f.maps.id]))
+        _ = try ask(other.groupID)
+        XCTAssertTrue(TestWait.until("the tick is in the accessibility tree", timeout: 5) { element("Don't ask again", .checkBox) != nil })
+        XCTAssertEqual(element("Don't ask again", .checkBox)?.accessibilityPerformPress?(), true)
+        XCTAssertTrue(TestWait.until("the tick is on", timeout: 5) {
+            ((element("Don't ask again", .checkBox) as? NSObject)?.value(forKey: "accessibilityValue") as? NSNumber)?.boolValue == true
+        })
+        XCTAssertEqual(element("Delete Group", .button)?.accessibilityPerformPress?(), true)
+        XCTAssertNil(f.store.tabGroup(withID: other.groupID))
+        XCTAssertFalse(f.model.asksBeforeDeletingTabGroup, "Don't ask again is remembered")
+        waitUntilGone()
+        let third = try XCTUnwrap(f.store.createTabGroup(name: "Third", in: f.space))
+        f.model.requestTabGroupDeletion(third.groupID)
+        XCTAssertNil(f.model.pendingTabGroupDeletion, "nothing is asked")
+        XCTAssertNil(f.store.tabGroup(withID: third.groupID))
+    }
+
+    /// One model serves every window: a window that is not the key one shows no card.
+    func testAWindowThatIsNotKeyShowsNoQuestion() throws {
+        let f = try makeFixture()
+        f.model.answerTabGroupDeletion = nil
+        let window = OffscreenWindow(contentRect: NSRect(x: -30000, y: -30000, width: 900, height: 600),
+                                     styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = NSHostingView(rootView: Color.clear.modifier(TabGroupDeletionPrompt(model: f.model, window: nil, isOwner: false)))
+        host.frame = NSRect(x: 0, y: 0, width: 900, height: 600)
+        window.contentView?.addSubview(host)
+        f.model.requestTabGroupDeletion(f.group)
+        Build1164TestSupport.settle(host)
+        XCTAssertNotNil(f.model.shownTabGroupDeletionQuestion)
+        XCTAssertNil(find(DarniConfirmKeyView.self, in: window.contentView))
+    }
+
     // MARK: - The bar
 
     /// Seen on screen 2026-12-04 (the owed list's item 9): a group's split had its bar 8 pt to the

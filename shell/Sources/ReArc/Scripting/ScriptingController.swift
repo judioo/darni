@@ -203,6 +203,7 @@ extension BrowserViewModel {
     var holdsQuestionForOtherApps: Bool {
         if isCommandBarPresented || isAirTrafficControlPresented || isExtensionReinstallPresented || isCapturePreviewPresented
             || pendingRename != nil || pendingDeletion != nil || pendingSpaceProfileChange != nil || pendingProfileMove != nil
+            || shownTabGroupDeletionQuestion != nil
             || pendingLittleArcOpenIn != nil || pendingProfileRenameID != nil {
             return true
         }

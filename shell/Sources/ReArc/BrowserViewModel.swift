@@ -245,8 +245,11 @@ final class BrowserViewModel {
     /// The bar's width on screen: where its Tab Groups chips wrap.
     var commandBarWidth = CommandBarOverlay.arcWidth
     /// Answers "Delete tab group?" and "Close tab and delete group?" in the
-    /// alert's place (tests).
+    /// question's place, at once (tests).
     @ObservationIgnored var answerTabGroupDeletion: ((TabGroupDeletionQuestion) -> TabGroupDeletionAnswer)?
+    /// The "Delete tab group?" question that is up in the key window, and what
+    /// follows its answer (`askTabGroupDeletion`, `TabGroupDeletionPrompt`).
+    var pendingTabGroupDeletion: PendingTabGroupDeletion?
     /// Settings › Advanced: reopen every window of the last session at launch.
     var restoresWindows = WindowRestorePreference.isEnabled(in: .standard) {
         didSet { externalLinkDefaults.set(restoresWindows, forKey: WindowRestorePreference.defaultsKey) }

@@ -351,7 +351,11 @@ struct TabGroupCommandBarMenu: View {
                 model.ungroupTabGroup(groupID)
             }
             .help("Its tabs become plain tabs in this space")
-            Button("Delete Group…", role: .destructive) { model.requestTabGroupDeletion(groupID) }
+            Button("Delete Group…", role: .destructive) {
+                // The question is a card over the window: the bar goes first, as for Ungroup.
+                model.dismissCommandBar()
+                model.requestTabGroupDeletion(groupID)
+            }
         }
     }
 }
