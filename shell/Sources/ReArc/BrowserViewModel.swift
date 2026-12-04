@@ -230,9 +230,12 @@ final class BrowserViewModel {
     /// Where the stops that are no row of a list's table are on screen: a favourite's tile,
     /// a private window's tab row (`SidebarRowFrameAnchor`, `sidebarRowScreenFrame`).
     @ObservationIgnored var sidebarRowAnchors: [SidebarRowAnchorKey: Weak<SidebarRowAnchorView>] = [:]
-    /// Counts the plain clicks on sidebar rows: only the latest one still hands the keyboard
-    /// to the page it showed (`pageTakesKeyboardNobodyHas`).
-    @ObservationIgnored var sidebarRowClicks = 0
+    /// Counts, for each window, the times its shown page was asked to take a keyboard nobody
+    /// has: only the latest ask of a window still hands it over (`shownPageTakesKeyboardNobodyHas`).
+    @ObservationIgnored var pageKeyboardAsks: [SidebarWindowID?: Int] = [:]
+    /// What each browser window showed when its page was last asked (`shownPageFollowsSelection`);
+    /// nil inside for a window that showed nothing.
+    @ObservationIgnored var keyboardShownItems: [SidebarWindowID?: UUID?] = [:]
     /// New Tab in Group: the group ⌘T's new tab joins.
     var commandBarNewTabGroupID: TabGroup.ID?
     /// The ⌘T bar's chip the keyboard is on, after Tab moved into the Tab
@@ -790,8 +793,18 @@ final class BrowserViewModel {
     /// True for a container whose engine data stays when it is deleted: it took over the
     /// startup `Default` folder (RC-0.1.0-602 S-07). Set by the Chromium host.
     @ObservationIgnored var profileKeepsDataOnDelete: ((Profile.ID) -> Bool)?
-    /// Open private windows; never persisted.
-    var privateWindows: [UUID: PrivateWindowModel] = [:]
+    /// Open private windows; never persisted. Each tells the model when it shows another
+    /// of its tabs, so that tab's page takes a keyboard nobody has.
+    var privateWindows: [UUID: PrivateWindowModel] = [:] {
+        didSet {
+            for window in privateWindows.values where window.onShownTabChange == nil {
+                window.onShownTabChange = { [weak self, weak window] in
+                    guard let self, let window else { return }
+                    self.privateWindowShowsAnotherTab(window)
+                }
+            }
+        }
+    }
     var privateWindowOpenRequests: [UUID] = []
     /// Runs when the last window of a private session closes, with that window.
     @ObservationIgnored var onPrivateSessionEnded: ((PrivateWindowModel) -> Void)?
@@ -1507,6 +1520,7 @@ final class BrowserViewModel {
         applyAutoPiPOnTabSwitch()
         let backFromUnload = noteVisibleTabsShown()
         TabThumbnails.shared.tabShown(in: self)
+        shownPageFollowsSelection()
         if store.selectedEaselRef != nil { return }
         if let split = activeSplit {
             for tab in split.tabs {

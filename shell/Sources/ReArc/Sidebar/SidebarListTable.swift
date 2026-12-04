@@ -821,6 +821,10 @@ final class SidebarSelectionKeyView: NSView, NSMenuItemValidation {
     var onCopy: () -> Bool = { false }
     var onCancel: () -> Bool = { false }
     var hasSelection: () -> Bool = { false }
+    /// Rows are selected in this view's window, whether or not a Peek has set them aside:
+    /// the keyboard here is the selection's. Without one this view shows nothing
+    /// (`BrowserViewModel.keyboardIsNobodys`).
+    var holdsSelection: () -> Bool = { false }
 
     /// The keys act on `model`'s selection in the window `window` names. A
     /// Peek in front sets the selection aside (`activeSelectionIDs`): ⌘C
@@ -838,6 +842,7 @@ final class SidebarSelectionKeyView: NSView, NSMenuItemValidation {
             return true
         }
         hasSelection = { [weak model] in model?.activeSelectionIDs(in: window()) != nil }
+        holdsSelection = { [weak model] in model?.store.multiSelection(in: window()) != nil }
     }
 
     override var acceptsFirstResponder: Bool { true }

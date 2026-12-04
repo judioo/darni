@@ -65,6 +65,8 @@ final class PrivateWindowModel: Identifiable {
     var addressFocusRequest = 0
     /// The last request the address field answered. A hidden sidebar has no field: it answers when ⌘L brings it back.
     @ObservationIgnored var addressFocusHandled = 0
+    /// The window shows another of its tabs, by a click, a key or a close (`BrowserViewModel.privateWindows`).
+    @ObservationIgnored var onShownTabChange: (() -> Void)?
 
     init(id: UUID = UUID(), session: UUID, parentProfileID: Profile.ID, tab: PrivateTab,
          opening: PrivateWindowPlacement.Opening = .page, placement: PrivateWindowPlacement.Placement? = nil) {
@@ -125,9 +127,11 @@ final class PrivateWindowModel: Identifiable {
 
     func select(_ id: PrivateTab.ID) {
         guard let tab = tab(withID: id) else { return }
-        if selectedTabID != id { selectedTabID = id }
+        let changed = selectedTabID != id
+        if changed { selectedTabID = id }
         addressText = tab.addressText
         addressError = nil
+        if changed { onShownTabChange?() }
     }
 
     /// ⌃Tab and ⌃⇧Tab: the next or previous tab in the list, round the ends.
@@ -505,12 +509,7 @@ struct PrivateWindowView: View {
                     .addressFieldInput()
                     .focused($addressFocused)
                     .accessibilityLabel("Address")
-                    .onSubmit {
-                        window.submitAddress(
-                            schemes: model.engineHost.navigationSchemes,
-                            provider: model.commandBarServices.searchProvider(for: model.settingsProfileID(for: window.parentProfileID))
-                        )
-                    }
+                    .onSubmit { model.submitPrivateAddress(in: window) }
                 PrivateAddressMark(showsLabel: true)
             }
             .padding(.leading, 9)

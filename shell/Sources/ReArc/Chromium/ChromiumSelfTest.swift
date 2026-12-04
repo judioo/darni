@@ -1938,6 +1938,7 @@ final class ChromiumSelfTest {
             engineA.leaseHolder?.window === first && engineA.attachmentID != nil
         }
         try await shortcutChecks(model: model, store: store, tab: tabA, engine: engineA, base: base, window: first)
+        try await shownTabKeyboardChecks(model: model, store: store, shell: shell, tab: tabA, engine: engineA, base: base, window: first)
         try await settingsWindowChecks(model: model, shell: shell, window: first)
         try await searchEngineChecks(model: model, store: store)
         try await wave33UIChecks(model: model, store: store, tab: tabA, engine: engineA, other: tabB, window: first)
@@ -11244,6 +11245,251 @@ extension ChromiumSelfTest {
 
         loadShellTab(model, store.tab(withID: tab.id) ?? tab, engine, URL(string: "\(base)/a")!)
         try await wait("tab A back on /a", timeout: 20) { engine.pageTitle == Self.titleA && !engine.isLoading }
+    }
+}
+
+// MARK: The keyboard follows the shown tab (QA, 2026-12-03)
+
+extension ChromiumSelfTest {
+    /// The page a window shows has the keyboard, however it came to be shown.
+    ///
+    /// QA, 2026-12-03, on the Chromium host: a tab shown without a click (⌥⌘↓ and ⌥⌘↑,
+    /// ⌃Tab, ⌘1 to ⌘9, ⌘W showing the next tab, a switch of space) left the keyboard with
+    /// the bare window, because the page that had it left the window with its tab. A click
+    /// on a row after Tab had left the page left it on a sidebar that showed no ring. And
+    /// Return in a private window's address field left it with the window. Each case here
+    /// starts with a page holding the keyboard, shows another page the way a person does,
+    /// and then asks two things of the page now shown: its own view is the window's first
+    /// responder, and a plain key pressed after that arrives in it (its own `keydown` log).
+    @MainActor
+    private func shownTabKeyboardChecks(model: BrowserViewModel, store: SidebarStore, shell: ChromiumShell, tab: Tab, engine: ChromiumEngine,
+                                        base: String, window: NSWindow) async throws {
+        guard runtime.capabilities.keyEquivalentEvents else {
+            log("ABI-GAP key_equivalent_events not advertised: the shown tab's keyboard is not checked")
+            return
+        }
+        let delivery: KeyDelivery = await bringToFront(window, for: "the shown tab's keyboard") ? .appKit : .direct
+        let mode = delivery == .appKit ? "posted to the event queue" : "direct dispatch"
+        func press(_ characters: String, keyCode: UInt16, _ flags: NSEvent.ModifierFlags, in host: NSWindow) {
+            self.press(characters, keyCode: keyCode, flags, in: host, model: model, delivery: delivery)
+        }
+        func owner(of host: NSWindow) -> String {
+            guard let responder = host.firstResponder else { return "nobody" }
+            return responder === host ? "the window itself" : NSStringFromClass(Swift.type(of: responder))
+        }
+        func hasKeyboard(_ page: ChromiumEngine, in host: NSWindow) -> Bool {
+            guard page.leaseHolder?.window === host, let view = page.leaseHolder?.pageKeyView else { return false }
+            return host.firstResponder === view
+        }
+        func keys(of page: ChromiumEngine) async -> [String] {
+            let joined = (try? await page.evaluate("window.rearcKeys ? window.rearcKeys.join(',') : ''", in: .page)) as? String ?? ""
+            return joined.split(separator: ",").map(String.init)
+        }
+        /// The page has the keyboard by itself (nothing here gives it), and a plain key reaches it.
+        func expectKeyboard(on page: ChromiumEngine, in host: NSWindow, after what: String) async throws {
+            guard await eventually(timeout: 6, { hasKeyboard(page, in: host) }) else {
+                throw Failure(description: "\(what): the keyboard is with \(owner(of: host)), not with the page of tab \(page.tabID) "
+                    + "(\(page.currentURL?.absoluteString ?? "-"), in the window \(page.leaseHolder?.window === host))")
+            }
+            guard page.pageTitle == "keys" else { return }
+            let before = await keys(of: page).filter { $0 == ":k" }.count
+            let deadline = Date().addingTimeInterval(6)
+            while await keys(of: page).filter({ $0 == ":k" }).count == before {
+                guard Date() < deadline else {
+                    throw Failure(description: "\(what): the page of tab \(page.tabID) is first responder and took no key (keys \(await keys(of: page)))")
+                }
+                guard hasKeyboard(page, in: host) else {
+                    throw Failure(description: "\(what): the page of tab \(page.tabID) lost the keyboard to \(owner(of: host))")
+                }
+                press("k", keyCode: 40, [], in: host)
+                try? await Task.sleep(nanoseconds: 150_000_000)
+            }
+        }
+        /// The start of every case: `page` holds the keyboard because the test put it there.
+        func giveKeyboard(to page: ChromiumEngine, in host: NSWindow) async throws {
+            if delivery == .appKit { host.makeKeyAndOrderFront(nil) }
+            try await wait("tab \(page.tabID)'s page view is up") { page.leaseHolder?.window === host && page.leaseHolder?.pageKeyView != nil }
+            try check(page.focusPage(), "tab \(page.tabID) took no keyboard focus")
+            try await wait("tab \(page.tabID) has the keyboard") { hasKeyboard(page, in: host) }
+        }
+        var results: [String] = []
+
+        // Three tabs of their own, next to each other at the end of Today, each loaded once.
+        var made: [(tab: Tab, page: ChromiumEngine)] = []
+        for number in 1 ... 3 {
+            let added = store.addTab(kind: .today, title: "Keyboard \(number)", url: URL(string: "\(base)/keys?shown=\(number)")!)
+            model.selectTab(added.id)
+            let page = try shellEngine(model, added)
+            try await wait("Keyboard \(number) loaded", timeout: 20) {
+                page.pageTitle == "keys" && !page.isLoading && page.attachmentID != nil && page.leaseHolder?.window === window
+            }
+            made.append((added, page))
+        }
+        func shownPage() throws -> ChromiumEngine {
+            guard let shown = store.selectedTab else { throw Failure(description: "the shown tab's keyboard: the window shows no tab") }
+            return try shellEngine(model, shown)
+        }
+
+        // ⌥⌘↑ and ⌥⌘↓ (Previous Tab, Next Tab).
+        try await giveKeyboard(to: made[2].page, in: window)
+        let arrowFlags: NSEvent.ModifierFlags = [.command, .option, .numericPad, .function]
+        press("\u{F700}", keyCode: 126, arrowFlags, in: window)
+        try await wait("⌥⌘↑ showed another tab") { store.selectedTabID != made[2].tab.id }
+        let previous = try shownPage()
+        try await expectKeyboard(on: previous, in: window, after: "⌥⌘↑")
+        press("\u{F701}", keyCode: 125, arrowFlags, in: window)
+        try await wait("⌥⌘↓ showed the tab below") { store.selectedTabID == made[2].tab.id }
+        try await expectKeyboard(on: made[2].page, in: window, after: "⌥⌘↓")
+        results.append("⌥⌘↑ and ⌥⌘↓")
+
+        // ⌃Tab: the most recent other tab.
+        if store.recentTabSwitcherItems().count > 1 {
+            let expected = store.recentTabSwitcherItems()[1].id
+            press("\t", keyCode: 48, .control, in: window)
+            try await wait("⌃Tab opened the switcher") { model.tabSwitcher != nil }
+            releaseModifiers(in: window, model: model, delivery: delivery)
+            try await wait("releasing ⌃ showed the recent tab") { model.tabSwitcher == nil && store.selectedTabID == expected }
+            try await expectKeyboard(on: try shownPage(), in: window, after: "⌃Tab")
+            results.append("⌃Tab")
+        }
+
+        // ⌘9: the last row, which is Keyboard 3.
+        model.selectTab(made[0].tab.id)
+        try await giveKeyboard(to: made[0].page, in: window)
+        let last = store.displayEntries().last?.id
+        press("9", keyCode: 25, .command, in: window)
+        try await wait("⌘9 showed the last row") { store.selectedItemID == last && last != made[0].tab.id }
+        if store.selectedTabID != nil {
+            try await expectKeyboard(on: try shownPage(), in: window, after: "⌘9")
+            results.append("⌘9")
+        }
+
+        // ⌘W: the tab closes and the one shown in its place has the keyboard.
+        let doomed = store.addTab(kind: .today, title: "Keyboard W", url: URL(string: "\(base)/keys?shown=w")!)
+        model.selectTab(doomed.id)
+        let doomedPage = try shellEngine(model, doomed)
+        try await wait("Keyboard W loaded", timeout: 20) { doomedPage.pageTitle == "keys" && !doomedPage.isLoading && doomedPage.leaseHolder?.window === window }
+        try await giveKeyboard(to: doomedPage, in: window)
+        press("w", keyCode: 13, .command, in: window)
+        try await wait("⌘W closed Keyboard W") { store.tab(withID: doomed.id) == nil }
+        try await wait("a tab shows after ⌘W") { store.selectedTabID != nil }
+        try await expectKeyboard(on: try shownPage(), in: window, after: "⌘W")
+        results.append("⌘W")
+
+        // A switch of space and back: each space shows its own last tab, with the keyboard.
+        let firstSpace = store.activeSpaceID
+        let other = store.addSpace(name: "Keyboard", profileID: store.activeProfileID)
+        let away = store.addTab(kind: .today, title: "Keyboard away", url: URL(string: "\(base)/keys?shown=away")!, in: other.id)
+        model.selectSpace(other.id)
+        model.selectTab(away.id)
+        let awayPage = try shellEngine(model, away)
+        try await wait("Keyboard away loaded in the other space", timeout: 20) {
+            store.activeSpaceID == other.id && awayPage.pageTitle == "keys" && !awayPage.isLoading && awayPage.leaseHolder?.window === window
+        }
+        try await giveKeyboard(to: awayPage, in: window)
+        let digits: [UInt16] = [18, 19, 20, 21, 23, 22, 26, 28, 25]
+        if let firstIndex = store.spacesInActiveProfile.firstIndex(where: { $0.id == firstSpace }),
+           let otherIndex = store.spacesInActiveProfile.firstIndex(where: { $0.id == other.id }), max(firstIndex, otherIndex) < digits.count {
+            press("\(firstIndex + 1)", keyCode: digits[firstIndex], .control, in: window)
+            try await wait("⌃\(firstIndex + 1) switched to the first space") { store.activeSpaceID == firstSpace }
+            try await wait("the first space shows a tab") { store.selectedTabID != nil }
+            try await expectKeyboard(on: try shownPage(), in: window, after: "a switch of space")
+            press("\(otherIndex + 1)", keyCode: digits[otherIndex], .control, in: window)
+            try await wait("⌃\(otherIndex + 1) switched back") { store.activeSpaceID == other.id && store.selectedTabID == away.id }
+            try await expectKeyboard(on: awayPage, in: window, after: "the switch of space back")
+            results.append("a switch of space, both ways")
+        }
+        model.selectSpace(firstSpace)
+        releaseEngineAndClose(model, store, away)
+        _ = store.removeSpace(other.id)
+        try await wait("back in the first space") { store.activeSpaceID == firstSpace && store.selectedTabID != nil }
+
+        // Tab has left the page: the sidebar's key view has the keyboard and shows no ring.
+        // A click on a row gives the clicked tab's page the keyboard, as Arc does.
+        model.selectTab(made[0].tab.id)
+        try await giveKeyboard(to: made[0].page, in: window)
+        guard let rowKeys = window.contentView?.firstDescendant(ofType: SidebarRowKeyView.self) else {
+            throw Failure(description: "the shown tab's keyboard: the sidebar's key view is not in the window")
+        }
+        try check(window.makeFirstResponder(rowKeys) && rowKeys.rowID == nil && model.sidebarKeyboardRow(in: store.keyWindowID) == nil,
+                  "the sidebar's key view did not take the keyboard without a row, as Tab gives it")
+        model.handleRowClick(made[1].tab.id, in: store.keyWindowID, modifiers: []) { model.selectTab(made[1].tab.id) }
+        try await wait("the click showed Keyboard 2") { store.selectedTabID == made[1].tab.id }
+        try await expectKeyboard(on: made[1].page, in: window, after: "a click on a row after Tab had left the page")
+        try check(model.sidebarKeyboardRow(in: store.keyWindowID) == nil, "the click put a ring on a row")
+        // The same click on the shown tab's own row.
+        try check(window.makeFirstResponder(rowKeys) && rowKeys.rowID == nil, "the sidebar's key view did not take the keyboard a second time")
+        model.handleRowClick(made[1].tab.id, in: store.keyWindowID, modifiers: []) { model.selectTab(made[1].tab.id) }
+        try await expectKeyboard(on: made[1].page, in: window, after: "a click on the shown tab's row after Tab had left the page")
+        // With the ring showing, a click moves the ring and the sidebar keeps the keyboard, as before.
+        try check(model.holdKeyboard(onSidebarRow: made[1].tab.id, in: window), "the sidebar did not take the keyboard on Keyboard 2's row")
+        model.handleRowClick(made[2].tab.id, in: store.keyWindowID, modifiers: []) { model.selectTab(made[2].tab.id) }
+        try await wait("the click with the ring showed Keyboard 3") { made[2].page.leaseHolder?.window === window }
+        try await Task.sleep(nanoseconds: UInt64((Double(BrowserViewModel.pageKeyboardAttempts) * BrowserViewModel.pageKeyboardInterval + 0.3) * 1_000_000_000))
+        try check(window.firstResponder === rowKeys && model.sidebarKeyboardRow(in: store.keyWindowID) == made[2].tab.id,
+                  "with the ring showing, a click left the keyboard with \(owner(of: window)) and the ring on "
+                  + "\(String(describing: model.sidebarKeyboardRow(in: store.keyWindowID)))")
+        results.append("a click on a row after Tab had left the page (and the ring still follows a click)")
+        model.restorePageFocus()
+        try await wait("Esc's way back to the page") { hasKeyboard(made[2].page, in: window) }
+
+        // A private window: Return in its address field, for the first tab and a ⌘T tab, then ⌥⌘↑.
+        let privateWindow = model.openPrivateWindow()
+        try await wait("the private window on screen", timeout: 20) { privateWindow.hostWindow?.isVisible == true }
+        guard let host = privateWindow.hostWindow else { throw Failure(description: "the shown tab's keyboard: the private window has no NSWindow") }
+        let placeholder = AddressFieldCopy.privateSidebarPlaceholder
+        func submitAddress(_ address: String, what: String) async throws {
+            try await wait("\(what): the address field") { AddressFieldAutoFill.field(in: host, placeholder: placeholder) != nil }
+            let field = AddressFieldAutoFill.field(in: host, placeholder: placeholder)
+            let typing = delivery == .appKit
+                ? await eventually(timeout: 5, { field?.currentEditor() != nil && host.firstResponder === field?.currentEditor() }) : false
+            if typing, let editor = field?.currentEditor() as? NSTextView {
+                editor.selectAll(nil)
+                editor.insertText(address, replacementRange: editor.selectedRange())
+                try await wait("\(what): the address is typed") { privateWindow.addressText == address }
+                press("\r", keyCode: 36, [], in: host)
+            } else {
+                // No key window: what Return in the field calls.
+                privateWindow.addressText = address
+                model.submitPrivateAddress(in: privateWindow)
+            }
+            guard let page = privateWindow.engine as? ChromiumEngine else { throw Failure(description: "\(what): no Chromium page") }
+            try await wait("\(what): \(address) loaded", timeout: 20) {
+                page.currentURL?.absoluteString == address && page.pageTitle == "keys" && !page.isLoading && page.leaseHolder?.window === host
+            }
+            try await expectKeyboard(on: page, in: host, after: what)
+        }
+        try await submitAddress("\(base)/keys?private=1", what: "Return in a new private window's address field")
+        let firstPrivate = privateWindow.selectedTabID
+        model.newPrivateTab(in: privateWindow)
+        try await wait("⌘T's private tab") { privateWindow.tabs.count == 2 && privateWindow.selectedTabID != firstPrivate }
+        try await submitAddress("\(base)/keys?private=2", what: "Return in the address field of a private window's new tab")
+        press("\u{F700}", keyCode: 126, arrowFlags, in: host)
+        try await wait("⌥⌘↑ showed the private window's first tab") { privateWindow.selectedTabID == firstPrivate }
+        if let page = privateWindow.engine as? ChromiumEngine {
+            try await expectKeyboard(on: page, in: host, after: "⌥⌘↑ in a private window")
+        }
+        results.append("a private window: Return in the address field (first tab and a new tab), then ⌥⌘↑")
+        let key = (privateWindow.engine as? ChromiumEngine)?.profileKey
+        shell.closeWindow(host)
+        try await wait("the private window closed", timeout: 20) {
+            model.privateWindows.isEmpty && key.map { self.runtime.engineProfileID(for: $0) == nil } != false
+        }
+        window.makeKeyAndOrderFront(nil)
+
+        // The step's tabs go, and tab A is shown again for the steps after.
+        for entry in made { releaseEngineAndClose(model, store, entry.tab) }
+        model.selectTab(tab.id)
+        try await wait("tab A shown after the shown tab's keyboard step") { engine.leaseHolder?.window === window && engine.attachmentID != nil }
+        log("PASS the shown tab has the keyboard (real key events, \(mode)): after " + results.joined(separator: "; ")
+            + " the page then shown was first responder by itself and took a plain key")
+    }
+
+    /// Closes a tab the step made, with its page.
+    @MainActor
+    private func releaseEngineAndClose(_ model: BrowserViewModel, _ store: SidebarStore, _ tab: Tab) {
+        guard store.tab(withID: tab.id) != nil else { return }
+        model.closeTab(tab.id)
     }
 }
 

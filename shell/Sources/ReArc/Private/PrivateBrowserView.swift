@@ -268,10 +268,7 @@ struct PrivateSidebarView: View {
                 .focused($addressFocused)
                 .accessibilityLabel("Address")
                 .onSubmit {
-                    window.submitAddress(
-                        schemes: model.engineHost.navigationSchemes,
-                        provider: model.commandBarServices.searchProvider(for: model.settingsProfileID(for: window.parentProfileID))
-                    )
+                    model.submitPrivateAddress(in: window)
                     if window.addressError == nil { addressFocused = false }
                 }
             ReaderAddressButton(model: model, pageID: tab.id, engine: engine, ink: chrome.secondaryText, size: 11)
