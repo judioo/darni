@@ -3,6 +3,8 @@
 
   clean-selftest-debugger-log.py                       count only (the default); changes nothing
   clean-selftest-debugger-log.py --apply --owner-agreed  remove the lines
+  clean-selftest-debugger-log.py --apply --owner-agreed --include-partial-fixtures
+                                                       remove the partial runs' lines as well
 
 Until 2026-12-04 every whole self-test appended thirteen lines to the person's
 `~/Library/Application Support/ReArc/debugger.log`: the debugger sessions of its fixture
@@ -19,9 +21,16 @@ removed only when both hold:
 - its extension id is the id of a fixture folder found on this Mac, and
 - that id has exactly thirteen lines in the log, which is one whole self-test.
 
-Everything else stays: a fixture id with another number of lines (a run that stopped early),
-an id with no fixture folder (it may be an extension of the person's own), and any line this
-does not understand. A fixture folder macOS has already cleared away leaves its lines in place.
+Everything else stays: an id with no fixture folder (it may be an extension of the person's
+own), and any line this does not understand. A fixture folder macOS has already cleared away
+leaves its lines in place. No switch reaches those lines.
+
+Partial runs. A fixture id with another number of lines (a self-test that stopped early) is
+attributed as surely as a whole run: its folder is on disk. Its lines stay unless
+`--include-partial-fixtures` is given, and that switch is honoured only together with
+`--apply --owner-agreed` (security MERGE-2bc5a20fe..cdf447605, addendum). The count lists each
+such id with its number of lines, since an id named from a fixture folder is the self-test's,
+not the person's.
 
 When. Only with `--apply --owner-agreed`, which says the person was offered this and said yes,
 and only while no Darni of theirs is running (the process the engine's `SingletonLock` names in
@@ -29,7 +38,8 @@ their profile folder is gone): a running Darni appends to the file. The file is 
 step by a new one with the same mode, and the old one is first copied, readable by the person
 only, to `~/Library/Caches/rearc-qa/qd01/` (`--backup-dir`).
 
-Only counts are printed: no line, no id, no tab.
+Only counts are printed, and the ids of the partial runs' fixtures: no line, no tab, and no id
+that is not a fixture's.
 
 Exit status: 0 done, or counted; 1 refused (a Darni is running, no agreement, not a plain file
 of this user's); 64 wrong usage.
@@ -81,8 +91,9 @@ def line_id(line):
     return match.group(1) if match else None
 
 
-def plan(lines, fixtures):
-    """Which lines go. Returns (keep, counts): `keep` is one flag for each line."""
+def plan(lines, fixtures, include_partial=False):
+    """Which lines go. Returns (keep, counts): `keep` is one flag for each line. Only ids of
+    fixture folders found on disk ever go: whole runs, and partial ones with `include_partial`."""
     per_id = {}
     for line in lines:
         found = line_id(line)
@@ -91,13 +102,16 @@ def plan(lines, fixtures):
     whole = {found for found, count in per_id.items() if found in fixtures and count == LINES_OF_A_WHOLE_RUN}
     partial = {found for found in per_id if found in fixtures and found not in whole}
     other = {found for found in per_id if found not in fixtures}
-    keep = [line_id(line) not in whole for line in lines]
+    going = whole | partial if include_partial else whole
+    keep = [line_id(line) not in going for line in lines]
     counts = {
         "lines": len(lines),
         "whole_ids": len(whole), "whole_lines": sum(per_id[found] for found in whole),
         "partial_ids": len(partial), "partial_lines": sum(per_id[found] for found in partial),
         "other_ids": len(other), "other_lines": sum(per_id[found] for found in other),
         "unread_lines": sum(1 for line in lines if line_id(line) is None),
+        "partial": sorted((found, per_id[found]) for found in partial),
+        "going_lines": sum(per_id[found] for found in going),
     }
     return keep, counts
 
@@ -116,12 +130,15 @@ def running_darni(data_folder):
     return int(digits) if result.stdout.strip() else None
 
 
-def say(counts, fixtures_found):
+def say(counts, fixtures_found, include_partial):
     print(f"fixture folders found in the temporary directory: {fixtures_found}")
     print(f"lines in the log: {counts['lines']}")
     print(f"  the self-test's, whole runs: {counts['whole_lines']} lines of {counts['whole_ids']} fixture ids "
           f"({LINES_OF_A_WHOLE_RUN} lines each)")
-    print(f"  kept: {counts['partial_lines']} lines of {counts['partial_ids']} fixture ids with another number of lines")
+    partial_head = "the self-test's, partial runs" if include_partial else "kept unless --include-partial-fixtures"
+    print(f"  {partial_head}: {counts['partial_lines']} lines of {counts['partial_ids']} fixture ids with another number of lines")
+    for found, count in counts["partial"]:
+        print(f"    fixture {found}: {count} lines")
     print(f"  kept: {counts['other_lines']} lines of {counts['other_ids']} ids that are no fixture found on this Mac")
     print(f"  kept: {counts['unread_lines']} lines that are not debugger session lines")
 
@@ -134,6 +151,8 @@ def main(argv=None):
     parser.add_argument("--backup-dir", default=str(home / "Library" / "Caches" / "rearc-qa" / "qd01"))
     parser.add_argument("--apply", action="store_true", help="remove the lines (the default only counts)")
     parser.add_argument("--owner-agreed", action="store_true", help="the person was offered this clean-up and agreed")
+    parser.add_argument("--include-partial-fixtures", action="store_true",
+                        help="with --apply --owner-agreed: remove the lines of fixture ids with another number of lines as well")
     try:
         arguments = parser.parse_args(argv)
     except SystemExit as stop:
@@ -152,11 +171,14 @@ def main(argv=None):
         original = handle.read()
     lines = original.decode("utf-8", errors="surrogateescape").splitlines(keepends=True)
     fixtures = fixture_ids(arguments.fixtures)
-    keep, counts = plan(lines, fixtures)
-    say(counts, len(fixtures))
+    # Honoured only together with --apply --owner-agreed; a dry run with it only says what it would add.
+    partial = arguments.include_partial_fixtures and arguments.apply and arguments.owner_agreed
+    keep, counts = plan(lines, fixtures, include_partial=partial)
+    say(counts, len(fixtures), partial)
 
     if not arguments.apply:
         print(f"dry run: nothing was changed. {counts['whole_lines']} lines would be removed with --apply --owner-agreed, "
+              f"{counts['whole_lines'] + counts['partial_lines']} with --include-partial-fixtures as well, "
               "at a quit of the person's Darni.")
         return 0
     if not arguments.owner_agreed:
@@ -166,7 +188,7 @@ def main(argv=None):
     if holder is not None:
         print(f"refused: the person's Darni is running (pid {holder}) and appends to this file; run this at its quit", file=sys.stderr)
         return 1
-    if counts["whole_lines"] == 0:
+    if counts["going_lines"] == 0:
         print("nothing to remove")
         return 0
 
@@ -196,7 +218,7 @@ def main(argv=None):
         except OSError:
             pass
         raise
-    print(f"removed {counts['whole_lines']} lines; {counts['lines'] - counts['whole_lines']} left. The file as it was: {backup}")
+    print(f"removed {counts['going_lines']} lines; {counts['lines'] - counts['going_lines']} left. The file as it was: {backup}")
     return 0
 
 
