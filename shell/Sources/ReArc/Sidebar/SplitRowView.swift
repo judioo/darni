@@ -106,7 +106,7 @@ struct SplitRowView<Menu: View>: View {
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
-                .help("Mute tab")
+                .darniHelp("Mute tab")
             }
             if isHovering, !isRenaming {
                 closeButton(help: "Close Split View", size: 16, action: onCloseSplit)
@@ -116,7 +116,7 @@ struct SplitRowView<Menu: View>: View {
         .contentShape(Rectangle())
         .onTapGesture(perform: onSelectSplit)
         .simultaneousGesture(TapGesture(count: 2).onEnded { isRenaming = true })
-        .help("\(split.displayTitle)\nDouble-click to rename")
+        .darniHelp("\(split.displayTitle)\nDouble-click to rename")
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(split.displayTitle), split view of \(split.tabs.count) tabs")
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
@@ -180,7 +180,7 @@ struct SplitRowView<Menu: View>: View {
                 .frame(width: size, height: size)
         }
         .buttonStyle(.plain)
-        .help(help)
+        .darniHelp(help)
         .accessibilityLabel(help)
     }
 }
@@ -243,7 +243,7 @@ private struct SplitPaneChip: View {
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
-                .help("Mute tab")
+                .darniHelp("Mute tab")
             }
             if showsClose {
                 Button {
@@ -255,7 +255,7 @@ private struct SplitPaneChip: View {
                         .frame(width: 12, height: 12)
                 }
                 .buttonStyle(.plain)
-                .help("Close pane (⌥-click to unsplit)")
+                .darniHelp("Close pane (⌥-click to unsplit)")
                 .accessibilityLabel("Close pane")
             }
         }
@@ -273,7 +273,7 @@ private struct SplitPaneChip: View {
             onHover($0)
         }
         .onDisappear { onHover(false) }
-        .help(WelcomePageAddress.tooltip(title: tab.displayTitle, url: tab.url))
+        .darniHelp(WelcomePageAddress.tooltip(title: tab.displayTitle, url: tab.url))
         .accessibilityElement(children: .combine)
         .accessibilityLabel(tab.displayTitle)
         .accessibilityAddTraits(isFocused ? [.isButton, .isSelected] : .isButton)

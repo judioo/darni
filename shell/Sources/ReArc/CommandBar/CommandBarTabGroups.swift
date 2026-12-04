@@ -131,7 +131,7 @@ struct CommandBarTabGroupsSection: View {
                     .foregroundStyle(secondary)
             }
             CommandBarKeycap(title: choosing ? "↩" : "Tab", dark: dark)
-                .help(choosing ? "Return adds the group. The arrow keys move between groups, Esc goes back to the field."
+                .darniHelp(choosing ? "Return adds the group. The arrow keys move between groups, Esc goes back to the field."
                                : "Press Tab to choose a group with the keyboard")
                 .accessibilityHidden(true)
         }
@@ -203,7 +203,7 @@ private struct CommandBarTabGroupChip: View {
         .onHover { isHovering = $0 }
         .contextMenu { TabGroupCommandBarMenu(model: model, groupID: row.id) }
         .modifier(TabGroupEditorPopover(model: model, anchorID: row.id, arrowEdge: .bottom))
-        .help("Add “\(row.name)” (\(row.countText)) to this space")
+        .darniHelp("Add “\(row.name)” (\(row.countText)) to this space")
         .accessibilityLabel("Tab group \(row.name), \(row.countText)")
         .accessibilityHint("Adds the group to this space")
         .accessibilityAddTraits(isHighlighted ? [.isButton, .isSelected] : .isButton)

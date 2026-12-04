@@ -146,7 +146,7 @@ private struct RecentDownloadRow: View {
         .onTapGesture(perform: open)
         .onDrag { DownloadDrag.provider(for: record.targetPath) }
         // The file's and its folder's names: the path would show the person's folders.
-        .help(DownloadLocationText.tooltip(fileName: record.fileName, targetPath: record.targetPath))
+        .darniHelp(DownloadLocationText.tooltip(fileName: record.fileName, targetPath: record.targetPath))
         .accessibilityAddTraits(.isButton)
         .accessibilityLabel("\(record.fileName), \(time)")
     }

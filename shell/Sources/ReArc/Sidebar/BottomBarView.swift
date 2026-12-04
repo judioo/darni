@@ -149,7 +149,7 @@ struct BottomBarView: View {
             Circle()
                 .fill(model.syncStatusColor)
                 .frame(width: 6, height: 6)
-                .help(model.syncStatusHelp)
+                .darniHelp(model.syncStatusHelp)
                 .padding(.trailing, 8)
         }
 
@@ -415,7 +415,7 @@ private struct SpaceIconButton: View {
             .overlay(alignment: .topTrailing) {
                 if model.debuggedSpaceIDs.contains(space.id) {
                     Circle().fill(DebuggerMarker.color).frame(width: 5, height: 5).offset(x: 3, y: -3)
-                        .help(DebuggerSessionText.spaceHelp)
+                        .darniHelp(DebuggerSessionText.spaceHelp)
                 }
             }
             .frame(width: width, height: 24)

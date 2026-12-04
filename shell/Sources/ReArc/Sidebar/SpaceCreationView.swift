@@ -113,7 +113,7 @@ struct SpaceCreationPage: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("Choose an icon")
+            .darniHelp("Choose an icon")
             .accessibilityLabel("Choose an icon")
             .popover(isPresented: $choosingIcon, arrowEdge: .trailing) { iconPicker }
             TextField(Self.namePlaceholder, text: draft.name)
@@ -184,7 +184,7 @@ struct SpaceCreationPage: View {
                     get: { current.createsOwnContainer },
                     set: { draft.wrappedValue.createsOwnContainer = $0 }
                 ))
-                .help(ContainerChip.help)
+                .darniHelp(ContainerChip.help)
             } label: {
                 let name = model.store.profile(withID: current.profileID)?.name ?? "Profile"
                 Text(current.createsOwnContainer ? "\(name) · Container" : name)
@@ -198,7 +198,7 @@ struct SpaceCreationPage: View {
             Image(systemName: "info.circle")
                 .font(.system(size: 11))
                 .foregroundStyle(chrome.secondaryText)
-                .help(current.createsOwnContainer
+                .darniHelp(current.createsOwnContainer
                       ? "The space is in this profile, with its own container: its own cookies, sign-ins and site data"
                       : "The space's tabs use this profile's cookies, history and favorites")
         }

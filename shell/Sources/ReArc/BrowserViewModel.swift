@@ -245,8 +245,15 @@ final class BrowserViewModel {
     /// The bar's width on screen: where its Tab Groups chips wrap.
     var commandBarWidth = CommandBarOverlay.arcWidth
     /// Answers "Delete tab group?" and "Close tab and delete group?" in the
-    /// alert's place (tests).
+    /// question's place, at once (tests).
     @ObservationIgnored var answerTabGroupDeletion: ((TabGroupDeletionQuestion) -> TabGroupDeletionAnswer)?
+    /// The "Delete tab group?" question that is up in the key window, and what
+    /// follows its answer (`askTabGroupDeletion`, `TabGroupDeletionPrompt`). Setting it
+    /// asks: the question is the key browser window's from then, and is withdrawn as Cancel
+    /// when that window closes (`BrowserViewModel+QuestionWindow`).
+    var pendingTabGroupDeletion: PendingTabGroupDeletion? {
+        didSet { if pendingTabGroupDeletion == nil { questionGone(.tabGroupDeletion) } else { questionAsked(.tabGroupDeletion) } }
+    }
     /// Settings › Advanced: reopen every window of the last session at launch.
     var restoresWindows = WindowRestorePreference.isEnabled(in: .standard) {
         didSet { externalLinkDefaults.set(restoresWindows, forKey: WindowRestorePreference.defaultsKey) }
@@ -483,10 +490,16 @@ final class BrowserViewModel {
     var renameHint: (tabID: Tab.ID, shownAt: Date)?
     var pendingDeletion: SidebarDeletionRequest?
     /// A space waiting for confirmation to move to another profile.
-    var pendingSpaceProfileChange: SpaceProfileChange?
+    var pendingSpaceProfileChange: SpaceProfileChange? {
+        didSet { spaceProfileChangeAsked(was: oldValue) }
+    }
     /// Rows moving to a space of another profile, as the question about them was last
     /// stored. Read and write `pendingProfileMove`, which leaves out rows that have gone.
     var askedProfileMove: SidebarProfileMove?
+    /// The browser window each question that waits was asked in: it goes when that window
+    /// closes (`BrowserViewModel+QuestionWindow`). None for a question not asked, and for
+    /// one asked while no browser window was on record as the key one.
+    @ObservationIgnored var questionWindows: [BrowserQuestion: SidebarWindowID] = [:]
     /// The latest watch on those rows (`watchProfileMoveRows`); an older one does nothing.
     @ObservationIgnored var profileMoveWatch = 0
     @ObservationIgnored var autoArchiveTimer: Timer?
@@ -1313,7 +1326,14 @@ final class BrowserViewModel {
         refreshNowPlaying()
     }
 
+    /// Close Split View. A tab group's only member asks first, as its last
+    /// tab does ("Close tabs and delete group?"): the count is of tabs.
     func closeSplit(_ splitID: SplitViewItem.ID) {
+        guard store.tabGroupID(holding: splitID) != nil else { return closeSplitNow(splitID) }
+        takingFromTabGroups([splitID], closing: true) { [weak self] in self?.closeSplitNow(splitID) }
+    }
+
+    private func closeSplitNow(_ splitID: SplitViewItem.ID) {
         if let split = store.split(withID: splitID) {
             split.tabs.forEach { tab in
                 engineHost.remove(tab.id)
@@ -1345,6 +1365,12 @@ final class BrowserViewModel {
         if store.selectedTab == nil {
             newTab()
         }
+        // The person's own command: a blank pane that joins a split in an extension's tab
+        // group is told to the engine as their edit (tab/116), as a drag into the group is.
+        store.personsGroupEdit { addSplitViewNow(orientation: orientation) }
+    }
+
+    private func addSplitViewNow(orientation: SplitLayoutOrientation) {
         guard let anchorTab = store.selectedTab else { return }
         let sectionKind: Tab.Kind = anchorTab.kind == .pinned ? .pinned : .today
         if let existing = store.splitContaining(tabID: anchorTab.id)?.split {
@@ -1957,7 +1983,7 @@ final class BrowserViewModel {
         guard let session = peekSession, let anchor = peekSplitAnchor,
               let space = store.spaceContaining(tabID: anchor) else { return }
         let tab = adoptPeekAsTab(session, in: space)
-        if let split = store.splitTab(tab.id, with: anchor) {
+        if let split = store.personsGroupEdit({ store.splitTab(tab.id, with: anchor) }) {
             store.setSplitFocus(splitID: split.id, tabID: tab.id)
         } else {
             store.selectTab(tab.id)
@@ -2339,18 +2365,19 @@ final class BrowserViewModel {
     /// (no `webui_daily_pages` for the daily-use hosts) do nothing.
     func openBrowserPage(_ page: BrowserInternalPage) {
         guard page.isAvailable(engine: engineHost.navigationSchemes) else { return }
-        // About to clear history: the Task Manager drops the closed tabs it keeps for 10 minutes,
-        // and every tab's "opened in Darni" mark goes (the engine doesn't say when the page has cleared).
-        if page == .clearBrowsingData {
-            taskManager.forgetClosedTabs()
-            clearTabOpenedMarks()
-        }
+        let shown: Tab
         if let existing = store.displayTabs().first(where: { page.isShown(by: $0.url) }) {
             store.updateTab(existing.id, title: page.title, url: page.url)
             store.focusTab(existing.id)
+            shown = existing
         } else {
-            let tab = store.addTab(kind: .today, title: page.title, url: page.url)
-            store.selectTab(tab.id)
+            shown = store.addTab(kind: .today, title: page.title, url: page.url)
+            store.selectTab(shown.id)
+        }
+        // About to clear the data of the profile the page opens in: Darni forgets what it keeps of
+        // its own now (the engine doesn't say when, what or whether the page clears; security CL-01).
+        if page == .clearBrowsingData {
+            forgetClearedBrowsingData(.profile(profileID(for: shown)))
         }
         loadSelectedIfNeeded()
     }

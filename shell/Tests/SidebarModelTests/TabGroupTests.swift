@@ -214,14 +214,17 @@ final class TabGroupTests: XCTestCase {
         XCTAssertNotNil(f.store.tabGroup(withID: row.groupID), "an empty group stays")
     }
 
-    func testAGroupsTabJoinsASplitOnlyAfterLeavingTheGroup() throws {
+    /// A group's tab joins a split outside its group only after leaving the group. The other
+    /// way round is allowed since splits can live in groups (owner, 2026-12-03): a tab dropped
+    /// on a group's tab makes the split in the group (`TabGroupSplitTests`).
+    func testAGroupsTabJoinsASplitOutsideItsGroupOnlyAfterLeavingTheGroup() throws {
         let f = makeStore()
         _ = try XCTUnwrap(f.store.createTabGroup(containing: [f.docs]))
         XCTAssertFalse(f.store.canCombineIntoSplit(f.docs, onto: f.mail))
-        XCTAssertFalse(f.store.canCombineIntoSplit(f.mail, onto: f.docs))
         XCTAssertNil(f.store.splitTab(f.docs, with: f.mail))
         XCTAssertNil(f.store.createSplit(tabIDs: [f.docs, f.mail], orientation: .horizontal, in: f.home))
-        XCTAssertFalse(f.store.canSplit(selection: [f.docs, f.mail]))
+        XCTAssertFalse(f.store.canSplit(selection: [f.mail, f.docs]))
+        XCTAssertTrue(f.store.canCombineIntoSplit(f.mail, onto: f.docs), "onto the group's tab: the split is made in the group")
         XCTAssertTrue(f.store.pinTab(f.docs), "Pin Tab takes it out of the group")
         XCTAssertNil(f.store.tabGroupID(holding: f.docs))
         XCTAssertEqual(f.store.kind(of: f.docs), .pinned)

@@ -71,7 +71,7 @@ struct ContainerChip: View {
                 .fixedSize(horizontal: true, vertical: false)
             }
         }
-        .help("\(Self.help) — \(label.name)")
+        .darniHelp("\(Self.help) — \(label.name)")
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Container: \(label.name)")
     }
@@ -234,7 +234,7 @@ private struct ContainerMark: ViewModifier {
                 }
             // The badge has the tooltip; without one the ring does.
             if badge == nil {
-                marked.help("\(ContainerChip.help) — \(label.name)")
+                marked.darniHelp("\(ContainerChip.help) — \(label.name)")
             } else {
                 marked
             }

@@ -37,13 +37,13 @@ struct EngineLaunchOptions: Equatable {
     static let releaseVerificationEnvironmentKey = "REARC_RELEASE_VERIFICATION"
 
     static let engineFlagPrefix = "--rearc-engine="
-    static let selfTestFlag = "--rearc-selftest"
+    static let selfTestFlag = ShellDataLocation.selfTestFlag
     /// `--rearc-launch-probe=PATH`: start like a normal launch, write what
     /// happened to PATH at `ready`, then quit. Not an engine choice.
-    static let launchProbeFlagPrefix = "--rearc-launch-probe="
+    static let launchProbeFlagPrefix = ShellDataLocation.launchProbeFlagPrefix
     /// `--rearc-bench[=ui,page,memory,launch-child]`: the perf-0 benchmark
     /// (ChromiumBench). Implies the Chromium engine; never with `--rearc-selftest`.
-    static let benchFlag = "--rearc-bench"
+    static let benchFlag = ShellDataLocation.benchFlag
     static let environmentKey = "REARC_ENGINE"
     static let infoPlistKey = "ReArcDefaultEngine"
     static let principalClassKey = "NSPrincipalClass"

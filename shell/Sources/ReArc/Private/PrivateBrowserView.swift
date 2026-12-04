@@ -106,6 +106,8 @@ struct PrivateBrowserWindowView: View {
         // The private theme, the same in light and dark appearance (`PrivateWindowTheme`).
         .background(ThemeLayerView(theme: PrivateWindowTheme.theme, dark: true).ignoresSafeArea())
         .privateWindowLook()
+        // No tooltip over a question's dimming, as in a browser window (`darniHelp`).
+        .coversHelpUnderQuestion(model, sidebar: sidebar)
         .background(PrivateWindowReader(window: window))
         .background(WindowKeyObserver(onBecameKey: { model.privateWindowBecameKey(window.id) }, onClose: {}))
         // The traffic lights where a browser window has them, level with back, forward and
@@ -277,7 +279,7 @@ struct PrivateSidebarView: View {
                     .buttonStyle(.plain)
                     .font(.system(size: 11).monospacedDigit())
                     .foregroundStyle(chrome.secondaryText)
-                    .help("Page zoom. Click to reset to 100% (⌘0)")
+                    .darniHelp("Page zoom. Click to reset to 100% (⌘0)")
             }
             // The main window's site controls button: here it opens the extensions
             // allowed in private windows and the site's settings, with or without a site.
@@ -290,7 +292,7 @@ struct PrivateSidebarView: View {
             }
             .buttonStyle(.plain)
             .background(AnchorReader { siteControlsAnchor = $0 })
-            .help(site.map { "Site controls for \($0.host)" } ?? "Site controls and extensions")
+            .darniHelp(site.map { "Site controls for \($0.host)" } ?? "Site controls and extensions")
             .accessibilityLabel("Site controls")
             .popover(isPresented: $showsSiteControls, arrowEdge: .bottom) {
                 PrivateSiteControlsView(model: model, window: window, engine: engine, site: site, anchor: siteControlsAnchor) {
@@ -340,7 +342,7 @@ struct PrivateSidebarView: View {
         }
         .padding(.horizontal, 18)
         .frame(height: SidebarMetrics.headerHeight)
-        .help("Private window: cookies and site data are discarded when it closes")
+        .darniHelp("Private window: cookies and site data are discarded when it closes")
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Private window")
         .accessibilityAddTraits(.isHeader)
@@ -417,7 +419,7 @@ extension BrowserViewModel {
 
     /// The key browser window in front, or a new one when none is open.
     func bringBrowserWindowForward() {
-        if let browser = store.keyWindowID, browserWindowRefs.contains(where: { $0.id == browser && $0.window != nil }) {
+        if let browser = store.keyWindowID, openBrowserWindow(browser) != nil {
             windowPresenter?.focusBrowserWindow(browser)
         } else {
             windowPresenter?.presentBrowserWindow()
@@ -470,7 +472,7 @@ struct PrivateSiteControlsView: View {
                         .buttonStyle(.plain)
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(.secondary)
-                        .help("Manage Extensions")
+                        .darniHelp("Manage Extensions")
                         .accessibilityLabel("Manage Extensions")
                 }
                 // Always here, tiles or none: opening it asks the engine for this tab's list again.

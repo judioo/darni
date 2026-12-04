@@ -15,6 +15,17 @@ public enum ExtensionTabMoveDecision: Equatable, Sendable {
 }
 
 public enum ExtensionTabMove {
+    /// The first question of every move request (`tabs.move`, and `windows.create` with a
+    /// `tabId`, which both reach the shell as a request of kind 5): is the engine's tab a row an
+    /// extension may move at all? A pane of a split is not, wherever its split is: a move to
+    /// another window would take it out of its split, and of its group (security, tab/122
+    /// addition A). The request then fails as any declined move does, with no new text.
+    public static func refusal(forTab tabID: UUID, in store: SidebarStore) -> String? {
+        if store.paneSplitID(of: tabID) != nil { return "a pane of a split view" }
+        guard case .tab? = store.entry(withID: tabID) else { return "not a sidebar tab" }
+        return nil
+    }
+
     /// - `kind`: the tab's kind. Only a Today tab moves, so a move never makes
     ///   a tab pinned, a favorite or part of a split, and never pushes one into
     ///   synced records by itself.

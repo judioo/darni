@@ -35,7 +35,7 @@ struct FinishSetupCard: View {
             }
             .buttonStyle(.plain)
             .onHover { isHovering = $0 }
-            .help("Import from another browser")
+            .darniHelp("Import from another browser")
             .accessibilityLabel("Finish setup. Bring over your tabs from Arc, Chrome or Brave.")
             .accessibilityIdentifier("finishSetupButton")
 
@@ -74,7 +74,7 @@ struct SidebarCardDismissButton: View {
         .buttonStyle(.plain)
         .onHover { isHovering = $0 }
         .animation(.easeOut(duration: 0.12), value: isHovering)
-        .help(help)
+        .darniHelp(help)
         .accessibilityLabel(label)
         .accessibilityIdentifier(identifier)
     }

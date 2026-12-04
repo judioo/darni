@@ -123,7 +123,7 @@ struct LibrarySpacesPage: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .help("New Space…")
+        .darniHelp("New Space…")
         .accessibilityLabel("New Space")
     }
 }
@@ -201,7 +201,7 @@ private struct LibrarySpaceCard: View {
             }
             .buttonStyle(.plain)
             .opacity(0.6)
-            .help("Edit Theme and Icon…")
+            .darniHelp("Edit Theme and Icon…")
             .accessibilityLabel("Edit \(space.name)")
         }
         .padding(.horizontal, 18)
@@ -227,7 +227,7 @@ private struct LibrarySpaceCard: View {
                         .onChanged { onDrag($0.translation.width) }
                         .onEnded { _ in onDrop() }
                 )
-                .help("Drag to move this space")
+                .darniHelp("Drag to move this space")
                 .accessibilityElement()
                 .accessibilityLabel("Move \(space.name)")
                 .accessibilityAdjustableAction { direction in

@@ -70,12 +70,9 @@ extension BrowserViewModel {
         return visitHistory.visible(to: profileID, defaultProfileID: store.profiles[0].id)
     }
 
+    /// The command bar's Clear History: Darni's history of every profile.
     func clearVisitHistory() {
-        taskManager.forgetClosedTabs()
-        clearTabOpenedMarks()
-        visitHistory.removeAll()
-        lastRecordedVisit = [:]
-        scheduleVisitHistorySave()
+        forgetClearedBrowsingData(.everyProfile)
     }
 
     func removeFromVisitHistory(_ url: URL) {

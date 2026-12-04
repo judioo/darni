@@ -30,7 +30,7 @@ struct BoostLibraryView: View {
                 ))
                 .toggleStyle(.switch)
                 .controlSize(.small)
-                .help("Turn every boost in this profile on or off")
+                .darniHelp("Turn every boost in this profile on or off")
                 Menu {
                     Button("Import Boosts…") { BoostFilePanels.importBoosts(model: model) }
                     Button("New Legacy Boost (Advanced)") {
@@ -42,7 +42,7 @@ struct BoostLibraryView: View {
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
-                .help("Import boost files, or a CSS and JavaScript boost for this page")
+                .darniHelp("Import boost files, or a CSS and JavaScript boost for this page")
                 Button {
                     newName = ""
                     newSite = model.store.selectedTab.flatMap { BoostScopeMatcher.defaultRule(forPage: $0.url)?.host } ?? ""
@@ -52,7 +52,7 @@ struct BoostLibraryView: View {
                     Image(systemName: "plus")
                 }
                 .buttonStyle(.borderless)
-                .help("New Boost")
+                .darniHelp("New Boost")
                 .accessibilityLabel("New Boost")
                 .popover(isPresented: $isCreating, arrowEdge: .bottom) { newBoostForm }
             }
@@ -197,7 +197,7 @@ private struct BoostLibraryRowView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                    .help(row.allSites)
+                    .darniHelp(row.allSites)
                 // The boost is as the person left it and does not run (its scope is refused): say so.
                 if let note = row.scopeNote {
                     Label(note, systemImage: "exclamationmark.triangle.fill")
@@ -217,20 +217,20 @@ private struct BoostLibraryRowView: View {
             if row.styleNeedsApproval {
                 Button("Review CSS…", action: onApproveStyle)
                     .controlSize(.small)
-                    .help("This boost's CSS came from another device or a boost file; it applies here once you approve it")
+                    .darniHelp("This boost's CSS came from another device or a boost file; it applies here once you approve it")
             }
             if row.hasScript {
                 Toggle("Allow Script", isOn: Binding(get: { row.scriptAllowed }, set: onAllowScript))
                     .toggleStyle(.checkbox)
                     .controlSize(.small)
-                    .help("Script boosts run only after you allow their script")
+                    .darniHelp("Script boosts run only after you allow their script")
             }
             Toggle("", isOn: Binding(get: { row.enabled }, set: onToggle))
                 .toggleStyle(.switch)
                 .labelsHidden()
                 .controlSize(.small)
                 .disabled(!masterEnabled)
-                .help(masterEnabled ? (row.enabled ? "Turn this boost off" : "Turn this boost on") : "Boosts are off for this profile")
+                .darniHelp(masterEnabled ? (row.enabled ? "Turn this boost off" : "Turn this boost on") : "Boosts are off for this profile")
         }
         .padding(.vertical, 3)
         .contentShape(Rectangle())

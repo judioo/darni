@@ -49,7 +49,7 @@ private struct ExtensionActionButton: View {
         .disabled(!action.isEnabled)
         .opacity(action.isEnabled ? 1 : 0.45)
         .background(AnchorReader { anchor = $0 })
-        .help(action.tooltip)
+        .darniHelp(action.tooltip)
         .accessibilityLabel(action.name)
         .contextMenu {
             Text(action.name)
@@ -70,7 +70,7 @@ struct ExtensionWindowsAsTabsToggle: View {
 
     var body: some View {
         Toggle(ExtensionWindowsAsTabs.label, isOn: Binding(get: { isOn }, set: { _ in toggle() }))
-            .help(ExtensionWindowsAsTabs.help)
+            .darniHelp(ExtensionWindowsAsTabs.help)
         // A menu shows plain text as a dimmed line: what the switch does not do. One long
         // line made the menu as wide as the sentence (599 pt on the extension's tile, 1615
         // clips), so it is wrapped into lines no wider than a menu usually is.
@@ -188,7 +188,7 @@ private struct ExtensionsMenu: View {
             .frame(width: 48, height: 40)
             .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
             .contentShape(Rectangle())
-            .help(title)
+            .darniHelp(title)
             .accessibilityLabel(title)
     }
 

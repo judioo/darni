@@ -76,7 +76,7 @@ struct ContainerSettingsDetail: View {
         LocalPasskeysSettingsGroup(model: model, profileID: container.id, profileName: model.store.containerTitle(container.id))
         SettingsGroup {
             if model.canOpenBrowserPage(.clearBrowsingData) {
-                SettingsLabeledRow(label: BrowserInternalPage.clearBrowsingData.title, detail: "Opens in the container's space, for its data only.") {
+                SettingsLabeledRow(label: BrowserInternalPage.clearBrowsingData.title, detail: "Opens in the container's space, for its data only. \(ClearBrowsingDataText.keeps)") {
                     Button("Clear…") { model.openBrowserPage(.clearBrowsingData, inStorageOf: container.id) }
                         .buttonStyle(SettingsButtonStyle())
                 }

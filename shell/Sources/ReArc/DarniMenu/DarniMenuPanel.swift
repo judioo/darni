@@ -147,6 +147,8 @@ final class DarniMenuPresenter {
         close()
         closingButton = nil
         guard let window = view.window, items.contains(where: { !$0.isSeparator }) else { return nil }
+        // The keys are the menu's from here: a key held to choose a row sends its repeats nowhere after it.
+        KeyRepeatGate.shared.menuOpened()
         var width = minWidth
         if case .below(let control) = anchor { width = max(width, control.width) }
         let state = DarniMenuState(label: label, items: items, highlighted: highlighted)
@@ -404,10 +406,13 @@ extension View {
 }
 
 extension View {
-    /// `help`, for a view that opens a Darni menu and for the controls
-    /// inside it: its tooltip, off while a Darni menu is open. A stock menu
-    /// stops tooltips while it is open; under Darni's, the tooltip of the
-    /// card the pointer still rests on would come up beside the menu.
+    /// `help`, for a sidebar row or tile, a view that opens a Darni menu, and the
+    /// controls inside it. Its tooltip is off:
+    /// - while a Darni menu is open. A stock menu stops tooltips while it is open; under
+    ///   Darni's, the tooltip of the card the pointer still rests on would come up beside
+    ///   the menu;
+    /// - while a question of Darni's dims its window (`questionCoversWindow`): no tooltip
+    ///   over the dimming, as no hover card (`SidebarHoverPreview.questionCovers`).
     func darniHelp(_ text: String) -> some View {
         DarniHelp(text: text, content: self)
     }
@@ -416,9 +421,10 @@ extension View {
 private struct DarniHelp<Content: View>: View {
     let text: String
     let content: Content
+    @Environment(\.questionCoversWindow) private var questionCovers
 
     var body: some View {
-        content.help(DarniMenuPresenter.shared.isOpen ? "" : text)
+        content.help(DarniMenuPresenter.shared.isOpen || questionCovers ? "" : text)
     }
 }
 

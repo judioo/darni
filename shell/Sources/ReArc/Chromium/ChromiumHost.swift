@@ -1360,17 +1360,14 @@ final class ChromiumShell: NSObject, BrowserWindowPresenting, NSWindowDelegate {
         app.addItem(target.item("Settings…", ",") { model.showSettings() })
         if runtime.capabilities.navigationExtended {
             // From a private window these open in a browser window, which comes forward.
-            app.addItem(target.item("Clear Browsing Data…", "\u{8}", [.command, .shift]) {
-                model.openBrowserPageFromMenu(.clearBrowsingData)
-            })
-            app.addItem(target.item("About Chromium Engine", "") { model.openBrowserPageFromMenu(.version) })
+            target.add(ShellMenus.enginePages(model), to: app)
             app.addItem(.separator())
         }
         app.addItem(target.item("Set Darni as Default Browser…", "") { model.setAsDefaultBrowser() })
         target.add(ShellMenus.finishSetup(model), to: app)
         // Picture in Picture, password leak checks, external links and the
         // Little Arc hotkey moved to Settings (wave 35).
-        app.addItem(target.item("Air Traffic Control…", "") { [weak self] in self?.presentAirTrafficControl() })
+        target.add(ShellMenus.airTrafficControl(model), to: app)
         app.addItem(.separator())
         app.addItem(withTitle: "Hide Darni", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         let hideOthers = app.addItem(withTitle: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
@@ -1404,9 +1401,9 @@ final class ChromiumShell: NSObject, BrowserWindowPresenting, NSWindowDelegate {
         file.addItem(.separator())
         target.add(ShellMenus.documents(model), to: file)
         file.addItem(.separator())
-        file.addItem(target.item("Close Window", "w", [.command, .shift]) { [weak self] in
+        target.add(ShellMenus.closeWindow(model) { [weak self] in
             if let window = NSApp.keyWindow { self?.closeWindow(window) }
-        })
+        }, to: file)
         file.addItem(.separator())
         target.add(ShellMenus.importing(model, chromiumImporter: runtime.capabilities.navigationExtended), to: file)
         // snapshot_viewport and snapshot_full_page are ABI 1.0 features.
@@ -1477,7 +1474,7 @@ final class ChromiumShell: NSObject, BrowserWindowPresenting, NSWindowDelegate {
             view.addItem(.separator())
             target.add(ShellMenus.browserPages(model), to: view)
             if runtime.capabilities.extensionToolbar {
-                view.addItem(target.item("Chrome Web Store", "") { model.openChromeWebStoreFromMenu() })
+                target.add(ShellMenus.chromeWebStore(model), to: view)
             }
         }
         main.addSubmenu(view, title: "View")

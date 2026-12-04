@@ -156,6 +156,19 @@ extension SidebarStore {
         }
     }
 
+    /// What every window shows now: its space and its selected row (the key
+    /// window's selection, another window's own, as `selectedItemID(in:)` has
+    /// it). A closed window shows nothing, and a store with no window
+    /// registered counts as one window. A space that no window shows is not
+    /// here, whatever it remembers. For a rule that must hold in every window
+    /// and not only the key one (the windows share one store).
+    public var shownInWindows: [WindowSelection] {
+        let others = focusedSpaceByWindow.keys.filter { $0 != keyWindowID }
+        return ([keyWindowID] + others.map(Optional.some)).map { window in
+            WindowSelection(spaceID: focusedSpaceID(in: window), itemID: selectedItemID(in: window))
+        }
+    }
+
     /// A registered window that is not the key window.
     private func isOtherWindow(_ window: SidebarWindowID) -> Bool {
         guard let keyWindowID, window != keyWindowID else { return false }

@@ -39,6 +39,12 @@ struct TabGroupDeletionAnswer: Equatable {
     var dontAskAgain = false
 }
 
+/// "Delete tab group?" while it waits for its answer: the question, and what the answer runs.
+struct PendingTabGroupDeletion {
+    let question: TabGroupDeletionQuestion
+    let answer: (TabGroupDeletionAnswer) -> Void
+}
+
 /// Tab groups in the shell (Chrome's, docs/briefs/2026-11-17-chrome-features.md).
 /// The store holds each group once (`SidebarStore+TabGroups`); a space shows
 /// it through a row, so a tab of a group is one tab with one engine, whichever
@@ -84,15 +90,16 @@ extension BrowserViewModel {
     /// (`newTabGroup`): past the menu's closing and the page's taking focus.
     static let tabGroupEditorSettleDelay: TimeInterval = 0.35
 
-    /// Add Tab to Group ▸ and a drop on a group's row: the tab joins the end
-    /// of the group, in every space that shows it. False when it did not
-    /// join, or has not yet: a tab that was another group's last one asks first.
+    /// Add Tab to Group ▸, Add Split to Group ▸, Move to Group ▸ and a drop on a group's row:
+    /// the tab, or the split whole, joins the end of the group, in every
+    /// space that shows it. False when it did not join, or has not yet: a
+    /// tab that was another group's last one asks first.
     @discardableResult
-    func addTab(_ tabID: Tab.ID, toGroup groupID: TabGroup.ID) -> Bool {
+    func addTab(_ tabID: UUID, toGroup groupID: TabGroup.ID) -> Bool {
         var joined = false
         takingFromTabGroups([tabID], to: .tabGroup(groupID)) { [self] in
             guard let group = store.tabGroup(withID: groupID),
-                  store.moveItem(tabID, to: .tabGroup(groupID), index: group.tabs.count) else { return }
+                  store.moveItem(tabID, to: .tabGroup(groupID), index: group.members.count) else { return }
             joined = true
             revealTabGroup(groupID)
             reconcileEngineOwnership()
@@ -105,14 +112,16 @@ extension BrowserViewModel {
         return joined
     }
 
-    /// A dragged selection dropped on a group's row: its plain tabs join, in order.
+    /// A dragged selection dropped on a group's row: taken row by row. Each
+    /// tab and each split that can go joins, in order; a row the group cannot
+    /// take (a folder, a split of another profile) stays where it was.
     func addTabs(_ ids: [UUID], toGroup groupID: TabGroup.ID) {
-        let tabs = store.plainTabIDs(ids)
+        let tabs = store.entriesThatCanGo(ids, into: .tabGroup(groupID))
         guard !tabs.isEmpty else { return }
         takingFromTabGroups(tabs, to: .tabGroup(groupID)) { [self] in
             store.clearMultiSelection(in: store.keyWindowID)
             for id in tabs {
-                let count = store.tabGroup(withID: groupID)?.tabs.count ?? 0
+                let count = store.tabGroup(withID: groupID)?.members.count ?? 0
                 store.moveItem(id, to: .tabGroup(groupID), index: count)
             }
             revealTabGroup(groupID)
@@ -127,8 +136,8 @@ extension BrowserViewModel {
         setTabGroupExpanded(row.id, true)
     }
 
-    /// Remove from Group: the tab becomes a row of its own below the group's.
-    func removeTabFromGroup(_ tabID: Tab.ID, in window: SidebarWindowID? = nil) {
+    /// Remove from Group: the tab, or the split whole, becomes a row of its own below the group's.
+    func removeTabFromGroup(_ tabID: UUID, in window: SidebarWindowID? = nil) {
         let spaceID = space(in: window).id
         takingFromTabGroups([tabID]) { [self] in
             guard store.removeTabFromGroup(tabID, in: spaceID) else { return }
@@ -148,7 +157,7 @@ extension BrowserViewModel {
     func joinCommandBarTabGroup(_ tabID: Tab.ID) {
         guard let groupID = commandBarNewTabGroupID, let group = store.tabGroup(withID: groupID) else { return }
         commandBarNewTabGroupID = nil
-        guard store.personsGroupEdit({ store.moveItem(tabID, to: .tabGroup(groupID), index: group.tabs.count) }) else { return }
+        guard store.personsGroupEdit({ store.moveItem(tabID, to: .tabGroup(groupID), index: group.members.count) }) else { return }
         revealTabGroup(groupID)
     }
 
@@ -271,22 +280,50 @@ extension BrowserViewModel {
     /// Delete Group: asks first (Chrome's "Delete tab group?") unless
     /// "Don't ask again" was ticked, then closes the group's tabs everywhere.
     func requestTabGroupDeletion(_ groupID: TabGroup.ID) {
-        guard let group = store.tabGroup(withID: groupID), confirmsTabGroupDeletion(of: group, reason: .deleteGroup) else { return }
-        deleteTabGroup(groupID)
+        guard let group = store.tabGroup(withID: groupID) else { return }
+        askTabGroupDeletion(of: group, reason: .deleteGroup) { [weak self] delete in
+            if delete { self?.deleteTabGroup(groupID) }
+        }
     }
 
-    /// The one question, for Delete Group and for a group's last tab: true
-    /// when the group may go. "Don't ask again" is remembered for both, and
-    /// once it is ticked nothing is asked.
-    private func confirmsTabGroupDeletion(of group: TabGroup, reason: TabGroupDeleteConfirmation.Reason) -> Bool {
-        guard asksBeforeDeletingTabGroup else { return true }
+    /// The one question, for Delete Group and for a group's last tab: `then`
+    /// gets true when the group may go. "Don't ask again" is remembered for
+    /// both, and once it is ticked nothing is asked.
+    ///
+    /// It is a Darni prompt over the key window (`TabGroupDeletionPrompt`),
+    /// not the system's alert (owner: everything looks Darni). Nothing waits
+    /// inside this call: the answer comes later, through
+    /// `answerPendingTabGroupDeletion`, and `then` runs then. The alert was
+    /// modal, and one run from a drop never came up at all: a group's only
+    /// member dragged out moved nowhere and asked nothing (seen on screen,
+    /// 2026-12-04). One question at a time: a new one takes the place of one
+    /// not yet answered, and that one counts as cancelled.
+    private func askTabGroupDeletion(of group: TabGroup, reason: TabGroupDeleteConfirmation.Reason, then: @escaping (Bool) -> Void) {
+        guard asksBeforeDeletingTabGroup else { return then(true) }
         let question = TabGroupDeletionQuestion(group: group, spaceCount: store.spaces(showingTabGroup: group.id).count, reason: reason)
-        let answer = answerTabGroupDeletion?(question) ?? MainActor.assumeIsolated {
-            Self.runTabGroupDeletionAlert(question, syncOn: isSyncEnabled)
+        let settle: (TabGroupDeletionAnswer) -> Void = { [weak self] answer in
+            if answer.delete, answer.dontAskAgain { self?.asksBeforeDeletingTabGroup = false }
+            then(answer.delete)
         }
-        guard answer.delete else { return false }
-        if answer.dontAskAgain { asksBeforeDeletingTabGroup = false }
-        return true
+        if let answerTabGroupDeletion { return settle(answerTabGroupDeletion(question)) }
+        answerPendingTabGroupDeletion(delete: false)
+        pendingTabGroupDeletion = PendingTabGroupDeletion(question: question, answer: settle)
+    }
+
+    /// The question to show: the one that waits, while its group is still
+    /// there. A group that went meanwhile (an extension ended it, another Mac
+    /// deleted it) takes its question down with it.
+    var shownTabGroupDeletionQuestion: TabGroupDeletionQuestion? {
+        guard let question = pendingTabGroupDeletion?.question, store.tabGroup(withID: question.group.id) != nil else { return nil }
+        return question
+    }
+
+    /// Cancel or Delete Group on the question that is up. What it was asked
+    /// for runs now, or never.
+    func answerPendingTabGroupDeletion(delete: Bool, dontAskAgain: Bool = false) {
+        guard let pending = pendingTabGroupDeletion else { return }
+        pendingTabGroupDeletion = nil
+        pending.answer(TabGroupDeletionAnswer(delete: delete, dontAskAgain: delete && dontAskAgain))
     }
 
     // MARK: - The last tab
@@ -301,9 +338,9 @@ extension BrowserViewModel {
     /// earlier: `run` gets the groups to delete once the tabs have gone
     /// (`deleteTabGroupsLeftEmpty`). An action that empties no group runs at once.
     ///
-    /// The alert is put off to the next turn of the main queue: a drop and a
-    /// key handler return before a modal alert runs. Returns whether `run`
-    /// was called before this returned.
+    /// Several groups are asked about one after the other. Returns whether
+    /// `run` was called before this returned: false while a question is up
+    /// (`run` follows its answer), and after Cancel.
     @discardableResult
     func confirmEmptyingTabGroups(
         byTaking ids: [UUID],
@@ -317,21 +354,20 @@ extension BrowserViewModel {
             return true
         }
         var ran = false
-        let ask = { [self] in
-            for group in groups {
-                // As the group is now: an earlier answer in this loop may have changed nothing, but time has passed.
-                guard let group = store.tabGroup(withID: group.id) else { continue }
-                let count = ids.filter { store.tabGroupID(holding: $0) == group.id }.count
-                guard confirmsTabGroupDeletion(of: group, reason: closing ? .closingLastTabs(count) : .removingLastTabs(count)) else { return }
+        func ask(_ rest: ArraySlice<TabGroup>) {
+            guard let next = rest.first else {
+                ran = true
+                return run(groups.map(\.id))
             }
-            ran = true
-            run(groups.map(\.id))
+            // As the group is now: an earlier answer may have changed nothing, but time has passed.
+            guard let group = store.tabGroup(withID: next.id) else { return ask(rest.dropFirst()) }
+            // Tabs, not rows: a split is its panes ("Close tabs and delete group?").
+            let count = store.tabCount(of: ids, inTabGroup: group.id)
+            askTabGroupDeletion(of: group, reason: closing ? .closingLastTabs(count) : .removingLastTabs(count)) { delete in
+                if delete { ask(rest.dropFirst()) }
+            }
         }
-        if answerTabGroupDeletion != nil {
-            ask()
-        } else {
-            DispatchQueue.main.async(execute: ask)
-        }
+        ask(groups[...])
         return ran
     }
 
@@ -365,22 +401,5 @@ extension BrowserViewModel {
         closed.forEach(releaseEngine(for:))
         reconcileEngineOwnership()
         loadSelectedIfNeeded()
-    }
-
-    /// The question as an alert with Chrome's wording and its checkbox.
-    @MainActor
-    static func runTabGroupDeletionAlert(_ question: TabGroupDeletionQuestion, syncOn: Bool) -> TabGroupDeletionAnswer {
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = question.title
-        alert.informativeText = question.message(syncOn: syncOn)
-        // Cancel is the default button, so Return never deletes.
-        alert.addButton(withTitle: TabGroupDeleteConfirmation.cancelTitle)
-        let delete = alert.addButton(withTitle: TabGroupDeleteConfirmation.confirmTitle)
-        delete.hasDestructiveAction = true
-        alert.showsSuppressionButton = true
-        alert.suppressionButton?.title = TabGroupDeleteConfirmation.dontAskTitle
-        let deleted = alert.runModal() == .alertSecondButtonReturn
-        return TabGroupDeletionAnswer(delete: deleted, dontAskAgain: deleted && alert.suppressionButton?.state == .on)
     }
 }

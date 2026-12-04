@@ -25,7 +25,7 @@ final class ChromiumDebuggerSessions {
         guard runtime.capabilities.debuggerSessions, let model else { return }
         Self.current = self
         model.stopDebuggerSession = { ReArcDebuggerStop($0) }
-        model.debuggerLog = { RotatingLog.append($0, to: RotatingLog.debuggerURL) }
+        model.debuggerLog = { RotatingLog.debugger($0) }
         // tab/115: Turn Off through the engine, in the session's profile (only from the strip's button).
         if runtime.capabilities.extensionDisable {
             model.turnOffExtension = { extensionID, profileID in

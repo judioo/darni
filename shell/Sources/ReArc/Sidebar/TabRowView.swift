@@ -88,20 +88,20 @@ struct TabRowView<Menu: View>: View {
                     Circle()
                         .fill(Color.accentColor)
                         .frame(width: 6, height: 6)
-                        .help("New activity since you last looked")
+                        .darniHelp("New activity since you last looked")
                         .accessibilityLabel("Unread")
                 }
 
                 Spacer(minLength: 0)
             }
             .contentShape(Rectangle())
-            .help(tooltip)
+            .darniHelp(tooltip)
 
             if let debuggerHelp {
                 Image(systemName: DebuggerMarker.symbol)
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(DebuggerMarker.color)
-                    .help(debuggerHelp)
+                    .darniHelp(debuggerHelp)
                     .accessibilityLabel(debuggerHelp)
             }
 
@@ -112,7 +112,7 @@ struct TabRowView<Menu: View>: View {
                     .font(.system(size: AutoArchiveKeepMark.pointSize, weight: .medium))
                     .foregroundStyle(chrome.secondaryText)
                     .opacity(AutoArchiveKeepMark.opacity)
-                    .help(AutoArchiveKeepChoice.indicatorHelp)
+                    .darniHelp(AutoArchiveKeepChoice.indicatorHelp)
                     .accessibilityLabel(AutoArchiveKeepChoice.indicatorHelp)
             }
 
@@ -125,7 +125,7 @@ struct TabRowView<Menu: View>: View {
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
-                .help("Playing in Picture in Picture — click to bring the video back")
+                .darniHelp("Playing in Picture in Picture — click to bring the video back")
                 .accessibilityLabel("Picture in Picture")
             }
 
@@ -138,7 +138,7 @@ struct TabRowView<Menu: View>: View {
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
-                .help(isMuted ? "Unmute tab" : "Mute tab")
+                .darniHelp(isMuted ? "Unmute tab" : "Mute tab")
             }
 
             if isHovering, let onReset {
@@ -149,7 +149,7 @@ struct TabRowView<Menu: View>: View {
                         .frame(width: 16, height: 16)
                 }
                 .buttonStyle(.plain)
-                .help("Back to the pinned URL (\(tab.savedURL?.host() ?? "saved page"))")
+                .darniHelp("Back to the pinned URL (\(tab.savedURL?.host() ?? "saved page"))")
             }
 
             // Arc keeps ✕ up while the row is being renamed, pointer or not.
@@ -170,7 +170,7 @@ struct TabRowView<Menu: View>: View {
                         .padding(.trailing, -3)
                 }
                 .buttonStyle(.plain)
-                .help("\(closeKind.buttonLabel) ⌘W")
+                .darniHelp("\(closeKind.buttonLabel) ⌘W")
                 .accessibilityLabel(closeKind.buttonLabel)
             }
         }

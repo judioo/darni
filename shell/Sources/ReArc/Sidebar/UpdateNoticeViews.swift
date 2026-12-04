@@ -135,7 +135,7 @@ struct MiniUpdateNotice: View {
                 isHovering = inside
                 setHover(inside, .trigger)
             }
-            .help(UpdateNoticeText.title(update.urgency))
+            .darniHelp(UpdateNoticeText.title(update.urgency))
             .accessibilityLabel(UpdateNoticeText.title(update.urgency))
             .accessibilityHint("Shows Automatic Updates and Restart and Update")
             .accessibilityAction(named: UpdateNoticeText.install) { center.install() }

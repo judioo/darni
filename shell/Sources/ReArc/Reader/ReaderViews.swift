@@ -40,7 +40,7 @@ struct ReaderAddressButton: View {
                 .buttonStyle(.plain)
                 .addressBarControlFocus()
                 .disabled(state == .opening)
-                .help(state == .showing ? "Hide Reader (⌥⌘R)" : "Show Reader (⌥⌘R)")
+                .darniHelp(state == .showing ? "Hide Reader (⌥⌘R)" : "Show Reader (⌥⌘R)")
                 .accessibilityLabel(state == .showing ? "Hide Reader" : "Show Reader")
                 .accessibilityIdentifier("reader-button")
             }
@@ -170,7 +170,7 @@ private struct ReaderChromeButton: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .help(label)
+        .darniHelp(label)
         .accessibilityLabel(label)
     }
 }
@@ -274,7 +274,7 @@ private struct ReaderStepButton: View {
         .buttonStyle(.plain)
         .foregroundStyle(enabled ? AnyShapeStyle(.primary) : AnyShapeStyle(.tertiary))
         .disabled(!enabled)
-        .help(label)
+        .darniHelp(label)
         .accessibilityLabel(label)
     }
 }

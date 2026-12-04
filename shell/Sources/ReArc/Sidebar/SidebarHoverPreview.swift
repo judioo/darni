@@ -21,7 +21,7 @@ final class SidebarHoverPreview: NSObject, NSPopoverDelegate {
     // MARK: From the rows
 
     func pointerEntered(_ cell: SidebarPlainRowCell, id: UUID, kind: SidebarOutlineNode.Kind) {
-        guard let previewKind = Self.previewKind(kind), canPreview(id, kind: previewKind) else { return }
+        guard !Self.questionCovers(cell), let previewKind = Self.previewKind(kind), canPreview(id, kind: previewKind) else { return }
         anchors = anchors.filter { $0.value.value != nil }
         anchors[id] = Weak(cell)
         timer.pointerEntered(id, kind: previewKind, now: Date())
@@ -59,7 +59,17 @@ final class SidebarHoverPreview: NSObject, NSPopoverDelegate {
         self.wake = wake
     }
 
+    /// A question of Darni's dims the row's window (`DarniConfirm`): no card shows over
+    /// the dimming. On screen, 2026-12-04, a row's card still came up over it. The same
+    /// rule as a row's tooltip (`BrowserViewModel.questionCovers(sidebar:)`, `darniHelp`),
+    /// from the row's AppKit cell rather than its sidebar's id.
+    static func questionCovers(_ row: NSView?) -> Bool {
+        DarniQuestions.shared.isUp(in: row?.window)
+    }
+
     private func fire() {
+        // Asked while a card was open or on its way: it goes at once.
+        if [timer.shown, timer.pending].compactMap({ $0 }).contains(where: { Self.questionCovers(anchors[$0]?.value) }) { return cancel() }
         locatePointer()
         let action = timer.tick(now: Date()) { [weak self] id in self?.canShow(id) ?? false }
         switch action {
@@ -114,7 +124,7 @@ final class SidebarHoverPreview: NSObject, NSPopoverDelegate {
     }
 
     private func canShow(_ id: UUID) -> Bool {
-        guard let cell = anchors[id]?.value, cell.rowID == id, cell.window != nil,
+        guard let cell = anchors[id]?.value, cell.rowID == id, cell.window != nil, !Self.questionCovers(cell),
               NSApp.isActive, NSEvent.pressedMouseButtons == 0,
               let kind = controller?.model.store.entry(withID: id).flatMap(Self.kind(of:)) else { return false }
         return canPreview(id, kind: kind)

@@ -79,9 +79,11 @@ final class DarniConfirmTests: XCTestCase {
         AccessibilityTree.elements(labelled: label, in: root, maxDepth: 20).first { ($0.accessibilityRole?() as NSAccessibility.Role?) == .button }
     }
 
+    /// The first view of a kind. A hold, put in the window while the card is on its way
+    /// (`DarniQuestions.expect`), is not the card's key view.
     private func find<V: NSView>(_ type: V.Type, in view: NSView?) -> V? {
         guard let view else { return nil }
-        if let match = view as? V { return match }
+        if let match = view as? V, (match as? DarniConfirmKeyView)?.isHold != true { return match }
         for child in view.subviews { if let match = find(type, in: child) { return match } }
         return nil
     }
@@ -92,6 +94,7 @@ final class DarniConfirmTests: XCTestCase {
     private struct Made {
         let model: BrowserViewModel
         let window: NSWindow
+        let id: SidebarWindowID
         let owner: ConfirmTestOwnerView
         let tab: Tab
         let home: Space.ID
@@ -102,6 +105,8 @@ final class DarniConfirmTests: XCTestCase {
 
     /// A browser window as far as the question goes: the model, a view that has the
     /// keyboard, and the window's two questions over it. Two profiles; one tab at home.
+    /// The window is on the model's record as the key browser window, as `BrowserView`
+    /// puts it there; with `isOwner` false another browser window is the key one.
     private func make(isOwner: Bool = true) throws -> Made {
         let store = SidebarStore(spaces: [Space(name: "Main", sortRank: "a")])
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("darni-confirm-\(UUID().uuidString)")
@@ -116,7 +121,15 @@ final class DarniConfirmTests: XCTestCase {
                                      styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         let owner = ConfirmTestOwnerView(frame: NSRect(x: 0, y: 0, width: 100, height: 100))
-        let host = NSHostingView(rootView: Color.clear.modifier(BrowserSessionCrossingPrompts(model: model, window: nil, isOwner: isOwner)))
+        let id = SidebarWindowID()
+        store.registerWindow(id)
+        model.noteBrowserWindow(window, id: id)
+        if !isOwner {
+            let other = SidebarWindowID()
+            store.registerWindow(other)
+            store.windowBecameKey(other)
+        }
+        let host = NSHostingView(rootView: Color.clear.modifier(BrowserSessionCrossingPrompts(model: model, window: id, isOwner: isOwner)))
         host.frame = NSRect(x: 0, y: 0, width: 900, height: 600)
         window.contentView?.addSubview(owner)
         window.contentView?.addSubview(host)
@@ -128,7 +141,7 @@ final class DarniConfirmTests: XCTestCase {
             DarniConfirmKeyView.clock = realClock
         }
         XCTAssertTrue(window.makeFirstResponder(owner), "something has the keyboard before the question")
-        return Made(model: model, window: window, owner: owner, tab: tab, home: home, workSpace: workSpace)
+        return Made(model: model, window: window, id: id, owner: owner, tab: tab, home: home, workSpace: workSpace)
     }
 
     /// The question is up in the window and has the keyboard. `read`: it has had it for a
@@ -506,7 +519,7 @@ final class DarniConfirmTests: XCTestCase {
         XCTAssertFalse(made.movedToWork)
         XCTAssertTrue(keys.holdsKeyboard, "and the question keeps the keyboard")
 
-        clock.now += DarniConfirmKeyView.confirmDelay - 0.01
+        clock.now += DarniQuestions.confirmDelay - 0.01
         keys.keyDown(with: key(36))
         XCTAssertFalse(made.movedToWork, "still inside the wait")
 
@@ -514,7 +527,7 @@ final class DarniConfirmTests: XCTestCase {
         XCTAssertTrue(keys.takesConfirm)
         keys.keyDown(with: key(36))
         XCTAssertTrue(made.movedToWork, "Return is the answer once the wait is over")
-        XCTAssertEqual(DarniConfirmKeyView.confirmDelay, 0.3, accuracy: 0.001)
+        XCTAssertEqual(DarniQuestions.confirmDelay, 0.3, accuracy: 0.001)
     }
 
     func testEscAndCommandPeriodCancelAtOnce() throws {
@@ -559,7 +572,7 @@ final class DarniConfirmTests: XCTestCase {
         XCTAssertNotNil(made.model.pendingProfileMove)
         XCTAssertFalse(made.movedToWork)
 
-        clock.now += DarniConfirmKeyView.confirmDelay + 0.01
+        clock.now += DarniQuestions.confirmDelay + 0.01
         keys.keyDown(with: key(36))
         XCTAssertTrue(made.movedToWork)
     }
@@ -580,8 +593,15 @@ final class DarniConfirmTests: XCTestCase {
             ("Tab switcher", ShellMenus.tabSwitcher(model)), ("⌘1…9", ShellMenus.tabPositions(model)),
             ("Spaces", ShellMenus.spaces(model)), ("Copy URL", ShellMenus.copyLink(model)),
             ("Pin, folders, archive, boosts", ShellMenus.sidebarItems(model)), ("Library", ShellMenus.library(model)),
+            // Found on under the card on screen, 2026-12-04 (r3); off by security's ruling.
+            ("Close Window", ShellMenus.closeWindow(model) { [weak self] in self?.closedWindows += 1 }),
+            ("Clear Browsing Data, About Chromium Engine", ShellMenus.enginePages(model)),
+            ("Chrome Web Store", ShellMenus.chromeWebStore(model)), ("Air Traffic Control", ShellMenus.airTrafficControl(model)),
         ]
     }
+
+    /// How often File › Close Window's own close ran (`windowCommands`).
+    private var closedWindows = 0
 
     private func item(_ title: String, in groups: [[ShellMenuItem]]) throws -> ShellMenuItem {
         try XCTUnwrap(groups.flatMap { $0 }.first { $0.title == title }, title)
@@ -601,7 +621,8 @@ final class DarniConfirmTests: XCTestCase {
         let reached = ["Reopen Closed Tab", "Next Tab", "Previous Tab", "Tab Switcher (Forward)", "Tab 1", "Last Tab", "Next Space",
                        "Space 1", "New Space…", "Pin/Unpin Tab", "Archive Tab", "Duplicate Tab", "New Folder", "Clear Unpinned Tabs",
                        "Find…", "Back", "Reload Page", "Peek at URL…", "View Library", "Copy URL", "Zoom In", "Print…", "New Note",
-                       "History", "Add Split View", "Capture", "Show Downloads", "Developer Tools", "View Page Source"]
+                       "History", "Add Split View", "Capture", "Show Downloads", "Developer Tools", "View Page Source",
+                       "Close Window", "Clear Browsing Data…", "About Chromium Engine", "Chrome Web Store", "Air Traffic Control…"]
         let before = Set(enabled(windowCommands(model)))
         XCTAssertTrue(before.isSuperset(of: reached), "off before any question: \(Set(reached).subtracting(before).sorted())")
         XCTAssertTrue(ShellMenus.keyWindowTakesCommands(model), "New Tab, Open Command Bar and Close Tab too")
@@ -632,6 +653,15 @@ final class DarniConfirmTests: XCTestCase {
         try item("Peek at URL…", in: ShellMenus.peek(model)).action()
         try item("Find…", in: ShellMenus.find(model)).action()
         try item("View Library", in: ShellMenus.library(model)).action()
+        // The window-level ones: the window stays, no tab opens in it, no other window opens over it.
+        var airTrafficControl = 0
+        model.presentAirTrafficControl = { airTrafficControl += 1 }
+        let tabIDs = model.store.displayTabs().map(\.id)
+        for (_, groups) in windowCommands(model).suffix(4) { groups.flatMap { $0 }.forEach { $0.action() } }
+        XCTAssertEqual(closedWindows, 0, "⇧⌘W closed nothing")
+        XCTAssertEqual(airTrafficControl, 0, "Air Traffic Control did not open")
+        XCTAssertFalse(model.isAirTrafficControlPresented)
+        XCTAssertEqual(model.store.displayTabs().map(\.id), tabIDs, "no tab for the Chrome Web Store or Clear Browsing Data")
         XCTAssertEqual(model.store.selectedTabID, selected, "the shown tab is the same")
         XCTAssertEqual(model.store.activeSpaceID, space, "and the space")
         XCTAssertEqual(model.store.content(for: made.home), rows, "and the rows: \(second.id) is where it was")
@@ -661,6 +691,11 @@ final class DarniConfirmTests: XCTestCase {
         XCTAssertTrue(ShellMenus.keyWindowTakesCommands(model))
         waitUntilGone(made)
         XCTAssertFalse(model.keyWindowHoldsQuestion, "and they stay on when the card has left")
+        // With no question the window-level ones act (the two that open a page are not run: no page is loaded here).
+        try item("Close Window", in: windowCommands(model).flatMap { $0.1 }).action()
+        try item("Air Traffic Control…", in: ShellMenus.airTrafficControl(model)).action()
+        XCTAssertEqual(closedWindows, 1)
+        XCTAssertEqual(airTrafficControl, 1)
     }
 
     /// A question that goes without an answer here (given in another window, or its tabs
@@ -817,6 +852,56 @@ final class DarniConfirmTests: XCTestCase {
                        "New Tab, Open Command Bar and Close Tab")
     }
 
+    /// The four the on-screen run of 2026-12-04 (r3) found on under the card are shared
+    /// groups now, so the rule above holds them: neither menu bar builds one of them itself.
+    func testTheWindowLevelCommandsAreBuiltFromTheSharedGroups() throws {
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/ReArc")
+        let engine = try String(contentsOf: sources.appendingPathComponent("Chromium/ChromiumHost.swift"), encoding: .utf8)
+        for built in ["target.add(ShellMenus.closeWindow(model) {", "target.add(ShellMenus.enginePages(model), to: app)",
+                      "target.add(ShellMenus.chromeWebStore(model), to: view)", "target.add(ShellMenus.airTrafficControl(model), to: app)"] {
+            XCTAssertTrue(engine.contains(built), built)
+        }
+        let webKit = try String(contentsOf: sources.appendingPathComponent("ReArcApp.swift"), encoding: .utf8)
+        XCTAssertTrue(webKit.contains("ShellMenuButtons(groups: ShellMenus.airTrafficControl(model)"))
+        for title in ["Close Window", "Clear Browsing Data…", "About Chromium Engine", "Chrome Web Store", "Air Traffic Control…"] {
+            XCTAssertFalse(engine.contains("target.item(\"\(title)\""), "the engine's menu bar builds \(title) itself")
+            XCTAssertFalse(webKit.contains("Button(\"\(title)\")"), "the WebKit menu bar builds \(title) itself")
+        }
+    }
+
+    /// The engine's menu bar builds some items itself. Each is the key window's and asks
+    /// the question rule, or is named here as the app's own or the system's. An item added
+    /// later is one or the other, so none stays on under a question by an oversight.
+    func testEveryItemTheEngineMenuBarBuildsItselfAsksTheRuleOrIsNamed() throws {
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/ReArc")
+        let engine = try String(contentsOf: sources.appendingPathComponent("Chromium/ChromiumHost.swift"), encoding: .utf8)
+        let menu = try XCTUnwrap(engine.components(separatedBy: "private func makeMainMenu(model: BrowserViewModel) -> NSMenu {").dropFirst().first?
+            .components(separatedBy: "\nfinal class ChromiumMenuTarget").first, "the menu bar's builder was not found")
+        func titles(after call: String) -> [(title: String, rest: Substring)] {
+            menu.components(separatedBy: call).dropFirst().map { chunk in
+                (String(chunk.prefix { $0 != "\"" }), chunk.drop { $0 != "\"" }.prefix { $0 != "\n" })
+            }
+        }
+        // The app's own: its windows, its settings, Quit.
+        let apps: Set = ["About Darni", "Settings…", "Set Darni as Default Browser…", "Quit Darni", "New Window", "New Blank Window",
+                         "New Little Darni Window", "New Private Window", "Watch the Sunrise Again"]
+        var own: [String] = []
+        for (title, rest) in titles(after: "target.item(\"") {
+            own.append(title)
+            XCTAssertTrue(rest.contains("isEnabled: inKeyWindow") || apps.contains(title),
+                          "\(title) neither asks ShellMenus.keyWindowTakesCommands nor is one of the app's own")
+        }
+        XCTAssertEqual(Set(own), apps.union(["New Tab", "Open Command Bar", "Close Tab"]), "the items found")
+        // The system's: they go to whoever has the keyboard, which under a question is its
+        // card. Enter Full Screen changes the window's frame and nothing the question is about.
+        let systems: Set = ["Hide Darni", "Hide Others", "Show All", "Undo", "Redo", "Cut", "Copy", "Paste", "Paste and Match Style",
+                            "Select All", "Show Spelling and Grammar", "Check Document Now", "Enter Full Screen", "Minimize", "Zoom",
+                            "Bring All to Front"]
+        XCTAssertEqual(Set(titles(after: "addItem(withTitle: \"").map(\.title)), systems, "an item wired to the system is new, or gone")
+    }
+
     // MARK: The component and its users
 
     func testTheCardFitsANarrowWindow() {
@@ -831,13 +916,19 @@ final class DarniConfirmTests: XCTestCase {
         let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources/ReArc")
         func text(_ path: String) throws -> String { try String(contentsOf: sources.appendingPathComponent(path), encoding: .utf8) }
-        for path in ["Prompts/SessionCrossingPrompt.swift", "Prompts/DarniConfirm.swift"] {
+        for path in ["Prompts/SessionCrossingPrompt.swift", "Prompts/DarniConfirm.swift", "Prompts/TabGroupDeletionPrompt.swift"] {
             let code = try text(path).split(separator: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("///") }.joined(separator: "\n")
             for stock in [".alert(", "NSAlert", ".confirmationDialog(", ".sheet("] {
                 XCTAssertFalse(code.contains(stock), "\(path) uses \(stock)")
             }
         }
-        XCTAssertTrue(try text("BrowserView.swift").contains("BrowserSessionCrossingPrompts(model: model, window: windowID, isOwner: isKeyWindowSheetOwner)"))
+        // A browser window asks through one modifier, which holds its session questions and "Delete tab group?".
+        XCTAssertTrue(try text("BrowserView.swift").contains(".modifier(BrowserWindowQuestions(model: model, window: windowID, isOwner: isKeyWindowSheetOwner))"))
+        let questions = try text("Prompts/TabGroupDeletionPrompt.swift")
+        XCTAssertTrue(questions.contains(".modifier(BrowserSessionCrossingPrompts(model: model, window: window, isOwner: isOwner))"))
+        XCTAssertTrue(questions.contains(".modifier(TabGroupDeletionPrompt(model: model, window: window, isOwner: isOwner))"))
+        // "Delete tab group?" has no alert left to run.
+        XCTAssertFalse(try text("BrowserViewModel+TabGroups.swift").contains("NSAlert"))
         XCTAssertTrue(try text("Sidebar/SpaceEditorView.swift").contains(".modifier(SessionCrossingPrompt("))
         XCTAssertTrue(try text("LittleArc/LittleArcWindowView.swift").contains(".modifier(SessionCrossingPrompt("))
         // The old wrapper round the system's alert is gone everywhere.

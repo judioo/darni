@@ -31,13 +31,13 @@ struct TabActivityIcon<Icon: View>: View {
                     withAnimation(.linear(duration: 1).repeatForever(autoreverses: false)) { spin = true }
                 }
                 .onDisappear { spin = false }
-                .help("Loading…")
+                .darniHelp("Loading…")
                 .accessibilityLabel("Loading")
         case .crashed:
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 12))
                 .foregroundStyle(.orange)
-                .help("This page crashed — open it to reload")
+                .darniHelp("This page crashed — open it to reload")
                 .accessibilityLabel("Page crashed")
         }
     }
@@ -172,7 +172,7 @@ struct ShellToastView: View {
                     ToastSharePicker.anchor = anchor
                 })
                 .foregroundStyle(chrome.title)
-                .help("Share")
+                .darniHelp("Share")
                 .accessibilityLabel("Share copied link")
             }
             if toast.action == .reinstallExtensions {
@@ -196,7 +196,7 @@ struct ShellToastView: View {
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(chrome.title)
-                .help("Dismiss")
+                .darniHelp("Dismiss")
                 .accessibilityLabel("Dismiss")
             }
         }

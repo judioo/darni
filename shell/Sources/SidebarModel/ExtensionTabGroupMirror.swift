@@ -17,8 +17,14 @@ import Foundation
 /// - Only the person's own drag or menu choice (`SidebarStore.personsGroupEdit`) moves a tab into
 ///   or out of an extension's group for the engine.
 /// - Nothing an extension does selects a tab, switches space or brings a window forward. Closing
-///   is not applied while the group holds the selected tab of the space on screen, so an extension
-///   cannot blank the person's page.
+///   is not applied while the group holds the tab or split that any window shows, the key window
+///   or one behind it (`setCollapsed`), so an extension cannot blank the person's page.
+/// - A split stays together (owner, 2026-12-03). An extension can't group one pane of a split, or
+///   a pinned tab: the engine refuses the call at the API when it has `extension_tab_group_ask`
+///   (tab/122), and this mirror refuses to show the join in any case (the second line, for an
+///   engine without it). It can't make a split. On an engine without the hook its `tabs.ungroup`
+///   of one pane ends the split: the named pane leaves, the others stay in the group as plain
+///   tabs, and a page stays on screen.
 /// - A tab the shell does not list in a space (a Little Darni window, a private window's tab) is
 ///   not mapped: its group is shown nowhere in the sidebar.
 /// - The person's edits (rename, colour, open or closed, a tab in or out, ungroup or delete, the
@@ -68,6 +74,12 @@ public final class ExtensionTabGroupMirror {
     /// Once per burst past the budget, with the extension's ID.
     private let toast: (String) -> Void
     private let now: () -> Date
+    /// A join the engine made and this mirror did not show: the engine now says the tab is in
+    /// the group and the sidebar does not (an engine without the ask, or the person pinned or
+    /// split the tab between the engine's question and its event). Once per tab, for the log.
+    /// The shell never moves the tab for the engine to put that right (security, tab/122 ruling 4).
+    public var onJoinNotShown: ((Tab.ID, ExtensionTabGroupAnswer) -> Void)?
+    private var notShown: Set<Tab.ID> = []
     private var rate = ExtensionEventRate()
     /// Engine group -> Darni group, and what the person last saw of it.
     private var mapped: [Int32: TabGroup.ID] = [:]
@@ -121,8 +133,11 @@ public final class ExtensionTabGroupMirror {
 
     /// A tab an extension may put in its group here: a Today tab of a space, or one of its own
     /// groups. Never a pinned tab, nor one of the person's own groups (those are never the
-    /// extension's to take).
+    /// extension's to take), nor one pane of a split (security E-1: the pane stays in its split,
+    /// and the extension takes no tab it did not name).
     private func takeable(_ tabID: Tab.ID) -> Bool {
+        // The same answer the engine is given (tab/122), so the two lines cannot differ.
+        guard store.extensionTabGroupAnswer(forTab: tabID, action: .join) == .allow else { return false }
         if let holder = store.tabGroupID(holding: tabID) {
             return store.tabGroup(withID: holder)?.extensionOwnerID != nil
         }
@@ -131,10 +146,22 @@ public final class ExtensionTabGroupMirror {
     }
 
     private func join(_ event: Event) {
-        guard let tabID = event.tab, takeable(tabID) else { return }
+        guard let tabID = event.tab else { return }
+        guard takeable(tabID) else {
+            let answer = store.extensionTabGroupAnswer(forTab: tabID, action: .join)
+            if answer != .allow, notShown.insert(tabID).inserted { onJoinNotShown?(tabID, answer) }
+            return
+        }
         if let groupID = mapped[event.group], let group = store.tabGroup(withID: groupID) {
             guard store.tabGroupID(holding: tabID) != groupID, group.extensionOwnerID != nil else { return }
-            _ = store.moveItem(tabID, to: .tabGroup(groupID), index: group.tabs.count)
+            // The other way to hide a page: its tab joins a group that is closed. `moveItem`
+            // opens the group for the key window's selected tab; a window behind that shows the
+            // tab gets the same (`setCollapsed`'s rule: the windows share one store).
+            let shownIn = Set(store.shownInWindows.filter { $0.itemID == tabID }.map(\.spaceID))
+            guard store.moveItem(tabID, to: .tabGroup(groupID), index: group.members.count) else { return }
+            for place in store.tabGroupPlaces(of: groupID) where shownIn.contains(place.spaceID) {
+                store.setTabGroupExpanded(place.referenceID, true)
+            }
             return
         }
         guard let created = pending.removeValue(forKey: event.group) else { return }
@@ -151,6 +178,21 @@ public final class ExtensionTabGroupMirror {
 
     private func leave(_ event: Event) {
         guard let tabID = event.tab, let groupID = mapped[event.group], store.tabGroupID(holding: tabID) == groupID else { return }
+        if let splitID = store.paneSplitID(of: tabID), let split = store.split(withID: splitID) {
+            // One pane of a split the person made in this group (security E-3; only an engine
+            // without the ask sends this, the others refuse the ungroup at the API). A split
+            // cannot be half in a group: it ends, the named pane leaves, the others stay as
+            // plain tabs of the group. A split on screen leaves a page on screen: a pane that is
+            // still a row, the focused one first. Never blank, never another space.
+            let wasSelected = store.selectedItemID == splitID
+            let remembered = store.selectionBySpace.filter { $0.value == splitID }.map(\.key)
+            guard store.unsplit(splitID) else { return }
+            _ = store.removeTabFromGroup(tabID)
+            let next = split.focusTabID != tabID ? split.focusTabID : split.tabs.first(where: { $0.id != tabID })?.id
+            if wasSelected, let next { store.selectedItemID = next }
+            for space in remembered { store.selectionBySpace[space] = next }
+            return
+        }
         _ = store.removeTabFromGroup(tabID)
     }
 
@@ -171,9 +213,24 @@ public final class ExtensionTabGroupMirror {
         setCollapsed(event.group, event.collapsed)
     }
 
+    /// An extension's collapse and the windows (security E-2). The windows share one store, and
+    /// the key window's selection is only one of the pages on screen, so the question is asked
+    /// of every window (`shownInWindows`): while any of them shows a row of the group, the
+    /// collapse is not applied. A window behind does what the key window always did: the group
+    /// stays open, in every space that shows it, and each window keeps its page. Nothing is
+    /// told back, so the engine holds the group closed and a later collapse, once no window
+    /// shows a row of it, goes through.
+    /// - A row is a tab or a split: a selected split's id is the split's, not a tab's.
+    /// - Closing it in the other windows' spaces only was not chosen: the group has one open or
+    ///   closed state for its extension, and the key window's rule was the whole group's already.
+    /// - A space that no window shows holds nothing open. If it remembers a row of the group,
+    ///   it shows nothing when it comes back, as when the person closes the group from elsewhere.
     private func setCollapsed(_ group: Int32, _ collapsed: Bool) {
         guard let groupID = mapped[group], let model = store.tabGroup(withID: groupID) else { return }
-        if collapsed, let selected = store.selectedItemID, model.tabs.contains(where: { $0.id == selected }) { return }
+        if collapsed {
+            let rows = Set(model.members.map(\.id)).union(model.tabs.map(\.id))
+            guard !store.shownInWindows.contains(where: { $0.itemID.map(rows.contains) ?? false }) else { return }
+        }
         for place in store.tabGroupPlaces(of: groupID) {
             store.setTabGroupExpanded(place.referenceID, !collapsed)
         }
@@ -184,6 +241,7 @@ public final class ExtensionTabGroupMirror {
         personNamed.remove(group)
         guard let groupID = mapped.removeValue(forKey: group) else { return }
         shown[group] = nil
+        // (`ungroupTabGroup` leaves a split whole, as a split row at the group's place.)
         // Handed over already: the person's group stays as it is.
         guard let model = store.tabGroup(withID: groupID), model.extensionOwnerID != nil else { return }
         // The extension ended its group: its tabs stay, as plain tabs, with no "delete group?".

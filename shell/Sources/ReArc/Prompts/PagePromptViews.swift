@@ -301,7 +301,7 @@ private struct PromptCloseButton: View {
         }
         .buttonStyle(.plain)
         .foregroundStyle(chrome.secondaryText)
-        .help(help)
+        .darniHelp(help)
         .accessibilityLabel("Close")
     }
 }
@@ -433,7 +433,7 @@ private struct PasswordPromptCard: View {
                 if !prompt.isUpdate {
                     Button("Never") { prompts.answerPassword(.never) }
                         .buttonStyle(PromptButtonStyle())
-                        .help("Never save passwords for this site")
+                        .darniHelp("Never save passwords for this site")
                 }
                 Spacer(minLength: 12)
                 Button("Not Now") { prompts.answerPassword(.notNow) }
@@ -625,7 +625,7 @@ private struct ClientCertificateSheet: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help("SHA-256 \(identity.groupedFingerprint)")
+        .darniHelp("SHA-256 \(identity.groupedFingerprint)")
         .simultaneousGesture(TapGesture(count: 2).onEnded { prompts.answerClientCertificate(identity.fingerprint) })
     }
 }

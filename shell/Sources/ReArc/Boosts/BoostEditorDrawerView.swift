@@ -30,7 +30,7 @@ struct BoostEditorDrawerView: View {
                             set: { on in model.updateBoostVisual { $0.darkMode = on } }
                         ))
                         .toggleStyle(.switch)
-                        .help("Turn the site dark; pictures and video keep their colours")
+                        .darniHelp("Turn the site dark; pictures and video keep their colours")
                         Divider()
                         fontSection(visual)
                         Divider()
@@ -89,7 +89,7 @@ struct BoostEditorDrawerView: View {
             } label: {
                 Label("Pick", systemImage: "scope")
             }
-            .help("Pick an element to edit (Esc cancels)")
+            .darniHelp("Pick an element to edit (Esc cancels)")
         }
         .padding(12)
     }
@@ -113,7 +113,7 @@ struct BoostEditorDrawerView: View {
                                 .overlay(Circle().strokeBorder(.primary.opacity(abs(tint.hue - named.hue) < 0.005 ? 0.9 : 0.1), lineWidth: 2))
                         }
                         .buttonStyle(.plain)
-                        .help(named.name)
+                        .darniHelp(named.name)
                     }
                 }
                 LabeledContent("Hue") {
@@ -189,7 +189,7 @@ struct BoostEditorDrawerView: View {
                 } label: {
                     Label("Zap an Element", systemImage: "bolt.fill")
                 }
-                .help("Click an element on the page to hide it")
+                .darniHelp("Click an element on the page to hide it")
             }
             if draft.zapOnPick, draft.pickerActive {
                 Text("Click the element to zap — Esc to cancel").font(.caption).foregroundStyle(.secondary)
@@ -210,7 +210,7 @@ struct BoostEditorDrawerView: View {
                         Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
-                    .help("Show this element again")
+                    .darniHelp("Show this element again")
                 }
             }
         }

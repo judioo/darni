@@ -58,6 +58,9 @@ enum RotatingLog {
     static let maxBytes = 256 * 1024
     static var scriptingURL: URL { ShellDataLocation.root.appendingPathComponent("scripting.log", isDirectory: false) }
     static var debuggerURL: URL { ShellDataLocation.root.appendingPathComponent("debugger.log", isDirectory: false) }
+
+    /// A line of an extension's debugger session, to this launch's `debugger.log`.
+    static func debugger(_ line: String) { append(line, to: debuggerURL) }
     private static let lock = NSLock()
 
     static func append(_ line: String, to url: URL, at time: Date = Date()) {
@@ -202,7 +205,7 @@ extension BrowserViewModel {
     /// cards, the command bar, or any window's sheet or modal panel.
     var holdsQuestionForOtherApps: Bool {
         if isCommandBarPresented || isAirTrafficControlPresented || isExtensionReinstallPresented || isCapturePreviewPresented
-            || pendingRename != nil || pendingDeletion != nil || pendingSpaceProfileChange != nil || pendingProfileMove != nil
+            || pendingRename != nil || pendingDeletion != nil || browserQuestionIsPending
             || pendingLittleArcOpenIn != nil || pendingProfileRenameID != nil {
             return true
         }

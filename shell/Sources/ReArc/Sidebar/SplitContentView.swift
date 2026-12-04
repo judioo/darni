@@ -62,7 +62,7 @@ struct SplitContentView: View {
         }
         .buttonStyle(.plain)
         .padding(.top, 8)
-        .help("Expand Current Split is on — click to show every pane again")
+        .darniHelp("Expand Current Split is on — click to show every pane again")
     }
 
     /// The gap between panes: the window background between two cards, or a

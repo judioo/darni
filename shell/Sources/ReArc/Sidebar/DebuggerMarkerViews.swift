@@ -133,7 +133,7 @@ struct DebuggerStrip: View {
                 .font(.system(size: 12, weight: .medium))
                 .lineLimit(1)
                 .truncationMode(.tail)
-                .help(details)
+                .darniHelp(details)
             Button(DebuggerSessionText.stopLabel, action: stop)
                 .controlSize(.small)
                 .accessibilityHint("Ends the extension's control of this tab")

@@ -59,7 +59,7 @@ struct CardToolbarView: View {
                 .buttonStyle(.plain)
                 .addressBarControlFocus()
                 .onHover { isHoveringURL = $0 }
-                .help(url.map { WelcomePageAddress.displayAddress(for: $0) } ?? "Open the command bar (⌘L)")
+                .darniHelp(url.map { WelcomePageAddress.displayAddress(for: $0) } ?? "Open the command bar (⌘L)")
                 // The reader, at the end of the address, when the page looks like an article.
                 ReaderAddressButton(model: model, pageID: tab?.id, engine: engine, ink: quietInk)
             }
@@ -96,7 +96,7 @@ struct CardToolbarView: View {
                 .foregroundStyle(quietInk)
                 .disabled(site == nil || engine == nil)
                 .background(AnchorReader { siteControlsAnchor = $0 })
-                .help(site.map { "Site controls for \($0.host)" } ?? "Site controls")
+                .darniHelp(site.map { "Site controls for \($0.host)" } ?? "Site controls")
                 .accessibilityLabel("Site controls")
                 .popover(isPresented: $showsSiteControls, arrowEdge: .bottom) {
                     if let engine, let site {
@@ -114,7 +114,7 @@ struct CardToolbarView: View {
                 .buttonStyle(.plain)
                 .addressBarControlFocus()
                 .foregroundStyle(quietInk)
-                .help("Add Split View")
+                .darniHelp("Add Split View")
                 .accessibilityLabel("Add Split View")
                 if !model.isSidebarVisible(in: window), side == .right {
                     // Mirrored: the toggle sits on the sidebar's side.
@@ -240,7 +240,7 @@ struct CardToolbarButton: View {
         .addressBarControlFocus()
         .foregroundStyle(enabled ? ink.ink : ink.disabled)
         .disabled(!enabled)
-        .help(help)
+        .darniHelp(help)
         .accessibilityLabel(help)
     }
 }

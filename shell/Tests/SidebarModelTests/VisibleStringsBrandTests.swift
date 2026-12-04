@@ -36,7 +36,7 @@ final class VisibleStringsBrandTests: XCTestCase {
 
     private static let kept: [Kept] = [
         // Credits.
-        Kept(file: "ChromiumHost.swift", text: "About Chromium Engine", why: .credit, note: "the Darni menu's item for chrome://version"),
+        Kept(file: "ShellMenus.swift", text: "About Chromium Engine", why: .credit, note: "the Darni menu's item for chrome://version"),
         Kept(file: "BrowserInternalPage.swift", text: "About Chromium Engine", why: .credit, note: "that page's tab title"),
         Kept(file: "AppCommandRegistry.swift", text: "About Chromium Engine", why: .credit, note: "the command bar's command for it"),
         Kept(file: "AboutWindow.swift", text: "Chromium Engine Version", why: .credit, note: "About Darni's engine version line"),
@@ -54,6 +54,7 @@ final class VisibleStringsBrandTests: XCTestCase {
         Kept(file: "ChromiumHost.swift", text: "Chromium Framework.framework", why: .identifier, note: "the embedded framework's file name"),
         Kept(file: "ChromiumHost.swift", text: "Chromium", why: .identifier, note: "the engine's data folder inside Application Support/ReArc"),
         Kept(file: "ChromiumNativeMessagingHosts.swift", text: "Chromium", why: .identifier, note: "the same folder"),
+        Kept(file: "ShellDataLocation.swift", text: "Chromium", why: .identifier, note: "the same folder, to tell the person's own engine folder from another"),
         Kept(file: "ChromiumLaunchArguments.swift", text: "ReArc/Chromium", why: .identifier,
              note: "the same folder, as the Info.plist's CrProductDirName names it to the engine (Chromium 159)"),
         Kept(file: "BrowserViewModel+ContentBlocking.swift", text: "ReArc", why: .identifier, note: "the User-Agent of the blocklist mirror's requests"),

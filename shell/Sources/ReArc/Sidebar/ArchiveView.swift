@@ -25,7 +25,7 @@ struct ArchiveView: View {
                         Button(threshold.title) { model.setAutoArchiveThreshold(threshold) }
                     }
                 }
-                .help(store.autoArchiveThreshold() == .never
+                .darniHelp(store.autoArchiveThreshold() == .never
                     ? "Today tabs in \(store.activeProfile.name) are never moved here by the clock"
                     : "Today tabs in \(store.activeProfile.name) not selected for this long move here. Right-click a tab to keep it from Auto-Archive")
                 if model.engineHost.supportsTabFreezing {
@@ -34,14 +34,14 @@ struct ArchiveView: View {
                             Button(threshold.title) { model.tabFreezeThreshold = threshold }
                         }
                     }
-                    .help("Tabs not shown for this long stop running in the background: they stay loaded and go on at once when shown")
+                    .darniHelp("Tabs not shown for this long stop running in the background: they stay loaded and go on at once when shown")
                 }
                 Menu("Unload Inactive Tabs: \(model.tabUnloadThreshold.title)") {
                     ForEach(TabUnloadThreshold.allCases, id: \.self) { threshold in
                         Button(threshold.title) { model.tabUnloadThreshold = threshold }
                     }
                 }
-                .help("Tabs not shown for this long are unloaded: they stay in the sidebar and reload when shown")
+                .darniHelp("Tabs not shown for this long are unloaded: they stay in the sidebar and reload when shown")
             }
             .menuStyle(.borderlessButton)
             .font(.caption)
@@ -108,7 +108,7 @@ struct ArchiveView: View {
                 .foregroundStyle(.secondary)
             Button { model.restoreArchivedTab(record.id) } label: { Image(systemName: "arrow.uturn.backward") }
                 .buttonStyle(.borderless)
-                .help("Restore")
+                .darniHelp("Restore")
                 .accessibilityLabel("Restore")
         }
         .contextMenu {

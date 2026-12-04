@@ -143,13 +143,15 @@ struct BrowserView: View {
             }
         }
         .overlay(alignment: .topLeading) { BrowserProbeMarkers(model: model, window: windowID, pager: pager) }
-        // The questions before a page changes session, over the whole window and inside its
-        // theme. One model serves every window, so the key window alone asks.
-        .modifier(BrowserSessionCrossingPrompts(model: model, window: windowID, isOwner: isKeyWindowSheetOwner))
+        // Darni's own questions, over the whole window and inside its theme: before a page
+        // changes session, and "Delete tab group?". One model serves every window, so the
+        // key window alone asks.
+        .modifier(BrowserWindowQuestions(model: model, window: windowID, isOwner: isKeyWindowSheetOwner))
         .task { await SiteControlsPreview.openWhenReady(in: model) }
         .tint(model.themeColor(in: windowID))
         .environment(\.themeChrome, themeChrome)
         .environment(\.sidebarWindow, windowID)
+        .coversHelpUnderQuestion(model, sidebar: windowID)
         .environment(\.spacePager, pager)
         // Arc's bar is complete in its first frame and gone in one: no
         // transition either way (COMMAND-BAR §10, 2026-11-12 recordings).
@@ -808,7 +810,7 @@ struct PageZoomBadge: View {
             .background(.ultraThinMaterial, in: Capsule())
             .padding(10)
             .padding(.top, topInset)
-            .help("Page zoom — click to reset to 100% (⌘0)")
+            .darniHelp("Page zoom — click to reset to 100% (⌘0)")
         }
     }
 }

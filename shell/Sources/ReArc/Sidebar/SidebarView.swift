@@ -263,6 +263,18 @@ enum SidebarMetrics {
     static let width: CGFloat = 228
     /// Row highlight inset from the sidebar's edges.
     static let rowInset: CGFloat = 8
+    /// One level in, for a row inside a folder or a tab group, in the full
+    /// sidebar (the mini sidebar steps by `MiniSidebarLayout.indent`). The
+    /// one number for a row's highlight (`SidebarPlainRowCell`), a SwiftUI
+    /// row's leading space (`SidebarEntryRow`) and a group's bar
+    /// (`TabGroupMetrics.barX`), so the three stay together.
+    static let depthIndent: CGFloat = 14
+    /// A row's indent at `depth` in the full sidebar.
+    static func indent(depth: Int) -> CGFloat { CGFloat(depth) * depthIndent }
+    /// A row's indent at `depth`, in the full sidebar or the mini one.
+    static func rowIndent(depth: Int, isMini: Bool) -> CGFloat {
+        isMini ? CGFloat(MiniSidebarLayout.indent(depth: depth)) : indent(depth: depth)
+    }
     /// Icon start inside a row (18 − 8).
     static let iconLeading: CGFloat = 10
     static let iconSize: CGFloat = 16
@@ -316,7 +328,7 @@ private struct SidebarResizeHandle: View {
                         SidebarWidth.save(Double(model.sidebarWidth))
                     }
             )
-            .help("Drag to resize the sidebar")
+            .darniHelp("Drag to resize the sidebar")
     }
 }
 
@@ -350,7 +362,7 @@ struct SpaceHeaderView: View {
                         .foregroundStyle(chrome.secondaryText)
                         .lineLimit(1)
                         // The container state in words.
-                        .help(model.store.container(ofSpace: space.id) == nil ? "" : "\(space.name) · \(ContainerChip.help)")
+                        .darniHelp(model.store.container(ofSpace: space.id) == nil ? "" : "\(space.name) · \(ContainerChip.help)")
                 }
             }
             .padding(.trailing, 4)
@@ -365,7 +377,7 @@ struct SpaceHeaderView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(isPinnedCollapsed ? "Expand Pinned Section" : "Collapse Pinned Section")
+                .darniHelp(isPinnedCollapsed ? "Expand Pinned Section" : "Collapse Pinned Section")
                 .accessibilityLabel(isPinnedCollapsed ? "Expand Pinned Section" : "Collapse Pinned Section")
             }
             Spacer(minLength: 0)
@@ -382,7 +394,7 @@ struct SpaceHeaderView: View {
                 .menuIndicator(.hidden)
                 .fixedSize()
                 .padding(.trailing, 8)
-                .help("Space options")
+                .darniHelp("Space options")
             }
             // The space's profile, its parent for a container's space; the ring and badge
             // are overlays, so the avatar keeps its place.
@@ -399,7 +411,7 @@ struct SpaceHeaderView: View {
                     .buttonStyle(.plain)
                     .menuIndicator(.hidden)
                     .fixedSize()
-                    .help("Profile: \(profile.name)\(container == nil ? "" : " · \(ContainerChip.help)") — switch this space to another profile")
+                    .darniHelp("Profile: \(profile.name)\(container == nil ? "" : " · \(ContainerChip.help)") — switch this space to another profile")
                     .accessibilityLabel("Profile: \(profile.name)\(container == nil ? "" : ", container: own sign-ins")")
                     .padding(.trailing, 6)
             }
@@ -447,7 +459,7 @@ struct TodayHeaderView: View {
                         .foregroundStyle(chrome.secondaryText)
                         .padding(.horizontal, 6)
                         .background(Color.clear)
-                        .help("Put the cleared tabs back")
+                        .darniHelp("Put the cleared tabs back")
                 }
                 if hasTabs, model.canTidyTabs(in: spaceID) {
                     Button {
@@ -462,7 +474,7 @@ struct TodayHeaderView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .help("Tidy Tabs: file Today’s tabs into folders by site and topic")
+                    .darniHelp("Tidy Tabs: file Today’s tabs into folders by site and topic")
                     .accessibilityLabel("Tidy Tabs")
                     .onHover { isHoveringBroom = $0 }
                 }
@@ -479,7 +491,7 @@ struct TodayHeaderView: View {
                     }
                     .buttonStyle(.plain)
                     .padding(.trailing, 4)
-                    .help("Clear Unpinned Tabs: archive every Today tab in this space")
+                    .darniHelp("Clear Unpinned Tabs: archive every Today tab in this space")
                     .onHover { isHoveringClear = $0 }
                 }
             }
@@ -516,6 +528,6 @@ struct NewTabRowView: View {
         .padding(.vertical, (SidebarMetrics.rowPitch - SidebarMetrics.rowHeight) / 2)
         .onTapGesture(perform: action)
         .onHover { isHovering = $0 }
-        .help("New Tab (⌘T)")
+        .darniHelp("New Tab (⌘T)")
     }
 }

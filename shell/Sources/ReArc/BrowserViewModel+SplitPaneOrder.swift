@@ -146,7 +146,7 @@ extension BrowserViewModel {
     /// split is shown.
     func addTabs(_ ids: [UUID], toSplit splitID: SplitViewItem.ID) {
         closeLibrary()
-        guard store.addTabs(ids, toSplit: splitID) else {
+        guard store.personsGroupEdit({ store.addTabs(ids, toSplit: splitID) }) else {
             if store.split(withID: splitID)?.isFull == true { showSplitFullToast() }
             return
         }

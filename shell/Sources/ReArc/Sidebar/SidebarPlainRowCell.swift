@@ -240,7 +240,7 @@ final class SidebarPlainRowCell: NSView {
         let width = bounds.width
         let x0 = state.isMini
             ? CGFloat(MiniSidebarLayout.highlight(depth: depth).x)
-            : SidebarMetrics.rowInset + CGFloat(depth) * 14
+            : SidebarMetrics.rowInset + SidebarMetrics.indent(depth: depth)
         let inset = (SidebarMetrics.rowPitch - SidebarMetrics.rowHeight) / 2
         let highlight = NSRect(x: x0, y: inset, width: max(0, width - SidebarMetrics.rowInset - x0), height: SidebarMetrics.rowHeight)
         fill.frame = highlight
@@ -276,9 +276,7 @@ final class SidebarPlainRowCell: NSView {
         CATransaction.setDisableActions(true)
         // The whole pitch tall, so the bars of a group's tabs join into one line
         // under the group's header; one level in from this row, where the header starts.
-        let barX = state.isMini
-            ? max(1, x0 - TabGroupMetrics.barWidth - 1)
-            : x0 - 14 + TabGroupMetrics.barInset - TabGroupMetrics.barWidth / 2
+        let barX = TabGroupMetrics.barX(depth: depth, isMini: state.isMini)
         groupBar.frame = CGRect(x: barX, y: 0, width: TabGroupMetrics.barWidth, height: bounds.height)
         groupBar.cornerRadius = TabGroupMetrics.barWidth / 2
         if state.isMini {

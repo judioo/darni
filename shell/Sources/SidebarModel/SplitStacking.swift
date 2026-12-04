@@ -77,7 +77,8 @@ extension SidebarStore {
         guard name != split.title else { return true }
         split.title = name
         replaceSplit(split)
-        notifyMutation(.upsertItem(id: splitID))
+        // A group's split is not an item of its own on disk or in iCloud: the group changed.
+        notifyMutation(.upsertItem(id: tabGroupID(holding: splitID) ?? splitID))
         return true
     }
 }

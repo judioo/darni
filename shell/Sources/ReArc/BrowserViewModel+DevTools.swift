@@ -181,12 +181,12 @@ struct DevToolsDockedLayout<Page: View>: View {
                             Image(systemName: "macwindow.on.rectangle")
                         }
                         .buttonStyle(.borderless)
-                        .help("Open Developer Tools in a Window")
+                        .darniHelp("Open Developer Tools in a Window")
                         Button { model.closeDevTools(for: tabID) } label: {
                             Image(systemName: "xmark")
                         }
                         .buttonStyle(.borderless)
-                        .help("Close Developer Tools (⌥⌘I)")
+                        .darniHelp("Close Developer Tools (⌥⌘I)")
                     }
                     .padding(.horizontal, 8)
                     .frame(height: 24)

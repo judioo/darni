@@ -368,7 +368,10 @@ final class SplitInFolderTests: XCTestCase {
     }
 
     /// Every way a tab becomes a pane, tried with `outsider` on the folder's tab Docs and on the folder's split.
-    private func assertNoWayIntoASplit(_ outsider: UUID, _ f: Fixture, file: StaticString = #filePath, line: UInt = #line) {
+    /// `outsiderFirst`: false leaves out the one call that names the outsider first. A tab group's tab named
+    /// first is the anchor, and the split is then made in its group (`TabGroupSplitTests`), not in the folder.
+    private func assertNoWayIntoASplit(_ outsider: UUID, _ f: Fixture, outsiderFirst: Bool = true,
+                                       file: StaticString = #filePath, line: UInt = #line) {
         let store = f.store, before = store.makeSnapshot()
         XCTAssertFalse(store.canCombineIntoSplit(outsider, onto: f.docs.id), file: file, line: line)
         XCTAssertFalse(store.canCombineIntoSplit(outsider, onto: f.split.id), file: file, line: line)
@@ -387,7 +390,7 @@ final class SplitInFolderTests: XCTestCase {
         XCTAssertNil(store.stackEntries([outsider, f.mail.id], onto: f.docs.id), file: file, line: line)
         XCTAssertFalse(store.canSplit(selection: [f.docs.id, outsider]), file: file, line: line)
         XCTAssertNil(store.split(selection: [f.docs.id, outsider]), file: file, line: line)
-        XCTAssertNil(store.split(selection: [outsider, f.docs.id]), file: file, line: line)
+        if outsiderFirst { XCTAssertNil(store.split(selection: [outsider, f.docs.id]), file: file, line: line) }
         XCTAssertNil(store.createSplit(tabIDs: [f.docs.id, outsider], orientation: .horizontal), file: file, line: line)
         XCTAssertNil(store.createSplit(tabIDs: [outsider, f.docs.id], orientation: .horizontal), file: file, line: line)
         // Nothing moved and nothing was made.
@@ -464,9 +467,8 @@ final class SplitInFolderTests: XCTestCase {
         let favourite = f.store.addTab(kind: .favorite, title: "Fav", url: url("fav"))
         let grouped = f.store.addTab(kind: .today, title: "Grouped", url: url("grouped"))
         XCTAssertNotNil(f.store.createTabGroup(name: "Trip", in: f.space, containing: [grouped.id]))
-        for outsider in [favourite.id, grouped.id] {
-            assertNoWayIntoASplit(outsider, f)
-        }
+        assertNoWayIntoASplit(favourite.id, f)
+        assertNoWayIntoASplit(grouped.id, f, outsiderFirst: false)
         XCTAssertFalse(f.store.canCombineIntoSplit(f.a.id, onto: f.docs.id), "a pane of one split does not join another")
         XCTAssertNil(f.store.splitTab(f.a.id, with: f.docs.id))
         XCTAssertNil(f.store.createSplit(tabIDs: [f.docs.id, f.a.id], orientation: .horizontal))
@@ -997,5 +999,41 @@ final class SplitInFolderTests: XCTestCase {
         XCTAssertNil(f.store.easelRef(withSidebarID: easel.id))
         XCTAssertFalse(f.today.contains(easel.id))
         XCTAssertNotNil(f.store.selectedItemID, "another row takes the selection")
+    }
+
+    /// A pane put back in a folder gets its rank from `rankForNewItem`, as every new row does. (It was
+    /// `SyncRanks.between` behind a helper of the split code, a way round the old `LexoRank.between`,
+    /// which gave the left rank again when that one was the longer.) Panes put back one after another
+    /// into the same gap, by both ways a split comes apart, leave the folder's rows in strict rank order.
+    func testPanesPutBackAgainAndAgainKeepTheFoldersRanksInOrder_ranksStayOrderedInFolder() throws {
+        let f = try makeFixture()
+        XCTAssertTrue(f.store.moveItem(f.other.id, to: .folder(f.folder.id), index: 1))
+        var expected = [f.docs.id, f.other.id]
+        func assertOrdered(_ step: String, file: StaticString = #filePath, line: UInt = #line) throws {
+            XCTAssertEqual(f.inFolder, expected, step, file: file, line: line)
+            let ranks = try XCTUnwrap(f.store.folder(withID: f.folder.id)).children.map { f.store.rank(of: $0) }
+            XCTAssertFalse(ranks.contains(""), step, file: file, line: line)
+            XCTAssertTrue(zip(ranks, ranks.dropFirst()).allSatisfy { $0 < $1 }, "\(step): \(ranks)", file: file, line: line)
+        }
+        try assertOrdered("start")
+        for round in 1 ... 12 {
+            let t = f.store.addTab(kind: .pinned, title: "T\(round)", url: url("t\(round)"))
+            let u = f.store.addTab(kind: .pinned, title: "U\(round)", url: url("u\(round)"))
+            for tab in [t, u] { XCTAssertTrue(f.store.moveItem(tab.id, to: .folder(f.folder.id), index: f.inFolder.count)) }
+            // A split of Docs and the two new tabs, at Docs's place: the first row of the folder.
+            let split = try XCTUnwrap(f.store.createSplit(tabIDs: [f.docs.id, t.id, u.id], orientation: .horizontal))
+            expected[0] = split.id
+            try assertOrdered("round \(round), split made")
+            // One pane leaves: it lands just below the split, above the rows of the rounds before.
+            XCTAssertTrue(f.store.removeTabFromSplit(splitID: split.id, tabID: u.id))
+            expected.insert(u.id, at: 1)
+            try assertOrdered("round \(round), a pane left")
+            // The split comes apart where it sits: its other pane goes between Docs and that one.
+            XCTAssertTrue(f.store.unsplit(split.id))
+            expected[0] = f.docs.id
+            expected.insert(t.id, at: 1)
+            try assertOrdered("round \(round), separated")
+        }
+        XCTAssertEqual(expected.count, 26)
     }
 }

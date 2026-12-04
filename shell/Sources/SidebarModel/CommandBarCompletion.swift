@@ -160,9 +160,13 @@ extension SidebarStore {
                     items.append(TabSwitcherItem(id: tab.id, title: tab.displayTitle, url: tab.url,
                                                  spaceName: space?.name, lastActiveAt: tab.lastActiveAt))
                 case .split(let split):
+                    // A tab group's split is in every space that shows the group: listed once, as
+                    // one entry, and not at all while its group is closed where it is shown.
                     guard seenSplits.insert(split.id).inserted,
                           let pane = split.tabs.max(by: { ($0.lastActiveAt ?? .distantPast) < ($1.lastActiveAt ?? .distantPast) })
                     else { continue }
+                    split.tabs.forEach { seenTabs.insert($0.id) }
+                    if onScreenOnly, isInClosedTabGroupWhereShown(split.id) { continue }
                     items.append(TabSwitcherItem(id: pane.id, title: split.tabs.map(\.displayTitle).joined(separator: " | "),
                                                  url: pane.url, spaceName: space?.name, lastActiveAt: pane.lastActiveAt))
                 case .easel, .folder, .tabGroup:

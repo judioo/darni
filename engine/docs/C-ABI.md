@@ -12,6 +12,10 @@ the contract's serialized order. No C++ or ObjC types cross this interface.
 Every call, including queries and frees, must run on the process main thread;
 entry points CHECK this. Chromium's UI scheduler delivers callbacks on main,
 after mutation/delegate stacks unwind. No main-queue polling pump is involved.
+**One callback is not posted: `ReArcTabGroupAskCallback` (ABI 1.82) is synchronous and
+returns a value.** It runs on main inside an extension's call, and the engine waits for
+its answer; see "The host is asked before an extension changes a tab's group". It is the
+only one of its kind, and any later one needs its own security PRE.
 From bridge 0.51.0 one task delivers callbacks for at most about 8 ms; a longer
 burst (a history slice's created events) continues in a later task, in the
 same order (from 0.52.0 a delayed one, 1 ms later, so the host's run loop has
@@ -3758,3 +3762,63 @@ and a page that forges the old markers. `REARC_BOOST_MARKERS_REPORT=1` prints in
 asserting: on the engine before this patch it lists 47 findings. Built on 2026-11-30 in
 `out/ReArc-codecs-arm64` (overlay 2430621339); the host passes on that release engine. The
 `services` kind (screen) has not run since its page was changed to count `<style>` elements.
+
+## The host is asked before an extension changes a tab's group (ABI 1.82, bridge 0.96.0)
+
+Feature `extension_tab_group_ask`, engine patch `tab/122-extension-tab-group-ask`. Security
+`PRE-tab-122-extension-tab-group-ask.md` (2026-12-04). Not built yet: written and type-checked
+on 2026-12-04 (overlay commit e69b9bd758 on `refs/rearc/overlay/tab-122-extension-tab-group-ask`,
+not under HEAD).
+
+Since ABI 1.81 the host shows the tab groups extensions make. The engine knows nothing of the
+host's split views or pins, so an extension's `tabs.group` on one pane of a split, or on a pinned
+tab, succeeded in the engine while the host refused to show it. Now the host is asked first and
+the call fails at the API.
+
+```c
+enum { REARC_TAB_GROUP_ALLOW = 0, REARC_TAB_GROUP_REFUSE_SPLIT = 1, REARC_TAB_GROUP_REFUSE_PINNED = 2 };
+enum { REARC_TAB_GROUP_ACTION_JOIN = 0, REARC_TAB_GROUP_ACTION_LEAVE = 1 };
+typedef uint32_t (*ReArcTabGroupAskCallback)(void* context, uint64_t tab_id, uint32_t action);
+void ReArcEngineSetTabGroupAskCallback(ReArcTabGroupAskCallback callback, void* context);
+```
+
+**This is the first callback of the ABI that is synchronous and returns a value.** Every other
+callback is posted and returns nothing. This one runs on main, inside the extension function,
+inside Chromium's dispatch of the extension's request, and the engine waits for its answer.
+
+- **The host's contract:** answer from memory and return. Call no engine function, show
+  nothing, spin no run loop, change no state.
+- **The engine's guard:** while an ask runs, `ReArcTabSetGroup`, `ReArcTabGroupSetProperties`,
+  `ReArcTabGroupRemove` and `ReArcTabSetExtensionWindow` answer `REARC_BUSY` and change nothing,
+  and a call to the setter is ignored.
+- **Any later synchronous callback needs its own security PRE.** `check_abi182_imports.py`
+  fails if another callback type that returns a value appears in the header.
+
+| | |
+|---|---|
+| When it is asked | From `tabs.group` (action 0, join) and `tabs.ungroup` (action 1, leave), once per tab the call would move, in the order the extension named them. A tab already in the target group, and on a leave a tab in no group, is not asked. |
+| Where in the call | After every check of 1.50 and 1.81: the tab exists and the caller may see it, the group is the caller's, the window, the caller is an extension. Before the first change. |
+| The answers | 0 allow. 1 refuse, a pane of a split view (join and leave). 2 refuse, pinned (join only). Any other answer refuses too: a host fault fails closed. |
+| A refusal | The first refused tab fails the whole call. No group is made, no tab moves, no event goes to the host or to an extension. |
+| The error | Fixed in the engine, with the tab id the extension passed and the reason, nothing else: `Tab N is in a split view and can't be grouped on its own.`, `Tab N is pinned and can't be grouped.`, `Tab N is in a split view and can't be ungrouped.`, and for any other answer `Tab N can't be grouped.` No string of the host's reaches an extension. |
+| An unknown action | Refused by the engine without asking. No extension call can make one. |
+| The host's own calls | Never asked. The person's drag or menu choice goes through `ReArcTabSetGroup`. |
+| No callback | Nothing is asked: the behaviour of 1.81. A null callback unregisters. |
+| The engine's log | One line per refusal, with the caller's extension ID and the answer. No address, no title. |
+
+`tabs.remove` is not touched: closing a pane closes that tab. `tabs.move` to another window and
+`windows.create` with a `tabId` reach the host as a move request (kind 5, ABI 1.79); the host
+declines one that names a pane of a split.
+
+What an extension can newly learn: one of two facts (a pane, pinned) about a tab it can already
+see and named. `tabs.group` needs no permission, and a refused call is not counted by the host's
+rate budget.
+
+Tests: `engine/tests/c_abi_extension_tab_groups_host.mm` (`run_c_abi.py extension_tab_groups`),
+steps 9 to 13, off screen: the refusals with their exact texts and nothing changed, the calls that
+are not asked, busy from inside an answer, the host's own call never asked, a leave refused for a
+pane and allowed for a tab the host calls pinned, the texts' shape, and no callback.
+`engine/tests/check_abi182_imports.py`: the 1.81 layouts kept, one function and one callback type
+added, no struct, the Swift adoption and the shell's symbol-lookup types. Neither has run on a
+built engine yet: the import check passes against the patched headers, and the host test passes a
+syntax check against them.

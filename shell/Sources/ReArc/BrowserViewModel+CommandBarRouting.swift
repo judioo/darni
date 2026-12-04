@@ -72,7 +72,7 @@ extension BrowserViewModel {
                 let space = store.spaceContaining(tabID: anchorID)
                 paneID = store.addTab(kind: anchor.kind == .pinned ? .pinned : .today, title: url.host() ?? "New Tab", url: url, in: space).id
             }
-            if store.splitTab(paneID, with: anchorID) == nil {
+            if store.personsGroupEdit({ store.splitTab(paneID, with: anchorID) }) == nil {
                 if store.isSplitFull(joining: anchorID) { showSplitFullToast() }
                 store.selectTab(paneID)
             } else if let split = store.splitContaining(tabID: paneID)?.split {
@@ -148,6 +148,8 @@ extension BrowserViewModel {
     /// pressed while a page has focus (`ShortcutRouter`).
     func installTabSwitcherMonitor() {
         guard tabSwitcherMonitor == nil else { return }
+        // Listening for menus from now (`KeyRepeatGate`).
+        KeyRepeatGate.shared.start()
         tabSwitcherMonitor = ShellKeyMonitor(handle: { [weak self] event in
             guard let self else { return event }
             return self.shellMonitorEvent(event)
@@ -169,6 +171,9 @@ extension BrowserViewModel {
             handleCommandBarMouseDown(in: event.window)
             return event
         }
+        // The repeats of a key that went down in a menu go nowhere: the row it chose may be
+        // asking a question of this window, and the page under it gets none of them.
+        guard KeyRepeatGate.shared.passes(event) else { return nil }
         if questionTakesKey(event) { return event }
         if handleFullscreenEscape(event) { return nil }
         if handlePeekEscape(event) { return nil }
