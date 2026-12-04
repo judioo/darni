@@ -268,7 +268,7 @@ final class ReleaseLaunchSecurityTests: XCTestCase {
         let shipped = "--disable-features=SafeBrowsingLocalListsUseSBv5,LazyBrowserInterfaceBroker,PreemptiveSodaDownload,"
             + "RemoveOldDownloadsFromHistory,TriggerNetworkDataMigration,TopChromeWebUISharedRenderer,OmniboxEverywhere,Dictation,"
             + "RemoteActorCredentialSharing,RemoteActorCredentialSharingSearch,ContextHub,AutofillAmbientAutofill,MainNodeAnnotations,"
-            + "ScheduledRestart,GlicHotkeyLocalScope,TransientKeepAlivePolicy,"
+            + "ScheduledRestart,GlicHotkeyLocalScope,TransientKeepAlivePolicy,ApiTabsSplitView,"
             + ChromiumLaunchArguments.noAIEngineFeatureNames.joined(separator: ",")
         XCTAssertTrue(feature.contains("PrepopulatedEnginesMigration") && feature.contains("ApplySearchEngineTypeMigration"))
         XCTAssertEqual(ChromiumLaunchArguments.disabledEngineFeatures, shipped)

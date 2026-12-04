@@ -1336,6 +1336,12 @@ final class BrowserViewModel {
         if store.selectedTab == nil {
             newTab()
         }
+        // The person's own command: a blank pane that joins a split in an extension's tab
+        // group is told to the engine as their edit (tab/116), as a drag into the group is.
+        store.personsGroupEdit { addSplitViewNow(orientation: orientation) }
+    }
+
+    private func addSplitViewNow(orientation: SplitLayoutOrientation) {
         guard let anchorTab = store.selectedTab else { return }
         let sectionKind: Tab.Kind = anchorTab.kind == .pinned ? .pinned : .today
         if let existing = store.splitContaining(tabID: anchorTab.id)?.split {
@@ -1947,7 +1953,7 @@ final class BrowserViewModel {
         guard let session = peekSession, let anchor = peekSplitAnchor,
               let space = store.spaceContaining(tabID: anchor) else { return }
         let tab = adoptPeekAsTab(session, in: space)
-        if let split = store.splitTab(tab.id, with: anchor) {
+        if let split = store.personsGroupEdit({ store.splitTab(tab.id, with: anchor) }) {
             store.setSplitFocus(splitID: split.id, tabID: tab.id)
         } else {
             store.selectTab(tab.id)

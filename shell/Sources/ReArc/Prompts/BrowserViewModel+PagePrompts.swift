@@ -47,7 +47,7 @@ extension BrowserViewModel: PageLinkRouting {
         }
         let kind: Tab.Kind = anchor.kind == .pinned ? .pinned : .today
         let pane = store.addTab(kind: kind, title: url.host() ?? "New Tab", url: url, in: space)
-        guard store.splitTab(pane.id, with: anchorID) != nil else {
+        guard store.personsGroupEdit({ store.splitTab(pane.id, with: anchorID) }) != nil else {
             store.closeTab(pane.id)
             engineHost.remove(pane.id)
             if store.isSplitFull(joining: anchorID) { showSplitFullToast() }

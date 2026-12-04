@@ -72,7 +72,7 @@ extension BrowserViewModel {
                 let space = store.spaceContaining(tabID: anchorID)
                 paneID = store.addTab(kind: anchor.kind == .pinned ? .pinned : .today, title: url.host() ?? "New Tab", url: url, in: space).id
             }
-            if store.splitTab(paneID, with: anchorID) == nil {
+            if store.personsGroupEdit({ store.splitTab(paneID, with: anchorID) }) == nil {
                 if store.isSplitFull(joining: anchorID) { showSplitFullToast() }
                 store.selectTab(paneID)
             } else if let split = store.splitContaining(tabID: paneID)?.split {

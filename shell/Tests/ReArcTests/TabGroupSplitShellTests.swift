@@ -230,6 +230,30 @@ final class TabGroupSplitShellTests: XCTestCase, SidebarDropHarness {
         }
     }
 
+    /// Add Split View (⌃⇧=) with a group's tab on show: the split is made in the group, a blank
+    /// pane beside the tab. With a group's split on show: a blank pane joins it, in the group.
+    func testAddSplitViewOnAGroupsTabMakesTheSplitInTheGroup() throws {
+        let f = try makeFixture()
+        f.model.selectTab(f.news.id)
+        f.model.addSplitView(orientation: .horizontal)
+        let split = try XCTUnwrap(f.store.splitContaining(tabID: f.news.id)?.split)
+        XCTAssertEqual(split.tabs.count, 2)
+        XCTAssertEqual(split.tabs.first?.id, f.news.id)
+        XCTAssertEqual(f.members, [f.docs.id, split.id], "in the group, where News was")
+        XCTAssertEqual(f.store.tabGroupID(holding: split.tabs[1].id), f.group, "the blank pane is one of the group's tabs")
+        XCTAssertEqual(f.store.selectedItemID(in: f.window), split.id)
+        f.model.addSplitView(orientation: .horizontal)
+        XCTAssertEqual(f.store.split(withID: split.id)?.tabs.count, 3)
+        XCTAssertEqual(f.tabs.count, 4)
+        XCTAssertEqual(f.members.count, 2)
+        // Open in Split View with two of the group's tabs, and with a tab from outside named second.
+        let g = try makeFixture()
+        XCTAssertTrue(g.model.canOpenInSplitView([g.docs.id, g.news.id]))
+        g.model.openInSplitView([g.docs.id, g.news.id])
+        XCTAssertEqual(g.members.count, 1)
+        XCTAssertEqual(g.store.split(withID: g.members[0])?.tabs.map(\.id), [g.docs.id, g.news.id])
+    }
+
     // MARK: - Security: one profile per split, no private tab
 
     /// A tab of another profile held on the middle of a group's tab makes no split and joins no

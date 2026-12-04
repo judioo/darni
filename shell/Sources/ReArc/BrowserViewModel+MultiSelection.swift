@@ -366,7 +366,7 @@ extension BrowserViewModel {
 
     /// Open in Split View: two to four selected tabs become one split.
     func openInSplitView(_ ids: [UUID]) {
-        guard let split = store.split(selection: ids) else { return }
+        guard let split = store.personsGroupEdit({ store.split(selection: ids) }) else { return }
         store.selectSplit(split.id)
         loadSelectedIfNeeded()
     }

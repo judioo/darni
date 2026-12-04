@@ -371,7 +371,7 @@ extension BrowserViewModel {
     @discardableResult
     func dropToSplit(_ tabID: Tab.ID, edge: SplitDropEdge, in window: SidebarWindowID?) -> Bool {
         guard let anchor = splitDropAnchor(in: window),
-              store.splitTab(tabID, onto: anchor, edge: edge) != nil else { return false }
+              store.personsGroupEdit({ store.splitTab(tabID, onto: anchor, edge: edge) }) != nil else { return false }
         loadSelectedIfNeeded()
         return true
     }
@@ -381,7 +381,7 @@ extension BrowserViewModel {
     /// Split with Current Tab (row context menu): the row's tab joins the
     /// selected tab, in its split when it has room.
     func splitWithSelectedTab(_ tabID: Tab.ID) {
-        guard let anchor = store.selectedTabID, store.splitTab(tabID, with: anchor) != nil else { return }
+        guard let anchor = store.selectedTabID, store.personsGroupEdit({ store.splitTab(tabID, with: anchor) }) != nil else { return }
         loadSelectedIfNeeded()
     }
 
