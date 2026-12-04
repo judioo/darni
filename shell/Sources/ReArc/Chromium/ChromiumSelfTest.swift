@@ -7939,13 +7939,17 @@ enum SelfTestExtensionFixture {
         });
         """)
         // tab/122 (security PRE-tab-122-extension-tab-group-ask.md): each click is one step on the tabs
-        // at /tg122-a, -c, -p and -far, and its badge is the click's number and how it went:
+        // at /tg122-a, -c, -p, -far and -shown, and its badge is the click's number and how it went:
         // 1s the group of a pane refused with the exact text, the tab still ungrouped, and no split
         //    API (1a: all that but chrome.tabs.createSplit or unsplit exists);
         // 2g the same tab grouped once it is no pane;  3p a pinned tab refused with the exact text;
         // 4q the same tab grouped once unpinned;  5j the panes c and d report the group;
         // 6u the ungroup of a pane refused with the exact text, the tab still grouped;
         // 7m the move of a pane to another window refused, the tab still in its window and group.
+        // Security E-2 and 3010fcbca (MERGE-76547d1fc..1a4b7da60): 8c and 9c the group collapsed, then
+        // retitled "Ask 8" or "Ask 9" (the engine holds it closed: 8o or 9o if it says open);
+        // 10t the tab at /tg122-shown grouped into the closed group, which the engine still holds
+        // closed (10o: joined, and the engine opened the group itself).
         // Anything else ends in x, or e for a step that threw.
         let groupAsk = root.appendingPathComponent("groupask")
         file(groupAsk, "manifest.json", """
@@ -7987,11 +7991,23 @@ enum SelfTestExtensionFixture {
               const c = await find('c');
               const error = await said(() => chrome.tabs.ungroup([c.id]));
               badge(error === 'Tab ' + c.id + " is in a split view and can't be ungrouped." && (await chrome.tabs.get(c.id)).groupId === group ? 'u' : 'x');
-            } else {
+            } else if (click === 7) {
               const c = await find('c'), far = await find('far');
               const error = await said(() => chrome.tabs.move(c.id, {windowId: far.windowId, index: -1}));
               const after = await chrome.tabs.get(c.id);
               badge(error !== '' && far.windowId !== c.windowId && after.windowId === c.windowId && after.groupId === group ? 'm' : 'x');
+            } else if (click === 8 || click === 9) {
+              // The title after the collapse is how the self-test knows the collapse reached the shell.
+              await chrome.tabGroups.update(group, {collapsed: true});
+              await chrome.tabGroups.update(group, {title: 'Ask ' + click});
+              badge((await chrome.tabGroups.get(group)).collapsed ? 'c' : 'o');
+            } else if (click === 10) {
+              const shown = await find('shown');
+              const joined = await chrome.tabs.group({tabIds: [shown.id], groupId: group});
+              const after = await chrome.tabs.get(shown.id);
+              badge(joined === group && after.groupId === group ? ((await chrome.tabGroups.get(group)).collapsed ? 't' : 'o') : 'x');
+            } else {
+              badge('x');
             }
           } catch (e) { badge('e'); }
         });
@@ -9535,7 +9551,7 @@ extension ChromiumSelfTest {
             log("ABI-GAP extension_tab_groups_host not advertised: an extension's tab group is not shown (tab/116)")
         }
         if runtime.capabilities.extensionTabGroupAsk {
-            try await extensionTabGroupAskChecks(model: model, store: store, tab: tab, engine: engine, base: base)
+            try await extensionTabGroupAskChecks(model: model, store: store, shell: shell, tab: tab, engine: engine, base: base)
         } else {
             log("ABI-GAP extension_tab_group_ask not advertised: an extension's tabs.group on a pane of a split or on a pinned tab is not "
                 + "refused at the API; the sidebar refuses to show it (tab/122)")
@@ -9549,9 +9565,17 @@ extension ChromiumSelfTest {
     /// or unpins the tab, it succeeds. The person's own drag of a split into the extension's group
     /// is never asked. `tabs.ungroup` on a pane and `tabs.move` of a pane to another window are
     /// refused, with the split and the group as they were. The split-tabs API is not there.
+    ///
+    /// Then security E-2 and 3010fcbca (MERGE-76547d1fc..1a4b7da60, RC condition), with a second
+    /// browser window behind the first: the extension's collapse of its group is held while the
+    /// window behind shows the group's split, and both windows keep their pages and leases; it goes
+    /// through once that window shows another tab; and `tabs.group` of the tab that window shows into
+    /// the closed group opens the group's row there, the page kept. "A window shows" is the store's
+    /// per-window selection (`selectedItemID(in:)`, what `shownInWindows` reads), checked against the
+    /// page's lease holder (`leaseHolder?.window`) and attachment.
     @MainActor
-    private func extensionTabGroupAskChecks(model: BrowserViewModel, store: SidebarStore, tab: Tab, engine: ChromiumEngine,
-                                            base: String) async throws {
+    private func extensionTabGroupAskChecks(model: BrowserViewModel, store: SidebarStore, shell: ChromiumShell, tab: Tab,
+                                            engine: ChromiumEngine, base: String) async throws {
         let controller = model.extensions
         let name = SelfTestExtensionFixture.groupAskName
         func action() -> ExtensionActionItem? { controller.actions(for: engine).first { $0.name == name } }
@@ -9666,11 +9690,134 @@ extension ChromiumSelfTest {
                   && store.spaceContaining(tabID: c.id) == home, "group ask: the pane moved, or its split or group changed")
         log("PASS group ask (7): tabs.move of a pane to another window is refused; the split is unchanged")
 
+        // 8-10. Security E-2 and 3010fcbca (MERGE-76547d1fc..1a4b7da60): a second browser window,
+        // behind the first, shows rows of the extension's group while the extension closes the group
+        // or groups the tab it shows into the closed group. The windows share one store.
+        let shown = try page("shown")
+        try await load(shown, path: "/tg122-shown")
+        try await showMainTab("before the window behind")
+        guard let first = engine.leaseHolder?.window, let firstID = shell.sidebarWindowID(of: first) else {
+            throw Failure(description: "group ask: the first tab's page is not in a browser window")
+        }
+        let windowsBefore = shell.browserWindowCount
+        func makeKey(_ window: NSWindow, _ id: SidebarWindowID, _ label: String) async throws {
+            window.makeKeyAndOrderFront(nil)
+            model.windowBecameKey(id)
+            try await wait("group ask: \(label) key", timeout: 5) { store.keyWindowID == id }
+        }
+        /// What a window shows: its selected row in the store, and each page of it held by that window.
+        func shows(_ id: SidebarWindowID, _ window: NSWindow, _ row: UUID, _ pages: [ChromiumEngine]) -> Bool {
+            store.selectedItemID(in: id) == row && pages.allSatisfy { $0.leaseHolder?.window === window && $0.attachmentID != nil }
+        }
+        guard let behind = shell.openBrowserWindow() else { throw Failure(description: "group ask: New Window opened nothing") }
+        var openedID: SidebarWindowID?
+        try await wait("group ask: the second window open", timeout: 10) {
+            openedID = shell.sidebarWindowID(of: behind)
+            return shell.browserWindowCount == windowsBefore + 1 && behind.isVisible
+                && openedID.map { store.focusedSpaceByWindow[$0] != nil } == true
+        }
+        let behindID = try XUnwrap(openedID, "the second window's id")
+        try await makeKey(behind, behindID, "the second window")
+        if store.focusedSpaceID(in: behindID) != home { model.selectSpace(home) }
+        model.selectSplit(second.id)
+        let paneC = try shellEngine(model, c), paneD = try shellEngine(model, d)
+        try await wait("group ask: the group's split on screen in the second window", timeout: 20) {
+            shows(behindID, behind, second.id, [paneC, paneD])
+        }
+        // The first window in front again, with the first tab; the second stays on the split, behind.
+        try await makeKey(first, firstID, "the first window")
+        model.selectTab(tab.id)
+        try await wait("group ask: the first tab in the first window, the split in the window behind", timeout: 15) {
+            shows(firstID, first, tab.id, [engine]) && shows(behindID, behind, second.id, [paneC, paneD])
+        }
+        try check(store.keyWindowID == firstID && store.focusedSpaceID(in: behindID) == home,
+                  "group ask: the window behind is not behind, or not on the group's space")
+        let row = try XUnwrap(store.tabGroupReference(ofGroup: groupID, in: home), "the group's row").id
+        try check(store.isTabGroupExpanded(row), "group ask: the group is closed before the extension's collapse")
+        let leases = (main: engine.attachmentID, c: paneC.attachmentID, d: paneD.attachmentID)
+
+        // 8. E-2: the extension collapses its group while only the window behind shows a row of it.
+        let eight = try await click(8, "close the group a window behind shows")
+        try check(eight == "8c", "group ask: the collapse answered '\(eight)' (8o: the engine says the group is open)")
+        try await wait("group ask: the collapse, and the title the fixture set after it, reached the sidebar", timeout: 10) {
+            store.tabGroup(withID: groupID)?.name == "Ask 8"
+        }
+        // A turn or two more for anything the collapse set off (a lease moving, a row going).
+        try await Task.sleep(nanoseconds: 700_000_000)
+        try check(store.isTabGroupExpanded(row),
+                  "group ask (E-2): the extension's collapse went through while the window behind showed the group's split")
+        try check(shows(behindID, behind, second.id, [paneC, paneD]) && model.visibleTabIDs(in: behindID) == [c.id, d.id]
+                    && paneC.attachmentID == leases.c && paneD.attachmentID == leases.d,
+                  "group ask (E-2): the window behind lost the group's split (selected "
+                    + "\(String(describing: store.selectedItemID(in: behindID))), leases \(String(describing: leases.c)), "
+                    + "\(String(describing: leases.d)) -> \(String(describing: paneC.attachmentID)), \(String(describing: paneD.attachmentID)))")
+        try check(shows(firstID, first, tab.id, [engine]) && engine.attachmentID == leases.main,
+                  "group ask (E-2): the first window lost its page in the collapse")
+        try checkOneLease(paneC, "group ask (E-2): pane c")
+        try checkOneLease(paneD, "group ask (E-2): pane d")
+        log("PASS group ask (8, security E-2): with the group's split on screen in a window behind the key one, the extension's "
+            + "collapse (the engine holds the group closed) is not applied: the group stays open, the window behind keeps the split "
+            + "on leases \(leases.c ?? 0) and \(leases.d ?? 0), and the key window keeps its page on lease \(leases.main ?? 0)")
+
+        // 9. The window behind moves on to a tab outside the group: the next collapse goes through.
+        try await makeKey(behind, behindID, "the window behind, to move on")
+        model.selectTab(shown.id)
+        let shownPage = try shellEngine(model, shown)
+        try await wait("group ask: the window behind moved on to a tab outside the group", timeout: 20) {
+            shows(behindID, behind, shown.id, [shownPage])
+        }
+        try await makeKey(first, firstID, "the first window again")
+        try await wait("group ask: the first tab in front, the other tab in the window behind", timeout: 15) {
+            shows(firstID, first, tab.id, [engine]) && shows(behindID, behind, shown.id, [shownPage])
+        }
+        let shownLease = shownPage.attachmentID
+        let mainLease = engine.attachmentID
+        try check(store.isTabGroupExpanded(row), "group ask: the group closed before the second collapse")
+        let nine = try await click(9, "close the group once no window shows it")
+        try check(nine == "9c", "group ask: the second collapse answered '\(nine)'")
+        try await wait("group ask (E-2): the collapse went through once no window showed the group", timeout: 10) {
+            store.tabGroup(withID: groupID)?.name == "Ask 9" && !store.isTabGroupExpanded(row)
+        }
+        try check(shows(behindID, behind, shown.id, [shownPage]) && shownPage.attachmentID == shownLease
+                    && shows(firstID, first, tab.id, [engine]) && engine.attachmentID == mainLease,
+                  "group ask (E-2): a window's page changed when the group closed")
+        log("PASS group ask (9, security E-2): once the window behind moved on to a tab outside the group, the extension's next "
+            + "collapse went through (the group's row closed); both windows kept their pages")
+
+        // 10. 3010fcbca: the extension groups the tab the window behind shows into the closed group.
+        let ten = try await click(10, "group the tab a window behind shows into the closed group")
+        try check(ten == "10t" || ten == "10o", "group ask: tabs.group into the closed group answered '\(ten)'")
+        try await wait("group ask (3010fcbca): the tab the window behind shows joined the group", timeout: 10) {
+            store.tabGroupID(holding: shown.id) == groupID
+        }
+        try await Task.sleep(nanoseconds: 700_000_000)
+        try check(store.isTabGroupExpanded(row),
+                  "group ask (3010fcbca): the group's row stayed closed in the space of the window behind, which shows its new tab")
+        try check(shows(behindID, behind, shown.id, [shownPage]) && shownPage.attachmentID == shownLease
+                    && model.visibleTabIDs(in: behindID) == [shown.id],
+                  "group ask (3010fcbca): the window behind lost its page when its tab joined the closed group (selected "
+                    + "\(String(describing: store.selectedItemID(in: behindID))), lease \(String(describing: shownLease)) -> "
+                    + "\(String(describing: shownPage.attachmentID)))")
+        try check(shows(firstID, first, tab.id, [engine]) && engine.attachmentID == mainLease,
+                  "group ask (3010fcbca): the key window lost its page")
+        try checkOneLease(shownPage, "group ask (3010fcbca): the tab behind")
+        log("PASS group ask (10, security 3010fcbca): the extension's tabs.group of the tab a window behind shows, into a closed "
+            + "group, kept that window's page on lease \(shownLease ?? 0) and opened the group's row in its space"
+            + (ten == "10t" ? " (the engine still holds the group closed, so the shell's rule opened it)"
+                : " (NOTE: the engine opened the group itself on the join, so this does not show the shell's own rule)"))
+
+        // The window behind goes; the first window is the key one again.
+        shell.closeWindow(behind)
+        try await wait("group ask: the window behind closed", timeout: 10) {
+            shell.browserWindowCount == windowsBefore && store.focusedSpaceByWindow[behindID] == nil
+        }
+        try await makeKey(first, firstID, "the first window after the window behind closed")
+
         // Back to how it was: the group and its tabs go, and the other space.
         store.selectTab(tab.id)
         _ = store.ungroupTabGroup(groupID, in: home)
         if store.split(withID: second.id) != nil { model.closeSplit(second.id) }
-        for item in [a, b, p] { model.deleteTab(item.id) }
+        for item in [a, b, p, shown] { model.deleteTab(item.id) }
         model.deleteTab(far.id)
         _ = store.removeSpace(other.id)
         try await showMainTab("after the asks")
