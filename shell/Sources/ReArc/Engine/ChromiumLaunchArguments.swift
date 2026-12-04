@@ -12,7 +12,7 @@ import SidebarModel
 /// `ReArcDevUseMockKeychain` into a debug bundle's Info.plist, and is refused
 /// in release builds of the shell even if the key is present.
 enum ChromiumLaunchArguments {
-    static let userDataDirFlag = "--user-data-dir="
+    static let userDataDirFlag = ShellDataLocation.userDataDirFlag + "="
     static let profileDirectoryFlag = "--profile-directory="
     static let mockKeychainSwitch = "--use-mock-keychain"
     static let devMockKeychainInfoKey = "ReArcDevUseMockKeychain"

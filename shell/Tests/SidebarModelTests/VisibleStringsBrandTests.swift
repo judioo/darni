@@ -54,6 +54,7 @@ final class VisibleStringsBrandTests: XCTestCase {
         Kept(file: "ChromiumHost.swift", text: "Chromium Framework.framework", why: .identifier, note: "the embedded framework's file name"),
         Kept(file: "ChromiumHost.swift", text: "Chromium", why: .identifier, note: "the engine's data folder inside Application Support/ReArc"),
         Kept(file: "ChromiumNativeMessagingHosts.swift", text: "Chromium", why: .identifier, note: "the same folder"),
+        Kept(file: "ShellDataLocation.swift", text: "Chromium", why: .identifier, note: "the same folder, to tell the person's own engine folder from another"),
         Kept(file: "ChromiumLaunchArguments.swift", text: "ReArc/Chromium", why: .identifier,
              note: "the same folder, as the Info.plist's CrProductDirName names it to the engine (Chromium 159)"),
         Kept(file: "BrowserViewModel+ContentBlocking.swift", text: "ReArc", why: .identifier, note: "the User-Agent of the blocklist mirror's requests"),
