@@ -69,7 +69,7 @@ extension BrowserViewModel {
         report.archivedTabs = store.forgetArchivedTabs(where: clearsArchive)
         // Written now, not at the next save: the file holds the addresses too.
         if report.closedTabs + report.archivedTabs > 0 { persistence.flush() }
-        report.copies = SidebarBackup.forgetClosedTabs(besides: persistence.fileURL, ofProfile: scope.profileID,
+        report.copies = SidebarBackup.forgetForClear(besides: persistence.fileURL, ofProfile: scope.profileID,
                                                        clearsArchive: clearsArchive, deletingDamagedCopies: scope == .everyProfile)
         // Icons of hosts nothing in the sidebar names any more.
         faviconStore.prune(keepingHosts: FaviconStore.hostsInUse(store.makeSnapshot()))
@@ -101,14 +101,14 @@ struct BrowsingDataClearReport: Equatable {
     var closedTabs = 0
     var archivedTabs = 0
     /// The copies of the sidebar file: rewritten, damaged ones deleted or left.
-    var copies = SidebarBackup.ClosedTabsForgotten()
+    var copies = SidebarBackup.ClearedCopies()
 }
 
 /// "Also clear the Archive", one tick per profile (a container has its own),
 /// on unless the person turned it off. Kept on this Mac, in the app's defaults.
 @Observable
 final class ClearBrowsingDataPreferences {
-    static let archiveKeptKey = "darni.clearBrowsingData.archiveKeptProfiles"
+    static let archiveKeptKey = "rearc.clearBrowsingData.archiveKeptProfiles"
 
     @ObservationIgnored let defaults: UserDefaults
     /// The profiles whose Archive a clear leaves.
