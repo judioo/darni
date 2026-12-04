@@ -483,10 +483,17 @@ final class BrowserViewModel {
     var renameHint: (tabID: Tab.ID, shownAt: Date)?
     var pendingDeletion: SidebarDeletionRequest?
     /// A space waiting for confirmation to move to another profile.
-    var pendingSpaceProfileChange: SpaceProfileChange?
+    var pendingSpaceProfileChange: SpaceProfileChange? {
+        didSet { spaceProfileChangeAsked(was: oldValue) }
+    }
     /// Rows moving to a space of another profile, as the question about them was last
     /// stored. Read and write `pendingProfileMove`, which leaves out rows that have gone.
     var askedProfileMove: SidebarProfileMove?
+    /// The browser window each of those two questions was asked in: it goes when that
+    /// window closes (`BrowserViewModel+QuestionWindow`). Nil with no question, and for
+    /// one asked while no browser window was on record as the key one.
+    @ObservationIgnored var profileMoveWindow: SidebarWindowID?
+    @ObservationIgnored var spaceProfileChangeWindow: SidebarWindowID?
     /// The latest watch on those rows (`watchProfileMoveRows`); an older one does nothing.
     @ObservationIgnored var profileMoveWatch = 0
     @ObservationIgnored var autoArchiveTimer: Timer?

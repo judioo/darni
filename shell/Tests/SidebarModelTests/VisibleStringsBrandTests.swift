@@ -36,7 +36,7 @@ final class VisibleStringsBrandTests: XCTestCase {
 
     private static let kept: [Kept] = [
         // Credits.
-        Kept(file: "ChromiumHost.swift", text: "About Chromium Engine", why: .credit, note: "the Darni menu's item for chrome://version"),
+        Kept(file: "ShellMenus.swift", text: "About Chromium Engine", why: .credit, note: "the Darni menu's item for chrome://version"),
         Kept(file: "BrowserInternalPage.swift", text: "About Chromium Engine", why: .credit, note: "that page's tab title"),
         Kept(file: "AppCommandRegistry.swift", text: "About Chromium Engine", why: .credit, note: "the command bar's command for it"),
         Kept(file: "AboutWindow.swift", text: "Chromium Engine Version", why: .credit, note: "About Darni's engine version line"),
