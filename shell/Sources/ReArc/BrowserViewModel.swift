@@ -2339,18 +2339,19 @@ final class BrowserViewModel {
     /// (no `webui_daily_pages` for the daily-use hosts) do nothing.
     func openBrowserPage(_ page: BrowserInternalPage) {
         guard page.isAvailable(engine: engineHost.navigationSchemes) else { return }
-        // About to clear history: the Task Manager drops the closed tabs it keeps for 10 minutes,
-        // and every tab's "opened in Darni" mark goes (the engine doesn't say when the page has cleared).
-        if page == .clearBrowsingData {
-            taskManager.forgetClosedTabs()
-            clearTabOpenedMarks()
-        }
+        let shown: Tab
         if let existing = store.displayTabs().first(where: { page.isShown(by: $0.url) }) {
             store.updateTab(existing.id, title: page.title, url: page.url)
             store.focusTab(existing.id)
+            shown = existing
         } else {
-            let tab = store.addTab(kind: .today, title: page.title, url: page.url)
-            store.selectTab(tab.id)
+            shown = store.addTab(kind: .today, title: page.title, url: page.url)
+            store.selectTab(shown.id)
+        }
+        // About to clear the data of the profile the page opens in: Darni forgets what it keeps of
+        // its own now (the engine doesn't say when, what or whether the page clears; security CL-01).
+        if page == .clearBrowsingData {
+            forgetClearedBrowsingData(.profile(profileID(for: shown)))
         }
         loadSelectedIfNeeded()
     }
