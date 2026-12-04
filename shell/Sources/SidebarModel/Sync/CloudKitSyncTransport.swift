@@ -332,7 +332,8 @@ public final class CloudKitSyncTransport: SidebarSyncTransport, SidebarCloudEdit
     static func wire(from record: CKRecord) -> SyncWireRecord? {
         guard let data = record.encryptedValues["payload"] as? Data, data.count <= 1 << 20,
               let payload = try? SyncRecordPayload.decode(data) else { return nil }
-        return SyncWireRecord(recordName: record.recordID.recordName, payload: payload, serverTag: systemFields(of: record))
+        return SyncWireRecord(recordName: record.recordID.recordName, payload: payload, serverTag: systemFields(of: record),
+                              schemaVersion: (record["schemaVersion"] as? Int64).map { Int(clamping: $0) })
     }
 
     static func systemFields(of record: CKRecord) -> Data {

@@ -287,10 +287,16 @@ public struct SyncWireRecord: Hashable, Codable, Sendable {
     public var recordName: String
     public var payload: SyncRecordPayload
     public var serverTag: Data?
+    /// The `schemaVersion` the writing build put on the record, as read from the server. Nil
+    /// for a record this device is sending, and where the server has none. The Mac doesn't
+    /// read it. The iOS app stops uploading when it sees one newer than
+    /// `SyncRecordPayload.schemaVersion` (security, milestone 5 PRE, item 2).
+    public var schemaVersion: Int?
 
-    public init(recordName: String, payload: SyncRecordPayload, serverTag: Data? = nil) {
+    public init(recordName: String, payload: SyncRecordPayload, serverTag: Data? = nil, schemaVersion: Int? = nil) {
         self.recordName = recordName
         self.payload = payload
         self.serverTag = serverTag
+        self.schemaVersion = schemaVersion
     }
 }
