@@ -379,19 +379,40 @@ extension BrowserViewModel {
     // MARK: - Split with a chosen tab
 
     /// Split with Current Tab (row context menu): the row's tab joins the
-    /// selected tab, in its split when it has room.
+    /// selected tab, in its split when it has room, at the selected tab's
+    /// place (in its folder or its tab group, when it is in one).
     func splitWithSelectedTab(_ tabID: Tab.ID) {
-        guard let anchor = store.selectedTabID, store.personsGroupEdit({ store.splitTab(tabID, with: anchor) }) != nil else { return }
+        guard let plan = splitWithSelectedTabPlan(tabID),
+              store.personsGroupEdit({ store.splitTab(plan.tab, with: plan.anchor) }) != nil else { return }
         loadSelectedIfNeeded()
     }
 
     func canSplitWithSelectedTab(_ tabID: Tab.ID) -> Bool {
-        guard let anchor = store.selectedTabID, anchor != tabID,
-              store.kind(of: anchor) != .favorite, store.kind(of: tabID) != .favorite,
-              store.splitContaining(tabID: tabID) == nil,
-              store.tabGroupID(holding: tabID) == nil, store.tabGroupID(holding: anchor) == nil,
-              store.spaceContaining(tabID: tabID) == store.spaceContaining(tabID: anchor) else { return false }
-        return (store.splitContaining(tabID: anchor)?.split.tabs.count ?? 1) < 4
+        splitWithSelectedTabPlan(tabID) != nil
+    }
+
+    /// Which tab joins which for Split with Current Tab on `tabID`'s row; nil
+    /// when the item is not offered. One rule, inside tab groups and outside
+    /// them: the store's own for two tabs sharing a split (`canSplit`, which
+    /// a drop on the page's edge asks too): plain tabs of one space and one
+    /// profile, no favorites, no pane of another split, room in the split.
+    /// - The row's tab joins the selected tab. When the selected tab is in a
+    ///   group, the split is made in that group and the row's tab joins the
+    ///   group as a pane.
+    /// - When only the row's tab is in a group, it is the other way round:
+    ///   the selected tab joins the row's tab, where that one is, in its
+    ///   group. A group's tab never leaves its group by this command (the
+    ///   store refuses a group's tab as a pane of a split outside its group).
+    /// Until 2026-12-04 the item was hidden whenever either tab was a group's
+    /// (seen on screen, item 2 of the splits-in-groups list).
+    func splitWithSelectedTabPlan(_ tabID: Tab.ID) -> (tab: Tab.ID, anchor: Tab.ID)? {
+        guard let selected = store.selectedTabID, selected != tabID else { return nil }
+        if store.canSplit(tabID, onto: selected) { return (tabID, selected) }
+        if store.tabGroupID(holding: tabID) != nil, store.tabGroupID(holding: selected) == nil,
+           store.canSplit(selected, onto: tabID) {
+            return (selected, tabID)
+        }
+        return nil
     }
 
     // MARK: - Pinned tabs (saved URL)

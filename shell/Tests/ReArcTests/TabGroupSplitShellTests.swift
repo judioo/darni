@@ -671,6 +671,152 @@ final class TabGroupSplitShellTests: XCTestCase, SidebarDropHarness {
         for pane in [f.a, f.b] { XCTAssertNotNil(f.model.engineHost.engine(forTabID: pane.id, profileID: profile)) }
     }
 
+    // MARK: - Split with Current Tab
+
+    private func plan(_ id: UUID, _ f: Fixture) -> [UUID]? {
+        f.model.splitWithSelectedTabPlan(id).map { [$0.tab, $0.anchor] }
+    }
+
+    /// Seen on screen 2026-12-04 (the owed list's item 2): Split with Current Tab was missing from
+    /// the menu whenever either tab was a group's tab. It is offered by the rule every other way of
+    /// making a split has (`SidebarStore.canSplit`), and the split is made in the group.
+    func testSplitWithCurrentTabIsOfferedForAGroupsTab_splitWithCurrentTabInGroup() throws {
+        // A group's tab on show, the menu of a tab outside: that tab joins the group as a pane.
+        var f = try makeFixture()
+        f.model.selectTab(f.docs.id)
+        XCTAssertTrue(f.model.canSplitWithSelectedTab(f.maps.id))
+        XCTAssertEqual(plan(f.maps.id, f), [f.maps.id, f.docs.id], "Maps joins Docs")
+        f.model.splitWithSelectedTab(f.maps.id)
+        var made = try XCTUnwrap(f.store.splitContaining(tabID: f.docs.id)?.split)
+        XCTAssertEqual(made.tabs.map(\.id), [f.docs.id, f.maps.id])
+        XCTAssertEqual(f.members, [made.id, f.news.id], "in the group, where Docs was")
+        XCTAssertEqual(f.store.tabGroupID(holding: f.maps.id), f.group)
+        XCTAssertEqual(f.today, [f.row, f.split.id])
+        XCTAssertEqual(f.store.selectedItemID, made.id)
+        XCTAssertEqual(f.model.visibleTabIDs(in: f.window), [f.docs.id, f.maps.id], "both pages on show")
+
+        // The reverse: a tab outside on show, the menu of a group's tab. The split is made where the
+        // menu's tab is, in its group: the tab on show joins it there. No tab leaves a group.
+        f = try makeFixture()
+        XCTAssertEqual(f.store.selectedItemID, f.maps.id)
+        XCTAssertTrue(f.model.canSplitWithSelectedTab(f.news.id))
+        XCTAssertEqual(plan(f.news.id, f), [f.maps.id, f.news.id], "Maps joins News")
+        f.model.splitWithSelectedTab(f.news.id)
+        made = try XCTUnwrap(f.store.splitContaining(tabID: f.news.id)?.split)
+        XCTAssertEqual(made.tabs.map(\.id), [f.news.id, f.maps.id])
+        XCTAssertEqual(f.members, [f.docs.id, made.id], "in the group, where News was")
+        XCTAssertEqual(f.today, [f.row, f.split.id])
+        XCTAssertEqual(f.store.selectedItemID, made.id)
+        XCTAssertEqual(f.model.visibleTabIDs(in: f.window), [f.news.id, f.maps.id])
+
+        // Both in the same group.
+        f = try makeFixture()
+        f.model.selectTab(f.docs.id)
+        XCTAssertEqual(plan(f.news.id, f), [f.news.id, f.docs.id])
+        f.model.splitWithSelectedTab(f.news.id)
+        made = try XCTUnwrap(f.store.splitContaining(tabID: f.docs.id)?.split)
+        XCTAssertEqual(made.tabs.map(\.id), [f.docs.id, f.news.id])
+        XCTAssertEqual(f.members, [made.id])
+        XCTAssertEqual(f.today, [f.maps.id, f.row, f.split.id])
+        XCTAssertTrue(f.asked.questions.isEmpty, "the group keeps its tabs: nothing to ask")
+
+        // The control, both outside any group: as it was.
+        f = try makeFixture()
+        let x = f.store.addTab(kind: .today, title: "X", url: url("x"))
+        f.model.selectTab(f.maps.id)
+        XCTAssertEqual(plan(x.id, f), [x.id, f.maps.id])
+        f.model.splitWithSelectedTab(x.id)
+        made = try XCTUnwrap(f.store.splitContaining(tabID: f.maps.id)?.split)
+        XCTAssertEqual(made.tabs.map(\.id), [f.maps.id, x.id])
+        XCTAssertEqual(f.today, [made.id, f.row, f.split.id])
+        XCTAssertEqual(f.members, [f.docs.id, f.news.id])
+
+        // A third pane: the group's split on show, the menu of a tab outside.
+        f = try makeFixture()
+        XCTAssertTrue(f.model.addTab(f.split.id, toGroup: f.group))
+        f.model.selectSplit(f.split.id)
+        XCTAssertTrue(f.model.canSplitWithSelectedTab(f.maps.id))
+        f.model.splitWithSelectedTab(f.maps.id)
+        XCTAssertEqual(f.store.split(withID: f.split.id)?.tabs.map(\.id), [f.a.id, f.b.id, f.maps.id])
+        XCTAssertEqual(f.members, [f.docs.id, f.news.id, f.split.id])
+    }
+
+    /// The rule is the store's own for two tabs sharing a split: one profile, no tab of another
+    /// group, no pane, no favorite, no private tab.
+    func testSplitWithCurrentTabKeepsTheSplitRules_splitWithCurrentTabRefusals() throws {
+        let f = try makeFixture()
+        func refused(_ id: UUID, _ why: String, line: UInt = #line) {
+            XCTAssertFalse(f.model.canSplitWithSelectedTab(id), why, line: line)
+            let before = f.store.makeSnapshot().tabGroups
+            let splits = f.store.makeSnapshot().splitsByID
+            f.model.splitWithSelectedTab(id)
+            XCTAssertEqual(f.store.makeSnapshot().tabGroups, before, why, line: line)
+            XCTAssertEqual(f.store.makeSnapshot().splitsByID, splits, why, line: line)
+        }
+        f.model.selectTab(f.docs.id)
+        refused(f.docs.id, "not with itself")
+        refused(f.a.id, "a pane of another split")
+        refused(UUID(), "a tab the sidebar does not list (a private tab)")
+        // Another profile's tab: never a split across profiles (security, 2026-12-03).
+        let work = f.store.addProfile(name: "Work")
+        let workSpace = try XCTUnwrap(f.store.spaces(in: work.id).first).id
+        let report = f.store.addTab(kind: .today, title: "Report", url: url("report"), in: workSpace)
+        f.model.selectTab(f.docs.id)
+        refused(report.id, "another profile's tab")
+        XCTAssertEqual(f.store.spaceContaining(tabID: report.id), workSpace)
+        // A favorite, as the menu's tab and as the tab on show.
+        let favorite = f.store.addTab(kind: .favorite, title: "Fav", url: url("fav"))
+        f.model.selectTab(f.docs.id)
+        refused(favorite.id, "a favorite")
+        f.model.selectTab(favorite.id)
+        refused(f.docs.id, "a favorite on show")
+        // A split outside on show: a split does not join a tab, and a group's tab does not leave its group.
+        f.model.selectSplit(f.split.id)
+        refused(f.docs.id, "a split outside the group on show")
+        // A tab of another group: it leaves its group first (Remove from Group, Move to Group).
+        let other = try XCTUnwrap(f.store.createTabGroup(name: "Work", in: f.space, containing: [f.maps.id]))
+        f.model.selectTab(f.docs.id)
+        refused(f.maps.id, "a tab of another group")
+        f.model.selectTab(f.maps.id)
+        refused(f.docs.id, "a tab of another group on show")
+        XCTAssertEqual(f.store.tabGroup(withID: other.groupID)?.members.map(\.id), [f.maps.id])
+        // A full split in the group.
+        XCTAssertTrue(f.model.addTab(f.split.id, toGroup: f.group))
+        for tab in [f.docs, f.news] { XCTAssertNotNil(f.store.splitTab(tab.id, with: f.a.id)) }
+        XCTAssertEqual(f.store.split(withID: f.split.id)?.tabs.count, 4)
+        let y = f.store.addTab(kind: .today, title: "Y", url: url("y"))
+        f.model.selectSplit(f.split.id)
+        refused(y.id, "the split on show is full")
+    }
+
+    /// The person's Split with Current Tab in an extension's group is the person's edit: the
+    /// group's creator is told the tab that joined, whichever way round.
+    func testSplitWithCurrentTabInAnExtensionsGroupIsThePersonsEdit() throws {
+        let f = try makeFixture()
+        var sent: [ExtensionTabGroupMirror.Command] = []
+        let mirror = ExtensionTabGroupMirror(store: f.store, send: { sent.append($0) }, toast: { _ in })
+        let agent = "fcoeoabgfenejglbffodgkkbkcdhcgfn"
+        let x = f.store.addTab(kind: .today, title: "X", url: url("x"))
+        mirror.handle(.init(kind: .created, group: 7, extensionID: agent))
+        mirror.handle(.init(kind: .tabJoined, group: 7, tab: x.id, extensionID: agent))
+        let groupID = try XCTUnwrap(mirror.darniGroup(for: 7))
+        sent = []
+        // Maps on show, the menu of the extension's tab: Maps joins it in the group.
+        f.model.selectTab(f.maps.id)
+        f.model.splitWithSelectedTab(x.id)
+        XCTAssertEqual(f.store.tabGroupID(holding: f.maps.id), groupID)
+        XCTAssertEqual(f.store.splitContaining(tabID: x.id)?.split.tabs.map(\.id), [x.id, f.maps.id])
+        XCTAssertEqual(sent, [.setTab(f.maps.id, group: 7)])
+        // That split on show, the menu of a tab outside: it joins too.
+        sent = []
+        let y = f.store.addTab(kind: .today, title: "Y", url: url("y"))
+        f.model.selectSplit(try XCTUnwrap(f.store.paneSplitID(of: x.id)))
+        f.model.splitWithSelectedTab(y.id)
+        XCTAssertEqual(f.store.tabGroupID(holding: y.id), groupID)
+        XCTAssertEqual(sent, [.setTab(y.id, group: 7)])
+        XCTAssertNotNil(f.store.tabGroup(withID: groupID)?.extensionOwnerID, "still the extension's group")
+    }
+
     // MARK: - The bar
 
     /// Seen on screen 2026-12-04 (the owed list's item 9): a group's split had its bar 8 pt to the

@@ -117,7 +117,10 @@ final class TabGroupShellTests: XCTestCase {
         model.removeTabFromGroup(docs.id)
         XCTAssertNil(model.store.tabGroupID(holding: docs.id))
         XCTAssertEqual(model.store.tabGroup(withID: row.groupID)?.tabs.map(\.id), [news.id])
-        XCTAssertFalse(model.canSplitWithSelectedTab(news.id), "a group's tab does not split")
+        // Split with Current Tab is offered for a group's tab too (2026-12-04): the tab on show joins it in its group.
+        model.selectTab(docs.id)
+        XCTAssertTrue(model.canSplitWithSelectedTab(news.id))
+        XCTAssertFalse(model.canSplitWithSelectedTab(docs.id), "not with itself")
     }
 
     func testNewTabInGroupPutsTheBarsTabInTheGroup() throws {
