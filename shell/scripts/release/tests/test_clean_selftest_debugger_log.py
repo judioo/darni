@@ -64,15 +64,17 @@ class CleanTests(unittest.TestCase):
         self.assertIn("fixture folders found in the temporary directory: 4", result.stdout)
         self.assertIn(f"lines in the log: {len(self.lines)}", result.stdout)
         self.assertIn("the self-test's, whole runs: 39 lines of 3 fixture ids (13 lines each)", result.stdout)
-        self.assertIn("kept: 4 lines of 1 fixture ids with another number of lines", result.stdout)
+        self.assertIn("kept unless --include-partial-fixtures: 4 lines of 1 fixture ids with another number of lines", result.stdout)
+        self.assertIn(f"    fixture {self.partial}: 4 lines", result.stdout, "a partial run's fixture is listed, with its lines")
+        self.assertIn("39 lines would be removed with --apply --owner-agreed, 43 with --include-partial-fixtures as well", result.stdout)
         self.assertIn("kept: 27 lines of 2 ids that are no fixture found on this Mac", result.stdout)
         self.assertIn("kept: 2 lines that are not debugger session lines", result.stdout)
         self.assertIn("dry run: nothing was changed", result.stdout)
         self.assertEqual(self.log.read_bytes(), before)
         self.assertEqual((self.log.stat().st_mtime_ns, self.log.stat().st_ino), (stat_before.st_mtime_ns, stat_before.st_ino))
         self.assertFalse(self.backups.exists())
-        # Counts only: no id, no tab, no line.
-        for secret in self.whole + [self.partial, self.cleared, self.own, "tab=", "attach"]:
+        # Counts, and the partial runs' fixture ids: no other id, no tab, no line.
+        for secret in self.whole + [self.cleared, self.own, "tab=", "attach"]:
             self.assertNotIn(secret, result.stdout + result.stderr)
 
     def test_apply_needs_the_persons_agreement(self):
@@ -118,6 +120,59 @@ class CleanTests(unittest.TestCase):
         self.assertEqual(again.returncode, 0)
         self.assertIn("nothing to remove", again.stdout)
         self.assertEqual(self.log.read_text(), after)
+
+    def lock_gone(self):
+        """A lock left by a Darni that has quit names a process that is gone."""
+        gone = subprocess.Popen(["/usr/bin/true"])
+        gone.wait()
+        lock = self.data / "Chromium" / "SingletonLock"
+        if lock.is_symlink():
+            lock.unlink()
+        lock.symlink_to(f"Some-Mac.local-{gone.pid}")
+
+    def test_partial_runs_go_only_with_the_switch_and_the_persons_agreement(self):
+        self.lock_gone()
+        before = self.log.read_text()
+        # Without --apply, or without --owner-agreed, the switch changes nothing.
+        for arguments in [["--include-partial-fixtures"], ["--include-partial-fixtures", "--apply"], ["--include-partial-fixtures", "--owner-agreed"]]:
+            result = self.run_clean(*arguments)
+            self.assertEqual(self.log.read_text(), before, arguments)
+            self.assertIn("kept unless --include-partial-fixtures: 4 lines", result.stdout, arguments)
+        result = self.run_clean("--apply", "--owner-agreed", "--include-partial-fixtures")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("the self-test's, partial runs: 4 lines of 1 fixture ids", result.stdout)
+        self.assertIn(f"removed 43 lines; {len(self.lines) - 43} left", result.stdout)
+        after = self.log.read_text()
+        self.assertNotIn(self.partial, after)
+        expected = "".join(line for line in self.lines if not any(f"extension={fixture} " in line for fixture in self.whole + [self.partial]))
+        self.assertEqual(after, expected, "every other line is there, in order, byte for byte")
+        self.assertEqual(after.count(self.cleared), 13)
+
+    def test_an_id_with_no_fixture_folder_survives_every_flag_combination(self):
+        """Security's addendum: the id with no fixture folder on disk (30 lines on the person's Mac)
+        is never removed, whatever is asked; no switch reaches it."""
+        unknown = "ponmlkjihgfedcbaponmlkjihgfedcba"
+        self.log.write_text("".join(self.lines) + "".join(self.line(unknown, VERBS[index % 13], hour=9) for index in range(30)))
+        flags = ["--apply", "--owner-agreed", "--include-partial-fixtures"]
+        for mask in range(1 << len(flags)):
+            chosen = [flag for index, flag in enumerate(flags) if mask & (1 << index)]
+            for running in (False, True):
+                lock = self.data / "Chromium" / "SingletonLock"
+                if lock.is_symlink():
+                    lock.unlink()
+                if running:
+                    lock.symlink_to(f"Some-Mac.local-{os.getpid()}")
+                else:
+                    self.lock_gone()
+                self.run_clean(*chosen)
+                text = self.log.read_text()
+                self.assertEqual(text.count(f"extension={unknown} "), 30, f"{chosen}, Darni running {running}")
+                self.assertEqual(text.count(f"extension={self.cleared} "), 13, f"{chosen}, Darni running {running}")
+                self.assertEqual(text.count(f"extension={self.own} "), 14, f"{chosen}, Darni running {running}")
+        # The run that applied everything did remove the fixtures' lines: the survivors are not a run that did nothing.
+        final = self.log.read_text()
+        for fixture in self.whole + [self.partial]:
+            self.assertNotIn(fixture, final)
 
     def test_a_fixture_id_is_chromiums_id_of_its_folder(self):
         # crx_file::id_util::GenerateIdForPath: SHA-256 of the path, the first 32 hex digits as a to p.
