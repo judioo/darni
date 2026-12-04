@@ -1115,13 +1115,13 @@ final class TabGroupSplitShellTests: XCTestCase, SidebarDropHarness {
             let rep = try XCTUnwrap(splitCell.bitmapImageRepForCachingDisplay(in: bounds), name)
             splitCell.cacheDisplay(in: bounds, to: rep)
             let scale = CGFloat(rep.pixelsWide) / bounds.width
-            let ink = try XCTUnwrap(NSColor(TabGroupColor.green.color(dark: chrome.isDark)).usingColorSpace(.sRGB))
+            // The group is green and nothing else in a row is: an opaque pixel with green well above red
+            // and blue is the bar's. (Not the exact ink: the picture is in the display's colour space.)
             func isBar(_ x: Int, _ y: Int) -> Bool {
                 guard let pixel = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB), pixel.alphaComponent > 0.9 else { return false }
-                return abs(pixel.redComponent - ink.redComponent) < 0.06 && abs(pixel.greenComponent - ink.greenComponent) < 0.06
-                    && abs(pixel.blueComponent - ink.blueComponent) < 0.06
+                return pixel.greenComponent - pixel.redComponent > 0.12 && pixel.greenComponent - pixel.blueComponent > 0.12
             }
-            // Left of the row's own content (its highlight starts one level in), so only the bar is here.
+            // The left of the row: the bar, and in the full sidebar nothing else before the row's icon.
             let columns = 0 ..< min(rep.pixelsWide, Int(30 * scale))
             let middle = rep.pixelsHigh / 2
             let drawn = columns.filter { isBar($0, middle) }
