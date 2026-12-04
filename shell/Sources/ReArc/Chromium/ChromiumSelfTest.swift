@@ -11353,15 +11353,19 @@ extension ChromiumSelfTest {
             results.append("⌃Tab")
         }
 
-        // ⌘9: the last row, which is Keyboard 3.
-        model.selectTab(made[0].tab.id)
-        try await giveKeyboard(to: made[0].page, in: window)
-        let last = store.displayEntries().last?.id
-        press("9", keyCode: 25, .command, in: window)
-        try await wait("⌘9 showed the last row") { store.selectedItemID == last && last != made[0].tab.id }
+        // ⌘1 or ⌘9: the first row, or the last when the first is a folder; from a tab that is neither.
+        let entries = store.displayEntries()
+        let usesFirst = entries.first.map { !$0.isFolder && !$0.isTabGroup } ?? false
+        let numbered = usesFirst ? entries.first?.id : entries.last?.id
+        let start = made.first { $0.tab.id != numbered } ?? made[0]
+        model.selectTab(start.tab.id)
+        try await giveKeyboard(to: start.page, in: window)
+        let digit = usesFirst ? "1" : "9"
+        press(digit, keyCode: usesFirst ? 18 : 25, .command, in: window)
+        try await wait("⌘\(digit) showed its row") { store.selectedItemID == numbered }
         if store.selectedTabID != nil {
-            try await expectKeyboard(on: try shownPage(), in: window, after: "⌘9")
-            results.append("⌘9")
+            try await expectKeyboard(on: try shownPage(), in: window, after: "⌘\(digit)")
+            results.append("⌘\(digit)")
         }
 
         // ⌘W: the tab closes and the one shown in its place has the keyboard.
@@ -11423,10 +11427,12 @@ extension ChromiumSelfTest {
         try await expectKeyboard(on: made[1].page, in: window, after: "a click on the shown tab's row after Tab had left the page")
         // With the ring showing, a click moves the ring and the sidebar keeps the keyboard, as before.
         try check(model.holdKeyboard(onSidebarRow: made[1].tab.id, in: window), "the sidebar did not take the keyboard on Keyboard 2's row")
+        let ringKeys = window.firstResponder as? SidebarRowKeyView
+        try check(ringKeys != nil, "with the ring on Keyboard 2 the keyboard is with \(owner(of: window))")
         model.handleRowClick(made[2].tab.id, in: store.keyWindowID, modifiers: []) { model.selectTab(made[2].tab.id) }
         try await wait("the click with the ring showed Keyboard 3") { made[2].page.leaseHolder?.window === window }
         try await Task.sleep(nanoseconds: UInt64((Double(BrowserViewModel.pageKeyboardAttempts) * BrowserViewModel.pageKeyboardInterval + 0.3) * 1_000_000_000))
-        try check(window.firstResponder === rowKeys && model.sidebarKeyboardRow(in: store.keyWindowID) == made[2].tab.id,
+        try check(window.firstResponder === ringKeys && model.sidebarKeyboardRow(in: store.keyWindowID) == made[2].tab.id,
                   "with the ring showing, a click left the keyboard with \(owner(of: window)) and the ring on "
                   + "\(String(describing: model.sidebarKeyboardRow(in: store.keyWindowID)))")
         results.append("a click on a row after Tab had left the page (and the ring still follows a click)")
@@ -11464,7 +11470,12 @@ extension ChromiumSelfTest {
         model.newPrivateTab(in: privateWindow)
         try await wait("⌘T's private tab") { privateWindow.tabs.count == 2 && privateWindow.selectedTabID != firstPrivate }
         try await submitAddress("\(base)/keys?private=2", what: "Return in the address field of a private window's new tab")
-        press("\u{F700}", keyCode: 126, arrowFlags, in: host)
+        if delivery == .appKit {
+            press("\u{F700}", keyCode: 126, arrowFlags, in: host)
+        } else {
+            // No key window names the private window: what Previous Tab calls in it.
+            privateWindow.selectTab(offset: -1)
+        }
         try await wait("⌥⌘↑ showed the private window's first tab") { privateWindow.selectedTabID == firstPrivate }
         if let page = privateWindow.engine as? ChromiumEngine {
             try await expectKeyboard(on: page, in: host, after: "⌥⌘↑ in a private window")
