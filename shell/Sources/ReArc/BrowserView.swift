@@ -143,6 +143,9 @@ struct BrowserView: View {
             }
         }
         .overlay(alignment: .topLeading) { BrowserProbeMarkers(model: model, window: windowID, pager: pager) }
+        // The questions before a page changes session, over the whole window and inside its
+        // theme. One model serves every window, so the key window alone asks.
+        .modifier(BrowserSessionCrossingPrompts(model: model, window: windowID, isOwner: isKeyWindowSheetOwner))
         .task { await SiteControlsPreview.openWhenReady(in: model) }
         .tint(model.themeColor(in: windowID))
         .environment(\.themeChrome, themeChrome)
@@ -199,7 +202,6 @@ struct BrowserView: View {
             .frame(width: 0, height: 0)
         )
         .navigationTitle(contentTitle)
-        .modifier(ProfileMoveAlert(model: model, isOwner: isKeyWindowSheetOwner))
         // One model serves every window, so each shared sheet and alert is
         // presented by the key window alone: otherwise every open window
         // puts up its own copy of the same question.
@@ -311,12 +313,6 @@ struct BrowserView: View {
         } message: {
             Text(model.pendingDeletionMessage.message)
         }
-        .modifier(SessionCrossingAlert(
-            text: model.pendingSpaceProfileChange.map(model.spaceProfileChangeMessage),
-            isPresented: { model.pendingSpaceProfileChange != nil && isKeyWindowSheetOwner },
-            cancel: { model.pendingSpaceProfileChange = nil },
-            confirm: { model.confirmSpaceProfileChange() }
-        ))
         .alert("Rename Profile", isPresented: Binding(
             get: { model.pendingProfileRenameID != nil && isKeyWindowSheetOwner },
             set: { if !$0 { model.pendingProfileRenameID = nil } }
@@ -813,47 +809,6 @@ struct PageZoomBadge: View {
             .padding(10)
             .padding(.top, topInset)
             .help("Page zoom — click to reset to 100% (⌘0)")
-        }
-    }
-}
-
-/// Move to Profile's one confirmation, for one row or a whole selection
-/// (`BrowserViewModel.requestProfileMove`).
-private struct ProfileMoveAlert: ViewModifier {
-    let model: BrowserViewModel
-    let isOwner: Bool
-
-    func body(content: Content) -> some View {
-        content.modifier(SessionCrossingAlert(
-            text: model.pendingProfileMove.map(model.profileMoveMessage),
-            isPresented: { model.pendingProfileMove != nil && isOwner },
-            cancel: { model.pendingProfileMove = nil },
-            confirm: { model.confirmProfileMove() }
-        ))
-    }
-}
-
-/// The one question asked before a page changes session, on the window it is
-/// asked of: Move to Profile for tabs, Change Profile for a space and its tabs
-/// (here and in the space editor), and Little Darni's Open in for a space of
-/// another profile or container. Cancel and one action, with the three texts
-/// from the model. `isPresented` is read from the model each time it is asked,
-/// so an answer given elsewhere takes the alert down.
-struct SessionCrossingAlert: ViewModifier {
-    let text: (title: String, message: String, action: String)?
-    let isPresented: () -> Bool
-    let cancel: () -> Void
-    let confirm: () -> Void
-
-    func body(content: Content) -> some View {
-        content.alert(text?.title ?? "", isPresented: Binding(
-            get: { isPresented() },
-            set: { if !$0 { cancel() } }
-        )) {
-            Button("Cancel", role: .cancel) { cancel() }
-            Button(text?.action ?? "") { confirm() }
-        } message: {
-            Text(text?.message ?? "")
         }
     }
 }

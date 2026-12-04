@@ -62,7 +62,7 @@ struct SpaceEditorView: View {
         }
         .padding(20)
         .frame(width: 360)
-        .modifier(SessionCrossingAlert(
+        .modifier(SessionCrossingPrompt(
             text: profileChange.map(model.spaceProfileChangeMessage),
             isPresented: { profileChange != nil },
             cancel: { profileChange = nil },

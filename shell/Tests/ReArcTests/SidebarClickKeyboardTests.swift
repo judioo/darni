@@ -76,6 +76,19 @@ final class SidebarClickKeyboardTests: XCTestCase {
             model.handleRowClick(tab.id, in: nil, modifiers: []) { model.selectTab(tab.id) }
         }
 
+        /// The view of `type` in the window, as Tab finds the sidebar's key views.
+        func view<V: NSView>(_ type: V.Type) -> V? {
+            func search(_ view: NSView) -> V? {
+                if let match = view as? V { return match }
+                for child in view.subviews { if let match = search(child) { return match } }
+                return nil
+            }
+            return window.contentView.flatMap(search)
+        }
+
+        /// The tab the window shows.
+        var shown: Tab? { model.selectedTab(in: nil) }
+
         /// Long enough for every time the model would still ask the page.
         func waitOutTheClick() {
             let asked = Double(BrowserViewModel.pageKeyboardAttempts) * BrowserViewModel.pageKeyboardInterval
@@ -206,6 +219,175 @@ final class SidebarClickKeyboardTests: XCTestCase {
         XCTAssertEqual(made.model.store.selectedTabID, made.coffee.id, "moving the ring shows no other tab")
     }
 
+    // MARK: Tab had left the page: a sidebar key view has the keyboard and shows nothing
+
+    /// QA, 2026-12-03: click on the page, press Tab, click another tab's row. The row key
+    /// view had the keyboard with no row and no ring, the click showed the tab, and the
+    /// keyboard stayed where no key did anything visible.
+    func testAClickAfterTabLeftThePageGivesTheClickedTabsPageTheKeyboard() throws {
+        let made = try make()
+        // What Tab from the page's last field does: the list's key view is next in the loop.
+        XCTAssertTrue(made.window.makeFirstResponder(made.keys))
+        XCTAssertNil(made.row, "the sidebar has the keyboard with no row: nothing shows it")
+        XCTAssertTrue(BrowserViewModel.keyboardIsNobodys(in: made.window))
+
+        made.click(made.coffee)
+        XCTAssertEqual(made.model.store.selectedTabID, made.coffee.id)
+        XCTAssertTrue(TestWait.until("Coffee's page has the keyboard", timeout: 5) { made.hasKeyboard(made.coffee) },
+                      "after the click the keyboard is with \(keyboardOwner(of: made.window))")
+        XCTAssertNil(made.row, "no ring: the page has the keyboard")
+        made.waitOutTheClick()
+        XCTAssertTrue(made.hasKeyboard(made.coffee), "and it stays there")
+    }
+
+    func testAClickOnTheShownTabsRowOrATileAfterTabGivesThePageTheKeyboard() throws {
+        let made = try make()
+        XCTAssertTrue(made.window.makeFirstResponder(made.keys))
+        made.click(made.tea)
+        XCTAssertTrue(TestWait.until("Tea's page has the keyboard", timeout: 5) { made.hasKeyboard(made.tea) },
+                      "after the click on the shown tab's row the keyboard is with \(keyboardOwner(of: made.window))")
+
+        XCTAssertTrue(made.window.makeFirstResponder(made.keys))
+        made.model.plainSidebarClick(on: made.favorite.id, in: nil) { made.model.selectTab(made.favorite.id) }
+        XCTAssertTrue(TestWait.until("the favourite's page has the keyboard", timeout: 5) { made.hasKeyboard(made.favorite) },
+                      "after the click on a tile the keyboard is with \(keyboardOwner(of: made.window))")
+        XCTAssertNil(made.row)
+    }
+
+    /// The second stop Tab makes in the sidebar: the selection's key view, with nothing selected.
+    func testTheSelectionsKeyViewWithNothingSelectedIsNobody() throws {
+        let made = try make()
+        let selection = try XCTUnwrap(made.view(SidebarSelectionKeyView.self), "the list has a key view for its selection")
+        XCTAssertTrue(made.window.makeFirstResponder(selection))
+        XCTAssertTrue(BrowserViewModel.keyboardIsNobodys(in: made.window), "nothing is selected: this view shows nothing")
+        made.click(made.coffee)
+        XCTAssertTrue(TestWait.until("Coffee's page has the keyboard", timeout: 5) { made.hasKeyboard(made.coffee) },
+                      "after the click the keyboard is with \(keyboardOwner(of: made.window))")
+
+        // With rows selected the keyboard is the selection's (⌘C copies their links, Esc drops them).
+        _ = made.model.handleSelectionClick(on: made.tea.id, in: nil, modifiers: .command)
+        XCTAssertNotNil(made.model.store.multiSelection(in: nil))
+        XCTAssertTrue(made.window.makeFirstResponder(selection))
+        XCTAssertFalse(BrowserViewModel.keyboardIsNobodys(in: made.window))
+    }
+
+    /// ↓ still starts the ring from the stop Tab reached: the way into the sidebar by keys stays.
+    func testAnArrowKeyAfterTabStillStartsTheRing() throws {
+        let made = try make()
+        XCTAssertTrue(made.window.makeFirstResponder(made.keys))
+        made.keys.keyDown(with: KeyboardTestKeys.event(KeyboardTestKeys.down))
+        XCTAssertNotNil(made.row, "the ring is on a row")
+        XCTAssertFalse(BrowserViewModel.keyboardIsNobodys(in: made.window), "and the sidebar has the keyboard for all to see")
+        made.waitOutTheClick()
+        XCTAssertTrue(made.window.firstResponder === made.keys, "nothing took it from the sidebar")
+    }
+
+    // MARK: A tab shown without a click
+
+    /// QA, 2026-12-03: with a page holding the keyboard, ⌥⌘↓ showed the next tab and the
+    /// keyboard was the bare window's. The same for every way a tab shows without a click.
+    func testATabShownByNextAndPreviousTabTakesTheKeyboard() throws {
+        let made = try make()
+        // Coffee has a page too, so both ways show a loaded tab.
+        made.click(made.coffee)
+        XCTAssertTrue(TestWait.until("Coffee's page has the keyboard", timeout: 5) { made.hasKeyboard(made.coffee) })
+
+        made.model.selectNextTab()
+        var shown = try XCTUnwrap(made.shown)
+        XCTAssertNotEqual(shown.id, made.coffee.id, "⌥⌘↓ showed another tab")
+        XCTAssertTrue(TestWait.until("the tab ⌥⌘↓ showed has the keyboard", timeout: 5) { made.hasKeyboard(shown) },
+                      "after ⌥⌘↓ the keyboard is with \(keyboardOwner(of: made.window))")
+
+        made.model.selectPreviousTab()
+        shown = try XCTUnwrap(made.shown)
+        XCTAssertEqual(shown.id, made.coffee.id, "⌥⌘↑ went back")
+        XCTAssertTrue(TestWait.until("the tab ⌥⌘↑ showed has the keyboard", timeout: 5) { made.hasKeyboard(shown) },
+                      "after ⌥⌘↑ the keyboard is with \(keyboardOwner(of: made.window))")
+        XCTAssertNil(made.row, "the sidebar took nothing")
+    }
+
+    func testATabShownByItsNumberTheSwitcherOrACloseTakesTheKeyboard() throws {
+        let made = try make()
+        made.click(made.coffee)
+        XCTAssertTrue(TestWait.until("Coffee's page has the keyboard", timeout: 5) { made.hasKeyboard(made.coffee) })
+
+        // ⌘1: the first row, the favourite.
+        made.model.selectItem(atPosition: 1)
+        var shown = try XCTUnwrap(made.shown)
+        XCTAssertNotEqual(shown.id, made.coffee.id, "⌘1 showed another tab")
+        XCTAssertTrue(TestWait.until("the tab ⌘1 showed has the keyboard", timeout: 5) { made.hasKeyboard(shown) },
+                      "after ⌘1 the keyboard is with \(keyboardOwner(of: made.window))")
+
+        // ⌃Tab, Control let go on Coffee.
+        made.model.tabSwitcher = TabSwitcherSession(items: made.model.store.recentTabSwitcherItems(), forward: true)
+        XCTAssertNotNil(made.model.tabSwitcher, "the switcher is open")
+        made.model.selectTabSwitcherItem(made.coffee.id)
+        XCTAssertEqual(made.model.store.selectedTabID, made.coffee.id)
+        XCTAssertTrue(TestWait.until("the tab ⌃Tab showed has the keyboard", timeout: 5) { made.hasKeyboard(made.coffee) },
+                      "after ⌃Tab the keyboard is with \(keyboardOwner(of: made.window))")
+
+        // ⌘W: Coffee closes, and the tab shown in its place has the keyboard.
+        made.model.closeSelectedTab()
+        XCTAssertNil(made.model.store.tab(withID: made.coffee.id))
+        shown = try XCTUnwrap(made.shown, "another tab shows after ⌘W")
+        XCTAssertTrue(TestWait.until("the tab shown after ⌘W has the keyboard", timeout: 5) { made.hasKeyboard(shown) },
+                      "after ⌘W the keyboard is with \(keyboardOwner(of: made.window))")
+    }
+
+    func testASwitchOfSpaceGivesTheSpacesShownTabTheKeyboard() throws {
+        let made = try make()
+        let store = made.model.store
+        let first = store.activeSpaceID
+        let other = store.addSpace(name: "Other", profileID: store.activeProfileID)
+        let away = store.addTab(kind: .today, title: "Away", url: URL(string: "about:blank")!, in: other.id)
+        made.model.selectSpace(other.id)
+        made.model.selectTab(away.id)
+        XCTAssertEqual(store.activeSpaceID, other.id)
+        XCTAssertEqual(store.selectedTabID, away.id)
+        XCTAssertTrue(TestWait.until("Away's page has the keyboard", timeout: 5) { made.hasKeyboard(away) },
+                      "in the other space the keyboard is with \(keyboardOwner(of: made.window))")
+
+        made.model.selectSpace(first)
+        XCTAssertEqual(store.selectedTabID, made.tea.id, "the first space shows the tab it showed last")
+        XCTAssertTrue(TestWait.until("Tea's page has the keyboard after the switch", timeout: 5) { made.hasKeyboard(made.tea) },
+                      "after the switch of space the keyboard is with \(keyboardOwner(of: made.window))")
+
+        made.model.selectSpace(other.id)
+        XCTAssertTrue(TestWait.until("Away's page has the keyboard after the switch back", timeout: 5) { made.hasKeyboard(away) },
+                      "after the switch back the keyboard is with \(keyboardOwner(of: made.window))")
+    }
+
+    func testTheSidebarsRingAndAFieldKeepTheKeyboardWhenAnotherTabShowsWithoutAClick() throws {
+        let made = try make()
+        XCTAssertTrue(made.model.holdKeyboard(onSidebarRow: made.tea.id))
+        made.model.selectNextTab()
+        let shown = try XCTUnwrap(made.shown)
+        XCTAssertTrue(TestWait.until("the next tab's page is in the window") { made.page(shown)?.window === made.window })
+        made.waitOutTheClick()
+        XCTAssertTrue(made.window.firstResponder === made.keys, "the keyboard is with \(keyboardOwner(of: made.window))")
+        XCTAssertEqual(made.row, made.tea.id, "the ring stays on its row")
+
+        let field = NSTextField(frame: NSRect(x: 240, y: 10, width: 200, height: 24))
+        made.window.contentView?.addSubview(field)
+        XCTAssertTrue(made.window.makeFirstResponder(field))
+        made.model.selectPreviousTab()
+        XCTAssertTrue(TestWait.until("Tea's page is back in the window") { made.page(made.tea)?.window === made.window })
+        made.waitOutTheClick()
+        XCTAssertTrue(made.window.firstResponder is NSText, "the keyboard is with \(keyboardOwner(of: made.window))")
+    }
+
+    /// Showing the same tab again asks nothing: a window that has the keyboard itself for
+    /// a reason of its own keeps it while nothing else shows.
+    func testNothingIsAskedWhileTheSameTabShows() throws {
+        let made = try make()
+        made.model.loadSelectedIfNeeded()
+        made.waitOutTheClick()
+        XCTAssertTrue(made.window.makeFirstResponder(nil))
+        made.model.loadSelectedIfNeeded()
+        made.waitOutTheClick()
+        XCTAssertTrue(made.window.firstResponder === made.window, "the keyboard is with \(keyboardOwner(of: made.window))")
+    }
+
     // MARK: Something else had the keyboard
 
     func testAFieldThatHasTheKeyboardKeepsItThroughAClick() throws {
@@ -289,5 +471,108 @@ final class SidebarClickKeyboardTests: XCTestCase {
         RunLoop.main.run(until: Date().addingTimeInterval(Double(BrowserViewModel.pageKeyboardAttempts) * BrowserViewModel.pageKeyboardInterval + 0.5))
         XCTAssertTrue(window.firstResponder === keyboard.keys, "the keyboard is with \(keyboardOwner(of: window))")
         XCTAssertEqual(row, tabs[0].id)
+    }
+
+    // MARK: A private window: tabs shown without a click, and Return in its address field
+
+    @MainActor
+    private struct MadePrivate {
+        let model: BrowserViewModel
+        let privateWindow: PrivateWindowModel
+        let window: NSWindow
+        let engines: [WKEngine]
+        let field: NSTextField
+
+        func hasKeyboard(_ index: Int) -> Bool { window.firstResponder === engines[index].webView }
+        func waitOut() {
+            RunLoop.main.run(until: Date().addingTimeInterval(Double(BrowserViewModel.pageKeyboardAttempts) * BrowserViewModel.pageKeyboardInterval + 0.5))
+        }
+    }
+
+    /// A private window with two tabs, the first shown with the keyboard in its page, and
+    /// a text field standing for the window's address field.
+    private func makePrivate() throws -> MadePrivate {
+        let store = SidebarStore(spaces: [Space(name: "Main", sortRank: "a")])
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("darni-private-keys-\(UUID().uuidString)")
+        let model = BrowserViewModel(store: store, persistence: SidebarFilePersistence(fileURL: directory.appendingPathComponent("sidebar.json")),
+                                     syncEngine: LocalSyncEngine(), faviconStore: FaviconStore(directory: nil))
+        let engines = [ephemeralPage(), ephemeralPage()]
+        let privateWindow = PrivateWindowModel(session: UUID(), parentProfileID: store.activeProfileID, tab: PrivateTab(engine: engines[0]))
+        privateWindow.add(PrivateTab(engine: engines[1]), select: false)
+        model.privateWindows[privateWindow.id] = privateWindow
+
+        let page = NSHostingView(rootView: ClickTestPrivatePage(window: privateWindow))
+        page.frame = NSRect(x: 228, y: 0, width: 600, height: 600)
+        let field = NSTextField(frame: NSRect(x: 10, y: 560, width: 200, height: 24))
+        let window = OffscreenWindow(contentRect: NSRect(x: -30000, y: -30000, width: 828, height: 600),
+                                     styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView?.addSubview(field)
+        window.contentView?.addSubview(page)
+        privateWindow.hostWindow = window
+        addTeardownBlock { @MainActor in window.close() }
+        let made = MadePrivate(model: model, privateWindow: privateWindow, window: window, engines: engines, field: field)
+        XCTAssertTrue(TestWait.until("the first tab's page is in the window") { engines[0].webView.window === window })
+        XCTAssertTrue(window.makeFirstResponder(engines[0].webView), "the page has the keyboard")
+        return made
+    }
+
+    func testAPrivateWindowsTabShownWithoutAClickTakesTheKeyboard() throws {
+        let made = try makePrivate()
+        let tabs = made.privateWindow.tabs
+        // ⌥⌘↓ and ⌃Tab in a private window (`selectNextTab`, `cycleTabHistory`).
+        made.privateWindow.selectTab(offset: 1)
+        XCTAssertEqual(made.privateWindow.selectedTabID, tabs[1].id)
+        XCTAssertTrue(TestWait.until("the second tab's page has the keyboard", timeout: 5) { made.hasKeyboard(1) },
+                      "after ⌥⌘↓ the keyboard is with \(keyboardOwner(of: made.window))")
+        // ⌘1.
+        made.privateWindow.selectTab(atPosition: 1)
+        XCTAssertTrue(TestWait.until("the first tab's page has the keyboard", timeout: 5) { made.hasKeyboard(0) },
+                      "after ⌘1 the keyboard is with \(keyboardOwner(of: made.window))")
+        // ⌘W: the first tab closes and the one left has the keyboard.
+        made.model.closePrivateTab(tabs[0].id, in: made.privateWindow)
+        XCTAssertEqual(made.privateWindow.tabs.map(\.id), [tabs[1].id])
+        XCTAssertTrue(TestWait.until("the tab left has the keyboard", timeout: 5) { made.hasKeyboard(1) },
+                      "after ⌘W the keyboard is with \(keyboardOwner(of: made.window))")
+        XCTAssertNil(made.model.sidebarKeyboardRow(in: made.privateWindow.sidebarID))
+    }
+
+    /// QA, 2026-12-03: Return in a private window's address field loaded the page and left
+    /// the keyboard with the window itself.
+    func testReturnInAPrivateWindowsAddressFieldGivesThePageTheKeyboard() throws {
+        let made = try makePrivate()
+        XCTAssertTrue(made.window.makeFirstResponder(made.field))
+        XCTAssertTrue(made.window.firstResponder is NSText, "the address is being typed")
+        made.privateWindow.addressText = "about:blank"
+
+        made.model.submitPrivateAddress(in: made.privateWindow)
+        XCTAssertNil(made.privateWindow.addressError)
+        XCTAssertTrue(TestWait.until("the page has the keyboard", timeout: 5) { made.hasKeyboard(0) },
+                      "after Return the keyboard is with \(keyboardOwner(of: made.window))")
+        made.waitOut()
+        XCTAssertTrue(made.hasKeyboard(0), "and it stays there")
+    }
+
+    func testAnAddressThatCannotBeReadKeepsTheKeyboardInTheField() throws {
+        let made = try makePrivate()
+        XCTAssertTrue(made.window.makeFirstResponder(made.field))
+        made.privateWindow.addressText = "   "
+
+        made.model.submitPrivateAddress(in: made.privateWindow)
+        XCTAssertNotNil(made.privateWindow.addressError, "nothing to load")
+        made.waitOut()
+        XCTAssertTrue(made.window.firstResponder is NSText, "the keyboard is with \(keyboardOwner(of: made.window))")
+    }
+
+    /// The fields say what Return does through the model, so both of them do it (the
+    /// sidebar's field and a popup's header field).
+    func testBothPrivateAddressFieldsSubmitThroughTheModel() throws {
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/ReArc/Private")
+        for file in ["PrivateBrowserView.swift", "PrivateWindow.swift"] {
+            let text = try String(contentsOf: sources.appendingPathComponent(file), encoding: .utf8)
+            XCTAssertTrue(text.contains("model.submitPrivateAddress(in: window)"), "\(file): Return in the address field goes through the model")
+            XCTAssertFalse(text.contains("window.submitAddress("), "\(file): no field submits past the model")
+        }
     }
 }

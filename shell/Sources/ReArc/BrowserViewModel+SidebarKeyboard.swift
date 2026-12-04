@@ -30,7 +30,7 @@ extension BrowserViewModel {
     func plainSidebarClick(on id: UUID, in window: SidebarWindowID?, _ show: () -> Void) {
         sidebarKeyboardFollowsClick(on: id, in: window)
         show()
-        pageTakesKeyboardNobodyHas(afterClickIn: window)
+        shownPageTakesKeyboardNobodyHas(in: window)
     }
 
     /// A click on a tab's row in a private window's sidebar.
@@ -38,52 +38,112 @@ extension BrowserViewModel {
         plainSidebarClick(on: id, in: window.sidebarID) { window.select(id) }
     }
 
-    /// How long after a click the shown page still takes a keyboard nobody has: as long as
-    /// a page's next host is owed its focus (`OwedPageFocus.lifetime`), asked this often.
+    /// How long the shown page still takes a keyboard nobody has: as long as a page's next
+    /// host is owed its focus (`OwedPageFocus.lifetime`), asked this often.
     static let pageKeyboardAttempts = 40
     static let pageKeyboardInterval: TimeInterval = 0.05
 
-    /// After a plain click on a sidebar row, the keyboard is never left with the bare window.
+    /// The keyboard is never left with nobody while a window shows a page.
     ///
-    /// The click shows another tab, the page that had the keyboard leaves the window, and the
-    /// window itself is then first responder: an arrow key reaches neither a page nor the
-    /// sidebar (QA, 2026-12-03; the same on main, where nothing gave the next page the
-    /// keyboard either). As in Arc and Chrome, the tab a click shows has the keyboard. So
-    /// for a short while after the click, whenever nobody has the keyboard in the click's
-    /// window, the page it shows takes it; that page's view is in the window a turn or more
-    /// after the click, so this asks a bounded number of times and looks at who has the
-    /// keyboard each time (PATTERNS.md, "Who keeps the keyboard").
+    /// Another tab shows, the page that had the keyboard leaves the window, and the window
+    /// itself is then first responder: an arrow key reaches neither a page nor the sidebar
+    /// (QA, 2026-12-03). As in Arc and Chrome, the tab a window shows has the keyboard. So
+    /// for a short while after the change, whenever nobody has the keyboard in that window,
+    /// the page it shows takes it; that page's view is in the window a turn or more later,
+    /// so this asks a bounded number of times and looks at who has the keyboard each time
+    /// (PATTERNS.md, "Who keeps the keyboard").
     ///
-    /// Whoever has the keyboard keeps it: the sidebar's rows (the ring went to the clicked
-    /// row), a selection, a field, the command bar. A page keeps it too, and a dialog over
-    /// the shown page keeps it from that page.
-    func pageTakesKeyboardNobodyHas(afterClickIn sidebar: SidebarWindowID?) {
+    /// Asked after a plain click on a sidebar row (`plainSidebarClick`), whenever a window
+    /// shows another tab by any other way (`shownPageFollowsSelection`: ⌥⌘↑ and ⌥⌘↓, ⌃Tab,
+    /// ⌘1 to ⌘9, ⌘W, a switch of space), and after Return in a private window's address field.
+    ///
+    /// Whoever has the keyboard keeps it: the sidebar's rows while the ring shows (a click
+    /// moved the ring to the clicked row), a selection, a field, the command bar. A page
+    /// keeps it too, and a dialog over the shown page keeps it from that page. Nobody has it
+    /// when the window itself does, and when a sidebar key view does that shows nothing
+    /// (`keyboardIsNobodys`).
+    func shownPageTakesKeyboardNobodyHas(in sidebar: SidebarWindowID?) {
         guard let host = hostWindow(ofSidebar: sidebar) else { return }
-        sidebarRowClicks += 1
-        pageTakesKeyboardNobodyHas(in: host, sidebar: sidebar, click: sidebarRowClicks, attempts: Self.pageKeyboardAttempts)
+        let ask = (pageKeyboardAsks[sidebar] ?? 0) + 1
+        pageKeyboardAsks[sidebar] = ask
+        shownPageTakesKeyboardNobodyHas(in: host, sidebar: sidebar, ask: ask, attempts: Self.pageKeyboardAttempts)
     }
 
-    private func pageTakesKeyboardNobodyHas(in host: NSWindow, sidebar: SidebarWindowID?, click: Int, attempts: Int) {
+    private func shownPageTakesKeyboardNobodyHas(in host: NSWindow, sidebar: SidebarWindowID?, ask: Int, attempts: Int) {
         let delay = attempts == Self.pageKeyboardAttempts ? 0 : Self.pageKeyboardInterval
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak host] in
-            // A later click asks for itself.
-            guard let self, let host, click == self.sidebarRowClicks,
+            // A later change in the same window asks for itself.
+            guard let self, let host, ask == self.pageKeyboardAsks[sidebar],
                   !self.isCommandBarPresented, !self.sidebarFieldKeepsFocus else { return }
-            let responder = host.firstResponder
-            if responder == nil || responder === host {
-                if let engine = self.shownEngine(inSidebar: sidebar) {
+            if Self.keyboardIsNobodys(in: host) {
+                // A Peek over the window has the page in front: the page under it takes nothing.
+                if !self.peekCovers(sidebar), let engine = self.shownEngine(inSidebar: sidebar) {
                     // Its dialog took the keyboard from the page so that Return and Esc reach its buttons.
                     if engine.pagePrompts.permissionCovered { return }
                     if (engine as? PageFocusing)?.focusPage() == true { return }
                 }
-            } else if !ShortcutRouter.isWebContent(responder) {
+            } else if !ShortcutRouter.isWebContent(host.firstResponder) {
                 return
             }
             // Nobody has it and the shown page is not in the window yet, or the page that is
             // about to leave still has it.
             guard attempts > 1 else { return }
-            self.pageTakesKeyboardNobodyHas(in: host, sidebar: sidebar, click: click, attempts: attempts - 1)
+            self.shownPageTakesKeyboardNobodyHas(in: host, sidebar: sidebar, ask: ask, attempts: attempts - 1)
         }
+    }
+
+    /// Nobody has the keyboard in `host`: the window itself is first responder, or a
+    /// sidebar key view that shows nothing is.
+    ///
+    /// Tab from a page's last field lands on the sidebar's key views (`SidebarRowKeyView`,
+    /// `SidebarSelectionKeyView`). With no row and no selection they draw nothing, and a key
+    /// reaches no page (QA, 2026-12-03: Tab, then a click on a row, left the keyboard on a
+    /// sidebar that showed no ring). ↓ still starts the ring from there; anything that shows
+    /// a page gives that page the keyboard.
+    static func keyboardIsNobodys(in host: NSWindow) -> Bool {
+        guard let responder = host.firstResponder, responder !== host else { return true }
+        if let rows = responder as? SidebarRowKeyView { return rows.rowID == nil }
+        if let selection = responder as? SidebarSelectionKeyView { return !selection.holdsSelection() }
+        return false
+    }
+
+    /// A window shows another tab, split or easel than when this was last asked for it,
+    /// by whatever way (`loadSelectedIfNeeded` follows every one): its page takes a
+    /// keyboard nobody has. Before, only a click on a row did that, and a tab shown by
+    /// ⌥⌘↑ or ⌥⌘↓, ⌃Tab, ⌘1 to ⌘9, ⌘W or a switch of space left the keyboard with the
+    /// bare window (QA, 2026-12-03; the same on main before the click fix).
+    func shownPageFollowsSelection() {
+        let window = store.keyWindowID
+        let shown = selectedItemID(in: window)
+        if let known = keyboardShownItems[window], known == shown { return }
+        keyboardShownItems[window] = .some(shown)
+        shownPageTakesKeyboardNobodyHas(in: window)
+    }
+
+    /// A private window shows another of its tabs (`PrivateWindowModel.select`): the same.
+    func privateWindowShowsAnotherTab(_ window: PrivateWindowModel) {
+        shownPageTakesKeyboardNobodyHas(in: window.sidebarID)
+    }
+
+    /// Return in a private window's address field (its sidebar's, or a popup's header).
+    /// The address loads, and the page has the keyboard after, as after Return in the
+    /// command bar of a browser window (`restorePageFocus`). Before, the field let go and
+    /// the keyboard was the bare window's (QA, 2026-12-03). An address that cannot be
+    /// read keeps the keyboard in the field, under its error.
+    func submitPrivateAddress(in window: PrivateWindowModel) {
+        window.submitAddress(schemes: engineHost.navigationSchemes,
+                             provider: commandBarServices.searchProvider(for: settingsProfileID(for: window.parentProfileID)))
+        guard window.addressError == nil else { return }
+        // The field lets go now, so that who has the keyboard is known when the page is asked.
+        if let host = window.hostWindow, host.firstResponder is NSText { host.makeFirstResponder(nil) }
+        shownPageTakesKeyboardNobodyHas(in: window.sidebarID)
+    }
+
+    /// A Peek is open over the browser window `sidebar` names; never over a private window.
+    private func peekCovers(_ sidebar: SidebarWindowID?) -> Bool {
+        guard peekSession != nil else { return false }
+        if let sidebar, privateWindows.values.contains(where: { $0.sidebarID == sidebar }) { return false }
+        return showsPeek(in: sidebar)
     }
 
     /// The window a sidebar is in: a private window's own, a browser window's, and for the
