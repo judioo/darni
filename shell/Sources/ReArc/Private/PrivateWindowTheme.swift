@@ -193,7 +193,7 @@ struct PrivateAddressMark: View {
         }
         .padding(.horizontal, 2)
         .frame(height: 22)
-        .help(Self.help)
+        .darniHelp(Self.help)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Self.accessibilityLabel)
         .accessibilityAddTraits(.isImage)

@@ -51,7 +51,7 @@ private struct ScreenShareStopButton: View {
         .buttonStyle(.plain)
         .onHover { isHovering = $0 }
         .animation(.easeOut(duration: 0.12), value: isHovering)
-        .help(ScreenShareText.stop)
+        .darniHelp(ScreenShareText.stop)
         .accessibilityLabel(ScreenShareText.stop)
         .accessibilityIdentifier("screenShareCardStop")
     }

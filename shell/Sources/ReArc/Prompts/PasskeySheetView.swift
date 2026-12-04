@@ -153,7 +153,7 @@ struct PasskeySheet: View {
             if step.offersAnotherWay {
                 Button("Another Way") { prompts.answerPasskey(.startOver) }
                     .buttonStyle(PromptButtonStyle(large: true))
-                    .help("Choose another way to sign in")
+                    .darniHelp("Choose another way to sign in")
                     .disabled(isLocked)
             }
             Spacer()

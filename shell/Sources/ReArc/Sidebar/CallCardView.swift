@@ -66,7 +66,7 @@ struct MediaCardLead: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help("Back to Tab")
+        .darniHelp("Back to Tab")
         .accessibilityLabel(accessibilityLabel)
     }
 }
@@ -104,7 +104,7 @@ private struct CallCardEndButton: View {
         .buttonStyle(.plain)
         .onHover { isHovering = $0 }
         .animation(.easeOut(duration: 0.12), value: isHovering)
-        .help(help)
+        .darniHelp(help)
         .accessibilityLabel(help)
         .accessibilityIdentifier("callCardEndButton")
     }
@@ -160,7 +160,7 @@ struct CallCardToggle: View {
         .onHover { isHovering = $0 }
         .animation(.easeOut(duration: 0.12), value: isHovering)
         .animation(.easeOut(duration: 0.15), value: isOff)
-        .help(help)
+        .darniHelp(help)
         .accessibilityLabel(help)
         .accessibilityIdentifier(device == .camera ? "callCardCameraToggle" : "callCardMicrophoneToggle")
     }

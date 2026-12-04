@@ -525,7 +525,7 @@ struct PrivateWindowView: View {
             if !PageZoom.isDefault(window.engine.zoomFactor) {
                 Button("\(PageZoom.percent(window.engine.zoomFactor))%") { window.engine.setZoomFactor(1.0) }
                     .font(.caption.monospacedDigit())
-                    .help("Page zoom — click to reset to 100% (⌘0)")
+                    .darniHelp("Page zoom — click to reset to 100% (⌘0)")
             }
         }
         .buttonStyle(.borderless)

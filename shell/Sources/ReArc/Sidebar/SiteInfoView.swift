@@ -62,7 +62,7 @@ struct SiteInfoButton: View {
         }
         .buttonStyle(.plain)
         .addressBarControlFocus()
-        .help(badge.help)
+        .darniHelp(badge.help)
         .accessibilityLabel("Site information")
         .accessibilityValue(badge.help)
         .popover(isPresented: $isShown, arrowEdge: .bottom) {
@@ -156,7 +156,7 @@ struct SiteInfoPopoverView: View {
                 .buttonStyle(.plain)
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(.secondary)
-                .help("Every setting for \(site.host)")
+                .darniHelp("Every setting for \(site.host)")
             }
             Spacer()
             Button("Site Controls") {
@@ -167,7 +167,7 @@ struct SiteInfoPopoverView: View {
             .buttonStyle(.plain)
             .font(.system(size: 12, weight: .medium))
             .foregroundStyle(.secondary)
-            .help("Extensions, capture and the site's other settings")
+            .darniHelp("Extensions, capture and the site's other settings")
         }
     }
 }

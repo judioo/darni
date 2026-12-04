@@ -48,6 +48,15 @@ final class KeyRepeatGate {
         return pressed == event.keyCode
     }
 
+    /// Its menu observer is installed: `start` has run.
+    var isListening: Bool { observer != nil }
+
     /// For a test: no press noted, as at launch. It keeps listening once started.
     func reset() { pressed = nil }
+
+    /// For a test: as before `start`, so a test can see what starts it.
+    func stop() {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        observer = nil
+    }
 }

@@ -42,7 +42,7 @@ struct DownloadsButton: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(helpText)
+        .darniHelp(helpText)
         // Without it VoiceOver reads the arrow symbol's name, "Down".
         .accessibilityLabel("Downloads")
         .onChange(of: downloads.startCount) { _, _ in
@@ -97,7 +97,7 @@ struct DownloadsTrayHeader: View {
             .buttonStyle(.plain)
             .menuIndicator(.hidden)
             .fixedSize()
-            .help(DownloadLocationText.savedTo(downloads.directory))
+            .darniHelp(DownloadLocationText.savedTo(downloads.directory))
             Button("Clear") { downloads.clearFinished() }
                 .buttonStyle(.borderless)
                 .font(.caption)
@@ -216,7 +216,7 @@ struct DownloadRowView: View {
                         .foregroundStyle(.tertiary)
                         .lineLimit(1)
                         .truncationMode(.middle)
-                        .help(original)
+                        .darniHelp(original)
                 }
                 if isWarned {
                     dangerActions
@@ -237,7 +237,7 @@ struct DownloadRowView: View {
         .onTapGesture { if record.hasFileOnDisk { downloads.perform(.open, on: record.id) } }
         .onDrag { record.hasFileOnDisk ? DownloadDrag.provider(for: record.targetPath) : NSItemProvider() }
         .downloadMenu(for: record, downloads: downloads)
-        .help(record.url)
+        .darniHelp(record.url)
     }
 
     private var icon: some View {
@@ -292,7 +292,7 @@ struct DownloadRowView: View {
             if downloads.canKeep(record) {
                 Button("Keep…") { confirmingKeep = true }
                     .controlSize(.small)
-                    .help("Save this file even though it may be harmful")
+                    .darniHelp("Save this file even though it may be harmful")
                     .confirmationDialog(
                         "Keep \(record.fileName)?",
                         isPresented: $confirmingKeep
@@ -306,7 +306,7 @@ struct DownloadRowView: View {
             } else if downloads.canReviewDangerous {
                 Button("Review…") { downloads.reviewDangerousPage?() }
                     .controlSize(.small)
-                    .help("Keep or discard it on the Downloads page")
+                    .darniHelp("Keep or discard it on the Downloads page")
             }
         }
         .padding(.top, 2)
@@ -322,7 +322,7 @@ struct DownloadRowView: View {
         .buttonStyle(.plain)
         .foregroundStyle(.secondary)
         .disabled(!enabled)
-        .help(help)
+        .darniHelp(help)
     }
 }
 

@@ -246,7 +246,7 @@ private struct TabGroupColorDot: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .help(color.title)
+        .darniHelp(color.title)
         .accessibilityLabel(color.title)
         .accessibilityAddTraits(isChosen ? [.isButton, .isSelected] : .isButton)
     }

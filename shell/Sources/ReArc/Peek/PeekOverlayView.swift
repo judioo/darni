@@ -276,7 +276,7 @@ private struct PeekControlButton: View {
         .buttonStyle(.plain)
         .disabled(!enabled)
         .onHover { hovered = $0 }
-        .help(help)
+        .darniHelp(help)
         .accessibilityLabel(label)
     }
 
@@ -359,7 +359,7 @@ private struct PeekAddressLine: View {
         .background(surface.fill)
         .contentShape(Rectangle())
         .contextMenu { PeekMoreMenu(model: model) }
-        .help(shown.absoluteString)
+        .darniHelp(shown.absoluteString)
     }
 
     /// The host in full and first, in the primary ink; the rest of the address after it, quieter, cut at the end.
@@ -400,19 +400,19 @@ private struct PeekSecurityIcon: View {
             Image(systemName: "lock.fill")
                 .font(.system(size: 10, weight: .semibold))
                 .foregroundStyle(.secondary)
-                .help("Connection is secure")
+                .darniHelp("Connection is secure")
                 .accessibilityLabel("Secure connection")
         case .insecure:
             Image(systemName: "lock.open.fill")
                 .font(.system(size: 10, weight: .semibold))
                 .foregroundStyle(.orange)
-                .help("Connection is not secure")
+                .darniHelp("Connection is not secure")
                 .accessibilityLabel("Connection is not secure")
         case .dangerous:
             Image(systemName: "exclamationmark.octagon.fill")
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(.red)
-                .help("Dangerous site")
+                .darniHelp("Dangerous site")
                 .accessibilityLabel("Dangerous site")
         case .none, .unknown:
             Image(systemName: "globe")

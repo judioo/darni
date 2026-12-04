@@ -82,7 +82,7 @@ struct SplitPaneToolbarView: View, Equatable {
                 .buttonStyle(.plain)
                 .addressBarControlFocus()
                 .foregroundStyle(ink.ink)
-                .help("Close Pane (⌥-click to separate it from the split)")
+                .darniHelp("Close Pane (⌥-click to separate it from the split)")
                 .accessibilityLabel("Close Pane")
                 if showsToggle, side == .right, row.isAtTrailingCorner {
                     CardToolbarButton(symbol: side.toggleSymbol, help: "Show Sidebar (⌘S)") { model.toggleSidebar(in: window) }
@@ -133,7 +133,7 @@ struct SplitPaneToolbarView: View, Equatable {
         .buttonStyle(.plain)
         .addressBarControlFocus()
         .onHover { isHoveringURL = $0 }
-        .help(url.map { WelcomePageAddress.displayAddress(for: $0) } ?? "Open the command bar (⌘L)")
+        .darniHelp(url.map { WelcomePageAddress.displayAddress(for: $0) } ?? "Open the command bar (⌘L)")
         .accessibilityLabel("Address of pane: \(parts.map { $0.host + $0.rest } ?? "blank")")
     }
 
@@ -153,7 +153,7 @@ struct SplitPaneToolbarView: View, Equatable {
         .foregroundStyle(ink.ink)
         .disabled(site == nil)
         .background(AnchorReader { siteControlsAnchor = $0 })
-        .help(site.map { "Site controls for \($0.host)" } ?? "Site controls")
+        .darniHelp(site.map { "Site controls for \($0.host)" } ?? "Site controls")
         .accessibilityLabel("Site controls")
         .popover(isPresented: $showsSiteControls, arrowEdge: .bottom) {
             if let site {
@@ -196,7 +196,7 @@ struct SplitPaneToolbarView: View, Equatable {
         .menuIndicator(.hidden)
         .foregroundStyle(ink.ink)
         .fixedSize()
-        .help("Split View")
+        .darniHelp("Split View")
         .accessibilityLabel("Split View menu")
     }
 }

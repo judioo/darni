@@ -286,7 +286,7 @@ struct LibraryMediaPage: View {
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
-                .help("Capture")
+                .darniHelp("Capture")
                 .accessibilityLabel("Capture")
                 .disabled(model.store.selectedTab == nil)
             }
@@ -392,11 +392,11 @@ private struct LibraryEaselsPage: View {
                 .controlSize(.small)
                 Button { open(model.createEasel(title: "Note", note: true)) } label: { Image(systemName: "note.text") }
                     .buttonStyle(.borderless)
-                    .help("New Note")
+                    .darniHelp("New Note")
                     .accessibilityLabel("New Note")
                 Button { open(model.createEasel()) } label: { Image(systemName: "scribble.variable") }
                     .buttonStyle(.borderless)
-                    .help("New Easel")
+                    .darniHelp("New Easel")
                     .accessibilityLabel("New Easel")
             }
             .padding(.horizontal, LibraryColumnMetrics.inset)

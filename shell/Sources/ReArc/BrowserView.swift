@@ -810,7 +810,7 @@ struct PageZoomBadge: View {
             .background(.ultraThinMaterial, in: Capsule())
             .padding(10)
             .padding(.top, topInset)
-            .help("Page zoom — click to reset to 100% (⌘0)")
+            .darniHelp("Page zoom — click to reset to 100% (⌘0)")
         }
     }
 }

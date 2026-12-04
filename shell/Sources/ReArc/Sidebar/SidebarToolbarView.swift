@@ -32,7 +32,7 @@ struct SidebarToolbarView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help("Hide Sidebar (⌘S)")
+                .darniHelp("Hide Sidebar (⌘S)")
                 .accessibilityLabel("Hide Sidebar")
                 if !urlInToolbar {
                     Spacer(minLength: 4)
@@ -68,7 +68,7 @@ struct SidebarToolbarView: View {
                         .fixedSize()
                         .accessibilityLabel("Switch Profile: \(profile.name)")
                         .padding(.trailing, 10)
-                        .help(profile.name)
+                        .darniHelp(profile.name)
                 }
             }
             .frame(height: Self.rowHeight)
@@ -105,7 +105,7 @@ struct SidebarNavButton: View {
         .buttonStyle(.plain)
         .foregroundStyle(enabled ? chrome.glyph : chrome.tertiaryText)
         .disabled(!enabled)
-        .help(help)
+        .darniHelp(help)
         .accessibilityLabel(help)
     }
 }
@@ -143,7 +143,7 @@ struct SidebarURLField: View {
                 }
                 .buttonStyle(.plain)
                 .background(AnchorReader { siteControlsAnchor = $0 })
-                .help(badge.isInUse ? badge.help : "Site controls for \(site.host)")
+                .darniHelp(badge.isInUse ? badge.help : "Site controls for \(site.host)")
                 .accessibilityLabel("Site controls")
                 .popover(isPresented: $showsSiteControls, arrowEdge: .bottom) {
                     SiteControlCenterView(model: model, engine: engine, site: site, anchor: siteControlsAnchor) {
@@ -175,7 +175,7 @@ struct SidebarURLField: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .help("Site permissions for \(site.host)")
+                    .darniHelp("Site permissions for \(site.host)")
                     .accessibilityLabel("Site permissions")
                 }
             } else if model.siteAccessModel(for: engine) == nil, let summary = model.sitePermissionSummary(for: engine), site != nil {
@@ -188,7 +188,7 @@ struct SidebarURLField: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help("Site permissions for \(summary.host)")
+                .darniHelp("Site permissions for \(summary.host)")
                 .accessibilityLabel("Site permissions")
             }
         }
@@ -207,7 +207,7 @@ struct SidebarURLField: View {
             Divider()
             Button("Show URL in Toolbar") { UserDefaults.standard.set(true, forKey: ToolbarURLPreference.key) }
         }
-        .help(url.map { WelcomePageAddress.displayAddress(for: $0) } ?? "Open the command bar (⌘L)")
+        .darniHelp(url.map { WelcomePageAddress.displayAddress(for: $0) } ?? "Open the command bar (⌘L)")
     }
 
     /// The domain, without `www.`; nil for blank pages. A long host is cut from the left, so
@@ -228,17 +228,17 @@ struct SidebarURLField: View {
             Image(systemName: "lock.fill")
                 .font(.system(size: 10, weight: .semibold))
                 .foregroundStyle(.secondary)
-                .help("Connection is secure")
+                .darniHelp("Connection is secure")
         case .insecure:
             Image(systemName: "lock.open.fill")
                 .font(.system(size: 10, weight: .semibold))
                 .foregroundStyle(.orange)
-                .help("Connection is not secure")
+                .darniHelp("Connection is not secure")
         case .dangerous:
             Image(systemName: "exclamationmark.octagon.fill")
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(.red)
-                .help("Dangerous site")
+                .darniHelp("Dangerous site")
         case .none, .unknown:
             Image(systemName: hasHost ? "globe" : "magnifyingglass")
                 .font(.system(size: 10, weight: .semibold))

@@ -1006,6 +1006,40 @@ final class DarniQuestionWindowTests: XCTestCase {
         XCTAssertTrue(code.contains("forName: NSMenu.didBeginTrackingNotification, object: nil"), "every stock menu")
     }
 
+    /// Security, 32d189514: the gate must be listening in a launched app, not only asked by the
+    /// monitor. A browser window that appears (`BrowserView.onAppear`) installs the key
+    /// monitor, and with it the gate's menu observer; a stock menu opening then forgets the
+    /// press, so a held key's repeats go nowhere.
+    func testALaunchedBrowserWindowStartsTheGatesMenuObserver() throws {
+        let shop = makeShop()
+        KeyRepeatGate.shared.stop()
+        addTeardownBlock { @MainActor in KeyRepeatGate.shared.start() }
+        XCTAssertFalse(KeyRepeatGate.shared.isListening)
+        XCTAssertNil(shop.model.tabSwitcherMonitor)
+
+        let window = OffscreenWindow(contentRect: NSRect(x: -30000, y: -30000, width: 1100, height: 700),
+                                     styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: BrowserView(model: shop.model))
+        addTeardownBlock { @MainActor in
+            // The app-wide monitor goes with the test, as in TabSwitcherRecoveryTests.
+            shop.model.tabSwitcherMonitor = nil
+            window.close()
+        }
+        XCTAssertTrue(TestWait.until("the browser window appeared and installed the key monitor", timeout: 5) {
+            shop.model.tabSwitcherMonitor != nil
+        })
+        XCTAssertTrue(KeyRepeatGate.shared.isListening, "the gate's menu observer is installed with the monitor")
+
+        // And it works: a press the window saw, then a stock menu opening, and the key's repeat goes nowhere.
+        let gate = KeyRepeatGate.shared
+        gate.reset()
+        XCTAssertTrue(gate.passes(key(36)))
+        XCTAssertTrue(gate.passes(key(36, repeated: true)), "a key held in the window repeats there")
+        NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: NSMenu(title: "Context"))
+        XCTAssertFalse(gate.passes(key(36, repeated: true)), "after a menu opened, the repeat is no press the window saw")
+    }
+
     // MARK: A row's tooltip (r4, found on the way 2)
 
     /// On screen (r4): the row's own tooltip, its title and full address, still showed
@@ -1106,6 +1140,59 @@ final class DarniQuestionWindowTests: XCTestCase {
             try assertTooltipsFollowTheRule(in: "Sidebar/MiniSidebarViews.swift", view: view, showing: [tooltip])
         }
         XCTAssertTrue(try source("Sidebar/TabSectionView.swift").contains(".darniHelp(placeholder)"), "a mini row's drop placeholder")
+    }
+
+    /// Everything drawn in a browser or private window, under a question's dimming, writes
+    /// `darniHelp`: rows and tiles, the toolbars, the sidebar's cards, the page's bars and
+    /// overlays. A plain `help` is left only where nothing is under the dimming: a window of
+    /// its own, a sheet or popover above the window, a context menu's items, and the helper
+    /// itself. A new view that writes `help` in a window fails here until it says which.
+    func testEverythingUnderTheDimmingWritesDarniHelp() throws {
+        let exempt: [String: String] = [
+            "Settings/": "Settings and its panes: a window of its own",
+            "TaskManager/": "a window of its own",
+            "LittleArc/": "Little Darni: a window of its own",
+            "Import/": "the import window",
+            "Media/LiveVideoPanelController.swift": "a panel of its own",
+            "Boosts/LegacyBoostEditorView.swift": "a sheet",
+            "Sidebar/SpaceEditorView.swift": "a sheet",
+            "Sidebar/ProfileEditorView.swift": "a sheet",
+            "Sidebar/SiteControlCenterView.swift": "a popover",
+            "Sidebar/ItemIconEditorView.swift": "a popover",
+            "Sidebar/IconGridPicker.swift": "in the icon popover",
+            "Sidebar/SpaceStyleEditor.swift": "the theme popover",
+            "Sidebar/SidebarContextMenus.swift": "context menu items",
+            "Sidebar/TabGroupViews.swift": "context menu items (checked below)",
+            "DarniMenu/DarniMenuPanel.swift": "darniHelp itself",
+        ]
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/ReArc")
+        let files = try XCTUnwrap(FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil))
+            .compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" }
+        XCTAssertGreaterThan(files.count, 100)
+        var plain: [String] = []
+        for url in files {
+            let path = String(url.path.dropFirst(root.path.count + 1))
+            let code = try String(contentsOf: url, encoding: .utf8)
+            if exempt.keys.contains(where: { path.hasPrefix($0) }) { continue }
+            plain += Self.helpModifiers(in: code).map { "\(path): \($0)" }
+        }
+        XCTAssertEqual(plain, [], "a tooltip under the dimming that is not darniHelp")
+        // TabGroupViews keeps a plain `help` for its menu items alone.
+        XCTAssertEqual(Self.helpModifiers(in: try source("Sidebar/TabGroupViews.swift")).count, 2, "Keep in Other Spaces and Ungroup's item help")
+        XCTAssertTrue(try source("Sidebar/TabGroupViews.swift").contains(".darniHelp(color.title)"), "the group editor's colour dots")
+    }
+
+    /// The lines of `code` that put a tooltip on a view with `help`: not `darniHelp`, and not a
+    /// type's own `help` (`Self.help(for:)`, `ContainerChip.help`).
+    private static func helpModifiers(in code: String) -> [String] {
+        code.split(separator: "\n").map(String.init).filter { line in
+            guard let range = line.range(of: ".help(") else { return false }
+            let before = line[..<range.lowerBound]
+            let token = before.reversed().prefix { $0.isLetter || $0.isNumber || $0 == "_" }
+            if let first = token.last, first.isUppercase { return false }
+            return !line[range.upperBound...].hasPrefix("for:")
+        }.map { $0.trimmingCharacters(in: .whitespaces) }
     }
 
     /// The source of a file under `Sources/ReArc`.

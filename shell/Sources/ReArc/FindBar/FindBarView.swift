@@ -41,7 +41,7 @@ struct FindBarView: View {
             }
             .toggleStyle(.button)
             .buttonStyle(.borderless)
-            .help("Match Case")
+            .darniHelp("Match Case")
             Button { find.close() } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 9, weight: .bold))
@@ -51,7 +51,7 @@ struct FindBarView: View {
             .buttonStyle(.plain)
             .foregroundStyle(.secondary)
             .onHover { hoveringClose = $0 }
-            .help("Close (Esc)")
+            .darniHelp("Close (Esc)")
         }
         .padding(.leading, 12)
         .padding(.trailing, 8)
@@ -81,7 +81,7 @@ struct FindBarView: View {
         }
         .buttonStyle(.borderless)
         .disabled(find.query.isEmpty)
-        .help(help)
+        .darniHelp(help)
     }
 }
 

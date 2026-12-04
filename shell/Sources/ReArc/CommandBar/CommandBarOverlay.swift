@@ -470,7 +470,7 @@ struct CommandBarResultRow: View, Equatable {
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(secondary)
-                    .help(action == .deleteFromHistory ? "\(action.title) (⇧⌫)" : action.title)
+                    .darniHelp(action == .deleteFromHistory ? "\(action.title) (⇧⌫)" : action.title)
                     .padding(.leading, 6)
                 }
             }
@@ -507,7 +507,7 @@ struct CommandBarResultRow: View, Equatable {
         .contentShape(Rectangle())
         .onTapGesture(perform: onSelect)
         .onHover { isHovering = $0 }
-        .help(Self.help(for: result, instantLinks: instantLinks))
+        .darniHelp(Self.help(for: result, instantLinks: instantLinks))
         .contextMenu {
             ForEach(actions, id: \.title) { action in
                 Button(action.title) { onAction(action) }
@@ -685,7 +685,7 @@ private struct TabToSearchHint: View {
         }
         .fixedSize()
         .contentShape(Rectangle())
-        .help("Press Tab to \(engine.verb.lowercased()) \(engine.name)")
+        .darniHelp("Press Tab to \(engine.verb.lowercased()) \(engine.name)")
         .accessibilityLabel("\(engine.hint), press Tab")
     }
 }

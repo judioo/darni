@@ -74,7 +74,7 @@ struct NoteEditorView: View {
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
-            .help("Heading or body text")
+            .darniHelp("Heading or body text")
             Divider().frame(height: 16).padding(.horizontal, 4)
             formatButton("bold", "Bold (⌘B)", key: "b") { controller.toggleInline(.noteBold) }
             formatButton("italic", "Italic (⌘I)", key: "i") { controller.toggleInline(.noteItalic) }
@@ -113,7 +113,7 @@ struct NoteEditorView: View {
             Image(systemName: symbol).frame(width: 24, height: 22)
         }
         .buttonStyle(.borderless)
-        .help(help)
+        .darniHelp(help)
         .modifier(OptionalShortcut(key: key, modifiers: modifiers))
     }
 
