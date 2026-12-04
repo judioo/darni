@@ -1232,6 +1232,24 @@ public final class SidebarStore {
         ))
     }
 
+    /// Forgets the closed tabs of a profile's spaces, so none of them can be
+    /// reopened: their addresses go with the profile's website data (iOS,
+    /// "Clear website data"). A closed tab whose space is gone is forgotten
+    /// too: nothing says whose it was. Other profiles' closed tabs stay.
+    /// Returns how many were forgotten.
+    @discardableResult
+    public func forgetClosedTabs(ofProfile profileID: Profile.ID) -> Int {
+        let before = closedTabStack.records.count
+        closedTabStack.records.removeAll { record in
+            guard let space = space(withID: record.spaceID) else { return true }
+            return space.profileID == profileID
+        }
+        let forgotten = before - closedTabStack.records.count
+        // Saved with the sidebar, not journaled for sync.
+        if forgotten > 0 { notifyMutation() }
+        return forgotten
+    }
+
     /// Puts the newest closed tab back where it was: same container and index,
     /// back into its split if that split still has room. A missing folder
     /// falls back to the end of Pinned, a missing or archived space to the active one, a
