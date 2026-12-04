@@ -53,14 +53,6 @@ final class OwnerDataIsolationTests: XCTestCase {
         XCTAssertEqual(RotatingLog.scriptingURL, ShellDataLocation.root.appendingPathComponent("scripting.log"))
     }
 
-    /// A copy reopened by the relaunch helper keeps the folder the launch made for itself.
-    func testARelaunchCarriesTheFolderTheLaunchMadeForItself() {
-        let root = URL(fileURLWithPath: "/tmp/darni-data-1-abcd", isDirectory: true)
-        XCTAssertEqual(ReArcRelaunch.carriedDataDirectory(place: .throwaway(.engineFolder), root: { root }), root.path)
-        XCTAssertNil(ReArcRelaunch.carriedDataDirectory(place: .person, root: { XCTFail("not asked for"); return root }))
-        XCTAssertNil(ReArcRelaunch.carriedDataDirectory(place: .given("/tmp/qa"), root: { root }), "REARC_DATA_DIR is already in the environment")
-    }
-
     // MARK: A whole run with a temporary home
 
     /// The launch was given a data folder (`REARC_DATA_DIR`): everything lands in it.
@@ -70,6 +62,8 @@ final class OwnerDataIsolationTests: XCTestCase {
         let run = try wholeRun(in: scratch, dataDirectory: given)
         XCTAssertEqual(run.report.root, given.path)
         XCTAssertEqual(run.report.place, "given")
+        // A folder the launch was given is the giver's: it stays, with what the run wrote.
+        XCTAssertTrue(FileManager.default.fileExists(atPath: given.appendingPathComponent("debugger.log").path))
     }
 
     /// The launch was given none, as a self-test is: it makes a folder of its own.
@@ -80,10 +74,8 @@ final class OwnerDataIsolationTests: XCTestCase {
         let root = URL(fileURLWithPath: run.report.root, isDirectory: true)
         XCTAssertTrue(root.lastPathComponent.hasPrefix("darni-data-"), "the launch's own folder: \(root.path)")
         XCTAssertFalse(root.path.hasPrefix(scratch.appendingPathComponent("home").path + "/"), "not in the home folder at all")
-        // The child's folder is this test's to remove; only ever that one name in the temporary folder.
-        if root.lastPathComponent.hasPrefix("darni-data-"), root.deletingLastPathComponent().path == FileManager.default.temporaryDirectory.standardizedFileURL.path {
-            try? FileManager.default.removeItem(at: root)
-        }
+        // The folder the launch made for itself goes with the launch: its sidebar, history and logs are not left behind.
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.path), "the run's own folder \(root.path) outlived the run")
     }
 
     private func makeScratch() throws -> URL {
@@ -171,10 +163,12 @@ final class OwnerDataIsolationTests: XCTestCase {
         XCTAssertFalse((report.spaceNames + report.tabTitles).contains { $0.contains(Self.ownerMarker) },
                        "the person's spaces or tabs came into the run: \(report.spaceNames) \(report.tabTitles)")
 
-        // 3. What the run wrote is in its own root, so the writers did run.
-        let root = URL(fileURLWithPath: report.root, isDirectory: true)
+        // 3. What the run wrote is in its own root, so the writers did run. Read from the copy the
+        //    child made of its root as it ended: a root the launch made for itself is gone by now.
+        let reported = URL(fileURLWithPath: report.root, isDirectory: true)
         let person = owner.path + "/"
-        XCTAssertFalse((root.path + "/").hasPrefix(person) || root.path == owner.path, "the run's data root is the person's folder")
+        XCTAssertFalse((reported.path + "/").hasPrefix(person) || reported.path == owner.path, "the run's data root is the person's folder")
+        let root = scratch.appendingPathComponent(OwnerDataIsolationChildProcess.rootCopyName, isDirectory: true)
         func text(_ name: String) -> String { String(decoding: (try? Data(contentsOf: root.appendingPathComponent(name))) ?? Data(), as: UTF8.self) }
         XCTAssertTrue(text("debugger.log").contains("debugger attach extension=hcpfgimmhnfcdifeelpokgedjohbkjmk"), "the debugger log line")
         XCTAssertFalse(text("debugger.log").contains(Self.ownerMarker))
@@ -189,7 +183,7 @@ final class OwnerDataIsolationTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: WelcomePageAddress.fileURL(in: root).path), "the welcome page")
         // And none of it holds anything of the person's: a sidebar loaded from their file would have been saved with it.
         XCTAssertEqual(SelfTestDiskScan.files(containing: Self.ownerMarker, in: [root]), [], "the person's data was copied into the run's folder")
-        return (report, root)
+        return (report, reported)
     }
 
     /// A Darni folder as a person's looks: the files the shell keeps at its top level, its
@@ -267,6 +261,8 @@ final class OwnerDataIsolationTests: XCTestCase {
 /// temporary home; in the suite's own process it returns at once.
 final class OwnerDataIsolationChildProcess: XCTestCase {
     static let reportKey = "DARNI_OWNER_DATA_CHILD_REPORT"
+    /// Beside the report: the child's data root as it was when the run ended.
+    static let rootCopyName = "root-as-the-run-left-it"
     static let allSteps = ["debugger log", "scripting log", "window session", "window session recorder", "sidebar", "history",
                            "favicon", "capture", "easel", "welcome page", "tab sleep log"]
 
@@ -376,6 +372,7 @@ final class OwnerDataIsolationChildProcess: XCTestCase {
             home: NSHomeDirectory(), personRoot: personRoot.path, root: root.path, place: place, steps: steps,
             sidebarWasThere: sidebarWasThere, sessionWasThere: sessionWasThere, debuggerLogBefore: debuggerLogBefore,
             spaceNames: spaceNames, tabTitles: tabTitles, isFirstRun: isFirstRun)
+        try fm.copyItem(at: root, to: URL(fileURLWithPath: reportPath).deletingLastPathComponent().appendingPathComponent(Self.rootCopyName))
         try JSONEncoder().encode(report).write(to: URL(fileURLWithPath: reportPath))
     }
 

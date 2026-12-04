@@ -150,7 +150,8 @@ mkdir -p "$app/MacOS" "$app/Resources/Blocklists"
 plutil -create xml1 "$app/Info.plist"
 cat > "$app/MacOS/ReArc" <<'APP'
 #!/bin/bash
-''' + NOTE.format(what="selftest") + '''echo "[selftest] passed"
+''' + NOTE.format(what="selftest") + '''[[ -z ${STUB_SELFTEST_WRITES:-} ]] || echo "a line" >> "$STUB_SELFTEST_WRITES"
+echo "[selftest] passed"
 APP
 chmod +x "$app/MacOS/ReArc"
 '''
@@ -164,6 +165,11 @@ class ReleaseTests(Wiring):
         shutil.copy(SCRIPTS / "release.sh", self.scripts / "release.sh")
         (self.scripts / "release").mkdir()
         shutil.copy(SCRIPTS / "release" / "version.py", self.scripts / "release" / "version.py")
+        # The start guard and the watch of the person's data folder (security QD-01), as they are.
+        for name in ["qa-start-guard.sh", "owner-data-watch.py"]:
+            shutil.copy(SCRIPTS / "release" / name, self.scripts / "release" / name)
+        self.owner = self.root / "owner-data"
+        self.env["DARNI_OWNER_DATA_FOLDER"] = str(self.owner)
         (self.scripts / "release" / "signing-env.sh").write_text('load_signing_env() { :; }\nrelease_identity() { printf "Test Identity"; }\n')
         stub(self.scripts / "bundle-chromium.sh", "bundle", BUNDLE)
         stub(self.scripts / "release" / "check-rename.sh", "rename-gate")
@@ -202,6 +208,42 @@ class ReleaseTests(Wiring):
         self.assertEqual(self.seen_by("sign"), [held, free], "the bundle the checks run on, then the one that ships")
         self.assertEqual(self.seen_by("rename-gate"), [held, free])
         self.assertEqual(self.seen_by("keychain-groups-gate"), [free], "once, on the bundle that ships")
+        self.assertFalse(self.lock.exists())
+
+    def test_the_persons_data_folder_is_looked_at_around_the_starts(self):
+        self.owner.mkdir()
+        (self.owner / "sidebar.json").write_text("{}")
+        result = self.release()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        log = (self.dist / "owner-data-watch.log").read_text()
+        for what in ["launch check", "self-test"]:
+            self.assertIn(f"[{what}] owner data: first look at {self.owner}: 1 name(s), 1 file(s)", log)
+            self.assertIn(f"[{what}] owner data: PASS {self.owner}", log)
+        self.assertIn("before and after the copy had gone", log)
+        self.assertEqual(list((self.root / "tmp").glob("rearc-owner-watch.*")), [], "the first looks, with their digests, are gone")
+
+    def test_a_write_to_the_persons_data_folder_stops_the_release(self):
+        self.owner.mkdir()
+        (self.owner / "debugger.log").write_text("the person's own line\n")
+        result = self.release(STUB_SELFTEST_WRITES=str(self.owner / "debugger.log"))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("the person's data folder changed during the self-test", result.stderr)
+        self.assertIn('[self-test] owner data: FAIL', result.stdout)
+        self.assertIn('"debugger.log" has other contents', result.stdout)
+        self.assertEqual(self.seen_by("selftest"), ["held=release owner=release"])
+        self.assertFalse(self.lock.exists())
+
+    def test_a_self_test_start_without_its_mode_is_refused(self):
+        script = self.scripts / "release.sh"
+        text = script.read_text()
+        flag = '--rearc-selftest --user-data-dir="$PROFILE")'
+        self.assertEqual(text.count(flag), 1)
+        script.write_text(text.replace(flag, '--user-data-dir="$PROFILE")'))
+        result = self.release()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("qa-start-guard: refused", result.stderr)
+        self.assertIn("the self-test was not started", result.stderr)
+        self.assertEqual(self.seen_by("selftest"), [], "the copy never ran on the person's data")
         self.assertFalse(self.lock.exists())
 
     def test_a_failed_check_frees_the_lock(self):

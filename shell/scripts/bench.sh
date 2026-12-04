@@ -72,6 +72,7 @@ EXE="$APP/Contents/MacOS/ReArc"
 [[ -x $EXE ]] || die "no bundle at $APP"
 
 source "$SHELL_DIR/scripts/bench-guards.sh"
+source "$SHELL_DIR/scripts/release/qa-start-guard.sh"
 
 RUN_ID="$(date -u +%Y-%m-%dT%H-%M-%SZ)-$BUILD-$(git -C "$REPO" rev-parse --short=8 HEAD)"
 [[ -n $OUT ]] || OUT="$SHELL_DIR/bench/results/$RUN_ID"
@@ -102,9 +103,15 @@ if [[ -n $SUITES ]]; then
   PROFILE="$(mktemp -d "${TMPDIR:-/tmp}/rearc-bench-profile.XXXXXX")"
   echo "bench: $APP suites=$SUITES iterations=$ITERATIONS -> $OUT"
   set +e
-  "$EXE" --rearc-bench="$SUITES" --rearc-bench-out="$OUT/raw.json" --rearc-bench-dump-pages="$OUT/pages" \
-    "${COMMON[@]}" --user-data-dir="$PROFILE" --log-net-log="$OUT/netlog.json" >"$OUT/bench.log" 2>&1
-  STATUS=$?
+  start=("$EXE" --rearc-bench="$SUITES" --rearc-bench-out="$OUT/raw.json" --rearc-bench-dump-pages="$OUT/pages"
+         "${COMMON[@]}" --user-data-dir="$PROFILE" --log-net-log="$OUT/netlog.json")
+  # Never a start with no mode and no data folder: that copy would run on the person's data (QD-01).
+  if qa_start_guard "${start[@]}"; then
+    "${start[@]}" >"$OUT/bench.log" 2>&1
+    STATUS=$?
+  else
+    STATUS=64
+  fi
   set -e
   grep -E "^\[bench" "$OUT/bench.log" | tail -n 5 || true
   rm -rf "$PROFILE"
@@ -115,8 +122,10 @@ for ((i = 1; i <= LAUNCHES; i++)); do
   while pgrep -f 'rearc-bench=launch-chil[d]' >/dev/null; do sleep 1; done
   sleep 5
   PROFILE="$(mktemp -d "${TMPDIR:-/tmp}/rearc-bench-launch.XXXXXX")"
-  open -n -W "$APP" --args --rearc-bench=launch-child --rearc-bench-out="$OUT/launch-$i.json" "${COMMON[@]}" \
-    --user-data-dir="$PROFILE" --log-net-log="$OUT/netlog-launch-$i.json" || echo "bench: launch $i: open failed" >&2
+  start=(open -n -W "$APP" --args --rearc-bench=launch-child --rearc-bench-out="$OUT/launch-$i.json" "${COMMON[@]}"
+         --user-data-dir="$PROFILE" --log-net-log="$OUT/netlog-launch-$i.json")
+  qa_start_guard "${start[@]}" || die "launch $i was not started"
+  "${start[@]}" || echo "bench: launch $i: open failed" >&2
   rm -rf "$PROFILE"
 done
 

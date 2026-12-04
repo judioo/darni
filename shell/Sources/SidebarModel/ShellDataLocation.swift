@@ -10,7 +10,7 @@ import Foundation
 /// A launch that is not the person's own and names no `REARC_DATA_DIR` (the
 /// self-test, a launch probe, the bench, any launch given an engine folder
 /// with `--user-data-dir`, a test process) gets a new folder of its own in
-/// the temporary directory (security QD-01). Until 2026-12-04 such a launch
+/// the temporary directory, for as long as it runs (security QD-01). Until 2026-12-04 such a launch
 /// resolved to the person's folder, and whatever the run did not redirect
 /// file by file went there: the release self-test appended its debugger
 /// sessions to the person's `debugger.log`, and read that file back. Every
@@ -57,12 +57,16 @@ public enum ShellDataLocation {
     /// This process's.
     public static let place: Place = place(arguments: CommandLine.arguments, environment: ProcessInfo.processInfo.environment)
 
-    /// The data root for this process. A throwaway one is made on first use.
+    /// The data root for this process. A throwaway one is made on first use
+    /// and removed when the process ends.
     public static let root: URL = {
         switch place {
         case .person: return defaultRoot
         case .given(let dir): return URL(fileURLWithPath: dir, isDirectory: true).standardizedFileURL
-        case .throwaway: return makeThrowawayRoot()
+        case .throwaway:
+            let made = makeThrowawayRoot(sweeps: .behind)
+            removeAtExit(made)
+            return made
         }
     }()
 
@@ -131,12 +135,73 @@ public enum ShellDataLocation {
 
     /// `darni-data-<pid>-<random>` in the temporary directory, the person's
     /// alone. Never a name another run could have left: a file found there
-    /// is this launch's. It stays after the launch, for whoever reads its logs.
+    /// is this launch's. Roots older than a day that an ended run left behind
+    /// are removed as well (`sweepStaleThrowawayRoots`): `sweeps` says when.
+    /// A launch does it behind its own start, since listing a full temporary
+    /// directory takes seconds and the bench times the launch.
     static func makeThrowawayRoot(in parent: URL = FileManager.default.temporaryDirectory,
-                                  pid: Int32 = ProcessInfo.processInfo.processIdentifier) -> URL {
-        let url = parent.appendingPathComponent("darni-data-\(pid)-\(UUID().uuidString.prefix(8))", isDirectory: true).standardizedFileURL
+                                  pid: Int32 = ProcessInfo.processInfo.processIdentifier, sweeps: Sweep = .now) -> URL {
+        switch sweeps {
+        case .now: sweepStaleThrowawayRoots(in: parent)
+        case .behind: DispatchQueue.global(qos: .utility).async { sweepStaleThrowawayRoots(in: parent) }
+        }
+        let url = parent.appendingPathComponent("\(throwawayPrefix)\(pid)-\(UUID().uuidString.prefix(8))", isDirectory: true).standardizedFileURL
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         return url
+    }
+
+    enum Sweep { case now, behind }
+
+    static let throwawayPrefix = "darni-data-"
+    /// A root left by a run that did not end by itself is removed after this long.
+    static let throwawayLifetime: TimeInterval = 24 * 60 * 60
+
+    /// The process number in a throwaway root's name, or nil for any other name.
+    /// Only exactly `darni-data-<digits>-<8 hex digits>` is one: nothing else is ever removed.
+    static func throwawayOwner(ofName name: String) -> Int32? {
+        guard name.hasPrefix(throwawayPrefix) else { return nil }
+        let parts = name.dropFirst(throwawayPrefix.count).split(separator: "-", omittingEmptySubsequences: false)
+        guard parts.count == 2, !parts[0].isEmpty, parts[0].allSatisfy(\.isASCII), parts[0].allSatisfy(\.isNumber),
+              parts[1].count == 8, parts[1].allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return nil }
+        return Int32(parts[0])
+    }
+
+    /// Removes the throwaway roots in `parent` that are this user's own real folders, were last
+    /// changed more than a day ago and belong to no running process. Returns the names removed.
+    @discardableResult
+    static func sweepStaleThrowawayRoots(in parent: URL = FileManager.default.temporaryDirectory, now: Date = Date(),
+                                         isRunning: (Int32) -> Bool = { kill($0, 0) == 0 || errno == EPERM }) -> [String] {
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: parent.path) else { return [] }
+        var removed: [String] = []
+        for name in names.filter({ $0.hasPrefix(throwawayPrefix) }).sorted() {
+            guard let owner = throwawayOwner(ofName: name), !isRunning(owner) else { continue }
+            let path = parent.appendingPathComponent(name).path
+            var info = stat()
+            guard lstat(path, &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR, info.st_uid == getuid(),
+                  now.timeIntervalSince1970 - TimeInterval(info.st_mtimespec.tv_sec) > throwawayLifetime else { continue }
+            if (try? FileManager.default.removeItem(atPath: path)) != nil { removed.append(name) }
+        }
+        return removed
+    }
+
+    /// Removes a throwaway root: a real folder of this user's with a throwaway root's name.
+    /// False, and nothing removed, for anything else.
+    @discardableResult
+    static func removeThrowawayRoot(_ url: URL) -> Bool {
+        var info = stat()
+        guard throwawayOwner(ofName: url.lastPathComponent) != nil, lstat(url.path, &info) == 0,
+              (info.st_mode & S_IFMT) == S_IFDIR, info.st_uid == getuid() else { return false }
+        return (try? FileManager.default.removeItem(at: url)) != nil
+    }
+
+    /// The root this process made for itself, to remove when it ends.
+    nonisolated(unsafe) private static var ownThrowawayRoot: URL?
+
+    /// The launch's own folder goes with the launch: its sidebar, history and logs are a
+    /// run's leftovers (security QD-01). A run that is killed leaves it for the sweep.
+    private static func removeAtExit(_ url: URL) {
+        ownThrowawayRoot = url
+        atexit { if let url = ShellDataLocation.ownThrowawayRoot { ShellDataLocation.removeThrowawayRoot(url) } }
     }
 
     private static func override(in environment: [String: String], honoursOverride: Bool = !ShippedBuild.current) -> String? {
