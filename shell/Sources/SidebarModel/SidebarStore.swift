@@ -433,6 +433,8 @@ public final class SidebarStore {
         // space shows the group, and when none does.
         if let groupID = lookupIndex()[tabID]?.place.tabGroupID, let group = tabGroupsByID[groupID] { return group.profileID }
         if let spaceID = spaceContaining(tabID: tabID), let space = space(withID: spaceID) { return space.profileID }
+        // A group no space shows is in no space's rows, and keeps its tabs and its profile.
+        if let group = tabGroupsByID.values.first(where: { group in group.tabs.contains { $0.id == tabID } }) { return group.profileID }
         return activeProfileID
     }
 

@@ -149,6 +149,33 @@ public struct TabGroupSplitLayout: Equatable, Codable {
         self.customIcon = customIcon
     }
 
+    enum CodingKeys: String, CodingKey { case id, orientation, panes, widths, focus, title, customIcon }
+
+    /// The id, the orientation and the panes must read: without them there is
+    /// no split to describe. The rest is read leniently: a width list that is
+    /// not one gives equal widths, and a bad focus, name or icon gives none.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        orientation = try c.decode(SplitLayoutOrientation.self, forKey: .orientation)
+        panes = try c.decode([Tab.ID].self, forKey: .panes)
+        widths = (try? c.decodeIfPresent([Double].self, forKey: .widths)) ?? []
+        focus = (try? c.decodeIfPresent(Tab.ID.self, forKey: .focus)) ?? nil
+        title = (try? c.decodeIfPresent(String.self, forKey: .title)) ?? nil
+        customIcon = (try? c.decodeIfPresent(SidebarItemIcon.self, forKey: .customIcon)) ?? nil
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(orientation, forKey: .orientation)
+        try c.encode(panes, forKey: .panes)
+        try c.encode(widths, forKey: .widths)
+        try c.encodeIfPresent(focus, forKey: .focus)
+        try c.encodeIfPresent(title, forKey: .title)
+        try c.encodeIfPresent(customIcon, forKey: .customIcon)
+    }
+
     public init(_ split: SplitViewItem) {
         // As kept, when there is one for each pane: normalizing again would drift the values
         // a little on every save and sync.

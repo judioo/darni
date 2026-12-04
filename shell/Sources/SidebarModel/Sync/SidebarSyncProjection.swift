@@ -220,18 +220,31 @@ public enum SidebarSyncProjection {
     /// Mac cannot show is never tombstoned for that alone. It is spent in two cases only:
     ///
     /// - the group's record is here and tombstoned;
-    /// - every pane it names is accounted for: this Mac holds that pane's record, alive
-    ///   (here or elsewhere) or tombstoned. Then nothing still on its way can make the
-    ///   split showable, and the split has ended: the person separated it here, or a pane
-    ///   was closed or moved out, on any Mac.
+    /// - every pane it names is accounted for. This Mac holds that pane's record, and the
+    ///   record is tombstoned (the tab was closed), or is a tab of this group (the person
+    ///   separated the split here, or too few panes are left), or was moved somewhere else
+    ///   after the split record named it (its `parent` was written later than the record's
+    ///   `panes`). Then nothing still on its way can make the split showable.
+    ///
+    /// A pane that is somewhere else by a `parent` written before the split record named it
+    /// is not accounted for: its move into the group may still be on its way (a batch of
+    /// item records that was retried after the split's batch went up). The record waits.
     static func isSpentTabGroupSplit(_ payload: SyncRecordPayload, records: (String) -> SyncRecordPayload?) -> Bool {
         let values = payload.values
-        if let groupID = values["group"]?.stringValue.flatMap(UUID.init(uuidString:)),
-           let group = records(SyncRecordKind.tabGroup.recordName(for: groupID)), !group.isAlive {
+        let groupID = values["group"]?.stringValue.flatMap(UUID.init(uuidString:))
+        if let groupID, let group = records(SyncRecordKind.tabGroup.recordName(for: groupID)), !group.isAlive {
             return true
         }
         let panes = tabGroupSplitPaneIDs(values)
-        return !panes.isEmpty && panes.allSatisfy { records(SyncRecordKind.item.recordName(for: $0)) != nil }
+        guard !panes.isEmpty else { return false }
+        let named = payload.fields["panes"]?.stamp
+        return panes.allSatisfy { pane in
+            guard let record = records(SyncRecordKind.item.recordName(for: pane)) else { return false }
+            guard record.isAlive else { return true }
+            if let groupID, record.values["parent"]?.stringValue.flatMap(Parent.init(key:)) == .group(groupID) { return true }
+            guard let moved = record.fields["parent"]?.stamp, let named else { return false }
+            return moved > named
+        }
     }
 
     private static func extractEntries(
