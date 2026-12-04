@@ -191,6 +191,25 @@ final class PeekShellTests: XCTestCase {
         XCTAssertFalse(model.performPeekAction(.close), "a second close does nothing")
     }
 
+    /// A question of Darni's covers the window, as the system's sheet did: a click there
+    /// is for its buttons, and the Peek under it neither closes nor takes the click.
+    func testAClickUnderAQuestionOfDarnisIsNotThePeeks() throws {
+        let model = makeModel()
+        _ = try peekFromTab(model)
+        let window = browserWindow()
+        model.peekHostWindow = window
+        let layout = model.peekLayout(in: model.peekSession?.windowID, windowSize: window.contentView!.bounds.size)
+        let wash = location(CGPoint(x: layout.card.minX - 30, y: layout.card.midY), in: window)
+        let question = DarniConfirmKeyView()
+        DarniQuestions.shared.begin(question, in: window)
+        defer { DarniQuestions.shared.end(question) }
+        XCTAssertFalse(model.handlePeekMouse(type: .leftMouseDown, locationInWindow: wash, window: window), "the question's click")
+        XCTAssertNotNil(model.peekSession, "the Peek is still open")
+        DarniQuestions.shared.end(question)
+        XCTAssertTrue(model.handlePeekMouse(type: .leftMouseDown, locationInWindow: wash, window: window), "answered: the wash closes it again")
+        XCTAssertNil(model.peekSession)
+    }
+
     func testARightClickOnTheWashAlsoCloses() throws {
         let model = makeModel()
         _ = try peekFromTab(model)

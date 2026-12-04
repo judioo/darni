@@ -1,4 +1,5 @@
 import AppKit
+import Observation
 import SidebarModel
 
 /// ⇧/⌘-click selection of sidebar rows (Arc, 2026-11-11 recording) and the
@@ -239,6 +240,49 @@ extension BrowserViewModel {
     func requestProfileMove(_ ids: [UUID], toSpace spaceID: Space.ID) {
         guard store.crossesProfile(ids, toSpace: spaceID) else { return moveItems(ids, toSpace: spaceID) }
         pendingProfileMove = SidebarProfileMove(ids: ids, spaceID: spaceID)
+    }
+
+    /// Rows moving to a space of another profile, waiting for confirmation: the rows named
+    /// when it was asked that are still in the sidebar. A row closed since (a page that
+    /// closed itself, another Mac, ⌘W before the window's commands went off) is no longer
+    /// asked about or moved, and with no row left, or the space gone, nothing is asked:
+    /// the question names what is left or goes (security, RC run condition 2, 2026-12-04).
+    var pendingProfileMove: SidebarProfileMove? {
+        get { askedProfileMove.flatMap(standing) }
+        set {
+            if askedProfileMove != newValue { askedProfileMove = newValue }
+            watchProfileMoveRows()
+        }
+    }
+
+    /// `move` as it stands now: its rows that are still in the sidebar, in the order
+    /// asked; nil when none is, or when the space they were going to has gone.
+    func standing(_ move: SidebarProfileMove) -> SidebarProfileMove? {
+        guard store.space(withID: move.spaceID) != nil else { return nil }
+        // A split's pane is a tab with no entry of its own.
+        let ids = move.ids.filter { store.entry(withID: $0) != nil || store.tab(withID: $0) != nil }
+        guard !ids.isEmpty else { return nil }
+        var standing = move
+        standing.ids = ids
+        return standing
+    }
+
+    /// Stores the question as it stands each time one of its rows changes, so a row that
+    /// went and comes back as itself (restored from the archive, or by another Mac) is not
+    /// asked about again by itself.
+    private func watchProfileMoveRows() {
+        profileMoveWatch += 1
+        guard let asked = askedProfileMove else { return }
+        let watch = profileMoveWatch
+        withObservationTracking {
+            _ = standing(asked)
+        } onChange: { [weak self] in
+            // The change has not happened yet here.
+            DispatchQueue.main.async {
+                guard let self, self.profileMoveWatch == watch else { return }
+                self.pendingProfileMove = self.pendingProfileMove
+            }
+        }
     }
 
     func confirmProfileMove() {

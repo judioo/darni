@@ -20,6 +20,8 @@ struct SessionCrossingPrompt: ViewModifier {
     let isPresented: () -> Bool
     let cancel: () -> Void
     let confirm: () -> Void
+    /// The card has left the window, answered or withdrawn (`DarniConfirm.gone`).
+    var gone: () -> Void = {}
 
     /// A page moving from one session to another.
     static let symbol = "arrow.left.arrow.right"
@@ -29,7 +31,7 @@ struct SessionCrossingPrompt: ViewModifier {
         content
             .overlay {
                 if let text {
-                    DarniConfirm(symbol: Self.symbol, title: text.title, message: text.message, action: text.action, cancel: cancel, confirm: confirm)
+                    DarniConfirm(symbol: Self.symbol, title: text.title, message: text.message, action: text.action, cancel: cancel, confirm: confirm, gone: gone)
                         .transition(.opacity)
                 }
             }
@@ -40,7 +42,8 @@ struct SessionCrossingPrompt: ViewModifier {
 /// A browser window's two questions of this kind, asked by the key window alone (one
 /// model serves every window): Move to Profile's one confirmation, for one row or a
 /// whole selection (`BrowserViewModel.requestProfileMove`), and a space's Change Profile.
-/// Once answered, the page the window shows takes a keyboard nobody has.
+/// Once answered, the page the window shows takes a keyboard nobody has; so it does when
+/// the question went without an answer (the tabs it was about were closed).
 struct BrowserSessionCrossingPrompts: ViewModifier {
     let model: BrowserViewModel
     let window: SidebarWindowID?
@@ -52,13 +55,15 @@ struct BrowserSessionCrossingPrompts: ViewModifier {
                 text: model.pendingProfileMove.map(model.profileMoveMessage),
                 isPresented: { model.pendingProfileMove != nil && isOwner },
                 cancel: { answered { model.pendingProfileMove = nil } },
-                confirm: { answered { model.confirmProfileMove() } }
+                confirm: { answered { model.confirmProfileMove() } },
+                gone: { model.shownPageTakesKeyboardNobodyHas(in: window) }
             ))
             .modifier(SessionCrossingPrompt(
                 text: model.pendingSpaceProfileChange.map(model.spaceProfileChangeMessage),
                 isPresented: { model.pendingSpaceProfileChange != nil && isOwner },
                 cancel: { answered { model.pendingSpaceProfileChange = nil } },
-                confirm: { answered { model.confirmSpaceProfileChange() } }
+                confirm: { answered { model.confirmSpaceProfileChange() } },
+                gone: { model.shownPageTakesKeyboardNobodyHas(in: window) }
             ))
     }
 

@@ -75,7 +75,8 @@ extension BrowserViewModel {
         let controls = TrafficLightPositioner.titlebarFrame(windowSize: size)
         let outcome = PeekOutsideClick.outcome(
             at: point, windowSize: size, layout: peekLayout(in: session.windowID, windowSize: size),
-            sheetAttached: window.attachedSheet != nil,
+            // A question of Darni's covers the window as a sheet did: a click is its buttons'.
+            sheetAttached: window.attachedSheet != nil || DarniQuestions.shared.isUp(in: window),
             windowControls: CGRect(x: controls.minX, y: 0, width: controls.width, height: controls.height)
         )
         switch outcome {
