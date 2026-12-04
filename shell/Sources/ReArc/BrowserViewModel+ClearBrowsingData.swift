@@ -35,9 +35,16 @@ enum BrowsingDataClearScope: Equatable {
 /// (or whether they confirmed). So everything of the scope goes, all time:
 /// leaving a cleared address behind is the wrong direction.
 ///
+/// With "Also clear the Archive" (on by default, per profile): the archived
+/// tabs of the scope's profiles, in `sidebar.json` and its copies. A full clear
+/// also deletes damaged copies of `sidebar.json` that are not JSON at all; a
+/// profile's clear leaves them, as nothing in them can be told apart. After
+/// any clear, the icons of hosts nothing in the sidebar names go from
+/// `Favicons/`.
+///
 /// Kept, as the person's own lists: open and pinned tabs, folders, Favorites,
-/// the Archive, Little Darni windows and their archive. Settings says so
-/// (`ClearBrowsingDataText.keeps`).
+/// Little Darni windows and their archive, and the Archive when its tick is
+/// off. Settings says so (`ClearBrowsingDataText.keeps(clearingArchive:)`).
 extension BrowserViewModel {
     func forgetClearedBrowsingData(_ scope: BrowsingDataClearScope) {
         taskManager.forgetClosedTabs()
@@ -56,9 +63,68 @@ extension BrowserViewModel {
         }
         startVisitHistorySave()
 
-        let forgotten = scope.profileID.map { store.forgetClosedTabs(ofProfile: $0) } ?? store.forgetAllClosedTabs()
+        var report = BrowsingDataClearReport()
+        report.closedTabs = scope.profileID.map { store.forgetClosedTabs(ofProfile: $0) } ?? store.forgetAllClosedTabs()
+        let clearsArchive = archiveClearRule(scope)
+        report.archivedTabs = store.forgetArchivedTabs(where: clearsArchive)
         // Written now, not at the next save: the file holds the addresses too.
-        if forgotten > 0 { persistence.flush() }
-        SidebarBackup.forgetClosedTabs(besides: persistence.fileURL, ofProfile: scope.profileID)
+        if report.closedTabs + report.archivedTabs > 0 { persistence.flush() }
+        report.copies = SidebarBackup.forgetClosedTabs(besides: persistence.fileURL, ofProfile: scope.profileID,
+                                                       clearsArchive: clearsArchive, deletingDamagedCopies: scope == .everyProfile)
+        // Icons of hosts nothing in the sidebar names any more.
+        faviconStore.prune(keepingHosts: FaviconStore.hostsInUse(store.makeSnapshot()))
+        lastBrowsingDataClear = report
+        if !report.copies.deleted.isEmpty || !report.copies.unreadable.isEmpty {
+            StandardError.write("[ReArc] clear: \(report.copies.deleted.count) damaged copies of the sidebar deleted, "
+                + "\(report.copies.unreadable.count) unreadable left: "
+                + (report.copies.deleted + report.copies.unreadable).map(\.lastPathComponent).joined(separator: ", ") + "\n")
+        }
+    }
+
+    /// Whose archived tabs a clear takes, by profile (nil: an archived tab whose
+    /// space is gone, which goes when any profile in scope clears its Archive).
+    func archiveClearRule(_ scope: BrowsingDataClearScope) -> (Profile.ID?) -> Bool {
+        let preferences = clearPreferences
+        switch scope {
+        case .profile(let profileID):
+            guard preferences.clearsArchive(for: profileID) else { return { _ in false } }
+            return { $0 == nil || $0 == profileID }
+        case .everyProfile:
+            let any = store.profiles.contains { preferences.clearsArchive(for: $0.id) }
+            return { $0.map(preferences.clearsArchive(for:)) ?? any }
+        }
+    }
+}
+
+/// What a clear forgot, beyond what it always forgets.
+struct BrowsingDataClearReport: Equatable {
+    var closedTabs = 0
+    var archivedTabs = 0
+    /// The copies of the sidebar file: rewritten, damaged ones deleted or left.
+    var copies = SidebarBackup.ClosedTabsForgotten()
+}
+
+/// "Also clear the Archive", one tick per profile (a container has its own),
+/// on unless the person turned it off. Kept on this Mac, in the app's defaults.
+@Observable
+final class ClearBrowsingDataPreferences {
+    static let archiveKeptKey = "darni.clearBrowsingData.archiveKeptProfiles"
+
+    @ObservationIgnored let defaults: UserDefaults
+    /// The profiles whose Archive a clear leaves.
+    private(set) var archiveKept: Set<Profile.ID>
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        archiveKept = Set((defaults.stringArray(forKey: Self.archiveKeptKey) ?? []).compactMap(UUID.init(uuidString:)))
+    }
+
+    func clearsArchive(for profileID: Profile.ID) -> Bool {
+        !archiveKept.contains(profileID)
+    }
+
+    func setClearsArchive(_ clears: Bool, for profileID: Profile.ID) {
+        if clears { archiveKept.remove(profileID) } else { archiveKept.insert(profileID) }
+        defaults.set(archiveKept.map(\.uuidString).sorted(), forKey: Self.archiveKeptKey)
     }
 }

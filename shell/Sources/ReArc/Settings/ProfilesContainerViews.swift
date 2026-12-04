@@ -76,10 +76,13 @@ struct ContainerSettingsDetail: View {
         LocalPasskeysSettingsGroup(model: model, profileID: container.id, profileName: model.store.containerTitle(container.id))
         SettingsGroup {
             if model.canOpenBrowserPage(.clearBrowsingData) {
-                SettingsLabeledRow(label: BrowserInternalPage.clearBrowsingData.title, detail: "Opens in the container's space, for its data only. \(ClearBrowsingDataText.keeps)") {
+                SettingsLabeledRow(label: BrowserInternalPage.clearBrowsingData.title, detail: "Opens in the container's space, for its data only. "
+                                       + ClearBrowsingDataText.keeps(clearingArchive: model.clearPreferences.clearsArchive(for: container.id))) {
                     Button("Clear…") { model.openBrowserPage(.clearBrowsingData, inStorageOf: container.id) }
                         .buttonStyle(SettingsButtonStyle())
                 }
+                ClearArchiveTick(model: model, profileID: container.id)
+                    .padding(.bottom, 6)
             }
             SettingsLabeledRow(label: "Make This a Profile", detail: "The space leaves \(parent?.name ?? "its profile") with its sign-ins, as a profile of its own.") {
                 Button("Make Profile") { model.makeProfile(container.id) }

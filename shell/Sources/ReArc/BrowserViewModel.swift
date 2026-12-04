@@ -897,6 +897,10 @@ final class BrowserViewModel {
     @ObservationIgnored var tabOpenedMarks: TabOpenedMarks
     @ObservationIgnored let tabOpenedMarksURL: URL?
     @ObservationIgnored var tabOpenedMarksSaveWorkItem: DispatchWorkItem?
+    /// "Also clear the Archive" for each profile (`BrowserViewModel+ClearBrowsingData.swift`).
+    var clearPreferences = ClearBrowsingDataPreferences()
+    /// What the last clear did, for the log and tests.
+    @ObservationIgnored var lastBrowsingDataClear: BrowsingDataClearReport?
     /// Freeze requests this shell made, for tab sleep's file log lines.
     @ObservationIgnored var tabFreezeJournal = TabFreezeJournal()
     /// Tabs put to sleep from the Task Manager: the rule does not wake them

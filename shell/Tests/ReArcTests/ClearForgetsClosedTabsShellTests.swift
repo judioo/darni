@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 @testable import ReArc
 @testable import SidebarModel
@@ -18,11 +19,15 @@ final class ClearForgetsClosedTabsShellTests: XCTestCase {
         let workOpen: Tab
         let closed: [Tab]
         let backup: URL
+        let favicons: URL
     }
 
     /// Personal: Mine (Today) and Pinned closed, Open still open. Work: Theirs
     /// closed, Work Open still open. Each visited, each open tab marked opened.
-    /// `sidebar.json` and a backup copy of it hold the closed tabs.
+    /// `sidebar.json` and a backup copy of it hold the closed tabs. Personal
+    /// also has a Favorite and a pinned tab still open, neither visited.
+    /// `Favicons/` has an icon for every host. "Also clear the Archive" is on
+    /// (its default), kept in defaults of the test's own.
     private func makeFixture() throws -> Fixture {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("darni-cl01-shell-\(UUID().uuidString)", isDirectory: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
@@ -31,8 +36,11 @@ final class ClearForgetsClosedTabsShellTests: XCTestCase {
             store: store,
             persistence: SidebarFilePersistence(fileURL: folder.appendingPathComponent("sidebar.json")),
             syncEngine: LocalSyncEngine(),
-            faviconStore: FaviconStore(directory: nil)
+            faviconStore: FaviconStore(directory: folder.appendingPathComponent("Favicons", isDirectory: true))
         )
+        let suite = "darni-cl01-clear-\(UUID().uuidString)"
+        model.clearPreferences = ClearBrowsingDataPreferences(defaults: UserDefaults(suiteName: suite)!)
+        addTeardownBlock { UserDefaults().removePersistentDomain(forName: suite) }
         model.tabUnloadDefaults = UserDefaults(suiteName: "darni-cl01-\(UUID().uuidString)")!
         model.externalLinkDefaults = UserDefaults(suiteName: "darni-cl01-links-\(UUID().uuidString)")!
         model.shortcutOverrides = ShortcutOverrides()
@@ -54,6 +62,11 @@ final class ClearForgetsClosedTabsShellTests: XCTestCase {
         let open = tab(.today, "open.test", personalSpace)
         let theirs = tab(.today, "theirs.test", workSpace)
         let workOpen = tab(.today, "work-open.test", workSpace)
+        _ = store.addTab(kind: .favorite, title: "fav.test", url: URL(string: "https://www.fav.test/")!, in: personalSpace.id)
+        _ = store.addTab(kind: .pinned, title: "pin-open.test", url: URL(string: "https://pin-open.test/")!, in: personalSpace.id)
+        let icons = folder.appendingPathComponent("Favicons", isDirectory: true)
+        try FileManager.default.createDirectory(at: icons, withIntermediateDirectories: true)
+        for host in Self.allHosts { try Data([1]).write(to: icons.appendingPathComponent(FaviconStore.fileName(for: host))) }
         store.selectTab(open.id)
         for closed in [mine, pinned, theirs] { store.closeTab(closed.id) }
         XCTAssertEqual(Set(store.closedTabStack.records.map(\.tab.title)), ["mine.test", "pinned.test", "theirs.test"])
@@ -62,7 +75,20 @@ final class ClearForgetsClosedTabsShellTests: XCTestCase {
         XCTAssertEqual(try closedOnDisk(model).count, 3)
         let backup = try SidebarBackup.write(store.makeSnapshot(), besides: model.persistence.fileURL, reason: "before-icloud")
         return Fixture(model: model, personal: personalSpace.profileID, work: work.id, open: open, workOpen: workOpen,
-                       closed: [mine, pinned, theirs], backup: backup)
+                       closed: [mine, pinned, theirs], backup: backup, favicons: icons)
+    }
+
+    private static let allHosts = ["mine.test", "pinned.test", "open.test", "theirs.test", "work-open.test", "fav.test", "pin-open.test"]
+
+    /// The hosts with an icon file in `Favicons/`, once the disk queue is done.
+    private func iconHosts(_ fixture: Fixture) -> Set<String> {
+        fixture.model.faviconStore.waitForDisk()
+        let files = (try? FileManager.default.contentsOfDirectory(atPath: fixture.favicons.path)) ?? []
+        return Set(files.map { String($0.dropLast(".icon".count)) })
+    }
+
+    private func archivedOnDisk(_ file: URL) throws -> Set<String> {
+        Set(try JSONDecoder().decode(SidebarSnapshot.self, from: Data(contentsOf: file)).archivedTabs.map(\.tab.title))
     }
 
     private func closedOnDisk(_ model: BrowserViewModel, file: URL? = nil) throws -> [String] {
@@ -117,7 +143,16 @@ final class ClearForgetsClosedTabsShellTests: XCTestCase {
         // The person's own lists stay.
         XCTAssertNotNil(model.store.tab(withID: fixture.open.id))
         XCTAssertNotNil(model.store.tab(withID: fixture.workOpen.id))
-        XCTAssertEqual(Set(model.store.archivedTabs.map(\.tab.title)), ["mine.test", "pinned.test", "theirs.test"], "the Archive stays")
+        // "Also clear the Archive" is on by default: nothing in either file names them now.
+        XCTAssertTrue(model.store.archivedTabs.isEmpty)
+        for file in [model.persistence.fileURL, fixture.backup] {
+            let text = try String(contentsOf: file, encoding: .utf8)
+            for host in ["mine.test", "pinned.test", "theirs.test"] {
+                XCTAssertFalse(text.contains(host), "\(host) in \(file.lastPathComponent)")
+            }
+        }
+        XCTAssertEqual(model.lastBrowsingDataClear?.archivedTabs, 3)
+        XCTAssertEqual(model.lastBrowsingDataClear?.copies.archived, 3)
     }
 
     // MARK: Clear Browsing Data: the profile the page opens in
@@ -201,5 +236,128 @@ final class ClearForgetsClosedTabsShellTests: XCTestCase {
     func testSettingsSayWhatAClearKeeps() {
         XCTAssertEqual(ClearBrowsingDataText.keeps,
                        "Clearing also forgets recently closed tabs. Open and pinned tabs, folders, Favorites and the Archive stay, and the Archive includes tabs you closed.")
+        XCTAssertEqual(ClearBrowsingDataText.keeps(clearingArchive: false), ClearBrowsingDataText.keeps)
+        XCTAssertEqual(ClearBrowsingDataText.keeps(clearingArchive: true),
+                       "Clearing also forgets recently closed tabs and the Archive. Open and pinned tabs, folders and Favorites stay.")
+        XCTAssertEqual(ClearBrowsingDataText.alsoClearArchive, "Also clear the Archive")
+    }
+
+    // MARK: Also clear the Archive
+
+    func testTheTickIsOnByDefaultAndKeptForEachProfile() throws {
+        let suite = "darni-cl01-tick-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let personal = UUID(), work = UUID()
+        let preferences = ClearBrowsingDataPreferences(defaults: defaults)
+        XCTAssertTrue(preferences.clearsArchive(for: personal))
+        preferences.setClearsArchive(false, for: work)
+        XCTAssertFalse(preferences.clearsArchive(for: work))
+        XCTAssertTrue(preferences.clearsArchive(for: personal))
+        // The next launch reads it back.
+        let reread = ClearBrowsingDataPreferences(defaults: defaults)
+        XCTAssertFalse(reread.clearsArchive(for: work))
+        reread.setClearsArchive(true, for: work)
+        XCTAssertTrue(ClearBrowsingDataPreferences(defaults: defaults).clearsArchive(for: work))
+    }
+
+    func testAProfilesClearTakesOnlyItsOwnArchive() throws {
+        let fixture = try makeFixture()
+        let model = fixture.model
+
+        model.openBrowserPage(.clearBrowsingData)
+
+        XCTAssertEqual(Set(model.store.archivedTabs.map(\.tab.title)), ["theirs.test"], "Work's Archive stays")
+        XCTAssertEqual(try archivedOnDisk(model.persistence.fileURL), ["theirs.test"])
+        XCTAssertEqual(try archivedOnDisk(fixture.backup), ["theirs.test"])
+        XCTAssertEqual(model.lastBrowsingDataClear?.archivedTabs, 2)
+    }
+
+    func testWithTheTickOffAProfilesClearKeepsItsArchive() throws {
+        let fixture = try makeFixture()
+        let model = fixture.model
+        model.clearPreferences.setClearsArchive(false, for: fixture.personal)
+
+        model.openBrowserPage(.clearBrowsingData)
+
+        XCTAssertEqual(Set(model.store.archivedTabs.map(\.tab.title)), ["mine.test", "pinned.test", "theirs.test"])
+        XCTAssertEqual(try archivedOnDisk(fixture.backup), ["mine.test", "pinned.test", "theirs.test"])
+        XCTAssertEqual(model.store.closedTabStack.records.map(\.tab.title), ["theirs.test"], "closed tabs go whatever the tick")
+        XCTAssertEqual(model.lastBrowsingDataClear?.archivedTabs, 0)
+    }
+
+    func testClearHistoryFollowsEachProfilesTick() throws {
+        let fixture = try makeFixture()
+        let model = fixture.model
+        model.clearPreferences.setClearsArchive(false, for: fixture.work)
+
+        model.clearVisitHistory()
+
+        XCTAssertEqual(Set(model.store.archivedTabs.map(\.tab.title)), ["theirs.test"], "Work keeps its Archive")
+        XCTAssertEqual(try archivedOnDisk(model.persistence.fileURL), ["theirs.test"])
+        XCTAssertEqual(try archivedOnDisk(fixture.backup), ["theirs.test"])
+        XCTAssertFalse(model.store.closedTabStack.canReopen)
+    }
+
+    // MARK: Damaged copies of sidebar.json
+
+    func testAFullClearDeletesDamagedCopiesAndAProfilesClearLeavesThem() throws {
+        let fixture = try makeFixture()
+        let model = fixture.model
+        let damaged = SidebarBackup.corruptCopy(besides: model.persistence.fileURL, stamp: "1764800000")
+        try Data("{\"closedTabStack\": https://mine.test".utf8).write(to: damaged)
+        // A backup that is not JSON is not a damaged copy the recovery set aside: never deleted.
+        let badBackup = SidebarBackup.folder(besides: model.persistence.fileURL).appendingPathComponent("sidebar-odd-20261204-000000.json")
+        try Data("not json".utf8).write(to: badBackup)
+
+        model.openBrowserPage(.clearBrowsingData)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: damaged.path), "a profile's clear leaves it")
+        XCTAssertEqual(Set(model.lastBrowsingDataClear?.copies.unreadable.map(\.lastPathComponent) ?? []),
+                       [damaged.lastPathComponent, badBackup.lastPathComponent])
+        XCTAssertEqual(model.lastBrowsingDataClear?.copies.deleted, [])
+
+        model.clearVisitHistory()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: damaged.path), "a full clear deletes it")
+        XCTAssertEqual(model.lastBrowsingDataClear?.copies.deleted.map(\.lastPathComponent), [damaged.lastPathComponent])
+        XCTAssertEqual(model.lastBrowsingDataClear?.copies.unreadable.map(\.lastPathComponent), [badBackup.lastPathComponent])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: badBackup.path))
+    }
+
+    // MARK: Favicons
+
+    func testAClearPrunesTheIconsOfHostsNothingNames() throws {
+        let fixture = try makeFixture()
+        let model = fixture.model
+        XCTAssertEqual(iconHosts(fixture), Set(Self.allHosts))
+
+        model.clearVisitHistory()
+
+        XCTAssertEqual(iconHosts(fixture), ["open.test", "work-open.test", "fav.test", "pin-open.test"],
+                       "open and pinned tabs and Favorites keep theirs; the closed and archived tabs' go")
+    }
+
+    func testIconsOfArchivedTabsStayWhenTheArchiveStays() throws {
+        let fixture = try makeFixture()
+        let model = fixture.model
+        model.clearPreferences.setClearsArchive(false, for: fixture.personal)
+
+        model.openBrowserPage(.clearBrowsingData)
+
+        // Personal's Archive stays, so its icons do; the page's own tab has no http host.
+        XCTAssertEqual(iconHosts(fixture), Set(Self.allHosts))
+    }
+
+    func testIconsInMemoryGoToo() throws {
+        let fixture = try makeFixture()
+        let store = fixture.model.faviconStore
+        let png = try XCTUnwrap(NSImage(size: NSSize(width: 1, height: 1), flipped: false) { _ in true }.tiffRepresentation)
+        store.store(png, for: URL(string: "https://mine.test/")!, persist: false)
+        store.store(png, for: URL(string: "https://open.test/")!, persist: false)
+        XCTAssertNotNil(store.image(for: URL(string: "https://mine.test/")!))
+
+        fixture.model.clearVisitHistory()
+
+        XCTAssertNil(store.image(for: URL(string: "https://mine.test/")!))
+        XCTAssertNotNil(store.image(for: URL(string: "https://open.test/")!))
     }
 }

@@ -68,6 +68,52 @@ final class FaviconStore {
         return true
     }
 
+    /// After a clear: the icons of hosts nothing in the sidebar uses any more
+    /// go, from memory and from disk (`hostsInUse`). Files are removed on the
+    /// disk queue.
+    func prune(keepingHosts hosts: Set<String>) {
+        for key in images.keys where !hosts.contains(key) {
+            images[key] = nil
+            cells.invalidate(key)
+        }
+        missingOnDisk = missingOnDisk.filter { hosts.contains($0) }
+        guard let directory else { return }
+        let keep = Set(hosts.map(Self.fileName(for:)))
+        ioQueue.async {
+            let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+            for file in files where file.pathExtension == "icon" && !keep.contains(file.lastPathComponent) {
+                try? FileManager.default.removeItem(at: file)
+            }
+        }
+    }
+
+    /// Waits for the disk queue (tests).
+    func waitForDisk() {
+        ioQueue.sync {}
+    }
+
+    /// Every host an address in the sidebar names: open, pinned and folder
+    /// tabs (their saved addresses too), Favorites, tab groups, splits, the
+    /// Archive, Little Darni windows and their archive. Read from the whole
+    /// snapshot, so a list added later keeps its icons without a change here.
+    static func hostsInUse(_ snapshot: SidebarSnapshot) -> Set<String> {
+        guard let data = try? JSONEncoder().encode(snapshot), let object = try? JSONSerialization.jsonObject(with: data) else { return [] }
+        var hosts = Set<String>()
+        func walk(_ value: Any) {
+            switch value {
+            case let string as String:
+                guard string.hasPrefix("http://") || string.hasPrefix("https://"), let url = URL(string: string),
+                      let key = hostKey(for: url) else { return }
+                hosts.insert(key)
+            case let array as [Any]: array.forEach(walk)
+            case let dictionary as [String: Any]: dictionary.values.forEach(walk)
+            default: break
+            }
+        }
+        walk(object)
+        return hosts
+    }
+
     private func setImage(_ image: NSImage, for key: String) {
         images[key] = image
         cells.invalidate(key)

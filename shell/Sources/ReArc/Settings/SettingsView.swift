@@ -557,7 +557,8 @@ struct ProfilesSettingsPane: View {
             .padding(.vertical, 5)
             .settingsBox()
             if dataRows.contains(where: { $0.0 == .clearBrowsingData }) {
-                SettingsFootnote(text: ClearBrowsingDataText.keeps)
+                ClearArchiveTick(model: model, profileID: profile.id)
+                SettingsFootnote(text: ClearBrowsingDataText.keeps(clearingArchive: model.clearPreferences.clearsArchive(for: profile.id)))
             }
         }
     }
