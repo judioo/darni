@@ -145,6 +145,72 @@ final class ClosedTabClearingTests: XCTestCase {
         // The person's own sidebar file: a test process leaves every copy of it alone (QD-01).
         let own = ShellDataLocation.defaultRoot.appendingPathComponent("sidebar.json")
         XCTAssertEqual(SidebarBackup.forgetClosedTabs(besides: own, ofProfile: nil), SidebarBackup.ClosedTabsForgotten())
+        XCTAssertEqual(SidebarBackup.forgetClosedTabs(besides: own, ofProfile: nil, clearsArchive: { _ in true }, deletingDamagedCopies: true),
+                       SidebarBackup.ClosedTabsForgotten())
+    }
+
+    // MARK: Also clear the Archive
+
+    func testTheArchiveForgetsWhatTheRuleNamesAndAGoneSpacesWhenAsked() {
+        let (store, personal, work) = storeWithClosedTabs()
+        var snapshot = store.makeSnapshot()
+        snapshot.archivedTabs.append(ArchivedTabRecord(tab: Tab(kind: .today, title: "Lost", url: url("https://lost.test")),
+                                                       spaceID: UUID(), archivedAt: Date(), reason: .manual))
+        store.applySnapshot(snapshot)
+        XCTAssertEqual(Set(store.archivedTabs.map(\.tab.title)), ["Mine", "Pinned", "Theirs", "Lost"])
+
+        var mutations = 0
+        store.onDidMutate = { mutations += 1 }
+        let journal = store.mutationJournal.allEntries().count
+        XCTAssertEqual(store.forgetArchivedTabs { $0 == work }, 1)
+        XCTAssertEqual(Set(store.archivedTabs.map(\.tab.title)), ["Mine", "Pinned", "Lost"])
+        XCTAssertEqual(mutations, 1)
+        XCTAssertEqual(store.mutationJournal.allEntries().count, journal, "the Archive doesn't sync")
+        XCTAssertEqual(store.forgetArchivedTabs { $0 == nil || $0 == personal }, 3, "a gone space's goes with the profile's")
+        XCTAssertTrue(store.archivedTabs.isEmpty)
+        XCTAssertEqual(store.forgetArchivedTabs { _ in true }, 0)
+        XCTAssertEqual(mutations, 2, "nothing left: nothing to write")
+    }
+
+    func testASnapshotForgetsArchivedTabsAsTheStoreDoes() {
+        let (store, personal, _) = storeWithClosedTabs()
+        var snapshot = store.makeSnapshot()
+        XCTAssertEqual(snapshot.forgetArchivedTabs { $0 == personal }, 2)
+        XCTAssertEqual(snapshot.archivedTabs.map(\.tab.title), ["Theirs"])
+    }
+
+    func testCopiesForgetTheArchiveTheRuleNamesAndAFullClearDeletesDamagedOnes() throws {
+        let (store, personal, _) = storeWithClosedTabs()
+        let folder = try folder()
+        let sidebar = folder.appendingPathComponent("sidebar.json")
+        let iCloud = try SidebarBackup.write(store.makeSnapshot(), besides: sidebar, reason: "before-icloud")
+        let corrupt = SidebarBackup.corruptCopy(besides: sidebar, stamp: "1764800000")
+        try Data("not json".utf8).write(to: corrupt)
+        let oddBackup = SidebarBackup.folder(besides: sidebar).appendingPathComponent("sidebar-odd-20261204-000000.json")
+        try Data("not json".utf8).write(to: oddBackup)
+
+        // A profile's clear with its tick on: its closed and archived tabs; damaged copies left.
+        let mine = SidebarBackup.forgetClosedTabs(besides: sidebar, ofProfile: personal, clearsArchive: { $0 == nil || $0 == personal })
+        XCTAssertEqual(mine.count, 2)
+        XCTAssertEqual(mine.archived, 2)
+        XCTAssertEqual(mine.rewritten.map(\.lastPathComponent), [iCloud.lastPathComponent])
+        XCTAssertEqual(Set(mine.unreadable.map(\.lastPathComponent)), [corrupt.lastPathComponent, oddBackup.lastPathComponent])
+        XCTAssertEqual(mine.deleted, [])
+        let afterMine = try JSONDecoder().decode(SidebarSnapshot.self, from: Data(contentsOf: iCloud))
+        XCTAssertEqual(afterMine.archivedTabs.map(\.tab.title), ["Theirs"])
+        XCTAssertEqual(afterMine.closedTabStack.records.map(\.tab.title), ["Theirs"])
+
+        // A full clear with the Archive kept: closed tabs only, and the damaged copy goes.
+        let all = SidebarBackup.forgetClosedTabs(besides: sidebar, ofProfile: nil, deletingDamagedCopies: true)
+        XCTAssertEqual(all.count, 1)
+        XCTAssertEqual(all.archived, 0)
+        XCTAssertEqual(all.deleted.map(\.lastPathComponent), [corrupt.lastPathComponent])
+        XCTAssertEqual(all.unreadable.map(\.lastPathComponent), [oddBackup.lastPathComponent], "only a damaged copy the recovery set aside is deleted")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: corrupt.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: oddBackup.path))
+        let afterAll = try JSONDecoder().decode(SidebarSnapshot.self, from: Data(contentsOf: iCloud))
+        XCTAssertEqual(afterAll.archivedTabs.map(\.tab.title), ["Theirs"])
+        XCTAssertTrue(afterAll.closedTabStack.records.isEmpty)
     }
 }
 
