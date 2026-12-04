@@ -120,4 +120,89 @@ struct DataRootRuleTests {
         #expect(mode == 0o700)
         #expect(try FileManager.default.contentsOfDirectory(atPath: first.path).isEmpty)
     }
+
+    // MARK: A throwaway root goes with its run
+
+    private func scratch() throws -> URL {
+        let parent = FileManager.default.temporaryDirectory.appendingPathComponent("darni-root-sweep-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+        return parent
+    }
+
+    private func age(_ url: URL, hours: Double, from now: Date) throws {
+        try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-hours * 3600)], ofItemAtPath: url.path)
+    }
+
+    @Test func onlyAThrowawayRootsOwnNameIsOne() {
+        #expect(ShellDataLocation.throwawayOwner(ofName: "darni-data-4242-9F431E1F") == 4242)
+        #expect(ShellDataLocation.throwawayOwner(ofName: "darni-data-1-00000000") == 1)
+        for name in ["darni-data-", "darni-data-4242", "darni-data-4242-", "darni-data--9F431E1F", "darni-data-4242-9F431E1", "darni-data-4242-9F431E1FA",
+                     "darni-data-4242-9F431E1G", "darni-data-42x2-9F431E1F", "darni-data-4242-9F43-1E1F", "darni-data-99999999999-9F431E1F",
+                     "Darni-data-4242-9F431E1F", "xdarni-data-4242-9F431E1F", "darni-owner-data-4242-9F431E1F", "ReArc", ".", ""] {
+            #expect(ShellDataLocation.throwawayOwner(ofName: name) == nil, "\(name)")
+        }
+    }
+
+    /// A root an ended run left behind more than a day ago is removed when the next one is made.
+    @Test func rootsOlderThanADayOfEndedRunsAreSwept() throws {
+        let parent = try scratch()
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let now = Date()
+        let fm = FileManager.default
+        func make(_ name: String, hours: Double, file: Bool = true) throws -> URL {
+            let url = parent.appendingPathComponent(name, isDirectory: true)
+            try fm.createDirectory(at: url.appendingPathComponent("rearc-selftest-shell-1"), withIntermediateDirectories: true)
+            if file { try Data("{}".utf8).write(to: url.appendingPathComponent("rearc-selftest-shell-1/sidebar.json")) }
+            try age(url, hours: hours, from: now)
+            return url
+        }
+        let stale = try make("darni-data-101-AAAAAAAA", hours: 30)
+        let fresh = try make("darni-data-2147483002-BBBBBBBB", hours: 23)
+        let running = try make("darni-data-103-CCCCCCCC", hours: 72)
+        let other = try make("darni-owner-data-104-DDDDDDDD", hours: 72)       // not a throwaway root's name
+        let odd = try make("darni-data-105-EEEEEEE", hours: 72)                // seven digits: not one either
+        let file = parent.appendingPathComponent("darni-data-106-FFFFFFFF")     // the name, but a file
+        try Data("x".utf8).write(to: file)
+        try age(file, hours: 72, from: now)
+        let target = try make("kept-elsewhere", hours: 72)
+        let link = parent.appendingPathComponent("darni-data-107-ABABABAB")     // the name, but a link
+        try fm.createSymbolicLink(at: link, withDestinationURL: target)
+
+        let removed = ShellDataLocation.sweepStaleThrowawayRoots(in: parent, now: now, isRunning: { $0 == 103 })
+        #expect(removed == ["darni-data-101-AAAAAAAA"])
+        #expect(!fm.fileExists(atPath: stale.path))
+        for kept in [fresh, running, other, odd, file, target] {
+            #expect(fm.fileExists(atPath: kept.path), "\(kept.lastPathComponent) was removed")
+        }
+        #expect((try? fm.destinationOfSymbolicLink(atPath: link.path)) != nil, "a link is never followed or removed")
+        #expect(fm.fileExists(atPath: target.appendingPathComponent("rearc-selftest-shell-1/sidebar.json").path))
+
+        // Making a root sweeps first, and the new root is not swept by its own making.
+        try age(fresh, hours: 25, from: Date())
+        let made = ShellDataLocation.makeThrowawayRoot(in: parent, pid: 4242)
+        #expect(!fm.fileExists(atPath: fresh.path))
+        #expect(fm.fileExists(atPath: made.path))
+    }
+
+    /// Only a folder with a throwaway root's name is ever removed.
+    @Test func onlyAThrowawayRootIsRemoved() throws {
+        let parent = try scratch()
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let fm = FileManager.default
+        let root = ShellDataLocation.makeThrowawayRoot(in: parent, pid: 77)
+        try Data("line".utf8).write(to: root.appendingPathComponent("debugger.log"))
+        let other = parent.appendingPathComponent("ReArc", isDirectory: true)
+        try fm.createDirectory(at: other, withIntermediateDirectories: true)
+        let link = parent.appendingPathComponent("darni-data-78-ABCDEF12")
+        try fm.createSymbolicLink(at: link, withDestinationURL: other)
+
+        #expect(!ShellDataLocation.removeThrowawayRoot(other))
+        #expect(!ShellDataLocation.removeThrowawayRoot(link), "a link with the name is not the folder")
+        #expect(!ShellDataLocation.removeThrowawayRoot(parent))
+        #expect(!ShellDataLocation.removeThrowawayRoot(ShellDataLocation.defaultRoot), "never the person's folder")
+        #expect(fm.fileExists(atPath: other.path) && fm.fileExists(atPath: root.path))
+        #expect(ShellDataLocation.removeThrowawayRoot(root))
+        #expect(!fm.fileExists(atPath: root.path))
+        #expect(!ShellDataLocation.removeThrowawayRoot(root), "gone already")
+    }
 }

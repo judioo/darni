@@ -18,6 +18,7 @@
 set -euo pipefail
 
 SHELL_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+source "$SHELL_DIR/scripts/release/qa-start-guard.sh"
 BASELINE=""
 if [[ ${1:-} == --crash-baseline ]]; then BASELINE="${2:?--crash-baseline needs a file}"; shift 2; fi
 APP="$(cd "$(dirname "${1:-$SHELL_DIR/dist/chromium/Darni.app}")" && pwd)/$(basename "${1:-Darni.app}")"
@@ -65,8 +66,11 @@ probe() {
   local result="$WORK/$name.txt" log="$WORK/$name.log"
   # The probe quits by itself after ready. `open -W` can keep waiting after the app
   # exited (first launch of a freshly signed copy), so the probe's own log decides.
-  open -n -W --env REARC_RELEASE_VERIFICATION=1 -a "$APP" --stderr "$log" --stdout "$log" "$@" \
-    --args --rearc-launch-probe="$result" --user-data-dir="$WORK/profile-$name" &
+  local start=(open -n -W --env REARC_RELEASE_VERIFICATION=1 -a "$APP" --stderr "$log" --stdout "$log" "$@"
+               --args --rearc-launch-probe="$result" --user-data-dir="$WORK/profile-$name")
+  # Never a start with no mode and no data folder: that copy would run on the person's data (QD-01).
+  qa_start_guard "${start[@]}" || exit 64
+  "${start[@]}" &
   local opener=$! waited=0
   while (( waited < 120 )); do
     grep -q "launch probe: ReArcEngineRun returned" "$log" 2>/dev/null && break

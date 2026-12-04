@@ -1,5 +1,5 @@
-import AppKit
 import CryptoKit
+import Darwin
 import Foundation
 import SidebarModel
 
@@ -11,18 +11,26 @@ import SidebarModel
 ///
 /// It takes the person's folder as it is before the engine starts and again when the run ends:
 /// the names at its top level, and for each file there its size, modification time, file number
-/// and SHA-256. Any difference fails the run: a name added or removed, or a file that is not the
-/// same file with the same contents and time.
+/// and SHA-256. A name added or removed, or a file that is not the same file with the same
+/// contents and time, is a change.
 ///
-/// Read-only. Nothing in the folder is written, moved, deleted or put back: a failure names the
-/// files and leaves them for a person. Names, sizes and times are reported; contents and digests
-/// never leave the process. Folders are listed by name only and not looked into (the engine's
-/// profile folder among them).
+/// **What a change means** (security MERGE-2bc5a20fe..cdf447605, decision 1). A Darni of the
+/// person's that is running saves two files by itself during a run: `window-session.json`
+/// (whenever one of its windows is covered or uncovered, or the desktop changes, which a
+/// self-test on the same screen causes) and `sync-state.json`. A change to one of those two,
+/// while the process that holds the person's engine profile ran from before the run to after it,
+/// is reported in the log and does not fail. Every other change fails, and so does a change to
+/// either file when no such process ran throughout.
 ///
-/// A Darni of the person's that is running saves its own files there (the sidebar, history, and
-/// the window session whenever one of its windows is covered or uncovered, which a self-test on
-/// the same screen causes). The watch cannot tell those saves from a write by the run, and the
-/// run fails all the same; the failure says when another Darni is running.
+/// **Read-only.** Only the plain files directly in the folder are opened, for reading, through a
+/// descriptor that follows no link. Folders are listed by name and never looked into: nothing
+/// under `Chromium/`, the engine profile, is ever opened. The one thing read there is where the
+/// link `SingletonLock` points (the engine's own note of which process holds the profile), which
+/// opens no file. Nothing is written, moved, deleted or put back. Names, sizes and times are
+/// reported; contents and digests never leave the process.
+///
+/// The run's own look is the early one. The deciding look is `scripts/release/owner-data-watch.py`,
+/// which `release.sh` runs after this process and its helpers have gone, by the same rules.
 ///
 /// Here, outside `REARC_CHROMIUM`, so the unit tests hold it.
 final class SelfTestOwnerDataWatch {
@@ -40,18 +48,51 @@ final class SelfTestOwnerDataWatch {
     /// The folder's top level by name; nil when there is no such folder.
     typealias Snapshot = [String: Entry]?
 
+    /// The process that holds the person's engine profile.
+    struct OwnerProcess: Equatable {
+        var pid: pid_t
+        /// When it started, in microseconds since 1970: the same number later is the same process.
+        var started: Int64
+    }
+
+    /// One difference between two looks. `name` is nil for the folder itself.
+    struct Change: Equatable {
+        var name: String?
+        var text: String
+    }
+
+    /// What the two looks say of the run.
+    struct Verdict: Equatable {
+        /// Changes that fail the run.
+        var failures: [Change] = []
+        /// Changes a running Darni of the person's makes by itself: said in the log, not failed.
+        var reported: [Change] = []
+    }
+
     /// A file over this size is compared by size, time and file number only.
     static let digestLimit: Int64 = 256 * 1024 * 1024
+    /// The engine profile's folder: never looked into, whatever it is.
+    static let engineFolderName = ShellDataLocation.defaultEngineFolder.lastPathComponent
+    /// The engine's own link in its profile folder, to "<host>-<pid>" of the process that holds it.
+    static let profileLockName = "SingletonLock"
+    /// The files a running Darni saves by itself while another app's windows come and go.
+    static let filesOfARunningDarni: Set<String> = ["window-session.json", "sync-state.json"]
 
     let folder: URL
     private let before: Snapshot
-    private var after: Snapshot
+    private let ownerBefore: OwnerProcess?
+    private let owner: (URL) -> OwnerProcess?
+    private(set) var verdict = Verdict()
+    private(set) var ownerAfter: OwnerProcess?
 
-    /// Takes the folder as it is now.
-    init(folder: URL = ShellDataLocation.defaultRoot) {
+    /// Takes the folder as it is now, and which process holds the person's engine profile
+    /// (`owner`; tests give their own).
+    init(folder: URL = ShellDataLocation.defaultRoot, owner: @escaping (URL) -> OwnerProcess? = { SelfTestOwnerDataWatch.ownerProcess(of: $0) }) {
         self.folder = folder
+        self.owner = owner
         before = Self.snapshot(of: folder)
-        after = before
+        ownerBefore = owner(folder)
+        ownerAfter = ownerBefore
     }
 
     // MARK: Where this launch keeps its own files
@@ -82,24 +123,26 @@ final class SelfTestOwnerDataWatch {
 
     // MARK: The person's folder, before and after
 
-    static func snapshot(of folder: URL) -> Snapshot {
+    /// The folder's top level. `digest` reads a file's contents: it is called only for a plain
+    /// file directly in `folder`, and never for the engine profile's name.
+    static func snapshot(of folder: URL, digest: (String) -> String? = SelfTestOwnerDataWatch.digest(ofFileAt:)) -> Snapshot {
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { return nil }
         var entries: [String: Entry] = [:]
         for name in names {
-            entries[name] = entry(at: folder.appendingPathComponent(name).path)
+            entries[name] = entry(at: folder.appendingPathComponent(name).path, reads: name != engineFolderName, digest: digest)
         }
         return entries
     }
 
     /// One name's facts, from `lstat`; a plain file is also read, through a descriptor that
     /// follows no link and is opened for reading only.
-    static func entry(at path: String) -> Entry {
+    static func entry(at path: String, reads: Bool = true, digest: (String) -> String? = SelfTestOwnerDataWatch.digest(ofFileAt:)) -> Entry {
         var info = stat()
         guard lstat(path, &info) == 0 else { return Entry(isFile: false, size: 0, modified: 0, fileNumber: 0, digest: nil) }
         let isFile = (info.st_mode & S_IFMT) == S_IFREG
         let modified = Int64(info.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(info.st_mtimespec.tv_nsec)
         var entry = Entry(isFile: isFile, size: Int64(info.st_size), modified: modified, fileNumber: UInt64(info.st_ino), digest: nil)
-        if isFile, entry.size <= digestLimit { entry.digest = digest(ofFileAt: path) }
+        if reads, isFile, entry.size <= digestLimit { entry.digest = digest(path) }
         return entry
     }
 
@@ -118,69 +161,138 @@ final class SelfTestOwnerDataWatch {
         return hash.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
-    /// What differs, one phrase for each name, sorted by name. Empty when the folder is as it was.
-    static func changes(before: Snapshot, after: Snapshot) -> [String] {
+    /// What differs, one for each name, sorted by name. Empty when the folder is as it was.
+    static func changes(before: Snapshot, after: Snapshot) -> [Change] {
         switch (before, after) {
         case (nil, nil): return []
-        case (nil, .some): return ["the folder itself was made"]
-        case (.some, nil): return ["the folder itself is gone"]
+        case (nil, .some): return [Change(name: nil, text: "the folder itself was made")]
+        case (.some, nil): return [Change(name: nil, text: "the folder itself is gone")]
         case let (was?, now?):
-            var found: [String] = []
+            var found: [Change] = []
             for name in Set(was.keys).union(now.keys).sorted() {
                 let label = "\"\(printable(name))\""
                 guard let old = was[name] else {
-                    found.append("\(label) is new")
+                    found.append(Change(name: name, text: "\(label) is new" + (now[name].map { $0.isFile ? " (\($0.size) bytes, written at \(clock($0.modified)))" : "" } ?? "")))
                     continue
                 }
                 guard let new = now[name] else {
-                    found.append("\(label) is gone")
+                    found.append(Change(name: name, text: "\(label) is gone"))
                     continue
                 }
                 guard old.isFile || new.isFile else { continue }
                 if old.isFile != new.isFile {
-                    found.append("\(label) is no longer the kind of thing it was")
+                    found.append(Change(name: name, text: "\(label) is no longer the kind of thing it was"))
                 } else if old.size != new.size || old.digest != new.digest {
-                    found.append("\(label) has other contents (\(old.size) → \(new.size) bytes, written at \(clock(new.modified)))")
+                    found.append(Change(name: name, text: "\(label) has other contents (\(old.size) → \(new.size) bytes, written at \(clock(new.modified)))"))
                 } else if old.modified != new.modified || old.fileNumber != new.fileNumber {
-                    found.append("\(label) was written again with the same contents (at \(clock(new.modified)))")
+                    found.append(Change(name: name, text: "\(label) was written again with the same contents (\(new.size) bytes, at \(clock(new.modified)))"))
                 }
             }
             return found
         }
     }
 
-    /// Why the run fails, or nil when the folder is as it was. `others`: the process numbers of
-    /// other running copies with this bundle identifier.
-    static func problem(before: Snapshot, after: Snapshot, folder: URL, others: [pid_t]) -> String? {
-        let found = changes(before: before, after: after)
-        guard !found.isEmpty else { return nil }
-        let running = others.isEmpty
-            ? "No other Darni with this bundle identifier is running, so nothing else is known to write there."
-            : "Another Darni is running (pid \(others.map(String.init).joined(separator: ", "))) and saves its own files there: "
-                + "this check cannot tell its saves from a write by the run, so quit it and run again to know."
-        return "the person's data folder \(folder.path) changed during the self-test (\(found.joined(separator: "; "))): a self-test "
-            + "writes only to its own data root (security QD-01). \(running) Nothing was put back"
+    /// Whether the process that held the person's engine profile before the run still holds it:
+    /// the same process number, started at the same moment.
+    static func ranThroughout(_ before: OwnerProcess?, _ after: OwnerProcess?) -> Bool {
+        before != nil && before == after
     }
 
-    /// The second look. Nil when nothing changed; else why the run fails.
-    func finish(others: [pid_t] = SelfTestOwnerDataWatch.otherInstances()) -> String? {
-        after = Self.snapshot(of: folder)
-        return Self.problem(before: before, after: after, folder: folder, others: others)
+    /// Sorts the changes. One of `filesOfARunningDarni` that is still a plain file (or is none
+    /// yet, or no more), changed while the person's Darni ran throughout, is reported; all else fails.
+    static func judge(before: Snapshot, after: Snapshot, ownerBefore: OwnerProcess?, ownerAfter: OwnerProcess?) -> Verdict {
+        var verdict = Verdict()
+        let darniRan = ranThroughout(ownerBefore, ownerAfter)
+        for change in changes(before: before, after: after) {
+            let plain = change.name.map { name in
+                [before?[name], after?[name]].compactMap { $0 }.allSatisfy(\.isFile)
+            } ?? false
+            if darniRan, plain, let name = change.name, filesOfARunningDarni.contains(name) {
+                verdict.reported.append(change)
+            } else {
+                verdict.failures.append(change)
+            }
+        }
+        return verdict
+    }
+
+    /// What is known of the person's own Darni over the run, for the log and for a failure.
+    static func ownerLine(_ before: OwnerProcess?, _ after: OwnerProcess?) -> String {
+        switch (before, after) {
+        case (nil, nil):
+            return "no Darni of the person's was running, before or after"
+        case let (was?, now?) where was == now:
+            return "the person's Darni (pid \(was.pid)) ran from before the run to after it"
+        case let (was?, nil):
+            return "the person's Darni (pid \(was.pid)) ended during the run"
+        case let (nil, now?):
+            return "a Darni of the person's (pid \(now.pid)) started during the run"
+        case let (was?, now?):
+            return "the person's Darni was started again during the run (pid \(was.pid), then \(now.pid))"
+        }
+    }
+
+    /// Why the run fails, or nil when nothing failed.
+    static func problem(_ verdict: Verdict, folder: URL, ownerBefore: OwnerProcess?, ownerAfter: OwnerProcess?) -> String? {
+        guard !verdict.failures.isEmpty else { return nil }
+        let allowed = filesOfARunningDarni.sorted().joined(separator: " and ")
+        return "the person's data folder \(folder.path) changed during the self-test (\(verdict.failures.map(\.text).joined(separator: "; "))): "
+            + "a self-test writes only to its own data root (security QD-01). Only \(allowed) may change, and only while the "
+            + "person's own Darni runs throughout; \(ownerLine(ownerBefore, ownerAfter)). Nothing was put back"
+    }
+
+    /// The second look. Nil when nothing failed; else why the run fails. `reported` then has the
+    /// changes that are the person's own Darni's.
+    func finish() -> String? {
+        let after = Self.snapshot(of: folder)
+        ownerAfter = owner(folder)
+        verdict = Self.judge(before: before, after: after, ownerBefore: ownerBefore, ownerAfter: ownerAfter)
+        return Self.problem(verdict, folder: folder, ownerBefore: ownerBefore, ownerAfter: ownerAfter)
+    }
+
+    /// For the log: each change that did not fail, with who made it.
+    var reported: [String] {
+        verdict.reported.map { "\($0.text): \(Self.ownerLine(ownerBefore, ownerAfter)), which saves that file by itself" }
     }
 
     /// For the log of a run that passed. Counts only.
     var summary: String {
         guard let before else { return "there is no \(folder.path), before or after" }
         let files = before.values.filter(\.isFile).count
-        return "\(folder.path): \(before.count) name(s) at its top level, \(files) file(s) with the same contents, size and time before and after"
+        let left = verdict.reported.isEmpty ? "all" : "\(files - verdict.reported.count) of them"
+        return "\(folder.path): \(before.count) name(s) at its top level, \(files) file(s), \(left) with the same contents, size and time before "
+            + "and after; \(Self.ownerLine(ownerBefore, ownerAfter))"
     }
 
-    /// Other running apps with this process's bundle identifier.
-    static func otherInstances(bundleIdentifier: String? = Bundle.main.bundleIdentifier,
-                               own: pid_t = ProcessInfo.processInfo.processIdentifier) -> [pid_t] {
-        guard let bundleIdentifier else { return [] }
-        return NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier)
-            .map(\.processIdentifier).filter { $0 != own && $0 > 0 }.sorted()
+    // MARK: The person's own Darni
+
+    /// The process that holds the engine profile in `folder`, from where the engine's own link
+    /// there points ("<host>-<pid>"); nil when there is no such link, the process is gone, or it
+    /// is this one. The link is read, never followed, and no file is opened.
+    static func ownerProcess(of folder: URL, own: pid_t = ProcessInfo.processInfo.processIdentifier,
+                             started: (pid_t) -> Int64? = SelfTestOwnerDataWatch.startTime(of:)) -> OwnerProcess? {
+        let link = folder.appendingPathComponent(engineFolderName).appendingPathComponent(profileLockName).path
+        guard let target = try? FileManager.default.destinationOfSymbolicLink(atPath: link), let pid = lockHolder(target),
+              pid != own, let began = started(pid) else { return nil }
+        return OwnerProcess(pid: pid, started: began)
+    }
+
+    /// The process number at the end of the engine's lock target, "<host>-<pid>".
+    static func lockHolder(_ target: String) -> pid_t? {
+        guard let dash = target.lastIndex(of: "-") else { return nil }
+        let digits = target[target.index(after: dash)...]
+        guard !digits.isEmpty, digits.count <= 9, digits.allSatisfy({ $0.isASCII && $0.isNumber }), let pid = pid_t(digits), pid > 1 else { return nil }
+        return pid
+    }
+
+    /// When a process started, in microseconds since 1970; nil when there is none with that number.
+    static func startTime(of pid: pid_t) -> Int64? {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var name: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        guard sysctl(&name, 4, &info, &size, nil, 0) == 0, size > 0, info.kp_proc.p_pid == pid else { return nil }
+        let began = info.kp_proc.p_starttime
+        return Int64(began.tv_sec) * 1_000_000 + Int64(began.tv_usec)
     }
 
     /// A name with its control characters shown as "?", so a log line stays one line.

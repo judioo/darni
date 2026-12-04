@@ -90,9 +90,13 @@ final class ChromiumSelfTest {
             } else {
                 self.log("PASS settings: \(defaultsWatch.summary)")
             }
-            // The person's data folder, read once more: any change at its top level fails the run.
+            // The person's data folder, read once more (the run's own look; release.sh takes the
+            // deciding one after this process has gone).
             if let ownerData = self.ownerData {
-                if let problem = ownerData.finish() {
+                let problem = ownerData.finish()
+                // The person's own Darni's saves: said, not failed (names, sizes and times only).
+                for line in ownerData.reported { self.log("NOTE owner data: \(line)") }
+                if let problem {
                     self.failures.append(problem)
                     self.log("FAIL owner data: \(problem)")
                 } else {
@@ -1912,11 +1916,6 @@ final class ChromiumSelfTest {
         try nativeMessagingFolderChecks()
         try externalExtensionsFolderChecks()
         try await safeBrowsingTabChecks(model: model, store: store)
-        if runtime.capabilities.htmlFullscreen {
-            try await fullscreenChecks(model: model, shell: shell, window: first, tab: tabA, engine: engineA, base: base)
-        } else {
-            log("ABI-GAP html_fullscreen not advertised: page fullscreen requests are refused")
-        }
         try await wave26SidebarChecks(model: model, store: store, tab: tabA, engine: engineA, base: base, window: first)
         if runtime.capabilities.pictureInPicture {
             try await pictureInPictureChecks(model: model, tab: tabA, engine: engineA, other: tabB)
@@ -1960,6 +1959,18 @@ final class ChromiumSelfTest {
         try await wave33UIChecks(model: model, store: store, tab: tabA, engine: engineA, other: tabB, window: first)
         try await pinnedLifecycleChecks(model: model, store: store, home: tabA, homeEngine: engineA, window: first)
         try await mediaStripElsewhereChecks(model: model, store: store, home: tabA, homeEngine: engineA, window: first)
+
+        // Full screen, last of the steps on this window (security QD-01, MERGE-2bc5a20fe..cdf447605):
+        // a window going into full screen changes the desktop for every app, and a Darni of the
+        // person's that is running then saves its window session. With both full-screen steps here,
+        // that save falls at the end of the run and not in its middle. What follows needs this
+        // window closed (the private windows, the last window's close and the session restore).
+        try await trafficLightsInFullScreenChecks(model: model, window: first)
+        if runtime.capabilities.htmlFullscreen {
+            try await fullscreenChecks(model: model, shell: shell, window: first, tab: tabA, engine: engineA, base: base)
+        } else {
+            log("ABI-GAP html_fullscreen not advertised: page fullscreen requests are refused")
+        }
 
         // Private window: PrivateWindowModel on an off-the-record profile under the
         // active profile; its end closes that profile, and a new one starts empty.
@@ -11634,9 +11645,43 @@ extension ChromiumSelfTest {
         NSApp.windows.filter { $0.isVisible && NSStringFromClass(Swift.type(of: $0)).contains("Popover") }
     }
 
-    /// Wave 33's checks that need the screen: the traffic lights after ⌘S,
-    /// a peek and full screen; where the theme popover opens; the toast's
-    /// share button; the media strip around Picture in Picture.
+    /// Shows or hides the key window's sidebar as ⌘S does, and waits for it to settle.
+    @MainActor
+    private func setSidebar(_ visible: Bool, in model: BrowserViewModel) async throws {
+        guard model.isSidebarVisible(in: model.store.keyWindowID) != visible else { return }
+        model.toggleSidebar()
+        try await wait("sidebar \(visible ? "shown" : "hidden")", timeout: 5) {
+            model.isSidebarVisible(in: model.store.keyWindowID) == visible && !model.isSidebarSliding(in: model.store.keyWindowID)
+        }
+    }
+
+    /// Wave 33 (2), the part in full screen: ⌘S hides and shows the sidebar there, and the
+    /// traffic lights are back once the window has left it. Its own step, so that it runs among
+    /// the last ones on the window (see `shellChecks`).
+    @MainActor
+    private func trafficLightsInFullScreenChecks(model: BrowserViewModel, window: NSWindow) async throws {
+        guard await bringToFront(window, for: "traffic lights in full screen") else {
+            log("NOTE traffic lights in full screen skipped: the step needs the window on an unlocked screen")
+            return
+        }
+        func lightsHidden() -> Bool { window.standardWindowButton(.closeButton)?.isHidden ?? true }
+        try await setSidebar(true, in: model)
+        try await wait("traffic lights shown before full screen", timeout: 3) { !lightsHidden() }
+        window.toggleFullScreen(nil)
+        try await wait("window in full screen", timeout: 8) { window.styleMask.contains(.fullScreen) }
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        try await setSidebar(false, in: model)
+        try await setSidebar(true, in: model)
+        window.toggleFullScreen(nil)
+        try await wait("window out of full screen", timeout: 8) { !window.styleMask.contains(.fullScreen) }
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        try await wait("traffic lights back after ⌘S in full screen", timeout: 3) { !lightsHidden() }
+        log("PASS traffic lights in full screen (wave 33): after ⌘S there they are back when the window leaves it")
+    }
+
+    /// Wave 33's checks that need the screen: the traffic lights after ⌘S
+    /// and a peek; where the theme popover opens; the toast's share button;
+    /// the media strip around Picture in Picture.
     @MainActor
     func wave33UIChecks(model: BrowserViewModel, store: SidebarStore, tab: Tab, engine: ChromiumEngine, other: Tab, window: NSWindow) async throws {
         guard await bringToFront(window, for: "wave 33 UI checks") else {
@@ -11645,13 +11690,10 @@ extension ChromiumSelfTest {
         }
         var results: [String] = []
         func lightsHidden() -> Bool { window.standardWindowButton(.closeButton)?.isHidden ?? true }
-        func toggle(_ visible: Bool) async throws {
-            guard model.isSidebarVisible(in: model.store.keyWindowID) != visible else { return }
-            model.toggleSidebar()
-            try await wait("sidebar \(visible ? "shown" : "hidden")", timeout: 5) { model.isSidebarVisible(in: model.store.keyWindowID) == visible && !model.isSidebarSliding(in: model.store.keyWindowID) }
-        }
+        func toggle(_ visible: Bool) async throws { try await setSidebar(visible, in: model) }
 
-        // (2) Traffic lights: hidden with the sidebar, shown during a peek, back after ⌘S, also in full screen.
+        // (2) Traffic lights: hidden with the sidebar, shown during a peek, back after ⌘S. The same
+        // in full screen is `trafficLightsInFullScreenChecks`, among the run's last steps.
         try await toggle(true)
         try await wait("traffic lights shown with the sidebar", timeout: 3) { !lightsHidden() }
         try await toggle(false)
@@ -11662,16 +11704,7 @@ extension ChromiumSelfTest {
         try await wait("traffic lights hidden after the peek", timeout: 3) { lightsHidden() }
         try await toggle(true)
         try await wait("traffic lights back after ⌘S following a peek", timeout: 3) { !lightsHidden() }
-        window.toggleFullScreen(nil)
-        try await wait("window in full screen", timeout: 8) { window.styleMask.contains(.fullScreen) }
-        try await Task.sleep(nanoseconds: 1_000_000_000)
-        try await toggle(false)
-        try await toggle(true)
-        window.toggleFullScreen(nil)
-        try await wait("window out of full screen", timeout: 8) { !window.styleMask.contains(.fullScreen) }
-        try await Task.sleep(nanoseconds: 1_000_000_000)
-        try await wait("traffic lights back after ⌘S in full screen", timeout: 3) { !lightsHidden() }
-        results.append("(2) traffic lights hide with the sidebar, show during a peek and after ⌘S, and are back after ⌘S in full screen")
+        results.append("(2) traffic lights hide with the sidebar, show during a peek and after ⌘S")
 
         // (3) Edit Theme Color opens the editor under the space header.
         let space = store.activeSpace

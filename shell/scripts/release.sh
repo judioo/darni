@@ -236,6 +236,33 @@ fi
 # The build and the checks are a heavy job, one at a time on this Mac (scripts/heavy-job.sh):
 # the lock is held from here to the end of step 5c, and freed if the run stops before that.
 source "$LIVE_SHELL/scripts/heavy-job.sh"
+# Every start of the copy names a mode or a data folder, and the person's own data folder is
+# looked at before and after each group of starts (security QD-01).
+source "$LIVE_SHELL/scripts/release/qa-start-guard.sh"
+OWNER_WATCH_DIR=""
+owner_watch() { python3 -I "$LIVE_SHELL/scripts/release/owner-data-watch.py" "$@"; }
+# owner_watch_begin WHAT: the first look, before anything of the copy runs.
+owner_watch_begin() {
+  local status
+  OWNER_WATCH_DIR="$(mktemp -d "${TMPDIR:-/tmp}/rearc-owner-watch.XXXXXX")"
+  set +e
+  owner_watch snapshot --out "$OWNER_WATCH_DIR/before.json" 2>&1 | sed "s/^/[$1] /" | tee -a "$DIST/owner-data-watch.log"
+  status=${PIPESTATUS[0]}
+  set -e
+  [[ $status == 0 ]] || die "the person's data folder could not be looked at before the $1 (log $DIST/owner-data-watch.log)"
+}
+# owner_watch_end WHAT: the last look, once no process of the copy is left; its status is the
+# watch's. Any change but the two files a running Darni of the person's saves by itself fails.
+owner_watch_end() {
+  local status
+  set +e
+  owner_watch compare --before "$OWNER_WATCH_DIR/before.json" --gone "$APP" 2>&1 | sed "s/^/[$1] /" | tee -a "$DIST/owner-data-watch.log"
+  status=${PIPESTATUS[0]}
+  set -e
+  rm -rf "$OWNER_WATCH_DIR"
+  return "$status"
+}
+owner_watch_failed() { die "the person's data folder changed during the $1, or the copy did not quit (log $DIST/owner-data-watch.log)"; }
 heavy_job_begin release
 START=$SECONDS
 REARC_ICLOUD_CONTAINER="" "$SHELL_DIR/scripts/bundle-chromium.sh" --release --engine-out "$OUT" --dist "$DIST"
@@ -302,8 +329,11 @@ if [[ $QA == 1 && $VERIFY == 0 ]]; then
   probe_status=0
   # check-launch.sh's probe mode: no window, it quits by itself once the engine is ready.
   # Output to a file, never a pipe (security AG-02).
-  REARC_RELEASE_VERIFICATION=1 timeout 60 "$APP/Contents/MacOS/ReArc" --rearc-launch-probe="$PROBE_DIR/result" \
-    --user-data-dir="$PROBE_DIR/profile" >"$DIST/qa-launch-probe.log" 2>&1 || probe_status=$?
+  start=(env REARC_RELEASE_VERIFICATION=1 timeout 60 "$APP/Contents/MacOS/ReArc" --rearc-launch-probe="$PROBE_DIR/result"
+         --user-data-dir="$PROBE_DIR/profile")
+  qa_start_guard "${start[@]}" || die "the --qa launch probe was not started"
+  owner_watch_begin "qa launch probe"
+  "${start[@]}" >"$DIST/qa-launch-probe.log" 2>&1 || probe_status=$?
   probe_result="$(cat "$PROBE_DIR/result" 2>/dev/null || true)"
   # The engine's after-exit processes (its crash handler, the code-sign clone cleanup) can still
   # write in the profile for a moment after the app returns; an early rm -rf then failed with
@@ -312,6 +342,7 @@ if [[ $QA == 1 && $VERIFY == 0 ]]; then
   for _ in $(seq 1 100); do pgrep -f "$PROBE_DIR" >/dev/null || break; sleep 0.1; done
   for _ in 1 2 3 4 5; do rm -rf "$PROBE_DIR" 2>/dev/null && break; sleep 1; done
   [[ ! -e $PROBE_DIR ]] || echo "==> NOTE: could not remove the probe folder $PROBE_DIR" >&2
+  owner_watch_end "qa launch probe" || owner_watch_failed "qa launch probe"
   [[ $probe_status == 0 && $probe_result == *"ready=1"* ]] \
     || die "the --qa bundle does not start (status $probe_status, result '${probe_result}', log $DIST/qa-launch-probe.log); check REARC_ICLOUD_ENVIRONMENT against the profile"
   echo "==> --qa bundle starts (launch probe passed)"
@@ -335,6 +366,7 @@ if [[ $VERIFY == 1 ]]; then
   }
   : >"$DIST/check-launch.log"
   screen_check "launch check"
+  owner_watch_begin "launch check"
   launch_status=0
   launch_check || launch_status=$?
   if [[ $launch_status == 2 ]]; then
@@ -344,7 +376,10 @@ if [[ $VERIFY == 1 ]]; then
     launch_status=0
     launch_check || launch_status=$?
   fi
+  owner_status=0
+  owner_watch_end "launch check" || owner_status=$?
   [[ $launch_status == 0 ]] || die "launch check failed (log $DIST/check-launch.log)"
+  [[ $owner_status == 0 ]] || owner_watch_failed "launch check"
   LOG="$DIST/selftest-release.log"
   # One throwaway folder for the run: the self-test's data folder and step 15b's fixture host.
   RUN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/rearc-release-selftest.XXXXXX")"
@@ -359,9 +394,12 @@ if [[ $VERIFY == 1 ]]; then
     || die "the self-test's OpenAI host fixture did not build (scripts/release/selftest-openai-host.sh)"
   echo "==> self-test fixture host: cdhash $FIXTURE_CDHASH"
   screen_check "self-test"
+  start=(env REARC_SELFTEST_OPENAI_HOST_HOME="$FIXTURE_HOME" REARC_RELEASE_VERIFICATION=1 MallocNanoZone=0
+         "$APP/Contents/MacOS/ReArc" --rearc-selftest --user-data-dir="$PROFILE")
+  qa_start_guard "${start[@]}" || die "the self-test was not started"
+  owner_watch_begin "self-test"
   t0=$SECONDS
-  REARC_SELFTEST_OPENAI_HOST_HOME="$FIXTURE_HOME" \
-    REARC_RELEASE_VERIFICATION=1 MallocNanoZone=0 "$APP/Contents/MacOS/ReArc" --rearc-selftest --user-data-dir="$PROFILE" >"$LOG" 2>&1 &
+  "${start[@]}" >"$LOG" 2>&1 &
   pid=$!
   while kill -0 "$pid" 2>/dev/null && (( SECONDS - t0 < SELFTEST_TIMEOUT )); do sleep 1; done
   if kill -0 "$pid" 2>/dev/null; then
@@ -373,12 +411,17 @@ if [[ $VERIFY == 1 ]]; then
   fi
   set +e; wait "$pid"; status=$?; set -e
   echo "exit status: $status (${SECONDS}s total, $((SECONDS - t0))s self-test)" >>"$LOG"
+  # The look that decides: after the self-test and every process of the copy have gone. Taken
+  # whatever the self-test's own result, which is judged first below.
+  owner_status=0
+  owner_watch_end "self-test" || owner_status=$?
   rm -rf "$RUN_DIR/fixture"
   grep -E "^\[selftest|SELFTEST|ABI-GAP" "$LOG" | tail -n 20 || true
   # 75: the self-test refused to start on a locked screen (SelfTestScreenGate); nothing ran.
   [[ $status != 75 ]] || die "self-test not run: the screen is locked; unlock it and run release.sh again (log $LOG)"
   [[ $status == 0 ]] || die "self-test failed with status $status (log $LOG)"
   echo "==> self-test passed in $((SECONDS - t0))s"
+  [[ $owner_status == 0 ]] || owner_watch_failed "self-test"
 fi
 
 # 5b. Safe Browsing must actually download its lists (security RC-0.1.0-544 F-02): a key that
