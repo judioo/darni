@@ -89,7 +89,7 @@ struct LittleArcWindowView: View {
                 .allowsHitTesting(false)
         }
         // Open in ▸ a space of another session asks here, as Move to Profile asks on its window.
-        .modifier(SessionCrossingAlert(
+        .modifier(SessionCrossingPrompt(
             text: openInQuestion.map(model.littleArcOpenInMessage),
             isPresented: { openInQuestion != nil },
             cancel: { model.cancelLittleArcOpenIn(for: windowID) },
