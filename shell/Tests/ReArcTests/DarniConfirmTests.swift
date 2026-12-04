@@ -776,6 +776,30 @@ final class DarniConfirmTests: XCTestCase {
                        "a browser window's two questions ask the shown page to take the keyboard")
     }
 
+    /// Every shared menu group acts on the key window (off under a question) or on its
+    /// browser window, unless it is one of the app's own (Settings' import, the Task
+    /// Manager, the Little Darni windows) or is built from guarded groups. A group added
+    /// later picks one of the two, or is named here, so a question's window never keeps a
+    /// command by an oversight.
+    func testEveryShellMenusGroupIsOffUnderAQuestionOrIsTheApps() throws {
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/ReArc")
+        let code = try String(contentsOf: sources.appendingPathComponent("ShellMenus.swift"), encoding: .utf8)
+        let apps: Set = ["finishSetup", "importing", "littleArcs", "taskManager", "viewPageAndSplit"]
+        var groups: [String] = []
+        for chunk in code.components(separatedBy: "\n    static func ").dropFirst() {
+            let signature = chunk.prefix { $0 != "{" }
+            guard signature.contains("-> [[ShellMenuItem]]") || signature.contains("-> [ShellMenuItem]") else { continue }
+            let name = String(chunk.prefix { $0 != "(" })
+            groups.append(name)
+            let body = chunk.components(separatedBy: "\n    }\n").first ?? ""
+            let guarded = body.contains(".inKeyWindow(model)") || body.contains(".inBrowserWindowOnly(model)")
+            XCTAssertTrue(guarded || apps.contains(name), "ShellMenus.\(name) is neither inKeyWindow nor inBrowserWindowOnly, nor one of the app's own")
+        }
+        XCTAssertGreaterThan(groups.count, 20, "the groups were not found: \(groups)")
+        XCTAssertTrue(apps.isSubset(of: Set(groups)), "an app group listed here is gone: \(apps.subtracting(groups))")
+    }
+
     /// New Tab, Open Command Bar and Close Tab are built by each menu bar for itself (the
     /// engine's `NSMenu`, the WebKit path's `Commands`): each asks the same rule.
     func testEachMenuBarsOwnTabCommandsAskTheSameRule() throws {
