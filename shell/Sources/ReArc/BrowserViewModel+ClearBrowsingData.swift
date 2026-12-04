@@ -3,7 +3,9 @@ import SidebarModel
 
 /// Whose data a clear is for.
 enum BrowsingDataClearScope: Equatable {
-    /// The command bar's Clear History: Darni's history of every profile.
+    /// The command bar's Clear Command Bar History: Darni's history of every
+    /// profile. It never takes the Archive: it asks nothing and its name
+    /// doesn't say so (security CL-01 addendum).
     case everyProfile
     /// Clear Browsing Data, opened in this profile's (or container's) storage.
     case profile(Profile.ID)
@@ -35,8 +37,10 @@ enum BrowsingDataClearScope: Equatable {
 /// (or whether they confirmed). So everything of the scope goes, all time:
 /// leaving a cleared address behind is the wrong direction.
 ///
-/// With "Also clear the Archive" (on by default, per profile): the archived
-/// tabs of the scope's profiles, in `sidebar.json` and its copies. A full clear
+/// With "Also clear the Archive" (on by default, per profile), and only on
+/// Clear Browsing Data, where the tick is shown: that profile's archived tabs,
+/// in `sidebar.json` and its copies. The command bar's clear never takes the
+/// Archive, whatever the ticks say. A full clear
 /// also deletes damaged copies of `sidebar.json` that are not JSON at all; a
 /// profile's clear leaves them, as nothing in them can be told apart. After
 /// any clear, the icons of hosts nothing in the sidebar names go from
@@ -44,7 +48,7 @@ enum BrowsingDataClearScope: Equatable {
 ///
 /// Kept, as the person's own lists: open and pinned tabs, folders, Favorites,
 /// Little Darni windows and their archive, and the Archive when its tick is
-/// off. Settings says so (`ClearBrowsingDataText.keeps(clearingArchive:)`).
+/// off or the clear is the command bar's. Settings says so (`ClearBrowsingDataText.keeps(clearingArchive:)`).
 extension BrowserViewModel {
     func forgetClearedBrowsingData(_ scope: BrowsingDataClearScope) {
         taskManager.forgetClosedTabs()
@@ -82,16 +86,15 @@ extension BrowserViewModel {
     }
 
     /// Whose archived tabs a clear takes, by profile (nil: an archived tab whose
-    /// space is gone, which goes when any profile in scope clears its Archive).
+    /// space is gone, which goes with the profile's). The tick applies only
+    /// where it is shown: a profile's (or container's) Clear Browsing Data.
     func archiveClearRule(_ scope: BrowsingDataClearScope) -> (Profile.ID?) -> Bool {
-        let preferences = clearPreferences
         switch scope {
         case .profile(let profileID):
-            guard preferences.clearsArchive(for: profileID) else { return { _ in false } }
+            guard clearPreferences.clearsArchive(for: profileID) else { return { _ in false } }
             return { $0 == nil || $0 == profileID }
         case .everyProfile:
-            let any = store.profiles.contains { preferences.clearsArchive(for: $0.id) }
-            return { $0.map(preferences.clearsArchive(for:)) ?? any }
+            return { _ in false }
         }
     }
 }

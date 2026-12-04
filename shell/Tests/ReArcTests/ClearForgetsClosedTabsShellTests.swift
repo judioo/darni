@@ -143,16 +143,8 @@ final class ClearForgetsClosedTabsShellTests: XCTestCase {
         // The person's own lists stay.
         XCTAssertNotNil(model.store.tab(withID: fixture.open.id))
         XCTAssertNotNil(model.store.tab(withID: fixture.workOpen.id))
-        // "Also clear the Archive" is on by default: nothing in either file names them now.
-        XCTAssertTrue(model.store.archivedTabs.isEmpty)
-        for file in [model.persistence.fileURL, fixture.backup] {
-            let text = try String(contentsOf: file, encoding: .utf8)
-            for host in ["mine.test", "pinned.test", "theirs.test"] {
-                XCTAssertFalse(text.contains(host), "\(host) in \(file.lastPathComponent)")
-            }
-        }
-        XCTAssertEqual(model.lastBrowsingDataClear?.archivedTabs, 3)
-        XCTAssertEqual(model.lastBrowsingDataClear?.copies.archived, 3)
+        // The command bar's clear never takes the Archive (security CL-01 addendum).
+        XCTAssertEqual(Set(model.store.archivedTabs.map(\.tab.title)), ["mine.test", "pinned.test", "theirs.test"])
     }
 
     // MARK: Clear Browsing Data: the profile the page opens in
@@ -286,17 +278,38 @@ final class ClearForgetsClosedTabsShellTests: XCTestCase {
         XCTAssertEqual(model.lastBrowsingDataClear?.archivedTabs, 0)
     }
 
-    func testClearHistoryFollowsEachProfilesTick() throws {
+    func testClearCommandBarHistoryLeavesEveryProfilesArchiveWithEveryTickOn() throws {
         let fixture = try makeFixture()
         let model = fixture.model
-        model.clearPreferences.setClearsArchive(false, for: fixture.work)
+        XCTAssertTrue(model.clearPreferences.clearsArchive(for: fixture.personal))
+        XCTAssertTrue(model.clearPreferences.clearsArchive(for: fixture.work))
 
-        model.clearVisitHistory()
+        // The command bar's Clear Command Bar History, as the palette runs it.
+        XCTAssertNil(model.executeCommand(.clearCommandBarHistory, commandID: nil))
 
-        XCTAssertEqual(Set(model.store.archivedTabs.map(\.tab.title)), ["theirs.test"], "Work keeps its Archive")
-        XCTAssertEqual(try archivedOnDisk(model.persistence.fileURL), ["theirs.test"])
-        XCTAssertEqual(try archivedOnDisk(fixture.backup), ["theirs.test"])
-        XCTAssertFalse(model.store.closedTabStack.canReopen)
+        XCTAssertFalse(model.store.closedTabStack.canReopen, "closed tabs go")
+        XCTAssertTrue(model.visitHistory.isEmpty, "history goes")
+        XCTAssertEqual(Set(model.store.archivedTabs.map(\.tab.title)), ["mine.test", "pinned.test", "theirs.test"], "every Archive stays")
+        XCTAssertEqual(try archivedOnDisk(model.persistence.fileURL), ["mine.test", "pinned.test", "theirs.test"])
+        XCTAssertEqual(try archivedOnDisk(fixture.backup), ["mine.test", "pinned.test", "theirs.test"])
+        XCTAssertEqual(model.lastBrowsingDataClear?.archivedTabs, 0)
+        XCTAssertEqual(model.lastBrowsingDataClear?.copies.archived, 0)
+        // The Archive's hosts keep their icons after the pruning.
+        XCTAssertEqual(iconHosts(fixture), Set(Self.allHosts))
+    }
+
+    func testAProfilesClearWithItsTickOnLeavesNoneOfItsAddressesInEitherFile() throws {
+        let fixture = try makeFixture()
+        let model = fixture.model
+
+        model.openBrowserPage(.clearBrowsingData)
+
+        for file in [model.persistence.fileURL, fixture.backup] {
+            let text = try String(contentsOf: file, encoding: .utf8)
+            XCTAssertFalse(text.contains("mine.test"), file.lastPathComponent)
+            XCTAssertFalse(text.contains("pinned.test"), file.lastPathComponent)
+            XCTAssertTrue(text.contains("theirs.test"), "Work's are kept: \(file.lastPathComponent)")
+        }
     }
 
     // MARK: Damaged copies of sidebar.json
@@ -330,10 +343,10 @@ final class ClearForgetsClosedTabsShellTests: XCTestCase {
         let model = fixture.model
         XCTAssertEqual(iconHosts(fixture), Set(Self.allHosts))
 
-        model.clearVisitHistory()
+        model.openBrowserPage(.clearBrowsingData)
 
-        XCTAssertEqual(iconHosts(fixture), ["open.test", "work-open.test", "fav.test", "pin-open.test"],
-                       "open and pinned tabs and Favorites keep theirs; the closed and archived tabs' go")
+        XCTAssertEqual(iconHosts(fixture), ["open.test", "work-open.test", "fav.test", "pin-open.test", "theirs.test"],
+                       "open and pinned tabs, Favorites and Work's Archive keep theirs; Personal's closed and archived tabs' go")
     }
 
     func testIconsOfArchivedTabsStayWhenTheArchiveStays() throws {
@@ -355,7 +368,7 @@ final class ClearForgetsClosedTabsShellTests: XCTestCase {
         store.store(png, for: URL(string: "https://open.test/")!, persist: false)
         XCTAssertNotNil(store.image(for: URL(string: "https://mine.test/")!))
 
-        fixture.model.clearVisitHistory()
+        fixture.model.openBrowserPage(.clearBrowsingData)
 
         XCTAssertNil(store.image(for: URL(string: "https://mine.test/")!))
         XCTAssertNotNil(store.image(for: URL(string: "https://open.test/")!))
