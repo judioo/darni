@@ -58,7 +58,7 @@ public final class SidebarStore {
         case favorites(Profile.ID?)
         case section(spaceID: Space.ID, section: ItemContainerKind.SpaceSection)
         case folder(UUID)
-        /// Among a tab group's tabs (plain tabs only).
+        /// Among a tab group's members (tabs, and splits whole).
         case tabGroup(TabGroup.ID)
     }
 
@@ -429,6 +429,9 @@ public final class SidebarStore {
     /// The Mac's engines, Boosts and the iOS app's website data stores all ask this.
     public func profileID(ofTab tabID: Tab.ID) -> Profile.ID {
         if let owner = favoriteOwner(of: tabID) { return owner }
+        // A group's tab, a pane of its split included, is in the group's profile, whichever
+        // space shows the group, and when none does.
+        if let groupID = lookupIndex()[tabID]?.place.tabGroupID, let group = tabGroupsByID[groupID] { return group.profileID }
         if let spaceID = spaceContaining(tabID: tabID), let space = space(withID: spaceID) { return space.profileID }
         return activeProfileID
     }
@@ -674,9 +677,13 @@ public final class SidebarStore {
 
     public var selectedTabID: Tab.ID? { selectedTab?.id }
 
+    /// A split: a row of a section or a folder, or a member of a tab group.
     public func split(withID id: UUID) -> SplitViewItem? {
-        guard let item = indexed(id), case .tree = item.place, case .split(let split) = item.entry else { return nil }
-        return split
+        guard let item = indexed(id), case .split(let split) = item.entry else { return nil }
+        switch item.place {
+        case .tree, .groupSplit: return split
+        case .favorite, .splitPane, .groupTab, .groupPane: return nil
+        }
     }
 
     public func tab(withID id: Tab.ID) -> Tab? {
@@ -705,21 +712,21 @@ public final class SidebarStore {
                 observation.access(.spaceContent(spaceID))
             }
             return item.entry
-        case .groupTab:
+        case .groupTab, .groupSplit:
             return item.entry
-        case .splitPane:
+        case .splitPane, .groupPane:
             return nil
         }
     }
 
-    /// The container directly holding `id` (folder, section or favorites strip).
+    /// The container directly holding `id` (folder, section, favorites strip or tab group).
     public func parent(of id: UUID) -> ItemParent? {
         switch indexed(id)?.place {
         case .favorite(let owner): return .favorites(owner)
         case .tree(let spaceID, let section, let folderID):
             return folderID.map { .folder($0) } ?? .section(spaceID: spaceID, section: section)
-        case .groupTab(let groupID): return .tabGroup(groupID)
-        case .splitPane, nil: return nil
+        case .groupTab(let groupID), .groupSplit(let groupID): return .tabGroup(groupID)
+        case .splitPane, .groupPane, nil: return nil
         }
     }
 
@@ -733,7 +740,7 @@ public final class SidebarStore {
         case .folder(let folderID):
             return folder(withID: folderID)?.children ?? []
         case .tabGroup(let groupID):
-            return (tabGroup(withID: groupID)?.tabs ?? []).map { .tab($0) }
+            return (tabGroup(withID: groupID)?.members ?? []).map(\.entry)
         }
     }
 
@@ -810,9 +817,9 @@ public final class SidebarStore {
                 var entries = entries(in: parent)
                 let splitIndex = entries.firstIndex(where: { $0.id == split.id })
                 entries.removeAll { $0.id == split.id }
-                if case .folder = parent {
-                    // In a folder the pane left takes the split's own place: the place it was
-                    // split from (`memberPlacements`) is a section's.
+                if comesApartInPlace(parent) {
+                    // In a folder or a tab group the pane left takes the split's own place: the
+                    // place it was split from (`memberPlacements`) is a section's.
                     remaining.sortRank = split.sortRank
                     entries.insert(.tab(remaining), at: splitIndex ?? entries.count)
                 } else {
@@ -823,7 +830,7 @@ public final class SidebarStore {
                 if selectedItemID == id || selectedItemID == split.id {
                     selectedItemID = remaining.id
                 }
-                notifyMutation()
+                notifyGroupOrPlain(parent)
                 return
             }
             if split.tabs.count <= 2 {
@@ -839,7 +846,7 @@ public final class SidebarStore {
                 }
                 remaining.widthFactors = SplitViewItem.normalizedFactors(remaining.widthFactors, tabIDs: remaining.tabs.map(\.id))
                 replaceSplit(remaining)
-                notifyMutation()
+                notifyGroupOrPlain(parent(of: split.id))
             }
             return
         }
@@ -882,6 +889,7 @@ public final class SidebarStore {
         guard let location = locateSplit(splitID),
               let split = split(withID: splitID) else { return }
         recordClosedSplit(splitID)
+        let closedFromGroup = tabGroupID(holding: splitID)
         let priorIndex = displayEntries(in: location.spaceID).firstIndex(where: { $0.id == splitID })
         // From the section's top level or from the folder holding it.
         removeFromContainer(splitID)
@@ -889,7 +897,8 @@ public final class SidebarStore {
         if let selected = selectedItemID, tabIDs.contains(selected) || selected == splitID {
             reconcileSelectionAfterRemoval(removedID: splitID, priorIndex: priorIndex)
         }
-        notifyMutation(.deleteItem(id: splitID))
+        // A group's split is not an item of its own on disk or in iCloud: the group changed.
+        if let groupID = closedFromGroup { notifyMutation(.upsertItem(id: groupID)) } else { notifyMutation(.deleteItem(id: splitID)) }
     }
 
     /// Reorders an entry within the container that holds it (favorites strip,
@@ -909,7 +918,8 @@ public final class SidebarStore {
     /// favorite/unfavorite, into or out of folders, or to another space.
     /// Rules: favorites hold plain tabs; folders hold tabs, splits, easels and
     /// folders and live in the pinned section; Today holds no folders; split panes move with
-    /// their split; a tab group holds plain tabs of its own profile, and its
+    /// their split; a tab group holds tabs and splits of its own profile (a split whole,
+    /// never one pane), and its
     /// row stays in its own space, in either section. Tab kinds follow the
     /// destination. `index` counts the destination's children after the entry
     /// is removed.
@@ -962,14 +972,14 @@ public final class SidebarStore {
             insertIntoFolder(removed, folderID: folderID)
             notifyMutation(.placeItemInFolder(id: id, folderID: folderID, sortRank: rank))
         case .tabGroup(let groupID):
-            guard case .tab(let tab) = removed else { return false }
-            insertIntoTabGroup(tab, groupID: groupID)
+            guard let member = TabGroupMember(removed) else { return false }
+            insertIntoTabGroup(member, groupID: groupID)
             notifyMutation(.upsertItem(id: groupID))
         }
         // The group a tab left changed too.
         if case .tabGroup(let groupID) = source, target != source { mutationJournal.record(.upsertItem(id: groupID)) }
 
-        // The selected tab joined a group that is closed here: the group opens, so the page on screen keeps its row.
+        // The selected tab or split joined a group that is closed here: the group opens, so the page on screen keeps its row.
         if id == selectedItemID, case .tabGroup = target { openTabGroupRow(holding: id) }
         if let selected = selectedItemID, !displayEntries().contains(where: { $0.id == selected }) {
             selectedItemID = restoredSelection(for: activeSpaceID)
@@ -1114,6 +1124,8 @@ public final class SidebarStore {
             split.focusTabID = focusTabID
             replaceSplit(split)
         }
+        // A closed tab group shows none of its members: selecting its split opens the group here.
+        openTabGroupRow(holding: splitID)
         selectedItemID = splitID
         if let focus = tab(withID: split.focusTabID) {
             markActive(focus.id)
@@ -1191,6 +1203,17 @@ public final class SidebarStore {
                 index: entries(in: splitParent).firstIndex(where: { $0.id == splitID }) ?? 0
             )
             splitFolderID = parentFolderID(of: splitID)
+            if let groupID = tabGroupID(holding: splitID), let group = tabGroup(withID: groupID) {
+                // A pane of a group's split: the existing placement and the existing optional
+                // group fields, so a build that decodes the stack strictly still reads it. No
+                // new case (security P-2).
+                closedTabStack.push(ClosedTabRecord(
+                    tab: tab, spaceID: spaceID, placement: placement, batchID: closedTabBatchID,
+                    tabGroupID: groupID, tabGroupIndex: group.tabs.firstIndex(where: { $0.id == tabID })
+                ))
+                notifyMutation()
+                return
+            }
         case .pinned(let sid), .today(let sid):
             guard let parent = parent(of: tabID) else { return }
             let index = entries(in: parent).firstIndex(where: { $0.id == tabID }) ?? 0
@@ -1222,13 +1245,24 @@ public final class SidebarStore {
         let index = entries(in: parent).firstIndex(where: { $0.id == splitID }) ?? 0
         let focus = split.tabs.first(where: { $0.id == split.focusTabID }) ?? split.tabs[0]
         let placement: ClosedTabPlacement
-        if case .folder(let folderID) = parent { placement = .folder(folderID, index: index) } else { placement = .section(location.section, index: index) }
+        var groupID: TabGroup.ID?, groupIndex: Int?
+        if case .folder(let folderID) = parent {
+            placement = .folder(folderID, index: index)
+        } else if case .tabGroup(let holder) = parent, let place = tabGroupPlaces(of: holder).first(where: { $0.spaceID == location.spaceID }) {
+            // Older builds read `placement`: beside the group's row. This build reads the group fields.
+            placement = .section(place.section, index: sectionEntries(for: place.section, spaceID: location.spaceID).firstIndex(where: { $0.id == place.referenceID }) ?? 0)
+            (groupID, groupIndex) = (holder, tabGroup(withID: holder)?.tabIndex(ofMember: splitID))
+        } else {
+            placement = .section(location.section, index: index)
+        }
         closedTabStack.push(ClosedTabRecord(
             tab: focus,
             spaceID: location.spaceID,
             placement: placement,
             split: split,
-            batchID: closedTabBatchID
+            batchID: closedTabBatchID,
+            tabGroupID: groupID,
+            tabGroupIndex: groupIndex
         ))
     }
 
@@ -1243,7 +1277,7 @@ public final class SidebarStore {
         let spaceID = listedSpace(withID: record.spaceID) != nil ? record.spaceID : activeSpaceID
         let restored: Tab
         if let split = record.split {
-            restored = reopenSplit(split, placement: record.placement, spaceID: spaceID)
+            restored = reopenSplit(split, placement: record.placement, spaceID: spaceID, record: record)
         } else if case .splitPane(let splitID, let paneIndex, _, _)? = record.placement,
                   let rejoined = rejoinSplit(splitID, tab: record.tab, at: paneIndex) {
             restored = rejoined
@@ -1258,9 +1292,9 @@ public final class SidebarStore {
 
     private func reopenTarget(for record: ClosedTabRecord, spaceID: Space.ID) -> (ItemParent, Int) {
         // Back into its tab group while a listed space still shows the group.
-        if let groupID = record.tabGroupID, let group = tabGroupsByID[groupID],
-           tabGroupPlaces(of: groupID).contains(where: { listedSpace(withID: $0.spaceID) != nil }) {
-            return (.tabGroup(groupID), record.tabGroupIndex ?? group.tabs.count)
+        if let groupID = liveTabGroup(record.tabGroupID), let group = tabGroupsByID[groupID] {
+            // The record keeps the tab's place in the flat list; a split is one member.
+            return (.tabGroup(groupID), record.tabGroupIndex.map(group.memberIndex(forTabIndex:)) ?? group.members.count)
         }
         switch record.placement {
         case .favorite(let profileID, let index):
@@ -1328,26 +1362,41 @@ public final class SidebarStore {
             return copy
         case .tabGroup(let groupID):
             let copy = reopenedCopy(of: tab, kind: .today, sortRank: rankForNewItem(in: siblings, atIndex: clamped))
-            insertIntoTabGroup(copy, groupID: groupID)
+            insertIntoTabGroup(.tab(copy), groupID: groupID)
             notifyMutation(.upsertItem(id: groupID))
             return copy
         }
     }
 
+    /// `id` when it is a tab group that can take a tab or a split back: one a listed space shows.
+    func liveTabGroup(_ id: TabGroup.ID?) -> TabGroup.ID? {
+        guard let id, tabGroupsByID[id] != nil,
+              tabGroupPlaces(of: id).contains(where: { listedSpace(withID: $0.spaceID) != nil }) else { return nil }
+        return id
+    }
+
     private func rejoinSplit(_ splitID: SplitViewItem.ID, tab: Tab, at paneIndex: Int) -> Tab? {
         guard var split = split(withID: splitID), split.tabs.count < 4,
               let location = locateSplit(splitID), listedSpace(withID: location.spaceID) != nil else { return nil }
-        let copy = reopenedCopy(of: tab, kind: location.section == .pinned ? .pinned : .today)
+        // A group's panes are Today tabs, wherever the group's row sits.
+        let inGroup = tabGroupID(holding: splitID)
+        let copy = reopenedCopy(of: tab, kind: inGroup == nil && location.section == .pinned ? .pinned : .today)
         split.tabs.insert(copy, at: min(paneIndex, split.tabs.count))
         split.widthFactors[copy.id] = 1.0 / Double(split.tabs.count)
         split.widthFactors = SplitViewItem.normalizedFactors(split.widthFactors, tabIDs: split.tabs.map(\.id))
         replaceSplit(split)
+        if let inGroup { mutationJournal.record(.upsertItem(id: inGroup)) }
         return copy
     }
 
     /// Rebuilds a closed split with fresh tab ids; returns its focused pane.
-    private func reopenSplit(_ closed: SplitViewItem, placement: ClosedTabPlacement?, spaceID: Space.ID) -> Tab {
+    private func reopenSplit(_ closed: SplitViewItem, placement: ClosedTabPlacement?, spaceID: Space.ID, record: ClosedTabRecord? = nil) -> Tab {
         var parent = ItemParent.section(spaceID: spaceID, section: .unpinned), index = 0
+        // Back into its tab group, at its place among the members, while a listed space shows the group.
+        if let groupID = liveTabGroup(record?.tabGroupID), let group = tabGroupsByID[groupID] {
+            return reopenSplit(closed, in: .tabGroup(groupID), at: record?.tabGroupIndex.map(group.memberIndex(forTabIndex:)) ?? group.members.count,
+                               kind: .today)
+        }
         switch placement {
         case .section(let section, let i)?:
             (parent, index) = (.section(spaceID: spaceID, section: section), i)
@@ -1359,6 +1408,10 @@ public final class SidebarStore {
             break
         }
         let kind: Tab.Kind = parent == .section(spaceID: spaceID, section: .unpinned) ? .today : .pinned
+        return reopenSplit(closed, in: parent, at: index, kind: kind)
+    }
+
+    private func reopenSplit(_ closed: SplitViewItem, in parent: ItemParent, at index: Int, kind: Tab.Kind) -> Tab {
         let tabs = closed.tabs.map { reopenedCopy(of: $0, kind: kind) }
         let newID = Dictionary(uniqueKeysWithValues: zip(closed.tabs.map(\.id), tabs.map(\.id)))
         let siblings = entries(in: parent)
@@ -1376,6 +1429,7 @@ public final class SidebarStore {
         var entries = siblings
         entries.insert(.split(split), at: clamped)
         setEntries(entries, in: parent)
+        if case .tabGroup(let groupID) = parent { mutationJournal.record(.upsertItem(id: groupID)) }
         return tabs.first(where: { $0.id == split.focusTabID }) ?? tabs[0]
     }
 
@@ -1982,7 +2036,8 @@ public final class SidebarStore {
         switch parent(of: entryID) {
         case .section(let spaceID, _): return spaceID
         case .folder(let folderID): return spaceContaining(entryID: folderID)
-        case .favorites, .tabGroup, nil: return spaceContaining(tabID: entryID)
+        case .tabGroup(let groupID): return shownPlace(ofTabGroup: groupID)?.spaceID
+        case .favorites, nil: return spaceContaining(tabID: entryID)
         }
     }
 
@@ -2015,22 +2070,54 @@ public final class SidebarStore {
         case .splitPane(let spaceID, _, let splitID): return .splitPane(spaceID: spaceID, splitID: splitID)
         case .groupTab(let groupID):
             return shownPlace(ofTabGroup: groupID).map { .tabGroup(spaceID: $0.spaceID, groupID: groupID) }
-        case nil: return nil
+        case .groupPane(let groupID, let splitID):
+            // A pane of a group's split, in the space the group is shown in for now.
+            return shownPlace(ofTabGroup: groupID).map { .splitPane(spaceID: $0.spaceID, splitID: splitID) }
+        case .groupSplit, nil: return nil
         }
     }
 
     /// The space and section a split is in: at the section's top level or,
     /// in Pinned, inside a folder (`parent(of:)` says which).
+    ///
+    /// A tab group's split: the space the group is shown in for now and its
+    /// row's section there (`shownPlace(ofTabGroup:)`); nil when no space
+    /// shows the group.
     public func locateSplit(_ splitID: UUID) -> (spaceID: Space.ID, section: ItemContainerKind.SpaceSection)? {
-        guard let item = indexed(splitID), case .split = item.entry,
-              case .tree(let spaceID, let section, _) = item.place else { return nil }
-        return (spaceID, section)
+        guard let item = indexed(splitID), case .split = item.entry else { return nil }
+        switch item.place {
+        case .tree(let spaceID, let section, _): return (spaceID, section)
+        case .groupSplit(let groupID): return shownPlace(ofTabGroup: groupID).map { ($0.spaceID, $0.section) }
+        default: return nil
+        }
     }
 
+    /// The split a tab is a pane of, and the space it is in (for a tab
+    /// group's split, the space the group is shown in for now). nil for a
+    /// pane of a group no space shows: `paneSplitID(of:)` still answers.
     public func splitContaining(tabID: Tab.ID) -> (spaceID: Space.ID, split: SplitViewItem)? {
-        guard case .splitPane(let spaceID, _, let splitID) = indexed(tabID)?.place,
-              case .split(let split) = lookupIndex()[splitID]?.entry else { return nil }
-        return (spaceID, split)
+        switch indexed(tabID)?.place {
+        case .splitPane(let spaceID, _, let splitID):
+            guard case .split(let split) = lookupIndex()[splitID]?.entry else { return nil }
+            return (spaceID, split)
+        case .groupPane(let groupID, let splitID):
+            guard case .split(let split) = lookupIndex()[splitID]?.entry,
+                  let spaceID = shownPlace(ofTabGroup: groupID)?.spaceID else { return nil }
+            return (spaceID, split)
+        default:
+            return nil
+        }
+    }
+
+    /// The split `tabID` is a pane of, wherever it is: in a section, a
+    /// folder or a tab group, shown or not. The rules that keep a split
+    /// together ask this (a pane never moves, joins a group or is grouped by
+    /// an extension on its own).
+    public func paneSplitID(of tabID: Tab.ID) -> SplitViewItem.ID? {
+        switch lookupIndex()[tabID]?.place {
+        case .splitPane(_, _, let splitID), .groupPane(_, let splitID): return splitID
+        default: return nil
+        }
     }
 
     func sectionEntries(for section: ItemContainerKind.SpaceSection, spaceID: Space.ID) -> [SidebarEntry] {
@@ -2058,7 +2145,8 @@ public final class SidebarStore {
     }
 
     /// Writes a section's or a folder's children (a split's or an easel's row
-    /// sits in either). Favorites and tab groups keep their tabs elsewhere.
+    /// sits in either), or a tab group's members (tabs and splits; anything
+    /// else is left out). Favorites keep their tabs elsewhere.
     func setEntries(_ entries: [SidebarEntry], in parent: ItemParent) {
         switch parent {
         case .section(let spaceID, let section):
@@ -2068,9 +2156,28 @@ public final class SidebarStore {
             var pinned = sectionEntries(for: .pinned, spaceID: spaceID)
             guard SidebarTree.setChildren(entries, of: folderID, in: &pinned) else { return }
             setSectionEntries(pinned, for: .pinned, spaceID: spaceID)
-        case .favorites, .tabGroup:
+        case .tabGroup(let groupID):
+            guard var group = tabGroupsByID[groupID] else { return }
+            group.members = entries.compactMap(TabGroupMember.init)
+            writeTabGroup(group)
+        case .favorites:
             break
         }
+    }
+
+    /// Whether a split in `parent` comes apart where it sits: in a folder or
+    /// a tab group. In a section its panes go back where they were split from.
+    func comesApartInPlace(_ parent: ItemParent?) -> Bool {
+        switch parent {
+        case .folder, .tabGroup: return true
+        case .section, .favorites, nil: return false
+        }
+    }
+
+    /// A change inside a container: a tab group's is journalled as the group's
+    /// (its split is not an item of its own on disk or in iCloud).
+    func notifyGroupOrPlain(_ parent: ItemParent?) {
+        if case .tabGroup(let groupID) = parent { notifyMutation(.upsertItem(id: groupID)) } else { notifyMutation() }
     }
 
     /// `id` when it is a folder that can take a row back: one that still
@@ -2081,6 +2188,13 @@ public final class SidebarStore {
     }
 
     func replaceSplit(_ split: SplitViewItem) {
+        if case .groupSplit(let groupID) = lookupIndex()[split.id]?.place {
+            // A member of a tab group: written through the group, in every space that shows it.
+            guard var group = tabGroupsByID[groupID], let index = group.members.firstIndex(where: { $0.id == split.id }) else { return }
+            group.members[index] = .split(split)
+            writeTabGroup(group)
+            return
+        }
         guard let location = locateSplit(split.id) else { return }
         var entries = sectionEntries(for: location.section, spaceID: location.spaceID)
         // Wherever it sits: at the section's top level or inside a folder.
@@ -2096,8 +2210,11 @@ public final class SidebarStore {
             guard let removed = favoritesByProfile[owner]?.remove(at: index) else { return nil }
             return .tab(removed)
         }
-        if case .groupTab(let groupID) = lookupIndex()[id]?.place {
-            return removeFromTabGroup(id, groupID: groupID).map { .tab($0) }
+        switch lookupIndex()[id]?.place {
+        case .groupTab(let groupID), .groupSplit(let groupID):
+            return removeFromTabGroup(id, groupID: groupID)?.entry
+        default:
+            break
         }
         for space in spaces {
             var content = contentBySpace[space.id] ?? SpaceContent()
@@ -2171,11 +2288,24 @@ public final class SidebarStore {
             change(&favoritesByProfile[owner]![index])
             return true
         }
-        if case .groupTab(let groupID) = lookupIndex()[id]?.place {
-            guard var group = tabGroupsByID[groupID], let index = group.tabs.firstIndex(where: { $0.id == id }) else { return false }
-            change(&group.tabs[index])
-            writeTabGroup(group)
-            return true
+        if let groupID = lookupIndex()[id]?.place.tabGroupID {
+            guard var group = tabGroupsByID[groupID] else { return false }
+            for index in group.members.indices {
+                switch group.members[index] {
+                case .tab(var tab) where tab.id == id:
+                    change(&tab)
+                    group.members[index] = .tab(tab)
+                case .split(var split):
+                    guard let pane = split.tabs.firstIndex(where: { $0.id == id }) else { continue }
+                    change(&split.tabs[pane])
+                    group.members[index] = .split(split)
+                case .tab:
+                    continue
+                }
+                writeTabGroup(group)
+                return true
+            }
+            return false
         }
         for space in spaces {
             var content = contentBySpace[space.id] ?? SpaceContent()
@@ -2293,11 +2423,22 @@ public final class SidebarStore {
             if case .tabGroup = entry { return spaceContaining(entryID: entry.id) == spaceID }
             return section == .pinned || !entry.isFolder
         case .tabGroup(let groupID):
-            // Plain tabs whose pages are in the group's profile already.
-            guard case .tab(let tab) = entry, let group = tabGroupsByID[groupID] else { return false }
-            if tabGroupID(holding: tab.id) == groupID { return true }
-            let profileID = favoriteOwner(of: tab.id) ?? spaceContaining(tabID: tab.id).flatMap { space(withID: $0)?.profileID }
-            return profileID == group.profileID && splitContaining(tabID: tab.id) == nil
+            // A tab, or a split whole, whose pages are in the group's profile already
+            // (`profileID(ofTab:)`, for every pane: a split with one pane of another profile
+            // is refused whole). A pane never enters or leaves on its own.
+            guard let group = tabGroupsByID[groupID] else { return false }
+            switch entry {
+            case .tab(let tab):
+                guard paneSplitID(of: tab.id) == nil, lookupIndex()[tab.id] != nil else { return false }
+                if tabGroupID(holding: tab.id) == groupID { return true }
+                return profileID(ofTab: tab.id) == group.profileID
+            case .split(let split):
+                guard lookupIndex()[split.id] != nil, (2 ... SplitViewItem.maxPanes).contains(split.tabs.count) else { return false }
+                if tabGroupID(holding: split.id) == groupID { return true }
+                return split.tabs.allSatisfy { lookupIndex()[$0.id] != nil && profileID(ofTab: $0.id) == group.profileID }
+            case .easel, .folder, .tabGroup:
+                return false
+            }
         case .folder(let folderID):
             guard folder(withID: folderID) != nil, listedSpaceID(holding: folderID) != nil, folderID != entry.id else { return false }
             switch entry {

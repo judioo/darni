@@ -9,7 +9,8 @@ public enum SidebarTree {
         entries.flatMap { entry -> [SidebarEntry] in
             switch entry {
             case .folder(let folder): return leaves(folder.children)
-            case .tabGroup(let reference): return reference.group.tabs.map { .tab($0) }
+            // A group's split is one row, as a section's is.
+            case .tabGroup(let reference): return reference.group.members.map(\.entry)
             case .tab, .split, .easel: return [entry]
             }
         }
@@ -35,15 +36,15 @@ public enum SidebarTree {
         find(id, in: entries) != nil
     }
 
-    /// The entry with `id`: a row, or a tab inside a folder or a tab group.
+    /// The entry with `id`: a row, or a tab or split inside a folder or a tab group.
     public static func find(_ id: UUID, in entries: [SidebarEntry]) -> SidebarEntry? {
         for entry in entries {
             if entry.id == id { return entry }
             if case .folder(let folder) = entry, let found = find(id, in: folder.children) {
                 return found
             }
-            if case .tabGroup(let reference) = entry, let tab = reference.group.tabs.first(where: { $0.id == id }) {
-                return .tab(tab)
+            if case .tabGroup(let reference) = entry, let member = reference.group.member(withID: id) {
+                return member.entry
             }
         }
         return nil
@@ -75,7 +76,7 @@ public enum SidebarTree {
                let path = ancestorFolderIDs(of: id, in: folder.children) {
                 return [folder.id] + path
             }
-            if case .tabGroup(let reference) = entry, reference.group.tabs.contains(where: { $0.id == id }) {
+            if case .tabGroup(let reference) = entry, reference.group.member(withID: id) != nil {
                 return [reference.id]
             }
         }

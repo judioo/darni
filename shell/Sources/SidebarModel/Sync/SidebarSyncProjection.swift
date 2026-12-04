@@ -15,7 +15,7 @@ public struct SyncRecordBody: Equatable, Sendable {
 ///
 /// Synced: profiles, spaces (with their themes and archived state), favorites, pinned tabs,
 /// folders, splits in Favorites or Pinned, Boosts, tab groups (each
-/// group, its tabs, and the spaces' pinned rows for it), and each profile's
+/// group, its tabs, its splits' layouts, and the spaces' pinned rows for it), and each profile's
 /// ad and tracker blocking settings. Not synced: Today
 /// (unpinned) tabs and a space's Today row for a tab group, easels,
 /// selection, archive, closed-tab stack, Little Arc windows and other
@@ -157,12 +157,81 @@ public enum SidebarSyncProjection {
                 "name": .string(group.name),
                 "color": .string(group.color.rawValue),
             ])
+            // Every tab, panes included, exactly as before splits could be members: an item
+            // record of type `tab` under the group. No record an older build knows gains a field.
             let ranks = SyncRanks.normalized(group.tabs.map(\.sortRank))
             for (tab, rank) in zip(group.tabs, ranks) {
                 records[SyncRecordKind.item.recordName(for: tab.id)] = tabBody(tab, parent: .group(group.id), spaceID: nil, rank: rank)
             }
+            // Each split apart from them, naming its panes. Written from the same filtered
+            // groups, so an extension's group writes none before the handover (security S-7).
+            for split in group.splits {
+                records[SyncRecordKind.tabGroupSplit.recordName(for: split.id)] =
+                    SyncRecordBody(kind: .tabGroupSplit, values: tabGroupSplitValues(TabGroupSplitLayout(split), groupID: group.id))
+            }
         }
         return records
+    }
+
+    // MARK: - A tab group's split
+
+    /// The fields of a `SidebarTabGroupSplitRecord`. Not synced: pane focus (each Mac's own)
+    /// and the split's position (its first pane's place in the group).
+    static func tabGroupSplitValues(_ layout: TabGroupSplitLayout, groupID: TabGroup.ID) -> [String: SyncValue] {
+        [
+            "group": .string(groupID.uuidString.lowercased()),
+            "panes": .array(layout.panes.map { .string($0.uuidString.lowercased()) }),
+            "orientation": .string(layout.orientation.rawValue),
+            "widths": .array(layout.widths.map(SyncValue.number)),
+            "title": layout.title.map(SyncValue.string) ?? .null,
+            "customIcon": iconValue(layout.customIcon),
+        ]
+    }
+
+    /// A split record's group and layout, checked: `panes` two to four different ids,
+    /// `orientation` one of the two, `widths` finite, positive and as many as the panes
+    /// (security S-4). nil for anything else: such a record is kept, never shown and never
+    /// tombstoned (`canMaterialize`).
+    static func tabGroupSplit(id: UUID, values: [String: SyncValue]) -> (groupID: TabGroup.ID, layout: TabGroupSplitLayout)? {
+        guard let groupID = values["group"]?.stringValue.flatMap(UUID.init(uuidString:)),
+              case .array(let paneValues)? = values["panes"],
+              let orientation = values["orientation"]?.stringValue.flatMap(SplitLayoutOrientation.init(rawValue:)),
+              case .array(let widthValues)? = values["widths"] else { return nil }
+        let panes = paneValues.compactMap { $0.stringValue.flatMap(UUID.init(uuidString:)) }
+        let widths = widthValues.compactMap { value -> Double? in
+            if case .number(let width) = value, width.isFinite, width > 0 { return width }
+            return nil
+        }
+        let layout = TabGroupSplitLayout(id: id, orientation: orientation, panes: panes, widths: widths,
+                                         title: values["title"]?.stringValue, customIcon: icon(in: values))
+        guard panes.count == paneValues.count, layout.isWellFormed, widths.count == panes.count, panes.count == widthValues.count,
+              id != groupID else { return nil }
+        return (groupID, layout)
+    }
+
+    /// The ids a split record names as its panes, read loosely (for the rule below).
+    static func tabGroupSplitPaneIDs(_ values: [String: SyncValue]) -> [UUID] {
+        guard case .array(let panes)? = values["panes"] else { return [] }
+        return panes.compactMap { $0.stringValue.flatMap(UUID.init(uuidString:)) }
+    }
+
+    /// Whether this Mac may tombstone a split record it no longer shows (security S-3). A Mac
+    /// uploads in batches, so a split record can arrive before its panes do: a record this
+    /// Mac cannot show is never tombstoned for that alone. It is spent in two cases only:
+    ///
+    /// - the group's record is here and tombstoned;
+    /// - every pane it names is accounted for: this Mac holds that pane's record, alive
+    ///   (here or elsewhere) or tombstoned. Then nothing still on its way can make the
+    ///   split showable, and the split has ended: the person separated it here, or a pane
+    ///   was closed or moved out, on any Mac.
+    static func isSpentTabGroupSplit(_ payload: SyncRecordPayload, records: (String) -> SyncRecordPayload?) -> Bool {
+        let values = payload.values
+        if let groupID = values["group"]?.stringValue.flatMap(UUID.init(uuidString:)),
+           let group = records(SyncRecordKind.tabGroup.recordName(for: groupID)), !group.isAlive {
+            return true
+        }
+        let panes = tabGroupSplitPaneIDs(values)
+        return !panes.isEmpty && panes.allSatisfy { records(SyncRecordKind.item.recordName(for: $0)) != nil }
     }
 
     private static func extractEntries(
@@ -320,6 +389,8 @@ public enum SidebarSyncProjection {
         var pictures: [UUID: Data] = [:]
         var groups: [UUID: TabGroup] = [:]
         var blocking: [UUID: [String: SyncValue]] = [:]
+        /// Each group's split records that read, by record name.
+        var groupSplits: [UUID: [(name: String, layout: TabGroupSplitLayout)]] = [:]
         for (name, payload) in records where payload.isAlive {
             guard let (kind, id) = SyncRecordKind.parse(recordName: name) else { continue }
             switch kind {
@@ -331,6 +402,10 @@ public enum SidebarSyncProjection {
             case .spaceIcon: pictures[id] = SpaceIconImage.picture(fromSync: payload.values["picture"])
             case .tabGroup: groups[id] = tabGroup(id: id, values: payload.values)
             case .contentBlocking: blocking[id] = payload.values
+            case .tabGroupSplit:
+                if let split = tabGroupSplit(id: id, values: payload.values) {
+                    groupSplits[split.groupID, default: []].append((name, split.layout))
+                }
             case .item:
                 guard let parentKey = payload.values["parent"]?.stringValue, let parent = Parent(key: parentKey) else { continue }
                 items[id] = ItemRecord(
@@ -446,15 +521,29 @@ public enum SidebarSyncProjection {
             easels[target, default: []].append(.easel(ref))
         }
 
-        // Each group's tabs, in order, with this Mac's per-tab state.
+        // Each group's tabs, in order, with this Mac's per-tab state, and its splits,
+        // computed again from the records each time (security S-5): a split's panes are the
+        // ids its record names that are alive tabs of this group and that no record with an
+        // earlier name claimed. Two or more make the split, at its first such pane's place;
+        // fewer make none, and the panes are plain tabs. A record whose id is a row's is
+        // left unshown. Pane focus is this Mac's own.
+        let localFocus = Dictionary(snapshot.tabGroups.groups.flatMap(\.splits).map { ($0.id, $0.focusTabID) }, uniquingKeysWith: { first, _ in first })
         for (id, group) in groups {
             var group = group
-            group.tabs = (children[.group(id)] ?? []).compactMap { item -> Tab? in
+            let tabs = (children[.group(id)] ?? []).compactMap { item -> Tab? in
                 guard case .tab(var tab)? = makeEntry(item, local: local, claimed: claimed, children: { _ in [] }) else { return nil }
                 tab.setKind(.today)
                 tab.sortRank = item.rank
                 return tab
             }
+            let layouts = (groupSplits[id] ?? []).sorted { $0.name < $1.name }.map(\.layout)
+                .filter { !claimed.contains($0.id) && groups[$0.id] == nil }
+                .map { layout -> TabGroupSplitLayout in
+                    var layout = layout
+                    layout.focus = localFocus[layout.id]
+                    return layout
+                }
+            group.members = TabGroup.members(tabs: tabs, splits: layouts)
             groups[id] = group
         }
         let spaceProfile = Dictionary(spaces.map { ($0.id, $0.profileID) }, uniquingKeysWith: { first, _ in first })
@@ -695,6 +784,10 @@ public enum SidebarSyncProjection {
             return tabGroup(id: id, values: values) != nil
         case .contentBlocking:
             return contentBlocking(values: values) != nil
+        case .tabGroupSplit:
+            // Whether its values read. Whether it may be tombstoned once unshown is a
+            // further question, which needs the other records (`isSpentTabGroupSplit`).
+            return tabGroupSplit(id: id, values: values) != nil
         case .item:
             guard values["parent"]?.stringValue.flatMap(Parent.init(key:)) != nil else { return false }
             switch values["type"]?.stringValue {

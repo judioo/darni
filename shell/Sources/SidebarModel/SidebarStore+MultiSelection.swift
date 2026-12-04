@@ -316,16 +316,14 @@ extension SidebarStore {
         return createFolder(in: spaceID, containing: entries)
     }
 
-    /// Whether `split` can take `ids` as its panes: two to four plain tabs of
-    /// one space, none in a split or the strip.
+    /// Whether `split` can take `ids` as its panes: two to four plain tabs,
+    /// none in a split or the strip, each one that can share a split with the
+    /// first (`isSplitCandidate`: one space, or the first tab's group).
     public func canSplit(selection ids: [UUID]) -> Bool {
         let tabs = plainTabIDs(ids)
-        guard tabs.count == ids.count, (2 ... 4).contains(tabs.count), let first = tabs.first,
-              let space = spaceContaining(tabID: first) else { return false }
-        return tabs.allSatisfy {
-            splitContaining(tabID: $0) == nil && kind(of: $0) != .favorite && spaceContaining(tabID: $0) == space
-                && tabGroupID(holding: $0) == nil
-        }
+        guard tabs.count == ids.count, (2 ... 4).contains(tabs.count), Set(tabs).count == tabs.count, let first = tabs.first,
+              paneSplitID(of: first) == nil, kind(of: first) == .pinned || kind(of: first) == .today else { return false }
+        return tabs.dropFirst().allSatisfy { isSplitCandidate($0, joining: first) }
     }
 
     /// Open in Split View: the first tab's place becomes a split of all of

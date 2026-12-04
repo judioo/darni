@@ -58,8 +58,16 @@ extension SidebarStore {
                     groupReferences[reference.groupID, default: []].append(
                         TabGroupPlace(spaceID: spaceID, section: section, referenceID: reference.id)
                     )
-                    for tab in reference.group.tabs where index[tab.id] == nil {
-                        index[tab.id] = .init(entry: .tab(tab), place: .groupTab(groupID: reference.groupID))
+                    for member in reference.group.members {
+                        switch member {
+                        case .tab(let tab):
+                            if index[tab.id] == nil { index[tab.id] = .init(entry: .tab(tab), place: .groupTab(groupID: reference.groupID)) }
+                        case .split(let split):
+                            if index[split.id] == nil { index[split.id] = .init(entry: .split(split), place: .groupSplit(groupID: reference.groupID)) }
+                            for pane in split.tabs where index[pane.id] == nil {
+                                index[pane.id] = .init(entry: .tab(pane), place: .groupPane(groupID: reference.groupID, splitID: split.id))
+                            }
+                        }
                     }
                 case .tab, .easel:
                     break

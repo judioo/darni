@@ -43,9 +43,9 @@ extension SidebarStore {
     }
 
     /// A drop of `ids` on a tab group's row: true when one of them is a tab
-    /// that can join it.
+    /// or a split that can join it.
     public func canDropEntries(_ ids: [UUID], intoTabGroup groupID: TabGroup.ID) -> Bool {
-        plainTabIDs(ids).contains { canMove($0, intoTabGroup: groupID) }
+        topmostEntries(ids).contains { canMove($0, intoTabGroup: groupID) }
     }
 
     /// The dragged rows a favorites strip takes: plain tabs only.

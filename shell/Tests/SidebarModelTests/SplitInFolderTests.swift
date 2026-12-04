@@ -368,7 +368,10 @@ final class SplitInFolderTests: XCTestCase {
     }
 
     /// Every way a tab becomes a pane, tried with `outsider` on the folder's tab Docs and on the folder's split.
-    private func assertNoWayIntoASplit(_ outsider: UUID, _ f: Fixture, file: StaticString = #filePath, line: UInt = #line) {
+    /// `outsiderFirst`: false leaves out the one call that names the outsider first. A tab group's tab named
+    /// first is the anchor, and the split is then made in its group (`TabGroupSplitTests`), not in the folder.
+    private func assertNoWayIntoASplit(_ outsider: UUID, _ f: Fixture, outsiderFirst: Bool = true,
+                                       file: StaticString = #filePath, line: UInt = #line) {
         let store = f.store, before = store.makeSnapshot()
         XCTAssertFalse(store.canCombineIntoSplit(outsider, onto: f.docs.id), file: file, line: line)
         XCTAssertFalse(store.canCombineIntoSplit(outsider, onto: f.split.id), file: file, line: line)
@@ -387,7 +390,7 @@ final class SplitInFolderTests: XCTestCase {
         XCTAssertNil(store.stackEntries([outsider, f.mail.id], onto: f.docs.id), file: file, line: line)
         XCTAssertFalse(store.canSplit(selection: [f.docs.id, outsider]), file: file, line: line)
         XCTAssertNil(store.split(selection: [f.docs.id, outsider]), file: file, line: line)
-        XCTAssertNil(store.split(selection: [outsider, f.docs.id]), file: file, line: line)
+        if outsiderFirst { XCTAssertNil(store.split(selection: [outsider, f.docs.id]), file: file, line: line) }
         XCTAssertNil(store.createSplit(tabIDs: [f.docs.id, outsider], orientation: .horizontal), file: file, line: line)
         XCTAssertNil(store.createSplit(tabIDs: [outsider, f.docs.id], orientation: .horizontal), file: file, line: line)
         // Nothing moved and nothing was made.
@@ -464,9 +467,8 @@ final class SplitInFolderTests: XCTestCase {
         let favourite = f.store.addTab(kind: .favorite, title: "Fav", url: url("fav"))
         let grouped = f.store.addTab(kind: .today, title: "Grouped", url: url("grouped"))
         XCTAssertNotNil(f.store.createTabGroup(name: "Trip", in: f.space, containing: [grouped.id]))
-        for outsider in [favourite.id, grouped.id] {
-            assertNoWayIntoASplit(outsider, f)
-        }
+        assertNoWayIntoASplit(favourite.id, f)
+        assertNoWayIntoASplit(grouped.id, f, outsiderFirst: false)
         XCTAssertFalse(f.store.canCombineIntoSplit(f.a.id, onto: f.docs.id), "a pane of one split does not join another")
         XCTAssertNil(f.store.splitTab(f.a.id, with: f.docs.id))
         XCTAssertNil(f.store.createSplit(tabIDs: [f.docs.id, f.a.id], orientation: .horizontal))
