@@ -71,3 +71,35 @@ public struct ClosedTabStack: Equatable, Codable {
 
     public var canReopen: Bool { !records.isEmpty }
 }
+
+// MARK: - Clearing browsing data
+
+extension ClosedTabRecord {
+    /// The profile whose storage the closed tab's page used: a favourite's
+    /// strip owner, else its space's profile (`profileOfSpace`). Nil when the
+    /// space is gone: nothing then says whose it was.
+    public func storageProfileID(profileOfSpace: (Space.ID) -> Profile.ID?) -> Profile.ID? {
+        if case .favorite(let owner, _) = placement { return owner }
+        return profileOfSpace(spaceID)
+    }
+}
+
+extension ClosedTabStack {
+    /// Clearing browsing data: forgets the closed tabs of `profileID`'s
+    /// storage, or every closed tab when `profileID` is nil. A closed tab whose
+    /// profile can't be told goes too: leaving a cleared address behind is
+    /// the wrong direction. Returns how many were forgotten.
+    @discardableResult
+    public mutating func forgetForClear(ofProfile profileID: Profile.ID?, profileOfSpace: (Space.ID) -> Profile.ID?) -> Int {
+        let before = records.count
+        if let profileID {
+            records.removeAll { record in
+                guard let owner = record.storageProfileID(profileOfSpace: profileOfSpace) else { return true }
+                return owner == profileID
+            }
+        } else {
+            records.removeAll()
+        }
+        return before - records.count
+    }
+}

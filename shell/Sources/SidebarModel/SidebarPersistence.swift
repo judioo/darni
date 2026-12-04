@@ -244,9 +244,7 @@ public final class SidebarFilePersistence: SidebarPersisting {
         guard !FileManager.default.fileExists(atPath: arcTwinRepairMarkerURL.path) else { return snapshot }
         let (repaired, report) = ArcTwinSpaces.repair(snapshot)
         if report.changed {
-            let stamp = SidebarBackup.stamp(Date())
-            let backup = fileURL.deletingLastPathComponent()
-                .appendingPathComponent("sidebar.before-arc-twin-repair-\(stamp).json", isDirectory: false)
+            let backup = SidebarBackup.arcTwinRepairCopy(besides: fileURL, stamp: SidebarBackup.stamp(Date()))
             guard (try? data.write(to: backup, options: [.withoutOverwriting])) != nil,
                   let encoded = try? encoder.encode(repaired),
                   (try? encoded.write(to: fileURL, options: [.atomic])) != nil else { return snapshot }
@@ -262,9 +260,7 @@ public final class SidebarFilePersistence: SidebarPersisting {
     }
 
     private func quarantineCorruptPersistedFile() {
-        let stamp = Int(Date().timeIntervalSince1970)
-        let backup = fileURL.deletingLastPathComponent()
-            .appendingPathComponent("sidebar.corrupt-\(stamp).json", isDirectory: false)
+        let backup = SidebarBackup.corruptCopy(besides: fileURL, stamp: String(Int(Date().timeIntervalSince1970)))
         try? FileManager.default.moveItem(at: fileURL, to: backup)
     }
 
@@ -345,6 +341,28 @@ public enum SidebarBackup {
         fileURL.deletingLastPathComponent().appendingPathComponent("Backups", isDirectory: true)
     }
 
+    // MARK: The copies of the sidebar file
+
+    /// The names of every copy of the sidebar file Darni keeps. Each is written by one
+    /// path and found again by `copies(besides:)` (Clear Browsing Data forgets closed tabs
+    /// in all of them): a new kind of copy is named here and listed there.
+    /// - `Backups/sidebar-<reason>-<time>.json`: `write(_:besides:reason:now:)`.
+    static let backupPrefix = "sidebar-"
+    /// - Beside the file, the file as it was before the duplicate-space repair.
+    static let arcTwinRepairPrefix = "sidebar.before-arc-twin-repair-"
+    /// - Beside the file, a file the recovery could not read, set aside.
+    static let corruptPrefix = "sidebar.corrupt-"
+
+    /// Where the file as it was before the duplicate-space repair is kept.
+    static func arcTwinRepairCopy(besides fileURL: URL, stamp: String) -> URL {
+        fileURL.deletingLastPathComponent().appendingPathComponent("\(arcTwinRepairPrefix)\(stamp).json", isDirectory: false)
+    }
+
+    /// Where a file the recovery could not read is set aside.
+    static func corruptCopy(besides fileURL: URL, stamp: String) -> URL {
+        fileURL.deletingLastPathComponent().appendingPathComponent("\(corruptPrefix)\(stamp).json", isDirectory: false)
+    }
+
     static func stamp(_ date: Date) -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -357,7 +375,7 @@ public enum SidebarBackup {
     /// (put it in place of sidebar.json, with ReArc quit, to go back to it).
     @discardableResult
     public static func write(_ snapshot: SidebarSnapshot, besides fileURL: URL, reason: String, now: Date = Date()) throws -> URL {
-        try save(snapshot.withoutExtensionGroups(), named: "sidebar-\(reason)", besides: fileURL, now: now)
+        try save(snapshot.withoutExtensionGroups(), named: "\(backupPrefix)\(reason)", besides: fileURL, now: now)
     }
 
     /// `Backups/icloud-profile-before-delete-<time>.json`: iCloud's records

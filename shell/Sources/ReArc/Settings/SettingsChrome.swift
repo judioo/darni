@@ -153,6 +153,19 @@ struct SettingsHeader: View {
     }
 }
 
+/// A box's small note below it (what Clear Browsing Data keeps).
+struct SettingsFootnote: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 11))
+            .foregroundStyle(SettingsColors.tertiary)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, SettingsMetrics.rowInset)
+    }
+}
+
 /// Plain text between boxes (Links' and Profiles' introductions).
 struct SettingsIntro: View {
     let text: String

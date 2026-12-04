@@ -134,6 +134,9 @@ final class EngineHost {
     /// Tests make every engine themselves here (a tab's, a private page's, a Peek's), so the
     /// model's own paths to a new engine are what they count. Nil outside tests.
     @ObservationIgnored var makeEngineForTesting: ((EngineProfileContext, EngineRole, UUID, UUID?) -> any WebEngine)?
+    /// Tests stand in for Chromium's WebUI here, so its pages' rows and commands run with no
+    /// engine. Nil outside tests.
+    @ObservationIgnored var navigationSchemesForTesting: NavigationURLPolicy.EngineSchemes?
 
     /// The single place that picks the concrete engine type (`EngineChoice`).
     /// In a Chromium build a page is Chromium whenever the engine runs in the
@@ -193,6 +196,7 @@ final class EngineHost {
     /// URLs the running engine admits beyond the base set; Chromium WebUI and
     /// view-source need ABI 1.5 with `navigation_extended`.
     var navigationSchemes: NavigationURLPolicy.EngineSchemes {
+        if let navigationSchemesForTesting { return navigationSchemesForTesting }
         #if REARC_CHROMIUM
         if let runtime = ChromiumRuntime.running {
             return runtime.capabilities.navigationSchemes
