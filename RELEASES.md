@@ -24,6 +24,20 @@ that adds the entry, so write it as the last commit before the release, with
 Merged since the last release and not yet in a build. The next release's entry takes these
 lines and this section starts empty again.
 
+## Darni 2026.1204.2024 — 2026-12-04
+
+**Changed**
+- Moving a tab to another profile now asks with a Darni prompt instead of the system's alert. The
+  same goes for changing a space's profile and for Little Darni's Open in. While the prompt is up,
+  the window's own commands wait for your answer, and a held Return can't answer it by accident.
+  If you close the tab it's asking about, the question goes away.
+
+**Fixed**
+- After you click a tab, switch tabs with a shortcut, close a tab or change space, typing goes to
+  the page. In a private window, pressing Return in the address field also gives the page the
+  keyboard.
+- Drops between two windows no longer land a row off from where you dropped it.
+
 ## Darni 2026.1204.1940 — 2026-12-04
 
 **New**
