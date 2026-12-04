@@ -370,7 +370,8 @@ private struct PrivateTabRow: View {
             activity: engine.activity,
             onSelect: { model.clickPrivateTabRow(tab.id, in: window) },
             onClose: { model.closePrivateTab(tab.id, in: window) },
-            closeKind: .unloadFavorite
+            closeKind: .unloadFavorite,
+            showsHelp: !model.questionCovers(sidebar: window.sidebarID)
         ) {
             Button("Close Tab") { model.closePrivateTab(tab.id, in: window) }
             Button("Reload") { engine.reload() }
