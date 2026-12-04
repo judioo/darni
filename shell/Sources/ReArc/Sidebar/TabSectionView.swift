@@ -149,8 +149,7 @@ struct SidebarEntryRow: View, Equatable {
                 onRename: { model.beginRename(.tab(tab.id)) },
                 rename: SidebarRowRename(row: tab.id, model: model),
                 isMultiSelected: isMultiSelected(tab.id),
-                isKeptFromAutoArchive: model.store.isKeptFromAutoArchive(tab.id),
-                showsHelp: !model.questionCovers(sidebar: window)
+                isKeptFromAutoArchive: model.store.isKeptFromAutoArchive(tab.id)
             ) {
                 TabContextMenu(model: model, tab: tab)
             }
@@ -175,8 +174,7 @@ struct SidebarEntryRow: View, Equatable {
                 isExpanded: model.store.isTabGroupExpanded(reference.id),
                 isDropTarget: isDropInto,
                 onToggle: click(reference.id) { model.toggleTabGroupExpanded(reference.id) },
-                onNewTab: { model.newTab(inGroup: reference.groupID) },
-                showsHelp: !model.questionCovers(sidebar: window)
+                onNewTab: { model.newTab(inGroup: reference.groupID) }
             ) {
                 TabGroupContextMenu(model: model, reference: reference)
             }
@@ -527,7 +525,7 @@ struct SectionEndDropZone: View {
                     if isMini {
                         Image(systemName: miniSymbol)
                             .font(.system(size: 11, weight: .medium))
-                            .help(placeholder)
+                            .darniHelp(placeholder)
                     } else {
                         Text(placeholder)
                             .font(.caption)

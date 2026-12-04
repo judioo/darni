@@ -275,7 +275,7 @@ private struct FavoriteIconView: View {
                         .padding(2)
                         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 3))
                         .offset(x: 2, y: 2)
-                        .help("Playing in Picture in Picture")
+                        .darniHelp("Playing in Picture in Picture")
                         .accessibilityLabel("Picture in Picture")
                 }
             }
@@ -290,7 +290,7 @@ private struct FavoriteIconView: View {
                     }
                 }
             }
-            .help(stacks ? MiniSidebarTooltip.text(title: tab.displayTitle, url: tab.url, isUnloaded: isUnloaded) : tab.displayTitle)
+            .darniHelp(stacks ? MiniSidebarTooltip.text(title: tab.displayTitle, url: tab.url, isUnloaded: isUnloaded) : tab.displayTitle)
             .onHover { isHovering = $0 }
     }
 }

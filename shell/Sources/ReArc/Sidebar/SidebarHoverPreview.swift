@@ -60,7 +60,9 @@ final class SidebarHoverPreview: NSObject, NSPopoverDelegate {
     }
 
     /// A question of Darni's dims the row's window (`DarniConfirm`): no card shows over
-    /// the dimming. On screen, 2026-12-04, a row's card still came up over it.
+    /// the dimming. On screen, 2026-12-04, a row's card still came up over it. The same
+    /// rule as a row's tooltip (`BrowserViewModel.questionCovers(sidebar:)`, `darniHelp`),
+    /// from the row's AppKit cell rather than its sidebar's id.
     static func questionCovers(_ row: NSView?) -> Bool {
         DarniQuestions.shared.isUp(in: row?.window)
     }

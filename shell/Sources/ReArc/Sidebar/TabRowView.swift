@@ -38,9 +38,6 @@ struct TabRowView<Menu: View>: View {
     var isMultiSelected = false
     /// A Today tab marked "Keep from Auto-Archive": a small quiet glyph says so.
     var isKeptFromAutoArchive = false
-    /// False while a question of Darni's dims the row's window (`DarniConfirm`): the row
-    /// shows no tooltip over the dimming, as it shows no hover card (`SidebarHoverPreview`).
-    var showsHelp = true
     @ViewBuilder let menu: () -> Menu
 
     @State private var isHovering = false
@@ -91,20 +88,20 @@ struct TabRowView<Menu: View>: View {
                     Circle()
                         .fill(Color.accentColor)
                         .frame(width: 6, height: 6)
-                        .rowHelp(showsHelp, "New activity since you last looked")
+                        .darniHelp("New activity since you last looked")
                         .accessibilityLabel("Unread")
                 }
 
                 Spacer(minLength: 0)
             }
             .contentShape(Rectangle())
-            .rowHelp(showsHelp, tooltip)
+            .darniHelp(tooltip)
 
             if let debuggerHelp {
                 Image(systemName: DebuggerMarker.symbol)
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(DebuggerMarker.color)
-                    .rowHelp(showsHelp, debuggerHelp)
+                    .darniHelp(debuggerHelp)
                     .accessibilityLabel(debuggerHelp)
             }
 
@@ -115,7 +112,7 @@ struct TabRowView<Menu: View>: View {
                     .font(.system(size: AutoArchiveKeepMark.pointSize, weight: .medium))
                     .foregroundStyle(chrome.secondaryText)
                     .opacity(AutoArchiveKeepMark.opacity)
-                    .rowHelp(showsHelp, AutoArchiveKeepChoice.indicatorHelp)
+                    .darniHelp(AutoArchiveKeepChoice.indicatorHelp)
                     .accessibilityLabel(AutoArchiveKeepChoice.indicatorHelp)
             }
 
@@ -128,7 +125,7 @@ struct TabRowView<Menu: View>: View {
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
-                .rowHelp(showsHelp, "Playing in Picture in Picture — click to bring the video back")
+                .darniHelp("Playing in Picture in Picture — click to bring the video back")
                 .accessibilityLabel("Picture in Picture")
             }
 
@@ -141,7 +138,7 @@ struct TabRowView<Menu: View>: View {
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
-                .rowHelp(showsHelp, isMuted ? "Unmute tab" : "Mute tab")
+                .darniHelp(isMuted ? "Unmute tab" : "Mute tab")
             }
 
             if isHovering, let onReset {
@@ -152,7 +149,7 @@ struct TabRowView<Menu: View>: View {
                         .frame(width: 16, height: 16)
                 }
                 .buttonStyle(.plain)
-                .rowHelp(showsHelp, "Back to the pinned URL (\(tab.savedURL?.host() ?? "saved page"))")
+                .darniHelp("Back to the pinned URL (\(tab.savedURL?.host() ?? "saved page"))")
             }
 
             // Arc keeps ✕ up while the row is being renamed, pointer or not.
@@ -173,7 +170,7 @@ struct TabRowView<Menu: View>: View {
                         .padding(.trailing, -3)
                 }
                 .buttonStyle(.plain)
-                .rowHelp(showsHelp, "\(closeKind.buttonLabel) ⌘W")
+                .darniHelp("\(closeKind.buttonLabel) ⌘W")
                 .accessibilityLabel(closeKind.buttonLabel)
             }
         }
@@ -208,13 +205,5 @@ struct TabRowView<Menu: View>: View {
         // stays its own element.
         .accessibilityElement(children: rename == nil ? .combine : .contain)
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
-    }
-}
-
-extension View {
-    /// A row's tooltip, or none while `shown` is false (`TabRowView.showsHelp`,
-    /// `TabGroupRowView.showsHelp`).
-    func rowHelp(_ shown: Bool, _ text: String) -> some View {
-        help(shown ? text : "")
     }
 }

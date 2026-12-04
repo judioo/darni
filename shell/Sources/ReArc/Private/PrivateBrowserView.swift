@@ -106,6 +106,8 @@ struct PrivateBrowserWindowView: View {
         // The private theme, the same in light and dark appearance (`PrivateWindowTheme`).
         .background(ThemeLayerView(theme: PrivateWindowTheme.theme, dark: true).ignoresSafeArea())
         .privateWindowLook()
+        // No tooltip over a question's dimming, as in a browser window (`darniHelp`).
+        .coversHelpUnderQuestion(model, sidebar: sidebar)
         .background(PrivateWindowReader(window: window))
         .background(WindowKeyObserver(onBecameKey: { model.privateWindowBecameKey(window.id) }, onClose: {}))
         // The traffic lights where a browser window has them, level with back, forward and
@@ -370,8 +372,7 @@ private struct PrivateTabRow: View {
             activity: engine.activity,
             onSelect: { model.clickPrivateTabRow(tab.id, in: window) },
             onClose: { model.closePrivateTab(tab.id, in: window) },
-            closeKind: .unloadFavorite,
-            showsHelp: !model.questionCovers(sidebar: window.sidebarID)
+            closeKind: .unloadFavorite
         ) {
             Button("Close Tab") { model.closePrivateTab(tab.id, in: window) }
             Button("Reload") { engine.reload() }

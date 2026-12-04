@@ -258,7 +258,7 @@ struct FolderRowView<Menu: View>: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help("Close This Folder")
+                .darniHelp("Close This Folder")
                 .accessibilityLabel("Close This Folder")
             }
         }

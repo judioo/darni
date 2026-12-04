@@ -950,6 +950,7 @@ struct SidebarListCell: View {
             .tint(context.tint)
             .environment(\.themeChrome, context.chrome)
             .environment(\.sidebarWindow, context.window)
+            .coversHelpUnderQuestion(model, sidebar: context.window)
             .environment(\.spacePager, context.pager)
             .environment(\.colorScheme, context.colorScheme)
             .environment(\.isMiniSidebar, context.isMini)

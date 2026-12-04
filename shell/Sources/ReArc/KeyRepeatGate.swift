@@ -24,8 +24,11 @@ final class KeyRepeatGate {
     private(set) var pressed: UInt16?
     private var observer: NSObjectProtocol?
 
-    init() {
-        // Every stock menu: a context menu, a pop-up's, the menu bar's.
+    /// Listens from now for every stock menu: a context menu, a pop-up's, the menu bar's.
+    /// Called when the shell's key monitor is installed (`installTabSwitcherMonitor`), so the
+    /// gate hears menus from the moment it is asked about keys. A second call does nothing.
+    func start() {
+        guard observer == nil else { return }
         observer = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil,
                                                           queue: nil) { [weak self] _ in self?.menuOpened() }
     }
@@ -45,6 +48,6 @@ final class KeyRepeatGate {
         return pressed == event.keyCode
     }
 
-    /// For a test: as at launch.
+    /// For a test: no press noted, as at launch. It keeps listening once started.
     func reset() { pressed = nil }
 }

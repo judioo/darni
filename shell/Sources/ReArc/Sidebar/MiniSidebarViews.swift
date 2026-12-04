@@ -99,7 +99,7 @@ private struct MiniBadgeButton: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .help(help)
+        .darniHelp(help)
         .accessibilityLabel(help)
     }
 }
@@ -249,7 +249,7 @@ struct MiniTabRowView<Menu: View>: View {
         }
         .modifier(MiniRowHighlight(isSelected: isSelected, isMultiSelected: isMultiSelected, isHovering: isHovering,
                                    isDropTarget: isDropTarget))
-        .help(MiniSidebarTooltip.text(title: tab.displayTitle, url: tab.url, isUnloaded: isUnloaded))
+        .darniHelp(MiniSidebarTooltip.text(title: tab.displayTitle, url: tab.url, isUnloaded: isUnloaded))
         .gesture(TapGesture().onEnded(onSelect))
         .simultaneousGesture(TapGesture(count: 2).onEnded { onRename?() })
         .onHover { isHovering = $0 }
@@ -294,7 +294,7 @@ struct MiniFolderRowView<Menu: View>: View {
             EmptyView()
         }
         .modifier(MiniRowHighlight(isMultiSelected: isMultiSelected, isHovering: isHovering, isDropTarget: isDropTarget))
-        .help(folder.title)
+        .darniHelp(folder.title)
         .gesture(TapGesture().onEnded {
             SidebarListController.toggleDisclosure(isExpanded: isExpanded, reduceMotion: reduceMotion, onToggle)
         })
@@ -337,7 +337,7 @@ struct MiniTabGroupRowView<Menu: View>: View {
             EmptyView()
         }
         .modifier(MiniRowHighlight(isHovering: isHovering, isDropTarget: isDropTarget))
-        .help("\(name), \(TabGroup.countText(tabCount))")
+        .darniHelp("\(name), \(TabGroup.countText(tabCount))")
         .gesture(TapGesture().onEnded {
             SidebarListController.toggleDisclosure(isExpanded: isExpanded, reduceMotion: reduceMotion, onToggle)
         })
@@ -394,7 +394,7 @@ struct MiniSplitRowView<Menu: View>: View {
         }
         .modifier(MiniRowHighlight(isSelected: isSelected, isMultiSelected: isMultiSelected, isHovering: isHovering,
                                    isDropTarget: isDropTarget))
-        .help(tooltip)
+        .darniHelp(tooltip)
         .gesture(TapGesture().onEnded(onSelect))
         .simultaneousGesture(TapGesture(count: 2).onEnded { isRenaming = true })
         .onHover { isHovering = $0 }
@@ -438,7 +438,7 @@ struct MiniEaselRowView<Menu: View>: View {
             EmptyView()
         }
         .modifier(MiniRowHighlight(isSelected: isSelected, isHovering: isHovering))
-        .help(title)
+        .darniHelp(title)
         .onTapGesture(perform: onSelect)
         .onHover { isHovering = $0 }
         .contextMenu { menu() }
@@ -534,7 +534,7 @@ struct MiniSpaceHeaderView: View {
         .onHover { isHovering = $0 }
         // A right-click opens the same menu, as on the full header.
         .contextMenu { menu }
-        .help(model.store.container(ofSpace: space.id) == nil ? space.name : "\(space.name) · \(ContainerChip.help)")
+        .darniHelp(model.store.container(ofSpace: space.id) == nil ? space.name : "\(space.name) · \(ContainerChip.help)")
         .accessibilityLabel("Space: \(space.name)")
         .accessibilityHint("Opens the space menu")
     }
@@ -596,7 +596,7 @@ struct MiniNewTabRowView: View {
         .modifier(MiniRowHighlight(isHovering: isHovering))
         .onTapGesture(perform: action)
         .onHover { isHovering = $0 }
-        .help("New Tab (⌘T)")
+        .darniHelp("New Tab (⌘T)")
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("New Tab")
         .accessibilityAddTraits(.isButton)
@@ -744,7 +744,7 @@ struct MiniBottomBar: View {
             }
             LibraryButton(isRevealed: false) { model.toggleLibrary(in: window) } onHover: { _ in }
                 .frame(width: LibraryButton.chipSize, height: LibraryButton.chipSize)
-                .help("View Library")
+                .darniHelp("View Library")
                 .accessibilityLabel("Library")
             MiniSpaceSwitcher(model: model, current: model.space(in: window))
             Button { showingPlusMenu.toggle() } label: {
@@ -755,7 +755,7 @@ struct MiniBottomBar: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("New Space, Folder, Easel, Boost, Split or Tab")
+            .darniHelp("New Space, Folder, Easel, Boost, Split or Tab")
             .accessibilityLabel(showingPlusMenu ? "Close Menu" : "New")
             .popover(isPresented: $showingPlusMenu, arrowEdge: .trailing) {
                 PlusMenuPanel(sections: plusMenu) { showingPlusMenu = false }
@@ -818,7 +818,7 @@ private struct MiniSpaceSwitcher: View {
             model.cycleSpace(forward: forward)
         })
         .contextMenu { SpaceContextMenu(model: model, space: current) }
-        .help("\(current.name) — click for spaces, scroll to switch")
+        .darniHelp("\(current.name) — click for spaces, scroll to switch")
         .accessibilityLabel("Space: \(current.name)")
     }
 

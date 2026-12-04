@@ -96,6 +96,7 @@ final class DarniQuestionWindowTests: XCTestCase {
         let realClock = DarniConfirmKeyView.clock
         DarniConfirmKeyView.clock = { [clock] in clock.now }
         addTeardownBlock { @MainActor in DarniConfirmKeyView.clock = realClock }
+        KeyRepeatGate.shared.start()
         KeyRepeatGate.shared.reset()
         return Shop(model: model, tab: tab, home: home, workSpace: store.spaces(in: work.id)[0].id)
     }
@@ -998,7 +999,7 @@ final class DarniQuestionWindowTests: XCTestCase {
         let gate = try XCTUnwrap(monitor.range(of: "guard KeyRepeatGate.shared.passes(event) else { return nil }"))
         let question = try XCTUnwrap(monitor.range(of: "if questionTakesKey(event) { return event }"))
         XCTAssertTrue(gate.lowerBound < question.lowerBound, "before any of the shell's key handling")
-        XCTAssertTrue(monitor.contains("_ = KeyRepeatGate.shared"), "listening from the moment the monitor is")
+        XCTAssertTrue(monitor.contains("KeyRepeatGate.shared.start()"), "listening from the moment the monitor is")
         let menu = try String(contentsOf: sources.appendingPathComponent("DarniMenu/DarniMenuPanel.swift"), encoding: .utf8)
         XCTAssertTrue(menu.contains("KeyRepeatGate.shared.menuOpened()"), "a Darni menu says it opened")
         let code = try String(contentsOf: sources.appendingPathComponent("KeyRepeatGate.swift"), encoding: .utf8)
@@ -1019,17 +1020,114 @@ final class DarniQuestionWindowTests: XCTestCase {
         XCTAssertFalse(shop.model.questionCovers(sidebar: b.id), "another window's rows keep theirs")
         try waitForCard(in: a).keyDown(with: key(53))
         XCTAssertFalse(shop.model.questionCovers(sidebar: a.id), "answered: the tooltips are back")
+    }
 
+    /// The window says the rule once (`coversHelpUnderQuestion`), in a view's body as a
+    /// window's root and a list cell do, and what is under it reads it as the question goes
+    /// up and down: the environment follows `DarniQuestions`.
+    func testTheWindowsTooltipRuleFollowsTheQuestion() throws {
+        let shop = makeShop()
+        let a = open(shop), b = open(shop)
+        becomeKey(a, shop)
+        let seenA = HelpCoverProbe.Seen(), seenB = HelpCoverProbe.Seen()
+        for (win, seen) in [(a, seenA), (b, seenB)] {
+            let probe = NSHostingView(rootView: HelpCoverRoot(model: shop.model, sidebar: win.id, seen: seen))
+            probe.frame = NSRect(x: 0, y: 0, width: 10, height: 10)
+            win.window.contentView?.addSubview(probe, positioned: .below, relativeTo: nil)
+        }
+        XCTAssertTrue(TestWait.until("the probes drew", timeout: 5) { seenA.covered == false && seenB.covered == false })
+        shop.ask()
+        XCTAssertTrue(TestWait.until("window a's rows hide their tooltips", timeout: 5) { seenA.covered == true })
+        XCTAssertEqual(seenB.covered, false, "another window's rows keep theirs")
+        try waitForCard(in: a).keyDown(with: key(53))
+        XCTAssertTrue(TestWait.until("answered: the tooltips are back", timeout: 5) { seenA.covered == false })
+    }
+
+    // MARK: Every row kind's tooltips (security: no tooltip over the dimming)
+
+    /// The one `darniHelp` hides a tooltip under a question as under a Darni menu, and the
+    /// rule is said once where each kind of sidebar is drawn.
+    func testTheOneDarniHelpAndWhereTheWindowSaysTheRule() throws {
+        XCTAssertTrue(try source("DarniMenu/DarniMenuPanel.swift").contains("content.help(DarniMenuPresenter.shared.isOpen || questionCovers ? \"\" : text)"))
+        XCTAssertFalse(try source("Sidebar/TabRowView.swift").contains("func rowHelp"), "one tooltip helper, not two")
+        XCTAssertTrue(try source("BrowserView.swift").contains(".coversHelpUnderQuestion(model, sidebar: windowID)"), "a browser window")
+        XCTAssertTrue(try source("Sidebar/SidebarListTable.swift").contains(".coversHelpUnderQuestion(model, sidebar: context.window)"),
+                      "each list cell: an AppKit cell does not inherit the window's environment")
+        XCTAssertTrue(try source("Private/PrivateBrowserView.swift").contains(".coversHelpUnderQuestion(model, sidebar: sidebar)"), "a private window")
+    }
+
+    func testATabRowHidesItsTooltipsUnderAQuestion() throws {
+        try assertTooltipsFollowTheRule(in: "Sidebar/TabRowView.swift", view: "TabRowView", showing: [".darniHelp(tooltip)", ".darniHelp(debuggerHelp)"])
+        // A private window's tab row is a `TabRowView` too, with no tooltip of its own.
+        try assertTooltipsFollowTheRule(in: "Private/PrivateBrowserView.swift", view: "PrivateTabRow", showing: ["TabRowView("])
+    }
+
+    func testAFolderRowHidesItsTooltipsUnderAQuestion() throws {
+        try assertTooltipsFollowTheRule(in: "Sidebar/SidebarIcons.swift", view: "FolderRowView", showing: [".darniHelp(\"Close This Folder\")"])
+    }
+
+    /// A full-width easel row has no tooltip of its own; the mini sidebar's does.
+    func testAnEaselRowHidesItsTooltipsUnderAQuestion() throws {
+        XCTAssertFalse(try source("Sidebar/EaselRowView.swift").contains(".help("), "nothing to show over the dimming")
+        try assertTooltipsFollowTheRule(in: "Sidebar/MiniSidebarViews.swift", view: "MiniEaselRowView", showing: [".darniHelp(title)"])
+    }
+
+    func testASplitRowHidesItsTooltipsUnderAQuestion() throws {
+        try assertTooltipsFollowTheRule(in: "Sidebar/SplitRowView.swift", view: "SplitRowView",
+                                        showing: [".darniHelp(\"\\(split.displayTitle)\\nDouble-click to rename\")"])
+        // Its panes' chips, in the same file.
+        try assertTooltipsFollowTheRule(in: "Sidebar/SplitRowView.swift", view: "SplitPaneChip",
+                                        showing: [".darniHelp(\"Close pane (⌥-click to unsplit)\")"])
+    }
+
+    func testAFavouritesTileHidesItsTooltipsUnderAQuestion() throws {
+        try assertTooltipsFollowTheRule(in: "Sidebar/FavoritesRowView.swift", view: "FavoriteIconView",
+                                        showing: [".darniHelp(stacks ? MiniSidebarTooltip.text(", ".darniHelp(\"Playing in Picture in Picture\")"])
+    }
+
+    func testATabGroupHeaderHidesItsTooltipsUnderAQuestion() throws {
+        try assertTooltipsFollowTheRule(in: "Sidebar/TabGroupViews.swift", view: "TabGroupRowView",
+                                        showing: [".darniHelp(\"\\(name), \\(TabGroup.countText(tabCount))\")", ".darniHelp(\"New Tab in Group\")"])
+    }
+
+    /// Every row of the mini sidebar, the group's among them, and its space header.
+    func testEveryMiniSidebarRowHidesItsTooltipsUnderAQuestion() throws {
+        XCTAssertFalse(try source("Sidebar/MiniSidebarViews.swift").contains(".help("), "no tooltip of the mini sidebar is left out")
+        let rows: [(String, String)] = [
+            ("MiniTabRowView", ".darniHelp(MiniSidebarTooltip.text(title: tab.displayTitle"),
+            ("MiniFolderRowView", ".darniHelp(folder.title)"),
+            ("MiniTabGroupRowView", ".darniHelp(\"\\(name), \\(TabGroup.countText(tabCount))\")"),
+            ("MiniSplitRowView", ".darniHelp(tooltip)"),
+            ("MiniEaselRowView", ".darniHelp(title)"),
+            ("MiniSpaceHeaderView", ".darniHelp(model.store.container(ofSpace: space.id) == nil"),
+            ("MiniNewTabRowView", ".darniHelp(\"New Tab (⌘T)\")"),
+        ]
+        for (view, tooltip) in rows {
+            try assertTooltipsFollowTheRule(in: "Sidebar/MiniSidebarViews.swift", view: view, showing: [tooltip])
+        }
+        XCTAssertTrue(try source("Sidebar/TabSectionView.swift").contains(".darniHelp(placeholder)"), "a mini row's drop placeholder")
+    }
+
+    /// The source of a file under `Sources/ReArc`.
+    private func source(_ path: String) throws -> String {
         let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources/ReArc")
-        let row = try String(contentsOf: sources.appendingPathComponent("Sidebar/TabRowView.swift"), encoding: .utf8)
-        XCTAssertFalse(row.contains(".help("), "every tooltip of the row goes through rowHelp")
-        XCTAssertTrue(row.contains(".rowHelp(showsHelp, tooltip)"), "the title and address")
-        XCTAssertTrue(row.contains("help(shown ? text : \"\")"))
-        let section = try String(contentsOf: sources.appendingPathComponent("Sidebar/TabSectionView.swift"), encoding: .utf8)
-        XCTAssertTrue(section.contains("showsHelp: !model.questionCovers(sidebar: window)"), "a browser window's rows")
-        let privateRows = try String(contentsOf: sources.appendingPathComponent("Private/PrivateBrowserView.swift"), encoding: .utf8)
-        XCTAssertTrue(privateRows.contains("showsHelp: !model.questionCovers(sidebar: window.sidebarID)"), "a private window's rows")
+        return try String(contentsOf: sources.appendingPathComponent(path), encoding: .utf8)
+    }
+
+    /// `view`'s declaration in `path` writes every tooltip as `darniHelp`, these among them.
+    private func assertTooltipsFollowTheRule(in path: String, view: String, showing tooltips: [String],
+                                             file: StaticString = #filePath, line: UInt = #line) throws {
+        let code = try source(path)
+        let start = try XCTUnwrap(code.range(of: "struct \(view)"), "\(view) in \(path)", file: file, line: line)
+        // Up to the next type declared at the top level, private or not.
+        let end = ["\nstruct ", "\nprivate struct ", "\nextension ", "\nenum "]
+            .compactMap { code.range(of: $0, range: start.upperBound ..< code.endIndex)?.lowerBound }.min() ?? code.endIndex
+        let declaration = code[start.lowerBound ..< end]
+        XCTAssertFalse(declaration.contains(".help("), "\(view): every tooltip goes through darniHelp", file: file, line: line)
+        for tooltip in tooltips {
+            XCTAssertTrue(declaration.contains(tooltip), "\(view): \(tooltip)", file: file, line: line)
+        }
     }
 
     // MARK: The same two rules for "Delete tab group?" (merge of 1206)
@@ -1096,18 +1194,6 @@ final class DarniQuestionWindowTests: XCTestCase {
         try waitForCard(in: a).keyDown(with: key(53))
         XCTAssertFalse(shop.model.questionCovers(sidebar: a.id), "answered: the tooltips are back")
         assertGroupKept(shop, group, "Esc")
-
-        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources/ReArc/Sidebar")
-        let groups = try String(contentsOf: sources.appendingPathComponent("TabGroupViews.swift"), encoding: .utf8)
-        let rowView = try XCTUnwrap(groups.range(of: "struct TabGroupRowView")), next = try XCTUnwrap(groups.range(of: "\nstruct ", range: rowView.upperBound ..< groups.endIndex))
-        let row = groups[rowView.lowerBound ..< next.lowerBound]
-        XCTAssertFalse(row.contains(".help("), "every tooltip of the group's row goes through rowHelp")
-        XCTAssertTrue(row.contains(".rowHelp(showsHelp, \"\\(name), \\(TabGroup.countText(tabCount))\")"))
-        XCTAssertTrue(row.contains(".rowHelp(showsHelp, \"New Tab in Group\")"))
-        let section = try String(contentsOf: sources.appendingPathComponent("TabSectionView.swift"), encoding: .utf8)
-        XCTAssertEqual(section.components(separatedBy: "showsHelp: !model.questionCovers(sidebar: window)").count - 1, 2,
-                       "a tab's row and a group's row")
     }
 
     // MARK: A row's hover card (r3, finding 4)
@@ -1129,5 +1215,28 @@ final class DarniQuestionWindowTests: XCTestCase {
         XCTAssertTrue(code.contains("guard !Self.questionCovers(cell), let previewKind"), "a row the pointer enters starts no card")
         XCTAssertTrue(code.contains("cell.window != nil, !Self.questionCovers(cell),"), "a card that was due does not show")
         XCTAssertTrue(code.contains("contains(where: { Self.questionCovers(anchors[$0]?.value) }) { return cancel() }"), "and an open one closes")
+    }
+}
+
+/// Says the rule in its body, as a window's root and a list cell do: read there, it is observed.
+private struct HelpCoverRoot: View {
+    let model: BrowserViewModel
+    let sidebar: SidebarWindowID
+    let seen: HelpCoverProbe.Seen
+
+    var body: some View {
+        HelpCoverProbe(seen: seen).coversHelpUnderQuestion(model, sidebar: sidebar)
+    }
+}
+
+/// Reads `questionCoversWindow` where a row would.
+private struct HelpCoverProbe: View {
+    final class Seen { var covered: Bool? }
+    let seen: Seen
+    @Environment(\.questionCoversWindow) private var covered
+
+    var body: some View {
+        seen.covered = covered
+        return Color.clear
     }
 }

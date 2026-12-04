@@ -151,6 +151,7 @@ struct BrowserView: View {
         .tint(model.themeColor(in: windowID))
         .environment(\.themeChrome, themeChrome)
         .environment(\.sidebarWindow, windowID)
+        .coversHelpUnderQuestion(model, sidebar: windowID)
         .environment(\.spacePager, pager)
         // Arc's bar is complete in its first frame and gone in one: no
         // transition either way (COMMAND-BAR §10, 2026-11-12 recordings).

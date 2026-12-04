@@ -80,9 +80,6 @@ struct TabGroupRowView<Menu: View>: View {
     let onToggle: () -> Void
     /// New Tab in Group, on hover.
     var onNewTab: (() -> Void)? = nil
-    /// False while a question of Darni's dims the row's window, as for a tab's row
-    /// (`TabRowView.showsHelp`): its own "Delete Group…" asks one, under the pointer.
-    var showsHelp = true
     @ViewBuilder let menu: () -> Menu
 
     @State private var isHovering = false
@@ -107,7 +104,7 @@ struct TabGroupRowView<Menu: View>: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .rowHelp(showsHelp, "New Tab in Group")
+                .darniHelp("New Tab in Group")
                 .accessibilityLabel("New Tab in Group")
             } else if !isExpanded {
                 Text("\(tabCount)")
@@ -138,7 +135,7 @@ struct TabGroupRowView<Menu: View>: View {
         })
         .onHover { isHovering = $0 }
         .contextMenu { menu() }
-        .rowHelp(showsHelp, "\(name), \(TabGroup.countText(tabCount))")
+        .darniHelp("\(name), \(TabGroup.countText(tabCount))")
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Tab group \(name), \(TabGroup.countText(tabCount))")
         .accessibilityAddTraits(.isButton)

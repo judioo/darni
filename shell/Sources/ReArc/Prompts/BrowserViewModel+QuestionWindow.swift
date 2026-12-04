@@ -126,8 +126,10 @@ extension BrowserViewModel {
         return openBrowserWindow(window) != nil
     }
 
-    /// A question of Darni's dims the window a sidebar is in: its rows show no tooltip and
-    /// no hover card. Read in a view's body, it is observed (`DarniQuestions`).
+    /// A question of Darni's dims the window a sidebar is in: its rows and tiles show no
+    /// tooltip (`coversHelpUnderQuestion`, `darniHelp`). Read in a view's body, it is
+    /// observed (`DarniQuestions`). The hover card asks the same rule from a row's cell
+    /// (`SidebarHoverPreview.questionCovers`).
     func questionCovers(sidebar: SidebarWindowID?) -> Bool {
         DarniQuestions.shared.isUp(in: hostWindow(ofSidebar: sidebar))
     }

@@ -149,7 +149,7 @@ extension BrowserViewModel {
     func installTabSwitcherMonitor() {
         guard tabSwitcherMonitor == nil else { return }
         // Listening for menus from now (`KeyRepeatGate`).
-        _ = KeyRepeatGate.shared
+        KeyRepeatGate.shared.start()
         tabSwitcherMonitor = ShellKeyMonitor(handle: { [weak self] event in
             guard let self else { return event }
             return self.shellMonitorEvent(event)
