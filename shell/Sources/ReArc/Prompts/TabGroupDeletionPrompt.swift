@@ -12,14 +12,16 @@ import SwiftUI
 /// Esc and ⌘. cancel, and nothing closes or moves until Delete Group is
 /// clicked. One model serves every window, so the key window alone asks. The
 /// question goes down by itself when its group has gone
-/// (`shownTabGroupDeletionQuestion`).
+/// (`shownTabGroupDeletionQuestion`), and is withdrawn as Cancel when the window
+/// that asked it closes (`BrowserViewModel+QuestionWindow`).
 struct TabGroupDeletionPrompt: ViewModifier {
     let model: BrowserViewModel
     let window: SidebarWindowID?
     let isOwner: Bool
 
     func body(content: Content) -> some View {
-        let question = isOwner ? model.shownTabGroupDeletionQuestion : nil
+        // Shown only while it belongs to an open window (`showsQuestion`), as the other two.
+        let question = isOwner && model.showsQuestion(.tabGroupDeletion, in: window) ? model.shownTabGroupDeletionQuestion : nil
         content.darniQuestion(isUp: question != nil) {
             if let question {
                 TabGroupDeletionCard(model: model, window: window, question: question)

@@ -417,7 +417,7 @@ extension BrowserViewModel {
 
     /// The key browser window in front, or a new one when none is open.
     func bringBrowserWindowForward() {
-        if let browser = store.keyWindowID, browserWindowRefs.contains(where: { $0.id == browser && $0.window != nil }) {
+        if let browser = store.keyWindowID, openBrowserWindow(browser) != nil {
             windowPresenter?.focusBrowserWindow(browser)
         } else {
             windowPresenter?.presentBrowserWindow()

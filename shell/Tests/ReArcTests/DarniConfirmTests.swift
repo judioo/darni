@@ -519,7 +519,7 @@ final class DarniConfirmTests: XCTestCase {
         XCTAssertFalse(made.movedToWork)
         XCTAssertTrue(keys.holdsKeyboard, "and the question keeps the keyboard")
 
-        clock.now += DarniConfirmKeyView.confirmDelay - 0.01
+        clock.now += DarniQuestions.confirmDelay - 0.01
         keys.keyDown(with: key(36))
         XCTAssertFalse(made.movedToWork, "still inside the wait")
 
@@ -527,7 +527,7 @@ final class DarniConfirmTests: XCTestCase {
         XCTAssertTrue(keys.takesConfirm)
         keys.keyDown(with: key(36))
         XCTAssertTrue(made.movedToWork, "Return is the answer once the wait is over")
-        XCTAssertEqual(DarniConfirmKeyView.confirmDelay, 0.3, accuracy: 0.001)
+        XCTAssertEqual(DarniQuestions.confirmDelay, 0.3, accuracy: 0.001)
     }
 
     func testEscAndCommandPeriodCancelAtOnce() throws {
@@ -572,7 +572,7 @@ final class DarniConfirmTests: XCTestCase {
         XCTAssertNotNil(made.model.pendingProfileMove)
         XCTAssertFalse(made.movedToWork)
 
-        clock.now += DarniConfirmKeyView.confirmDelay + 0.01
+        clock.now += DarniQuestions.confirmDelay + 0.01
         keys.keyDown(with: key(36))
         XCTAssertTrue(made.movedToWork)
     }

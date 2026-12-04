@@ -54,7 +54,7 @@ extension BrowserViewModel {
 
     /// `BrowserView` tells which NSWindow it sits in (nil: it left it).
     func noteBrowserWindow(_ window: NSWindow?, id: SidebarWindowID) {
-        if window != nil, !browserWindowRefs.contains(where: { $0.id == id && $0.window != nil }) { withdrawQuestionsOfNoWindow() }
+        if window != nil, openBrowserWindow(id) == nil { withdrawQuestionsOfNoWindow() }
         browserWindowRefs.removeAll { $0.window == nil || $0.id == id }
         if let window { browserWindowRefs.append(BrowserWindowRef(window: window, id: id)) }
     }
@@ -63,6 +63,12 @@ extension BrowserViewModel {
     func sidebarWindowID(of window: NSWindow?) -> SidebarWindowID? {
         guard let window else { return nil }
         return browserWindowRefs.first { $0.window === window }?.id
+    }
+
+    /// The NSWindow of browser window `id`, while it is open: nil once it has closed, even
+    /// while its ref is still listed (`BrowserWindowRef.window` is weak).
+    func openBrowserWindow(_ id: SidebarWindowID) -> NSWindow? {
+        browserWindowRefs.first { $0.id == id && $0.window != nil }?.window
     }
 
     /// The bar belongs to the window it opened in (`commandBarWindowID`):

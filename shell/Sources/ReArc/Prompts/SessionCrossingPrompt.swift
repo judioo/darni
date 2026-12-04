@@ -51,15 +51,14 @@ struct BrowserSessionCrossingPrompts: ViewModifier {
         content
             .modifier(SessionCrossingPrompt(
                 text: model.pendingProfileMove.map(model.profileMoveMessage),
-                isPresented: { model.pendingProfileMove != nil && isOwner && model.showsQuestion(askedIn: model.profileMoveWindow, in: window) },
+                isPresented: { isOwner && model.showsQuestion(.profileMove, in: window) },
                 cancel: { answered { model.pendingProfileMove = nil } },
                 confirm: { answered { model.confirmProfileMove() } },
                 gone: { model.shownPageTakesKeyboardNobodyHas(in: window) }
             ))
             .modifier(SessionCrossingPrompt(
                 text: model.pendingSpaceProfileChange.map(model.spaceProfileChangeMessage),
-                isPresented: { model.pendingSpaceProfileChange != nil && isOwner
-                    && model.showsQuestion(askedIn: model.spaceProfileChangeWindow, in: window) },
+                isPresented: { isOwner && model.showsQuestion(.spaceProfileChange, in: window) },
                 cancel: { answered { model.pendingSpaceProfileChange = nil } },
                 confirm: { answered { model.confirmSpaceProfileChange() } },
                 gone: { model.shownPageTakesKeyboardNobodyHas(in: window) }

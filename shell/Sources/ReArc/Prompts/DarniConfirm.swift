@@ -119,10 +119,20 @@ final class DarniQuestions {
         asked[ObjectIdentifier(view)] = nil
     }
 
-    // MARK: Asked, and not drawn yet
+    // MARK: A question's two times
 
-    /// How long a window is held for a card that does not come.
+    /// How long after a question has the keyboard Return and Enter are not yet its answer
+    /// (`DarniConfirmKeyView.takesConfirm`): a Return pressed for something else, on its
+    /// way at that moment, is not the answer to a question the person has not read yet
+    /// (security, 2026-12-04).
+    static let confirmDelay: TimeInterval = 0.3
+    /// How long a window is held for a card that does not come (`expect`). A card is drawn
+    /// a turn or two after it is asked, far sooner than this; a card that never comes (its
+    /// question went in between without a word to `reviewHolds`) must not keep the window's
+    /// keyboard for long. A variable, for a test that waits for the end of a hold.
     static var holdLifetime: TimeInterval = 1
+
+    // MARK: Asked, and not drawn yet
 
     /// A question has just been asked of `window`, or `window` has just become the key one
     /// with a question to show. Its card is drawn a turn or more later, so the keyboard is
@@ -219,7 +229,7 @@ final class DarniConfirmKeyboard {
 /// A hold (`isHold`) is this view with no card: `DarniQuestions.expect` puts it in a window
 /// the moment a question is asked of it, and the card's own key view takes over from it.
 ///
-/// Return and Enter answer nothing for `confirmDelay` after it takes the keyboard, and
+/// Return and Enter answer nothing for `DarniQuestions.confirmDelay` after it takes the keyboard, and
 /// after its window becomes the key window again with the question still up (it waited
 /// while another window or app was in front). A Return pressed for something else, on its
 /// way at that moment, is not the answer to a question the person has not yet read
@@ -230,8 +240,6 @@ final class DarniConfirmKeyView: NSView {
     private weak var host: NSWindow?
     private weak var previousOwner: NSResponder?
 
-    /// How long after the question has the keyboard Return and Enter are not yet its answer.
-    static let confirmDelay: TimeInterval = 0.3
     /// The time now, in seconds; a test puts its own clock here.
     static var clock: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     /// When the question last got the keyboard, or its window last became the key one.
@@ -245,7 +253,7 @@ final class DarniConfirmKeyView: NSView {
 
     /// Return and Enter are the answer now.
     var takesConfirm: Bool {
-        keyboardSince.map { Self.clock() - $0 >= Self.confirmDelay } ?? false
+        keyboardSince.map { Self.clock() - $0 >= DarniQuestions.confirmDelay } ?? false
     }
 
     var holdsKeyboard: Bool { window.map { $0.firstResponder === self } ?? false }

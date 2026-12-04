@@ -248,8 +248,12 @@ final class BrowserViewModel {
     /// question's place, at once (tests).
     @ObservationIgnored var answerTabGroupDeletion: ((TabGroupDeletionQuestion) -> TabGroupDeletionAnswer)?
     /// The "Delete tab group?" question that is up in the key window, and what
-    /// follows its answer (`askTabGroupDeletion`, `TabGroupDeletionPrompt`).
-    var pendingTabGroupDeletion: PendingTabGroupDeletion?
+    /// follows its answer (`askTabGroupDeletion`, `TabGroupDeletionPrompt`). Setting it
+    /// asks: the question is the key browser window's from then, and is withdrawn as Cancel
+    /// when that window closes (`BrowserViewModel+QuestionWindow`).
+    var pendingTabGroupDeletion: PendingTabGroupDeletion? {
+        didSet { if pendingTabGroupDeletion == nil { questionGone(.tabGroupDeletion) } else { questionAsked(.tabGroupDeletion) } }
+    }
     /// Settings › Advanced: reopen every window of the last session at launch.
     var restoresWindows = WindowRestorePreference.isEnabled(in: .standard) {
         didSet { externalLinkDefaults.set(restoresWindows, forKey: WindowRestorePreference.defaultsKey) }
@@ -492,11 +496,10 @@ final class BrowserViewModel {
     /// Rows moving to a space of another profile, as the question about them was last
     /// stored. Read and write `pendingProfileMove`, which leaves out rows that have gone.
     var askedProfileMove: SidebarProfileMove?
-    /// The browser window each of those two questions was asked in: it goes when that
-    /// window closes (`BrowserViewModel+QuestionWindow`). Nil with no question, and for
+    /// The browser window each question that waits was asked in: it goes when that window
+    /// closes (`BrowserViewModel+QuestionWindow`). None for a question not asked, and for
     /// one asked while no browser window was on record as the key one.
-    @ObservationIgnored var profileMoveWindow: SidebarWindowID?
-    @ObservationIgnored var spaceProfileChangeWindow: SidebarWindowID?
+    @ObservationIgnored var questionWindows: [BrowserQuestion: SidebarWindowID] = [:]
     /// The latest watch on those rows (`watchProfileMoveRows`); an older one does nothing.
     @ObservationIgnored var profileMoveWatch = 0
     @ObservationIgnored var autoArchiveTimer: Timer?

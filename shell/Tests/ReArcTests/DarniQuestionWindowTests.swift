@@ -25,16 +25,17 @@ private final class QuestionWindowTestClock {
 }
 
 /// A browser window as far as a question goes, wired to the model the way `BrowserView`
-/// wires it: the two questions over it, shown by the key window, and the window's own
-/// reports of becoming key and of closing.
+/// wires it: its questions over it (`BrowserWindowQuestions`: Move to Profile, Change
+/// Profile and "Delete tab group?"), shown by the key window, and the window's own reports
+/// of becoming key and of closing.
 private struct QuestionWindowContent: View {
     let model: BrowserViewModel
     let id: SidebarWindowID
 
     var body: some View {
         Color.clear
-            .modifier(BrowserSessionCrossingPrompts(model: model, window: id,
-                                                    isOwner: model.store.keyWindowID == nil || model.store.keyWindowID == id))
+            .modifier(BrowserWindowQuestions(model: model, window: id,
+                                             isOwner: model.store.keyWindowID == nil || model.store.keyWindowID == id))
             .background(
                 WindowKeyObserver(
                     onBecameKey: { model.windowBecameKey(id) },
@@ -192,7 +193,7 @@ final class DarniQuestionWindowTests: XCTestCase {
         a.window.close()
         XCTAssertNil(shop.model.pendingProfileMove, "withdrawn with the window that asked it")
         XCTAssertNil(shop.model.askedProfileMove)
-        XCTAssertNil(shop.model.profileMoveWindow)
+        XCTAssertNil(shop.model.questionWindows[.profileMove])
 
         becomeKey(b, shop)
         settle()
@@ -247,12 +248,12 @@ final class DarniQuestionWindowTests: XCTestCase {
         let a = open(shop), b = open(shop)
         becomeKey(a, shop)
         shop.model.pendingSpaceProfileChange = SpaceProfileChange(spaceID: shop.home, profileID: work)
-        XCTAssertEqual(shop.model.spaceProfileChangeWindow, a.id, "it is the window's that asked")
+        XCTAssertEqual(shop.model.questionWindows[.spaceProfileChange], a.id, "it is the window's that asked")
         try waitForCard(in: a)
 
         a.window.close()
         XCTAssertNil(shop.model.pendingSpaceProfileChange, "withdrawn with its window")
-        XCTAssertNil(shop.model.spaceProfileChangeWindow)
+        XCTAssertNil(shop.model.questionWindows[.spaceProfileChange])
         becomeKey(b, shop)
         settle()
         XCTAssertNil(card(in: b))
@@ -262,7 +263,7 @@ final class DarniQuestionWindowTests: XCTestCase {
 
         // Alone: a new window shows none.
         shop.model.pendingSpaceProfileChange = SpaceProfileChange(spaceID: shop.home, profileID: work)
-        XCTAssertEqual(shop.model.spaceProfileChangeWindow, b.id)
+        XCTAssertEqual(shop.model.questionWindows[.spaceProfileChange], b.id)
         b.window.close()
         XCTAssertNil(shop.model.pendingSpaceProfileChange)
         let new = open(shop)
@@ -282,13 +283,13 @@ final class DarniQuestionWindowTests: XCTestCase {
 
         becomeKey(b, shop)
         XCTAssertEqual(shop.model.pendingProfileMove?.ids, [shop.tab.id], "the question still waits")
-        XCTAssertEqual(shop.model.profileMoveWindow, a.id, "and is still the window's that asked it")
+        XCTAssertEqual(shop.model.questionWindows[.profileMove], a.id, "and is still the window's that asked it")
         let inB = try waitForCard(in: b)
         waitForNoCard(in: a)
         inB.keyDown(with: key(36))
         XCTAssertTrue(shop.moved, "Return in the other window moved the tab that was named")
         XCTAssertNil(shop.model.pendingProfileMove)
-        XCTAssertNil(shop.model.profileMoveWindow)
+        XCTAssertNil(shop.model.questionWindows[.profileMove])
     }
 
     /// The window that asked closes while the card is in another window: withdrawn there.
@@ -352,11 +353,11 @@ final class DarniQuestionWindowTests: XCTestCase {
         becomeKey(a, shop)
         shop.ask()
         try waitForCard(in: a).keyDown(with: key(53))
-        XCTAssertNil(shop.model.profileMoveWindow, "answered: no window's")
+        XCTAssertNil(shop.model.questionWindows[.profileMove], "answered: no window's")
 
         becomeKey(b, shop)
         shop.ask()
-        XCTAssertEqual(shop.model.profileMoveWindow, b.id)
+        XCTAssertEqual(shop.model.questionWindows[.profileMove], b.id)
         try waitForCard(in: b)
         a.window.close()
         XCTAssertNotNil(shop.model.pendingProfileMove, "the window that asked before is not this question's")
@@ -372,7 +373,7 @@ final class DarniQuestionWindowTests: XCTestCase {
         var shop = makeShop()
         shop.ask()
         XCTAssertNotNil(shop.model.pendingProfileMove, "asked, with no window at all")
-        XCTAssertNil(shop.model.profileMoveWindow)
+        XCTAssertNil(shop.model.questionWindows[.profileMove])
         XCTAssertFalse(shop.model.showsQuestion(askedIn: nil, in: SidebarWindowID()), "a window not on record draws no question of no window")
         XCTAssertTrue(shop.model.showsQuestion(askedIn: SidebarWindowID(), in: SidebarWindowID()), "a window's question follows the key window")
         let late = open(shop)
@@ -388,9 +389,9 @@ final class DarniQuestionWindowTests: XCTestCase {
         a.window.close()
         XCTAssertNil(shop.model.store.keyWindowID)
         shop.ask()
-        XCTAssertNil(shop.model.profileMoveWindow)
+        XCTAssertNil(shop.model.questionWindows[.profileMove])
         becomeKey(b, shop)
-        XCTAssertEqual(shop.model.profileMoveWindow, b.id, "the first window that becomes key with it has it")
+        XCTAssertEqual(shop.model.questionWindows[.profileMove], b.id, "the first window that becomes key with it has it")
         try waitForCard(in: b)
         let c = open(shop)
         XCTAssertNotNil(shop.model.pendingProfileMove, "it has a window now: a new window withdraws nothing")
@@ -612,7 +613,7 @@ final class DarniQuestionWindowTests: XCTestCase {
         NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: a.window)
         XCTAssertTrue(keys.holdsKeyboard, "the window is key: the question has the keyboard in that call")
         XCTAssertFalse(keys.takesConfirm)
-        clock.now += DarniConfirmKeyView.confirmDelay + 0.01
+        clock.now += DarniQuestions.confirmDelay + 0.01
         XCTAssertTrue(keys.takesConfirm)
         keys.answered()
         XCTAssertTrue(a.pageHasKeyboard)
@@ -644,6 +645,247 @@ final class DarniQuestionWindowTests: XCTestCase {
         second.answered()
         XCTAssertTrue(a.pageHasKeyboard, "and the last one gives it back to whoever had it before the first")
         XCTAssertFalse(DarniQuestions.shared.isUp(in: a.window))
+    }
+
+    // MARK: "Delete tab group?" is a browser window's question too (consistency, merge of 1206)
+
+    /// A tab group of two tabs in the shop's space, and the model set to ask before a group
+    /// goes, with no answer given in the question's place. Its preferences are a suite of
+    /// the test's own.
+    private func makeGroup(_ shop: Shop) throws -> (group: TabGroup.ID, docs: Tab, news: Tab) {
+        let suite = "darni-question-window-group-\(UUID().uuidString)"
+        shop.model.externalLinkDefaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        shop.model.tabGroupsEnabled = true
+        shop.model.asksBeforeDeletingTabGroup = true
+        shop.model.answerTabGroupDeletion = nil
+        let docs = shop.model.store.addTab(kind: .today, title: "Docs", url: URL(string: "https://docs.test/")!)
+        let news = shop.model.store.addTab(kind: .today, title: "News", url: URL(string: "https://news.test/")!)
+        let row = try XCTUnwrap(shop.model.store.createTabGroup(name: "Trip", in: shop.home, containing: [docs.id, news.id]))
+        return (row.groupID, docs, news)
+    }
+
+    /// The group and its tabs are as they were: nothing was deleted or closed.
+    private func assertGroupKept(_ shop: Shop, _ group: (group: TabGroup.ID, docs: Tab, news: Tab), _ message: String,
+                                 file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(shop.model.store.tabGroup(withID: group.group)?.members.map(\.id), [group.docs.id, group.news.id],
+                       "\(message): the group and its tabs are kept", file: file, line: line)
+        XCTAssertNotNil(shop.model.store.tab(withID: group.docs.id), message, file: file, line: line)
+        XCTAssertNotNil(shop.model.store.tab(withID: group.news.id), message, file: file, line: line)
+    }
+
+    private func assertNoDeletionQuestion(in win: Win, _ shop: Shop, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertNil(shop.model.pendingTabGroupDeletion, "no question waits", file: file, line: line)
+        XCTAssertNil(shop.model.questionWindows[.tabGroupDeletion], file: file, line: line)
+        XCTAssertFalse(shop.model.browserQuestionIsPending, file: file, line: line)
+        XCTAssertNil(card(in: win), "no card in the window", file: file, line: line)
+        XCTAssertTrue(holds(in: win).isEmpty, "and nothing held for one", file: file, line: line)
+        XCTAssertFalse(DarniQuestions.shared.isUp(in: win.window), "the window's commands are its own", file: file, line: line)
+        XCTAssertTrue(win.pageHasKeyboard, "its page has the keyboard", file: file, line: line)
+    }
+
+    /// Delete Group and a group's last tabs closing ask the same question; withdrawn, each
+    /// is Cancel: the group stays, and a close that was waiting for the answer never runs.
+    private enum DeletionAsk: CaseIterable {
+        case deleteGroup, closingLastTabs
+    }
+
+    @discardableResult
+    private func askDeletion(_ how: DeletionAsk, _ shop: Shop, _ group: (group: TabGroup.ID, docs: Tab, news: Tab)) -> () -> Bool {
+        switch how {
+        case .deleteGroup:
+            shop.model.requestTabGroupDeletion(group.group)
+            return { false }
+        case .closingLastTabs:
+            var ran = false
+            XCTAssertFalse(shop.model.confirmEmptyingTabGroups(byTaking: [group.docs.id, group.news.id], closing: true) { _ in ran = true })
+            return { ran }
+        }
+    }
+
+    /// ⇧⌘W under "Delete tab group?", two windows: the question goes with the window that
+    /// asked it, as Cancel, and never shows in the other one.
+    func testWithTwoWindowsTheTabGroupDeletionQuestionGoesWithItsWindowAsCancel() throws {
+        for how in DeletionAsk.allCases {
+            let shop = makeShop()
+            let group = try makeGroup(shop)
+            let a = open(shop), b = open(shop)
+            becomeKey(a, shop)
+            let ran = askDeletion(how, shop, group)
+            XCTAssertNotNil(shop.model.shownTabGroupDeletionQuestion, "\(how): asked")
+            XCTAssertEqual(shop.model.questionWindows[.tabGroupDeletion], a.id, "\(how): the window's that asked")
+            try waitForCard(in: a)
+
+            a.window.close()
+            XCTAssertNil(shop.model.pendingTabGroupDeletion, "\(how): withdrawn with the window that asked it")
+            XCTAssertFalse(ran(), "\(how): what waited for the answer never runs")
+            assertGroupKept(shop, group, "\(how)")
+
+            becomeKey(b, shop)
+            settle()
+            assertNoDeletionQuestion(in: b, shop)
+            XCTAssertEqual(b.page.tookKeyboard, 0, "\(how): nothing took the other window's keyboard, even for a moment")
+            // A late answer deletes nothing: there is no question to answer.
+            shop.model.answerPendingTabGroupDeletion(delete: true)
+            assertGroupKept(shop, group, "\(how), a late Delete Group")
+        }
+    }
+
+    /// With one window: withdrawn as it closes, and the next new window shows nothing.
+    func testWithOneWindowTheTabGroupDeletionQuestionGoesAndANewWindowShowsNone() throws {
+        for how in DeletionAsk.allCases {
+            let shop = makeShop()
+            let group = try makeGroup(shop)
+            let a = open(shop)
+            becomeKey(a, shop)
+            let ran = askDeletion(how, shop, group)
+            try waitForCard(in: a)
+
+            a.window.close()
+            XCTAssertNil(shop.model.pendingTabGroupDeletion, "\(how): withdrawn with its window")
+            XCTAssertNil(shop.model.store.keyWindowID)
+            XCTAssertFalse(ran())
+            assertGroupKept(shop, group, "\(how)")
+
+            let new = open(shop)
+            becomeKey(new, shop)
+            settle()
+            assertNoDeletionQuestion(in: new, shop)
+            XCTAssertEqual(new.page.tookKeyboard, 0)
+            assertGroupKept(shop, group, "\(how), in the new window")
+        }
+    }
+
+    /// Asked with no browser window at all: no window's, and a window that opens later is
+    /// not asked it. The window that shows the card closing withdraws it too.
+    func testATabGroupDeletionQuestionIsNeverShownInAnotherOrANewWindow() throws {
+        var shop = makeShop()
+        var group = try makeGroup(shop)
+        shop.model.requestTabGroupDeletion(group.group)
+        XCTAssertNotNil(shop.model.pendingTabGroupDeletion, "asked, with no window at all")
+        XCTAssertNil(shop.model.questionWindows[.tabGroupDeletion])
+        XCTAssertFalse(shop.model.showsQuestion(.tabGroupDeletion, in: SidebarWindowID()), "a window not on record draws it not")
+        let late = open(shop)
+        XCTAssertNil(shop.model.pendingTabGroupDeletion, "a window that opens later is not asked it")
+        assertGroupKept(shop, group, "withdrawn by a new window")
+        becomeKey(late, shop)
+        settle()
+        assertNoDeletionQuestion(in: late, shop)
+
+        // Asked in A, shown in B (the key one now), B closes: withdrawn, not back in A.
+        shop = makeShop()
+        group = try makeGroup(shop)
+        let a = open(shop), b = open(shop)
+        becomeKey(a, shop)
+        shop.model.requestTabGroupDeletion(group.group)
+        try waitForCard(in: a)
+        becomeKey(b, shop)
+        try waitForCard(in: b)
+        waitForNoCard(in: a)
+        let before = a.page.tookKeyboard
+        b.window.close()
+        XCTAssertNil(shop.model.pendingTabGroupDeletion, "withdrawn with the window its card was in")
+        assertGroupKept(shop, group, "the window that showed it closed")
+        becomeKey(a, shop)
+        settle()
+        assertNoDeletionQuestion(in: a, shop)
+        XCTAssertEqual(a.page.tookKeyboard, before, "nothing took the keyboard from the first window's page")
+
+        // A window that neither asked nor shows it closing leaves it.
+        let c = open(shop)
+        shop.model.requestTabGroupDeletion(group.group)
+        XCTAssertEqual(shop.model.questionWindows[.tabGroupDeletion], a.id)
+        c.window.close()
+        XCTAssertNotNil(shop.model.pendingTabGroupDeletion, "another window closing leaves it")
+        let keys = try waitForCard(in: a)
+        keys.keyDown(with: key(53))
+        XCTAssertNil(shop.model.pendingTabGroupDeletion)
+        assertGroupKept(shop, group, "Esc")
+    }
+
+    /// The hold covers "Delete tab group?": from the call that asks, the repeats of a Return
+    /// held on the menu row that asked, and any key pressed before the card, reach no page and
+    /// answer nothing. Return on the card is Cancel, as the alert's default button was.
+    func testTheHoldSwallowsKeysBeforeTheTabGroupDeletionCard() throws {
+        let shop = makeShop()
+        let group = try makeGroup(shop)
+        let a = open(shop)
+        becomeKey(a, shop)
+
+        shop.model.requestTabGroupDeletion(group.group)
+        XCTAssertNil(card(in: a), "the card is not there yet")
+        let hold = try XCTUnwrap(a.question, "a question's key view has the keyboard already")
+        XCTAssertTrue(hold.isHold)
+        XCTAssertFalse(a.window.makeFirstResponder(a.page), "the page is refused the keyboard")
+        XCTAssertTrue(DarniQuestions.shared.isUp(in: a.window))
+        XCTAssertFalse(ShellMenus.keyWindowTakesCommands(shop.model), "the window's commands are off already")
+        for event in [key(36, repeated: true, in: a.window), key(36, repeated: true, in: a.window), key(76, repeated: true, in: a.window),
+                      key(36, in: a.window), key(0, characters: "x", in: a.window)] {
+            XCTAssertTrue(shop.model.shellMonitorEvent(event) === event)
+            a.window.firstResponder?.keyDown(with: event)
+        }
+        XCTAssertTrue(a.page.keys.isEmpty, "no key reached the page")
+        XCTAssertEqual(a.page.tookKeyboard, 0)
+        XCTAssertNotNil(shop.model.pendingTabGroupDeletion, "and none answered the question: it has not been seen")
+        assertGroupKept(shop, group, "under the hold")
+
+        let keys = try waitForCard(in: a, read: false)
+        XCTAssertTrue(holds(in: a).isEmpty, "the hold has gone")
+        XCTAssertEqual(a.page.tookKeyboard, 0, "the page never had the keyboard in between")
+        keys.keyDown(with: key(36))
+        XCTAssertNotNil(shop.model.pendingTabGroupDeletion, "a fresh Return waits until the question is read")
+        clock.now += 1
+        keys.keyDown(with: key(36))
+        XCTAssertNil(shop.model.pendingTabGroupDeletion, "Return answered")
+        assertGroupKept(shop, group, "Return is Cancel")
+        XCTAssertTrue(a.pageHasKeyboard)
+
+        // Answered before its card came: the window is let go at once, and nothing is deleted.
+        shop.model.requestTabGroupDeletion(group.group)
+        XCTAssertTrue(a.question?.isHold == true)
+        shop.model.answerPendingTabGroupDeletion(delete: false)
+        XCTAssertTrue(a.pageHasKeyboard, "the page has the keyboard back in the same call")
+        XCTAssertTrue(holds(in: a).isEmpty)
+        settle()
+        assertNoDeletionQuestion(in: a, shop)
+        assertGroupKept(shop, group, "cancelled before its card")
+    }
+
+    /// Accepted by security for the other two, and the same here: while the window that
+    /// asked is open, "Delete tab group?" follows the key window and is answered there.
+    func testWhileItsWindowIsOpenTheTabGroupDeletionQuestionFollowsTheKeyWindow() throws {
+        let shop = makeShop()
+        let group = try makeGroup(shop)
+        let a = open(shop), b = open(shop)
+        becomeKey(a, shop)
+        shop.model.requestTabGroupDeletion(group.group)
+        try waitForCard(in: a)
+
+        becomeKey(b, shop)
+        XCTAssertTrue(b.question?.isHold == true, "the other window is held before its card is drawn")
+        XCTAssertNotNil(shop.model.pendingTabGroupDeletion, "the question still waits")
+        XCTAssertEqual(shop.model.questionWindows[.tabGroupDeletion], a.id, "and is still the window's that asked it")
+        try waitForCard(in: b)
+        waitForNoCard(in: a)
+        XCTAssertTrue(a.pageHasKeyboard, "the first window's page has its keyboard back")
+        assertGroupKept(shop, group, "moved to the key window")
+
+        // Delete Group, given in the other window, deletes the group that was asked about.
+        shop.model.answerPendingTabGroupDeletion(delete: true)
+        XCTAssertNil(shop.model.store.tabGroup(withID: group.group), "answered there")
+        XCTAssertNil(shop.model.questionWindows[.tabGroupDeletion])
+        waitForNoCard(in: b)
+    }
+
+    /// Every browser-window question is drawn only when `showsQuestion` says its window may.
+    func testEveryBrowserQuestionsPromptAsksShowsQuestion() throws {
+        let prompts = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/ReArc/Prompts")
+        let code = try ["SessionCrossingPrompt.swift", "TabGroupDeletionPrompt.swift"]
+            .map { try String(contentsOf: prompts.appendingPathComponent($0), encoding: .utf8) }.joined()
+        for question in BrowserQuestion.allCases {
+            XCTAssertTrue(code.contains("model.showsQuestion(.\(question), in: window)"), "\(question) is shown by its window's rule")
+        }
     }
 
     // MARK: A row's hover card (r3, finding 4)

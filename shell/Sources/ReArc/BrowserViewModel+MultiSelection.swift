@@ -249,19 +249,19 @@ extension BrowserViewModel {
     /// the question names what is left or goes (security, RC run condition 2, 2026-12-04).
     ///
     /// Setting it asks: the question is the key browser window's from then, and goes when
-    /// that window closes (`profileMoveAsked`).
+    /// that window closes (`questionAsked`).
     var pendingProfileMove: SidebarProfileMove? {
         get { askedProfileMove.flatMap(standing) }
         set {
             storeProfileMove(newValue)
-            if newValue != nil { profileMoveAsked() }
+            if newValue != nil { questionAsked(.profileMove) }
         }
     }
 
     /// The question as it is now: asked, narrowed to the rows that are left, or gone.
     private func storeProfileMove(_ move: SidebarProfileMove?) {
         if askedProfileMove != move { askedProfileMove = move }
-        if move == nil { profileMoveAnswered() }
+        if move == nil { questionGone(.profileMove) }
         watchProfileMoveRows()
     }
 
