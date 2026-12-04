@@ -40,7 +40,7 @@ enum BrowsingDataClearScope: Equatable {
 /// (`clearKeepsNote`).
 extension BrowserViewModel {
     /// Settings' line under Clear Browsing Data.
-    static let clearKeepsNote = "Clearing also forgets recently closed tabs. Open and pinned tabs, folders, Favorites and the Archive stay."
+    static let clearKeepsNote = "Clearing also forgets recently closed tabs. Open and pinned tabs, folders, Favorites and the Archive stay, and the Archive includes tabs you closed."
 
     func forgetClearedBrowsingData(_ scope: BrowsingDataClearScope) {
         taskManager.forgetClosedTabs()
