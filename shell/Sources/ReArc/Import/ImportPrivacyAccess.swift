@@ -111,10 +111,22 @@ enum ReArcRelaunch {
         current[ShellDataLocation.environmentKey].map { [ShellDataLocation.environmentKey: $0] } ?? [:]
     }
 
+    /// The data folder the reopened copy must be told of: this launch's own,
+    /// when it made one for itself and no `REARC_DATA_DIR` names it (security
+    /// QD-01). The copy then opens on the same files, never on a new folder
+    /// and never on the person's.
+    static func carriedDataDirectory(place: ShellDataLocation.Place = ShellDataLocation.place,
+                                     root: () -> URL = { ShellDataLocation.root }) -> String? {
+        if case .throwaway = place { return root().path }
+        return nil
+    }
+
     /// Starts the helper detached (its own session, so nothing ReArc does on
     /// the way out reaches it). False if it could not start.
     static func start(arguments: [String]) -> Bool {
         guard let exe = Bundle.main.executableURL?.path else { return false }
+        // The helper passes on the `REARC_DATA_DIR` it was started with (`runHelperIfAsked`).
+        if let dir = carriedDataDirectory() { setenv(ShellDataLocation.environmentKey, dir, 1) }
         let argv = [exe] + helperArguments(pid: ProcessInfo.processInfo.processIdentifier, bundle: Bundle.main.bundleURL, arguments: arguments)
         var attributes = posix_spawnattr_t(nil as OpaquePointer?)
         posix_spawnattr_init(&attributes)

@@ -49,6 +49,9 @@ final class ChromiumSelfTest {
     private var blockingRun = 0
     /// Whether the line that says the Applications-folder check does not apply to this engine was logged.
     private var applicationsSkipLogged = false
+    /// The person's data folder as it was before the engine started (security QD-01). A cold
+    /// launch for blocking is a step of a run that already watches it.
+    private let ownerData = SelfTestBlockingFixture.isColdLaunch(CommandLine.arguments) ? nil : SelfTestOwnerDataWatch()
 
     init(runtime: ChromiumRuntime) {
         self.runtime = runtime
@@ -65,6 +68,9 @@ final class ChromiumSelfTest {
         let defaultsWatch = SelfTestDefaultsWatch()
         Task { @MainActor in
             do {
+                // Before any step: this launch's own files are in a folder of its own (QD-01).
+                if let problem = SelfTestOwnerDataWatch.rootProblem() { throw Failure(description: problem) }
+                self.log("PASS data root: \(SelfTestOwnerDataWatch.rootSummary())")
                 if SelfTestBlockingFixture.isColdLaunch(CommandLine.arguments) {
                     try await self.contentBlockingColdLaunch()
                 } else {
@@ -83,6 +89,15 @@ final class ChromiumSelfTest {
                 self.log("FAIL settings: \(problem)")
             } else {
                 self.log("PASS settings: \(defaultsWatch.summary)")
+            }
+            // The person's data folder, read once more: any change at its top level fails the run.
+            if let ownerData = self.ownerData {
+                if let problem = ownerData.finish() {
+                    self.failures.append(problem)
+                    self.log("FAIL owner data: \(problem)")
+                } else {
+                    self.log("PASS owner data: \(ownerData.summary)")
+                }
             }
             self.shutdown()
         }
@@ -1612,7 +1627,8 @@ final class ChromiumSelfTest {
         // A folder of its own for the shell's files. The model keeps its other files beside
         // the sidebar file, and "blocked list in memory only" reads every file of that folder:
         // with the sidebar file directly in the temporary folder it read all of that.
-        let shellData = FileManager.default.temporaryDirectory
+        // Inside this launch's data root (QD-01): a folder of the run's own, never the person's.
+        let shellData = ShellDataLocation.root
             .appendingPathComponent("rearc-selftest-shell-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: shellData, withIntermediateDirectories: true)
         let sidebarFile = shellData.appendingPathComponent("sidebar.json")

@@ -2,7 +2,7 @@ import AppKit
 import SidebarModel
 
 /// Window frames and positions saved in the person's preferences (com.rearc.browser) are kept
-/// apart for launches that aren't the person's own: a `REARC_DATA_DIR` launch, the release
+/// apart for launches that aren't the person's own: a launch on another data folder, the release
 /// self-test, the launch probe and the bench. Those save under names ending in ".isolated",
 /// so they never move or resize the person's windows (12-01: the 159 RC self-test wrote the
 /// Settings and Task Manager frames into the person's domain). `ReArcMain` decides once,
@@ -10,8 +10,9 @@ import SidebarModel
 enum WindowFrameIsolation {
     nonisolated(unsafe) private(set) static var isOn = ShellDataLocation.isOverridden
 
-    static func decide(selfTest: Bool, launchProbe: Bool, bench: Bool) {
-        isOn = ShellDataLocation.isOverridden || selfTest || launchProbe || bench
+    /// `dataElsewhere`: the launch's data root is not the person's folder (`ShellDataLocation`).
+    static func decide(selfTest: Bool, launchProbe: Bool, bench: Bool, dataElsewhere: Bool = ShellDataLocation.isOverridden) {
+        isOn = dataElsewhere || selfTest || launchProbe || bench
     }
 
     /// `base`, or `base.isolated` for a launch that isn't the person's.
