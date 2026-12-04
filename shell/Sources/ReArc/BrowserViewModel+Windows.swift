@@ -39,6 +39,9 @@ extension BrowserViewModel {
         splitMaximize.forgetWindow(window)
         library.forgetWindow(window)
         libraryGrowth[window] = nil
+        // What it showed and how often its page was asked to take the keyboard.
+        keyboardShownItems[window] = nil
+        pageKeyboardAsks[window] = nil
         // The sidebar's mode, its width morph and its shown-or-hidden state.
         forgetSidebarMode(for: window)
         noteBrowserWindow(nil, id: window)
