@@ -32,6 +32,35 @@ final class ClosedTabStackTests: XCTestCase {
         XCTAssertEqual(store.content(for: space.id).today.count, 1)
     }
 
+    func testForgettingAProfilesClosedTabsLeavesOtherProfilesAlone() {
+        let store = SidebarStore()
+        let personal = store.activeSpace
+        let work = store.addProfile(name: "Work")
+        let workSpace = store.spaces(in: work.id).first!
+        let mine = store.addTab(kind: .today, title: "Mine", url: url("https://mine.test"), in: personal.id)
+        let pinned = store.addTab(kind: .pinned, title: "Pinned", url: url("https://pinned.test"), in: personal.id)
+        let theirs = store.addTab(kind: .today, title: "Theirs", url: url("https://theirs.test"), in: workSpace.id)
+        [mine, pinned, theirs].forEach { store.closeTab($0.id) }
+        XCTAssertEqual(store.closedTabStack.records.map(\.tab.title), ["Mine", "Pinned", "Theirs"])
+
+        XCTAssertEqual(store.forgetClosedTabs(ofProfile: personal.profileID), 2)
+        XCTAssertEqual(store.closedTabStack.records.map(\.tab.title), ["Theirs"])
+        XCTAssertEqual(store.forgetClosedTabs(ofProfile: personal.profileID), 0, "nothing is left to forget")
+        XCTAssertEqual(store.reopenMostRecentClosedTab()?.title, "Theirs")
+        XCTAssertNil(store.reopenMostRecentClosedTab(), "the forgotten tabs can't be reopened")
+    }
+
+    func testAClosedTabWhoseSpaceIsGoneIsForgottenToo() {
+        let store = SidebarStore()
+        var snapshot = store.makeSnapshot()
+        snapshot.closedTabStack.push(ClosedTabRecord(tab: Tab(kind: .today, title: "Lost", url: url("https://lost.test")),
+                                                     spaceID: UUID()))
+        store.applySnapshot(snapshot)
+        XCTAssertEqual(store.closedTabStack.records.count, 1)
+        XCTAssertEqual(store.forgetClosedTabs(ofProfile: store.activeProfileID), 1)
+        XCTAssertFalse(store.closedTabStack.canReopen)
+    }
+
     func testV2SnapshotMigratesToV3Fields() throws {
         let store = SidebarStore.sample()
         let data = try JSONEncoder().encode(store.makeSnapshot())
