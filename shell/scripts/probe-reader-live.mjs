@@ -43,7 +43,9 @@ const SITES = {
 mkdirSync(args.profile, { recursive: true });
 mkdirSync(args.out, { recursive: true });
 // The launcher refuses an app that is not a QA copy and becomes the engine (exec), so `browser` is the engine.
-const browser = spawn("python3", ["-I", args["engine-probe"], "exec", "--app", args.app, "--profile", args.profile, "--",
+const browser = spawn("python3", ["-I", args["engine-probe"], "exec", "--app", args.app, "--profile", args.profile,
+  // The launcher's route guard is on by default; this probe visits public sites by design.
+  "--allows-network", "live pages by design: the reader on public sites, run only with the owner's knowledge", "--",
   "--headless=new", "--no-first-run", "--no-default-browser-check",
   "--remote-debugging-port=0", "--remote-allow-origins=*", "--window-size=1280,900",
   "--disable-background-networking", "--disable-component-update", "--disable-sync", "about:blank",

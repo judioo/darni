@@ -64,6 +64,10 @@ class LauncherCase(unittest.TestCase):
         patcher = mock.patch.object(engine_probe, "SCRATCH_ROOT", self.root)
         patcher.start()
         self.addCleanup(patcher.stop)
+        # No route out, unless a test says otherwise (the guard's own tests below).
+        route = mock.patch.object(engine_probe, "has_ipv6_route", return_value=False)
+        self.route = route.start()
+        self.addCleanup(route.stop)
         self.out = self.home / "out"
         self.out.mkdir()
         self.app = fake_app(self.out)
@@ -243,6 +247,31 @@ class HarnessListTests(LauncherCase):
         self.assertEqual(found, {})
 
 
+class DefaultRouteGuardTests(LauncherCase):
+    """Security option (a): the route guard is on in every launch; an opt-out says why."""
+
+    def test_a_route_refuses_every_launch(self):
+        scratch, copy = self.copy()
+        self.route.return_value = True
+        with self.assertRaises(engine_probe.Refused):
+            engine_probe.command(copy, scratch / "profile", ["about:blank"])
+        with self.assertRaises(engine_probe.Refused):
+            engine_probe.command(copy, scratch / "profile", ["about:blank"], engine_lists_reason="harness")
+
+    def test_an_opt_out_launches_and_says_why(self):
+        scratch, copy = self.copy()
+        self.route.return_value = True
+        with mock.patch("sys.stderr") as err:
+            line = engine_probe.command(copy, scratch / "profile", ["about:blank"], allows_network_reason="live pages")
+        self.assertIn("--use-mock-keychain", line)
+        self.assertIn("may reach the network: live pages", "".join(c.args[0] for c in err.write.call_args_list))
+
+    def test_no_route_launches_without_an_opt_out(self):
+        scratch, copy = self.copy()
+        self.assertIn("--use-mock-keychain", engine_probe.command(copy, scratch / "profile", ["about:blank"]))
+        self.route.assert_called()
+
+
 class EnvironmentTests(LauncherCase):
     def test_no_keys_crashes_and_home_in_the_scratch_folder(self):
         scratch = engine_probe.scratch("env")
@@ -318,6 +347,9 @@ class RouteGuardTests(unittest.TestCase):
             text = (Path(PROBE).parent / name).read_text()
             self.assertIn("engine_probe.route_guard(NAME", text, name)
             self.assertNotIn('"route", "-n", "get"', text, f"{name} asks route itself")
+        aim = (Path(PROBE).parent / "check-aim-eligibility-egress.sh").read_text()
+        self.assertIn('"$ENGINE_PROBE" route-guard --name check-aim-eligibility-egress', aim)
+        self.assertNotIn("route -n get", aim)
 
 
 class CommandLineTests(unittest.TestCase):
@@ -328,6 +360,8 @@ class CommandLineTests(unittest.TestCase):
         return subprocess.run([sys.executable, "-I", str(PROBE), *words], capture_output=True, text=True, env=env)
 
     def test_the_command_line_path(self):
+        if engine_probe.has_ipv6_route():
+            self.skipTest("this Mac has a route to the IPv6 probe's address: exec refuses (as it should)")
         home = Path(tempfile.mkdtemp(prefix="engine-probe-cli.")).resolve()
         self.addCleanup(shutil.rmtree, home, True)
         app = fake_app(home / "out", signable=True)
@@ -354,6 +388,13 @@ class CommandLineTests(unittest.TestCase):
         self.assertEqual(owned.returncode, 2)
         outside = self.run_probe(home, "copy", "--app", str(app), "--name", "cli", "--into", str(home / "elsewhere"))
         self.assertEqual(outside.returncode, 2)
+        allowed = self.run_probe(home, "exec", "--print", "--app", str(copy), "--profile", str(folder / "profile"),
+                                 "--allows-network", "a reason", "--", "about:blank")
+        self.assertEqual(allowed.returncode, 0, allowed.stderr)
+        self.assertIn("may reach the network: a reason", allowed.stderr)
+        guard = self.run_probe(home, "route-guard", "--name", "cli", "--label", "one")
+        self.assertEqual(guard.returncode, 0, guard.stderr)
+        self.assertIn('route guard (one): no route to 2001:4860:4860::8888 ("not in table")', guard.stdout)
 
 
 # ---- the guard ---------------------------------------------------------------------------------
@@ -397,6 +438,12 @@ ON_THE_LAUNCHER = {
 # The launches that bring their own feature lists or keep the real home (the C ABI harness, which
 # tests the bridge as built and plants its own fake homes per kind): for security's review.
 OPT_OUTS = {"engine_lists_reason=": {"engine/tests/run_c_abi.py"}, "scratch_home=False": {"engine/tests/run_c_abi.py"}}
+# Launches that may reach the network (the route guard's opt-out), each with its reason as the
+# script gives it. A new opt-out fails until it is listed here (security, option (a)).
+ALLOWS_NETWORK = {
+    "shell/scripts/probe-reader-live.mjs":
+        "live pages by design: the reader on public sites, run only with the owner's knowledge",
+}
 # Switches only the launcher writes.
 LAUNCHER_ONLY = ("--user-data-dir", "--use-mock-keychain", "--password-store")
 
@@ -452,6 +499,12 @@ class GuardTests(unittest.TestCase):
         # The launcher's QA_ID is the only one; a script with its own would make macOS ask again.
         own = {name for name, text in scanned_files() if re.search(r"com\.rearc\.qa\.", text)}
         self.assertEqual(own, set(), "QA copies get engine_probe.QA_ID only")
+
+    def test_every_network_opt_out_is_listed_with_its_reason(self):
+        users = {name: text for name, text in scanned_files() if "allows_network_reason=" in text or "--allows-network" in text}
+        self.assertEqual(set(users), set(ALLOWS_NETWORK), "list a new network opt-out in ALLOWS_NETWORK with its reason")
+        for name, reason in ALLOWS_NETWORK.items():
+            self.assertIn(reason, users[name], f"{name}: its reason changed; update ALLOWS_NETWORK")
 
     def test_the_opt_outs_are_the_harness_only(self):
         for marker, expected in OPT_OUTS.items():

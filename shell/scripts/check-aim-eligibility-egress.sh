@@ -94,19 +94,9 @@ if [[ ! -d $COPY ]]; then
   COPY="$(python3 -I "$ENGINE_PROBE" copy --app "$ENGINE_APP" --name aim-egress --into "$SCRATCH")" || exit 2
 fi
 
-# No launch when this Mac has a route to the resolver's IPv6 probe address. `route` exits 0
-# either way: only its "not in table" answer allows the launch.
-PROBE_ADDRESS="2001:4860:4860::8888"
-route_guard() {
-  local answer
-  answer="$(route -n get -inet6 "$PROBE_ADDRESS" 2>&1 || true)"
-  if [[ $answer != *"not in table"* ]]; then
-    echo "check-aim-eligibility-egress: NOT LAUNCHED ($1): this Mac has a route to $PROBE_ADDRESS, so the engine's IPv6 probe would reach the network" >&2
-    echo "$answer" | sed 's/^/    /' >&2
-    exit 3
-  fi
-  echo "route guard ($1): no route to $PROBE_ADDRESS (\"not in table\")"
-}
+# No launch when this Mac has a route to the resolver's IPv6 probe address (the launcher's guard,
+# which every launch also runs).
+route_guard() { python3 -I "$ENGINE_PROBE" route-guard --name check-aim-eligibility-egress --label "$1" || exit 3; }
 
 # run_engine <name> <features the control takes out of the off list, or "">
 run_engine() {

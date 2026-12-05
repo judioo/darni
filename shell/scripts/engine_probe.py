@@ -22,6 +22,11 @@ engine/tests starts it, or a copy of it, except through this file, which gives e
      off the engine never makes its macOS notification bridge, whose dispatchers start the
      notification service at browser start to ask for permission
      (NotificationDispatcherMojo's constructor);
+  4a. no launch while this Mac has a route to the IPv6 probe's address (IPV6_PROBE_ADDRESS):
+     resolver rules do not cover that probe, so with a route it leaves the Mac. On by default in
+     every launch (security, option (a), 2026-12-05); a caller that must reach the network on
+     purpose says why (`allows_network_reason`, `exec --allows-network`), and every such caller
+     is pinned with its reason by test_engine_probe.py;
   5. an environment without Google API keys or SSLKEYLOGFILE, crash dumps in the scratch folder
      and, unless the caller opts out (pinned the same way), a scratch home folder
      (CFFIXED_USER_HOME and HOME), so the copy reads and writes no preferences in the real home.
@@ -45,6 +50,7 @@ From bash or node (the engine replaces this process, so its pid is the engine's)
     engine_probe.py copy --app APP --name NAME --into DIR  print the QA copy's path
     engine_probe.py exec --app COPY --profile DIR [--drop-disabled A,B] -- <switches> <url>
     engine_probe.py cleanup [--keep] DIR                   unregister the copy and remove DIR
+    engine_probe.py route-guard --name NAME [--label L]    exit 3 when a route to the IPv6 probe exists
 """
 import argparse
 import importlib.util
@@ -246,16 +252,25 @@ def owned(switch):
     return any(switch == name or switch.startswith(name + "=") for name in OWNED_SWITCHES)
 
 
-def command(app, profile, extra=(), source=None, drop_disabled=(), add_disabled=(), engine_lists_reason=None):
+def command(app, profile, extra=(), source=None, drop_disabled=(), add_disabled=(), engine_lists_reason=None,
+            allows_network_reason=None):
     """The command line of one launch of a QA copy on a scratch profile.
 
     engine_lists_reason: only for the C ABI harness, which passes its own feature lists (the
     bridge as built). The launch then carries no shipped lists, and the caller's own
     --enable-features/--disable-features are allowed, but its --enable-features may not name a
     feature the shipped off list (or NO_NOTIFICATION_FEATURES) turns off, HARNESS_MAY_ENABLE
-    excepted. The QA copy, keychain switches and scratch profile apply as to any launch."""
+    excepted. The QA copy, keychain switches and scratch profile apply as to any launch.
+
+    allows_network_reason: only for a launch that must reach the network on purpose (live pages);
+    without it there is no launch while this Mac has a route to IPV6_PROBE_ADDRESS."""
     program = executable(app)
     require_under_scratch_root(profile, "the profile")
+    if allows_network_reason:
+        print(f"engine_probe: this launch may reach the network: {allows_network_reason}", file=sys.stderr)
+    elif has_ipv6_route():
+        raise Refused(f"this Mac has a route to {IPV6_PROBE_ADDRESS}, so the engine's IPv6 probe would reach the "
+                      "network (a launch that must reach it says why: allows_network_reason)")
     for switch in extra:
         if owned(switch) and not (engine_lists_reason and switch.split("=", 1)[0] in ("--enable-features", "--disable-features")):
             raise Refused(f"{switch.split('=', 1)[0]} is the launcher's to pass")
@@ -366,8 +381,12 @@ def main(argv):
     run.add_argument("--profile", type=Path, required=True)
     run.add_argument("--folder", type=Path, help="crashes and home go here (default: the profile's parent)")
     run.add_argument("--drop-disabled", default="", help="comma-separated: a control run's names, back on")
+    run.add_argument("--allows-network", metavar="REASON", help="this launch reaches the network on purpose, because REASON")
     run.add_argument("--print", action="store_true", help="print the command line instead of starting it")
     run.add_argument("switches", nargs=argparse.REMAINDER)
+    guard = commands.add_parser("route-guard", help="exit 3 (and say so) when this Mac has a route to the IPv6 probe's address")
+    guard.add_argument("--name", required=True, help="the calling script's name, for the message")
+    guard.add_argument("--label", help="the run's, printed in brackets")
     remove = commands.add_parser("cleanup")
     remove.add_argument("--keep", action="store_true", help="unregister the copy, keep the folder")
     remove.add_argument("folder", type=Path)
@@ -380,13 +399,15 @@ def main(argv):
         elif args.action == "exec":
             switches = args.switches[1:] if args.switches[:1] == ["--"] else args.switches
             drop = [name for name in args.drop_disabled.split(",") if name]
-            line = command(args.app, args.profile, switches, drop_disabled=drop)
+            line = command(args.app, args.profile, switches, drop_disabled=drop, allows_network_reason=args.allows_network)
             env = environment(args.folder or args.profile.resolve().parent)
             if args.print:
                 print("\n".join(line))
                 return 0
             args.profile.mkdir(parents=True, exist_ok=True)
             os.execve(line[0], line, env)
+        elif args.action == "route-guard":
+            route_guard(args.name, args.label)
         elif args.action == "cleanup":
             cleanup(args.folder, keep=args.keep)
     except Refused as refusal:
