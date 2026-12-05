@@ -1965,6 +1965,7 @@ final class ChromiumSelfTest {
         try await wave33UIChecks(model: model, store: store, tab: tabA, engine: engineA, other: tabB, window: first)
         try await pinnedLifecycleChecks(model: model, store: store, home: tabA, homeEngine: engineA, window: first)
         try await mediaStripElsewhereChecks(model: model, store: store, home: tabA, homeEngine: engineA, window: first)
+        try await sidebarPlayersAllAudioChecks(model: model, store: store, home: tabA, homeEngine: engineA, window: first)
 
         // Full screen, last of the steps on this window (security QD-01, MERGE-2bc5a20fe..cdf447605):
         // a window going into full screen changes the desktop for every app, and a Darni of the
@@ -12754,6 +12755,138 @@ extension ChromiumSelfTest {
         }
         if media.isPictureInPicture { return "strip suppressed: a PiP session with no shell placement (pip_embedded \(runtime.capabilities.pipEmbedded))" }
         return "strips \(model.mediaStrips(in: window)), entries \(model.mediaControls.entries.map(\.tabID)), media \(media)"
+    }
+}
+
+// MARK: A sidebar player for every tab that plays
+
+extension ChromiumSelfTest {
+    /// The owner's report on Darni 2103 (2026-12-05): three tabs played
+    /// music and the sidebar's players never included the music shop's tab.
+    /// What must hold, with real pages on the loopback server:
+    /// (1) a plain `<audio>` element that tells `navigator.mediaSession`
+    /// nothing, one that names its track, and one inside another origin's
+    /// frame each reach the model as playing and audible, and each has its
+    /// player, most recently started first, the one on screen included;
+    /// (2) with one stopped and then two closed, the plain one's player is
+    /// still there, drawn, named by its tab, and its pause and play reach
+    /// the page; (3) sound from Web Audio alone (no media session) gets a
+    /// player once it has lasted, with no play button, and loses it after
+    /// the sound stops. The pages play a tone at -54 dBFS: quiet, and
+    /// audible to the engine. No synthesized input.
+    @MainActor
+    func sidebarPlayersAllAudioChecks(model: BrowserViewModel, store: SidebarStore, home: Tab, homeEngine: ChromiumEngine,
+                                      window: NSWindow) async throws {
+        guard await bringToFront(window, for: "a sidebar player for every tab that plays") else {
+            log("NOTE a sidebar player for every tab that plays skipped: it needs the window on an unlocked screen")
+            return
+        }
+        let leaveMode = model.videoLeaveMode, sidebarShown = model.isSidebarVisible(in: model.store.keyWindowID)
+        model.videoLeaveMode = .controlsOnly
+        if !sidebarShown { model.toggleSidebar() }
+        defer {
+            model.videoLeaveMode = leaveMode
+            if !sidebarShown, model.isSidebarVisible(in: model.store.keyWindowID) { model.toggleSidebar() }
+        }
+        let key = store.keyWindowID
+        var results: [String] = []
+
+        @MainActor func open(_ title: String, _ path: String, pageTitle: String, plays: Bool = true) async throws -> (tab: Tab, engine: ChromiumEngine) {
+            let opened = try openFixtureTab(model, store, title: title, path: path)
+            try await wait("\(path) playing", timeout: 25) {
+                opened.engine.pageTitle == pageTitle || opened.engine.pageTitle?.contains("-err") == true
+            }
+            try check(opened.engine.pageTitle == pageTitle, "\(path): '\(opened.engine.pageTitle ?? "")'")
+            do {
+                try await wait("\(path) audible in the model", timeout: 15) {
+                    let media = model.mediaState(for: opened.tab.id)
+                    return media.isAudible && media.isPlaying == plays
+                }
+            } catch {
+                throw Failure(description: "\(path): the page plays and the model has \(model.mediaState(for: opened.tab.id)) "
+                              + "(wanted audible, playing \(plays)): \(error)")
+            }
+            return opened
+        }
+        @MainActor func players(among ids: [Tab.ID]) -> [Tab.ID] { model.mediaStrips(in: key).filter(ids.contains) }
+        @MainActor func drawn(_ id: Tab.ID) -> Bool {
+            guard let info = model.mediaStripInfo(for: id, in: key),
+                  let frame = accessibilityElement(in: window, labelled: "Media controls for \(info.title)")?.accessibilityFrame() else { return false }
+            return frame.width > 1 && frame.height > 1 && window.frame.intersects(frame)
+        }
+
+        // (1) Three tabs play, each started once the one before is heard.
+        let named = try await open("Players named", "/audio?as=named&named=1", pageTitle: "named-playing")
+        let plain = try await open("Players plain", "/audio?as=plain", pageTitle: "plain-playing")
+        let framed = try await open("Players framed", "/audio-frame", pageTitle: "frame-audio-playing")
+        let three = [framed.tab.id, plain.tab.id, named.tab.id]
+        let plainMedia = model.mediaState(for: plain.tab.id)
+        try check(plainMedia.title == nil && plainMedia.artist == nil && plainMedia.album == nil,
+                  "the plain <audio> page has track metadata, so this run does not try a page without it: \(plainMedia)")
+        try await wait("the named page's track in the model", timeout: 10) { model.mediaState(for: named.tab.id).title == "Fixture track" }
+        do {
+            try await wait("a player for each of the three tabs, most recently started first", timeout: 10) { players(among: three) == three }
+        } catch {
+            throw Failure(description: "three tabs play and the players are \(players(among: three).count) of them, wanted framed, plain, named: "
+                          + three.map { "\(model.mediaState(for: $0))" }.joined(separator: " | ") + " entries \(model.mediaControls.entries)")
+        }
+        try check(store.selectedTabID == framed.tab.id, "the framed tab is not the one on screen")
+        if model.isMiniSidebar(in: key) {
+            results.append("(1) three tabs play (named, plain <audio>, another origin's frame): three players in start order (mini sidebar: not read from the view tree)")
+        } else {
+            try await wait("the player of the tab on screen, drawn", timeout: 5) { drawn(framed.tab.id) }
+            results.append("(1) three tabs play (named, plain <audio> with no metadata, another origin's frame): three players in start order, "
+                           + "the one on screen drawn")
+        }
+
+        // (2) One stops, then two close: the plain one's player through all of it.
+        _ = try? await named.engine.evaluate("window.audioStop()", in: .page)
+        try await wait("the stopped page's session paused", timeout: 10) { model.mediaState(for: named.tab.id).isPaused }
+        try check(players(among: three) == three, "stopping one tab changed the players: \(players(among: three).count) of three")
+        model.closeTab(named.tab.id)
+        model.closeTab(framed.tab.id)
+        model.selectTab(plain.tab.id)
+        try await wait("only the plain page's player left", timeout: 10) { players(among: three) == [plain.tab.id] }
+        guard let info = model.mediaStripInfo(for: plain.tab.id, in: key) else { throw Failure(description: "the plain page's player has no info") }
+        try check(info.isPlaying && info.canPlayPause && !info.title.isEmpty,
+                  "the plain page's player: playing \(info.isPlaying), can pause \(info.canPlayPause), title '\(info.title)'")
+        if !model.isMiniSidebar(in: key) {
+            try await wait("the only player, drawn while its tab is on screen", timeout: 5) { drawn(plain.tab.id) }
+        }
+        model.mediaTogglePlayPause(plain.tab.id)
+        try await wait("the player's pause reached the page", timeout: 10) { model.mediaState(for: plain.tab.id).isPaused }
+        try check(players(among: three) == [plain.tab.id], "the paused player left")
+        model.mediaTogglePlayPause(plain.tab.id)
+        try await wait("the player's play reached the page", timeout: 10) { model.mediaState(for: plain.tab.id).isPlaying }
+        results.append("(2) one stopped (its player stays), two closed: the plain page's player '\(info.title)' is the only one, and pauses and plays its page")
+
+        // (3) Sound with no media session: a player once it has lasted, gone after it stops.
+        let web = try await open("Players web audio", "/audio-web", pageTitle: "webaudio-playing", plays: false)
+        try check(!model.mediaState(for: web.tab.id).isPaused, "Web Audio alone has a media session: \(model.mediaState(for: web.tab.id))")
+        do {
+            try await wait("a player for sound with no session", timeout: MediaControlsModel.soundOnlyAfter + 8) {
+                model.mediaStrips(in: key).contains(web.tab.id)
+            }
+        } catch {
+            throw Failure(description: "no player for a tab that sounds with no media session: \(model.mediaState(for: web.tab.id)), "
+                          + "entries \(model.mediaControls.entries)")
+        }
+        try check(model.mediaStripInfo(for: web.tab.id, in: key)?.canPlayPause == false, "a play button for a page with nothing to pause")
+        try check(players(among: [web.tab.id, plain.tab.id]) == [web.tab.id, plain.tab.id], "the newest sound is not in front")
+        _ = try? await web.engine.evaluate("window.audioStop()", in: .page)
+        try await wait("the sound-only player leaves after the sound stops", timeout: MediaControlsModel.soundOnlyLinger + 20) {
+            !model.mediaStrips(in: key).contains(web.tab.id)
+        }
+        try check(players(among: three) == [plain.tab.id], "the plain page's player went with the other one")
+        results.append("(3) Web Audio alone: audible, no session, a player after the sound lasted, no play button, gone once it stopped")
+
+        model.deleteTab(web.tab.id)
+        model.deleteTab(plain.tab.id)
+        model.selectTab(home.id)
+        try await wait("tab A back after the sidebar player checks", timeout: 15) {
+            homeEngine.attachmentID != nil && homeEngine.leaseHolder?.window === window
+        }
+        log("PASS a sidebar player for every tab that plays: " + results.joined(separator: "; "))
     }
 }
 
