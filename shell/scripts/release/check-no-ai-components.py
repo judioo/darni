@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Release gate (security NA-01 addendum, 2026-12-05): the release engine, launched with the
-shell's own feature lists, runs none of Chrome's AI pieces that the off list alone did not stop.
+feature lists a shipped Darni passes (the shell's, and the two the bridge's own launch adds:
+`launch_features.shipped_feature_lists`), runs none of Chrome's AI pieces that the off list
+alone did not stop.
 
 On 12-05 a fresh profile of build 2095 (and shipped 2024) ran the "Gemini in Chrome" and
 "Contextual Tasks" component extensions, Settings had "AI in Chrome" and chrome://skills, and
@@ -287,7 +289,8 @@ def main(argv):
     if not (args.engine_app / "Contents/MacOS/Chromium").is_file():
         print(f"check-no-ai-components: no engine at {args.engine_app}", file=sys.stderr)
         return 2
-    enable, disable = shell_feature_lists(args.swift.read_text())
+    # As a shipped Darni's engine starts: the shell's lists and the bridge's own two.
+    enable, disable = launch_features.shipped_feature_lists(args.swift.read_text())
     SCRATCH_ROOT.mkdir(parents=True, exist_ok=True)
     scratch = Path(tempfile.mkdtemp(prefix="no-ai-components-", dir=SCRATCH_ROOT))
     try:

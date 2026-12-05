@@ -59,6 +59,14 @@ class ShellListTests(unittest.TestCase):
         self.assertIn("PrepopulatedEnginesMigration", enable)
         self.assertTrue(set(enable).isdisjoint(disable))
 
+    def test_the_launch_is_a_shipped_ones(self):
+        # The bridge's own launch adds two to --enable-features; the gate launches as Darni does.
+        script = SCRIPT.read_text()
+        self.assertIn("enable, disable = launch_features.shipped_feature_lists(args.swift.read_text())", script)
+        enable, _ = check.launch_features.shipped_feature_lists(SWIFT.read_text())
+        for name in ("WebContentsDiscard", "UseSCContentSharingPicker"):
+            self.assertIn(name, enable)
+
     def test_a_missing_list_is_an_error(self):
         with self.assertRaises(ValueError):
             check.shell_feature_lists('static let enabledEngineFeatureNames = ["A"]')
