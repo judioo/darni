@@ -819,10 +819,12 @@ public final class SidebarSyncCoordinator {
     public static let finalPushTimeout: TimeInterval = 10
 
     /// Sync off, on either platform: the switch's only way off while this device may have open
-    /// tabs in iCloud (security's 5b PRE, C2 item 4). Call it through the scheduler
+    /// tabs in iCloud (security's 5b PRE, C2 item 4). Push only: one save of this device's
+    /// deleted open tabs, with no fetch, nothing applied from iCloud and no other kind sent. At
+    /// `timeout` the save is cancelled, and whatever it returns afterwards is dropped, so nothing
+    /// changes in the sync state after the time. Call it through the scheduler
     /// (`SidebarSyncScheduler.finalPushThenOff`), which waits for a cycle in flight, so the last
-    /// cycle never runs beside another. This device's open tabs are deleted, with a
-    /// last cycle to send that, waited for at most `timeout`; then sync is off whatever happened.
+    /// cycle never runs beside another. Sync is off afterwards whatever happened.
     /// True when the deletion reached iCloud. False (offline, signed out, too slow): the person
     /// is told `SyncCloudText.openTabsStay`, the tombstones wait in the queue for the next time
     /// sync is on, and the records go stale after 30 days. The Mac's sync-off must call this too.
@@ -833,28 +835,45 @@ public final class SidebarSyncCoordinator {
         state.turningOff = true
         persist()
         publishDeviceTabs([])
-        let own: () -> Bool = { [unowned self] in
-            state.records.values.contains { $0.pending && $0.payload.kind == .deviceTabs && $0.payload.values["device"]?.stringValue == deviceID }
-        }
-        var reached = !own()
+        // Push only, and only this device's deleted open tabs: no fetch, no other kind, no
+        // capture. The save works on a copy, and its result is applied only if it comes back
+        // within the time.
+        let names = state.records.filter { _, record in
+            record.pending && record.payload.kind == .deviceTabs && !record.payload.isAlive
+                && record.payload.values["device"]?.stringValue == deviceID
+        }.keys.sorted()
+        var reached = names.isEmpty
         if !reached {
-            let push = Task { @MainActor [weak self] () -> Bool in
-                guard let self else { return false }
-                let outcome = await self.sync()
-                return outcome.error == nil && !own()
+            let wires = names.compactMap { name in
+                state.records[name].map { SyncWireRecord(recordName: name, payload: $0.payload, serverTag: $0.serverTag) }
             }
-            // Whichever comes first: the cycle's end, or the time. A cycle still going when the
-            // time is up carries on by itself; sync is off either way.
+            let transport = self.transport
+            let push = Task { () -> SyncModifyResult? in try? await transport.modify(saving: wires, deleting: []) }
+            // Whichever comes first: the save's answer, or the time. At the time the save is
+            // cancelled, and anything it returns later is dropped: it is never applied.
             let first = FirstAnswer()
-            reached = await withCheckedContinuation { (answer: CheckedContinuation<Bool, Never>) in
-                Task { @MainActor in
+            let answer: SyncModifyResult? = await withCheckedContinuation { (resume: CheckedContinuation<SyncModifyResult?, Never>) in
+                Task {
                     let value = await push.value
-                    if first.claim() { answer.resume(returning: value) }
+                    if first.claim() { resume.resume(returning: value) }
                 }
                 Task {
                     try? await Task.sleep(nanoseconds: UInt64(max(0, timeout) * 1_000_000_000))
-                    if first.claim() { answer.resume(returning: false) }
+                    if first.claim() {
+                        push.cancel()
+                        resume.resume(returning: nil)
+                    }
                 }
+            }
+            if let answer {
+                let sent = Dictionary(uniqueKeysWithValues: wires.map { ($0.recordName, $0.payload) })
+                for saved in answer.saved where sent[saved.recordName] != nil {
+                    guard var record = state.records[saved.recordName] else { continue }
+                    record.serverTag = saved.serverTag
+                    if record.payload == sent[saved.recordName] { record.pending = false }
+                    state.records[saved.recordName] = record
+                }
+                reached = names.allSatisfy { state.records[$0]?.pending == false }
             }
         }
         state.turningOff = nil

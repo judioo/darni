@@ -484,13 +484,14 @@ struct DeviceTabsTests {
         private var active = 0
         private(set) var maxActive = 0
         private(set) var saves = 0
+        private(set) var savedNames: [String] = []
         var activeNow: Int { lock.lock(); defer { lock.unlock() }; return active }
         init(_ inner: InMemorySyncTransport, delay: TimeInterval) { self.inner = inner; self.delay = delay }
         func accountStatus() async -> SyncAccountStatus { await inner.accountStatus() }
         func prepareZone() async throws { try await inner.prepareZone() }
         func fetchChanges(since token: Data?) async throws -> SyncFetchResult { try await inner.fetchChanges(since: token) }
         func modify(saving records: [SyncWireRecord], deleting names: [String]) async throws -> SyncModifyResult {
-            lock.lock(); active += 1; saves += 1; maxActive = max(maxActive, active); lock.unlock()
+            lock.lock(); active += 1; saves += 1; maxActive = max(maxActive, active); savedNames += records.map(\.recordName); lock.unlock()
             defer { lock.lock(); active -= 1; lock.unlock() }
             try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             return try await inner.modify(saving: records, deleting: names)
@@ -654,5 +655,71 @@ struct DeviceTabsTests {
         // An old state file has no flag, and decodes as before.
         let old = try SyncCoding.decoder.decode(SidebarSyncState.self, from: Data(#"{"version":1,"enabled":true,"decision":"user","joined":false,"zoneReady":false,"records":{}}"#.utf8))
         #expect(old.turningOff == nil)
+    }
+
+    // MARK: - The final push is push-only
+
+    @Test func theFinalPushSendsOnlyThisDevicesDeletionsAndFetchesNothing() async throws {
+        let server = InMemorySyncServer()
+        let recording = SlowTransport(server.transport(account: "acct"), delay: 0)
+        let host = Self.host()
+        let mac = SidebarSyncCoordinator(transport: recording, stateStore: InMemorySyncStateStore(), deviceID: Self.macID, now: { Self.now })
+        mac.host = host
+        mac.setEnabled(true)
+        _ = await mac.sync()
+        let record = Self.tabs(device: Self.macID, [Self.tab("https://a.example/")], at: Self.now)
+        mac.publishDeviceTabs([record])
+        _ = await mac.sync()
+
+        // Another kind waits in the queue: a new space, captured but not yet sent.
+        let space = host.addSpace(name: "Not sent by the final push")
+        mac.captureLocalChanges()
+        let spaceName = SyncRecordKind.space.recordName(for: space.id)
+        #expect(mac.state.records[spaceName]?.pending == true)
+        // And another device changed something in iCloud.
+        let other = Self.tabs(device: Self.phoneID, kind: .phone, [Self.tab("https://phone.example/")], at: Self.now)
+        server.overwrite(account: "acct", record: SyncWireRecord(
+            recordName: other.recordName,
+            payload: SyncRecordPayload(kind: .deviceTabs, fields: other.values.mapValues { SyncField(value: $0, stamp: SyncStamp(millis: 5, device: Self.phoneID)) })))
+
+        let fetches = server.fetchCount
+        let readsBefore = server.readCount
+        let savedBefore = recording.savedNames.count
+        #expect(await mac.finalPushThenOff())
+        let sent = Array(recording.savedNames.dropFirst(savedBefore))
+        #expect(sent == [record.recordName], "only this device's deleted open tabs: \(sent)")
+        #expect(server.records(account: "acct")[spaceName] == nil, "another kind's pending edit was not uploaded")
+        #expect(mac.state.records[spaceName]?.pending == true, "and it waits for the next time sync is on")
+        #expect(server.fetchCount == fetches && server.readCount == readsBefore, "nothing fetched")
+        #expect(mac.state.records[other.recordName] == nil, "no remote change applied")
+        #expect(server.records(account: "acct")[record.recordName]?.payload.isAlive == false)
+        #expect(!mac.isEnabled)
+    }
+
+    @Test func aFinalPushThatAnswersAfterTheTimeChangesNothing() async throws {
+        let server = InMemorySyncServer()
+        let slow = SlowTransport(server.transport(account: "acct"), delay: 1.2)
+        let host = Self.host()
+        let store = InMemorySyncStateStore()
+        let coordinator = SidebarSyncCoordinator(transport: slow, stateStore: store, deviceID: Self.macID, now: { Self.now })
+        coordinator.host = host
+        coordinator.setEnabled(true)
+        coordinator.publishDeviceTabs([Self.tabs(device: Self.macID, [Self.tab("https://a.example/")], at: Self.now)])
+        // The first save is slow too: give it time to land, so the record has its server tag.
+        _ = await coordinator.sync()
+        let record = Self.tabs(device: Self.macID, [Self.tab("https://a.example/")], at: Self.now).recordName
+
+        let started = Date()
+        #expect(await coordinator.finalPushThenOff(timeout: 0.2) == false, "too slow")
+        #expect(Date().timeIntervalSince(started) < 1, "cancelled at the time")
+        let stateAfter = coordinator.state
+        let savedAfter = store.state
+        let journalAfter = host.mutationJournal.allEntries()
+        try await Task.sleep(nanoseconds: 1_800_000_000)
+        #expect(coordinator.state == stateAfter, "nothing that came back later was applied")
+        #expect(store.state == savedAfter, "or saved")
+        #expect(host.mutationJournal.allEntries() == journalAfter, "or journaled")
+        #expect(coordinator.state.records[record]?.pending == true, "the deletion is still queued")
+        #expect(coordinator.state.turningOff == nil && !coordinator.isEnabled)
     }
 }
