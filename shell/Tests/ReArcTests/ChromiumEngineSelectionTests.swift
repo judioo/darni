@@ -433,7 +433,8 @@ final class ReleaseLaunchSecurityTests: XCTestCase {
     /// None is turned on anywhere, and `OptimizationHints` stays on.
     func testEveryLaunchTurnsOffTheEnginesAIFeatures() throws {
         let names = ChromiumLaunchArguments.noAIEngineFeatureNames
-        XCTAssertEqual(names.count, 53, "security's list has 53 names (45, NA-04's two on-device Web Speech, and the 12-05 addendum's six)")
+        XCTAssertEqual(names.count, 54, "security's list has 54 names (45, NA-04's two on-device Web Speech, the 12-05 addendum's six "
+                       + "and ContextualTasksSidePanel)")
         XCTAssertEqual(Set(names).count, names.count, "a name is listed twice")
         let off = ChromiumLaunchArguments.disabledEngineFeatureNames
         XCTAssertEqual(Set(off).count, off.count, "a name is turned off twice")
@@ -471,7 +472,9 @@ final class ReleaseLaunchSecurityTests: XCTestCase {
     /// fail the engine-side guard, `engine/scripts/check_disabled_features_exist.py` (release.sh).
     func testEveryLaunchTurnsOffTheAIComponentExtensionsAndSettingsPage() throws {
         let gates = ["ApiGlicPrivate", "ApiContextualTasksPrivate", "ApiContextualTasksPrivateAba",
-                     "SkillsEnabled", "GoogleSearchAiModeWorkspace", "ContextualTasksRearchitecture"]
+                     "SkillsEnabled", "GoogleSearchAiModeWorkspace", "ContextualTasksRearchitecture",
+                     // It sent chrome://contextual-tasks to Google's AI Mode (12-05 next-nightly review).
+                     "ContextualTasksSidePanel"]
         XCTAssertTrue(Set(gates).isSubset(of: ChromiumLaunchArguments.noAIEngineFeatureNames))
         let on = ChromiumLaunchArguments.persistedProfileFeatureNames + ChromiumLaunchArguments.enabledEngineFeatureNames
         for name in on {

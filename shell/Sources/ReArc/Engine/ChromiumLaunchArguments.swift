@@ -173,6 +173,11 @@ enum ChromiumLaunchArguments {
     ///   `ApiContextualTasksPrivate` on, every https request to a Google domain (Search, YouTube,
     ///   gstatic, doubleclick…) carried `Chrome-Search-Capabilities-Version: 1.1`, telling Google
     ///   the browser can host its contextual-tasks AI panel (NA-01 addendum, 12-05).
+    /// - `ContextualTasksSidePanel` (on by platform on the Mac): with `ContextualTasks` off it sent
+    ///   `chrome://contextual-tasks` to Google's AI Mode (`google.com/search?udm=50`), a Google
+    ///   request nobody asked for. Off, the page is an error page and makes no request (seen
+    ///   headless on 159.0.8154.59; security NA-01, 12-05 next-nightly review). The shell refuses
+    ///   the host as well (`NavigationURLPolicy.refusedAIWebUIHosts`).
     /// Several of these are on in the testing config Darni applies; `--disable-features` wins
     /// over it. `OptimizationHints` stays on: off, it takes the optimization guide's model
     /// services away, the client-side phishing model's plumbing among them. Nothing here writes
@@ -196,6 +201,7 @@ enum ChromiumLaunchArguments {
         "OnDeviceWebSpeech", "OnDeviceWebSpeechGeminiNano",
         "ApiGlicPrivate", "ApiContextualTasksPrivate", "ApiContextualTasksPrivateAba",
         "SkillsEnabled", "GoogleSearchAiModeWorkspace", "ContextualTasksRearchitecture",
+        "ContextualTasksSidePanel",
     ]
     /// What a shipped bundle passes: `disabledEngineFeatures(isShipped: true)`.
     static let disabledEngineFeatures = disabledEngineFeatures(isShipped: true)

@@ -15,13 +15,11 @@ profile and FAILS if:
   3. chrome://skills opens (anything but an error page);
   4. a navigation to https://www.google.com/ (mapped to a TLS stand-in on loopback) carries
      Chrome-Search-Capabilities-Version. The stand-in must see the request, or the check fails;
-  5. chrome://contextual-tasks opens, or reaches www.google.com (the stand-in), while the shell
-     does not refuse the host. With ApiContextualTasksPrivate off, the 159 engine alone sends it
-     to Google's AI Mode (https://www.google.com/search?udm=50…: ContextualTasksSidePanel with
-     ContextualTasks off, ShouldRedirectIneligibleRequest; seen 2026-12-05 on 159.0.8154.59).
-     The shell refuses the host everywhere (NavigationURLPolicy.refusedAIWebUIHosts, read from
-     the Swift source) and stops the engine's redirect (AIPageGuard); then the engine's
-     behaviour is printed as a NOTE, not a failure.
+  5. chrome://contextual-tasks opens, or makes any request to the www.google.com stand-in. Until
+     ContextualTasksSidePanel was turned off (12-05 next-nightly review), the 159 engine sent it to
+     Google's AI Mode (https://www.google.com/search?udm=50…); now it must be an error page. The
+     shell also refuses the host (NavigationURLPolicy.refusedAIWebUIHosts), but this checks the
+     engine alone and fails whatever the shell does.
 
 Off-screen and loopback only: `MAP * ~NOTFOUND` but the stand-in, --headless=new, mock keychain,
 basic password store. The engine app is cloned (cp -c) to a scratch folder under
@@ -54,7 +52,6 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 SWIFT = HERE.parents[1] / "Sources/ReArc/Engine/ChromiumLaunchArguments.swift"
-POLICY_SWIFT = HERE.parents[1] / "Sources/SidebarModel/NavigationURLPolicy.swift"
 SCRATCH_ROOT = Path.home() / "Library/Caches/rearc-qa"
 ALLOWED_EXTENSIONS = {"mhjfbmdgcfjbbpaeojofohoefgiehjai": "Chromium PDF Viewer"}
 HEADER = "Chrome-Search-Capabilities-Version"
@@ -75,12 +72,6 @@ def shell_feature_lists(text):
     return launch_features.shell_feature_lists(text)
 
 
-def shell_refused_ai_hosts(text):
-    """The hosts in NavigationURLPolicy.refusedAIWebUIHosts (Swift source), or an empty set."""
-    match = re.search(r"static let refusedAIWebUIHosts: Set<String> = \[(.*?)\]", text, re.S)
-    return set(re.findall(r'"([^"]+)"', match.group(1))) if match else set()
-
-
 # ---- the verdict (pure, tested) ----------------------------------------------------------------
 
 def contextual_tasks_reached(tasks):
@@ -94,19 +85,8 @@ def contextual_tasks_reached(tasks):
     return None
 
 
-def notes(results, shell_refused=frozenset()):
-    """Engine behaviour the shell covers: printed, not failed."""
-    tasks = results.get("contextual_tasks")
-    if isinstance(tasks, dict) and "contextual-tasks" in shell_refused:
-        reached = contextual_tasks_reached(tasks)
-        if reached:
-            return [f"{reached}; the shell refuses the host and stops the redirect (NavigationURLPolicy, AIPageGuard)"]
-    return []
-
-
-def verdict(results, shell_refused=frozenset()):
-    """List of failure strings from the probe's results dict. `shell_refused`: the hosts the
-    shell refuses (`shell_refused_ai_hosts`)."""
+def verdict(results):
+    """List of failure strings from the probe's results dict."""
     failures = []
     extensions = results.get("extensions")
     if not isinstance(extensions, list):
@@ -126,8 +106,8 @@ def verdict(results, shell_refused=frozenset()):
     tasks = results.get("contextual_tasks")
     if not isinstance(tasks, dict):
         failures.append(f"could not read chrome://contextual-tasks: {tasks!r}"[:300])
-    elif "contextual-tasks" not in shell_refused and (reached := contextual_tasks_reached(tasks)):
-        failures.append(f"{reached}, and the shell does not refuse the host")
+    elif reached := contextual_tasks_reached(tasks):
+        failures.append(reached)
     requests = results.get("standin_requests")
     if not requests:
         failures.append("the www.google.com stand-in saw no request: the header check did not run")
@@ -354,12 +334,9 @@ def main(argv):
     print(f"chrome://settings/ai: {results.get('settings_ai')}")
     print(f"chrome://skills: {results.get('skills')}")
     print(f"chrome://contextual-tasks: {results.get('contextual_tasks')}")
-    shell_refused = shell_refused_ai_hosts(POLICY_SWIFT.read_text())
-    for note in notes(results, shell_refused):
-        print(f"check-no-ai-components: NOTE: {note}")
     print(f"www.google.com stand-in: {len(results.get('standin_requests') or [])} requests, "
           f"{sum(1 for r in results.get('standin_requests') or [] if r.get('header') is not None)} with {HEADER}")
-    failures = verdict(results, shell_refused)
+    failures = verdict(results)
     if failures:
         print("check-no-ai-components: FAIL\n  " + "\n  ".join(failures), file=sys.stderr)
         return 1
