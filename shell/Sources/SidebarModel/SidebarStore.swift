@@ -138,6 +138,11 @@ public final class SidebarStore {
     /// Closed and auto-archived tabs, newest last (Arc archive store).
     public internal(set) var archivedTabs: [ArchivedTabRecord] = []
     public internal(set) var autoArchiveThresholdByProfile: [Profile.ID: AutoArchiveThreshold] = [:]
+    /// What a profile with no choice in `autoArchiveThresholdByProfile` archives after: the
+    /// Mac's 12 hours unless the app sets its own (the iPhone sets 1 day). Not persisted,
+    /// not in the snapshot and not in any sync record: each device reads its own default,
+    /// and only a person's choice is ever saved.
+    public var defaultAutoArchiveThreshold: AutoArchiveThreshold = .default
     /// Ad and tracker blocking per profile; a profile without an entry is Off
     /// (`SidebarStore+ContentBlocking.swift`).
     public internal(set) var contentBlockingByProfile: [Profile.ID: ContentBlockingSettings] = [:]

@@ -4,9 +4,10 @@ import Foundation
 /// Tabs; DATA-SCHEMA §3). Records are local; they are not journaled for sync.
 extension SidebarStore {
 
-    /// A container follows its parent's setting.
+    /// A container follows its parent's setting. A profile with no choice uses the
+    /// store's `defaultAutoArchiveThreshold`.
     public func autoArchiveThreshold(for profileID: Profile.ID? = nil) -> AutoArchiveThreshold {
-        autoArchiveThresholdByProfile[owningProfileID(of: profileID ?? activeProfileID)] ?? .default
+        autoArchiveThresholdByProfile[owningProfileID(of: profileID ?? activeProfileID)] ?? defaultAutoArchiveThreshold
     }
 
     public func setAutoArchiveThreshold(_ threshold: AutoArchiveThreshold, for profileID: Profile.ID? = nil) {

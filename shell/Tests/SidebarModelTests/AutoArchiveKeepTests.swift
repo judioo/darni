@@ -94,6 +94,50 @@ final class AutoArchiveKeepTests: XCTestCase {
         XCTAssertEqual(f.store.autoArchiveThreshold(for: second.id), .never)
     }
 
+    // MARK: The device's own default
+
+    /// The Mac reads 12 hours for a profile with no choice. An app may set its own default
+    /// (the iPhone sets 1 day); it applies only where nothing was chosen.
+    func testAProfileWithNoChoiceReadsTheStoresDefault() {
+        let f = Fixture(start: start)
+        XCTAssertEqual(f.store.defaultAutoArchiveThreshold, .twelveHours, "the Mac's default is unchanged")
+        let second = f.store.addProfile(name: "Second")
+        f.store.setAutoArchiveThreshold(.sevenDays, for: second.id)
+        f.store.defaultAutoArchiveThreshold = .oneDay
+        XCTAssertEqual(f.store.autoArchiveThreshold(), .oneDay)
+        XCTAssertEqual(f.store.autoArchiveThreshold(for: second.id), .sevenDays, "a choice stays a choice")
+        XCTAssertEqual(f.store.autoArchiveThresholdByProfile, [second.id: .sevenDays], "the default is not saved as a choice")
+    }
+
+    func testTheIdleRuleUsesTheStoresDefault() {
+        let f = Fixture(start: start)
+        f.store.defaultAutoArchiveThreshold = .oneDay
+        let idle = f.today("Idle")
+        f.store.selectTab(f.today("Selected").id)
+        f.wait(hours: 13)
+        XCTAssertEqual(f.store.autoArchiveIdleTodayTabs(), [], "13 hours is not yet 1 day")
+        f.wait(hours: 11)
+        XCTAssertEqual(f.store.autoArchiveIdleTodayTabs(), [idle.id])
+    }
+
+    func testTheDefaultIsInNoSnapshotAndNoSyncRecord() throws {
+        let f = Fixture(start: start)
+        var saves = 0
+        f.store.onDidMutate = { saves += 1 }
+        let journal = f.store.mutationJournal.allEntries().count
+        f.store.defaultAutoArchiveThreshold = .oneDay
+        XCTAssertEqual(saves, 0, "setting the default saves nothing")
+        XCTAssertEqual(f.store.mutationJournal.allEntries().count, journal, "nothing for sync")
+        let snapshot = f.store.makeSnapshot()
+        XCTAssertEqual(snapshot.autoArchiveThresholdByProfile, [:])
+        let file = String(decoding: try JSONEncoder().encode(snapshot), as: UTF8.self)
+        XCTAssertFalse(file.contains("oneDay"), "the file carries no default")
+        let records = SidebarSyncProjection.extract(snapshot)
+        XCTAssertFalse(records.isEmpty)
+        XCTAssertFalse(String(describing: records).contains("oneDay"), "no record carries it")
+        XCTAssertEqual(try roundTrip(f.store).autoArchiveThreshold(), .twelveHours, "a store read back has the Mac's default")
+    }
+
     // MARK: Decoding
 
     func testSavedValuesStillDecodeAndAnUnknownOneIsTheDefault() throws {
