@@ -140,10 +140,8 @@ final class MediaStripAllAudioTests: XCTestCase {
         f.model.mediaStateByTab[f.firstVideo.id] = video
         f.model.mediaStateByTab[f.shop.id] = plainAudio
         f.model.mediaStateByTab[f.secondVideo.id] = video
-        func keysTab() -> SidebarModel.Tab.ID? {
-            MediaSessionRouting.primaryMediaTab(mediaByTab: f.model.mediaStateByTab, selectedTabID: f.model.store.selectedTabID,
-                                                order: f.model.mediaControls.order)
-        }
+        // The model's own answer, the one the media keys and Now Playing use.
+        func keysTab() -> SidebarModel.Tab.ID? { f.model.primaryMediaTabID }
         XCTAssertEqual(keysTab(), f.secondVideo.id)
         f.model.mediaStateByTab[f.secondVideo.id] = WebMediaState(isPaused: true)
         XCTAssertEqual(keysTab(), f.shop.id, "the shop's page, though a video site's tab still plays")

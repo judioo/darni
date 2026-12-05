@@ -143,8 +143,13 @@ public enum MediaStripPile {
     public static let peeking = 2
     /// The open list grows to this many cards before it scrolls.
     public static let unscrolledCount = 4
-    /// An open card: the title row over the controls row (`MediaStripMetrics`).
-    public static let openCardHeight: Double = 42 + 33
+    /// A strip's controls row: Arc's 33 pt row (MINI-PLAYER.md §2.1). `MediaStripMetrics.height`.
+    public static let controlsRowHeight: Double = 33
+    /// The open card's title row, with Darni's location line under the title [RA]; Arc's has the
+    /// title alone in 33 pt. `MediaStripMetrics.titleRowHeight`.
+    public static let titleRowHeight: Double = 42
+    /// An open card: the title row over the controls row.
+    public static let openCardHeight: Double = titleRowHeight + controlsRowHeight
     public static let openGap: Double = 6
 
     /// The cards the closed pile draws, front first.
