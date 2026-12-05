@@ -288,7 +288,10 @@ final class Wave22PromptModelTests: XCTestCase {
                                             searchTemplate: "https://www.google.co.uk/search?q=%s&ie=UTF-8")
         XCTAssertTrue(chromiumGoogle.searchesByImage)
         let lookalike = SearchProvider(id: "8", name: "Google", keyword: "x", searchTemplate: "https://google.evil.test/?q=%s")
-        XCTAssertEqual(lookalike.imageSearchURL(for: image)?.host(), "lens.google.com", "the image goes to Google's own host, never the template's")
+        // A host that only looks like Google's is not Google (`SearchProvider.isGoogleSearchHost`, the
+        // AI Mode guard's rule too): no image search at all, so the image never goes to the template's host.
+        XCTAssertFalse(lookalike.searchesByImage)
+        XCTAssertNil(lookalike.imageSearchURL(for: image), "never the template's host")
         XCTAssertNil(SearchProvider.google.imageSearchURL(for: URL(string: "data:image/png;base64,AA==")!))
         XCTAssertNil(SearchProvider.google.imageSearchURL(for: URL(string: "file:///tmp/a.gif")!))
 

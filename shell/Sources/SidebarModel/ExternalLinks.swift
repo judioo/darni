@@ -224,9 +224,9 @@ public struct ExternalLinkFlood: Equatable, Sendable {
 /// address waits beside it until a commit decides. Pure, so iOS can share it.
 public enum IncomingLinkCommit {
     /// What a link's tab has until its page arrives: no page, nothing that names a site.
-    public static let noPageYet = URL(string: "about:blank")!
+    public static let noPageYet = BlankTab.url
     /// The tab's title meanwhile.
-    public static let tabTitle = "New Tab"
+    public static let tabTitle = BlankTab.title
 
     public enum Decision: Equatable, Sendable {
         /// The tab is not waiting for a link's page (none, or the tab took another address

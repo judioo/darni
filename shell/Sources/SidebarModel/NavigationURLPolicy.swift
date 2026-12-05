@@ -172,8 +172,7 @@ public struct AIPageGuard: Sendable {
 
     /// Google's AI Mode results page: a google.<tld> search with `udm=50`.
     public static func isAIModePage(_ url: URL) -> Bool {
-        guard url.scheme?.lowercased() == "https", let host = url.host()?.lowercased(),
-              host == "google.com" || host.hasPrefix("www.google.") || host.hasPrefix("google."),
+        guard url.scheme?.lowercased() == "https", let host = url.host(), SearchProvider.isGoogleSearchHost(host),
               let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems else { return false }
         return items.contains { $0.name == "udm" && $0.value == "50" }
     }

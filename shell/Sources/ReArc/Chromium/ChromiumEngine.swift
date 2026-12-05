@@ -643,7 +643,7 @@ final class ChromiumEngine: WebEngine, NavigationCommitReporting, FirstPaintRepo
         guard aiPageGuard.engineReported(reported.flatMap(URL.init(string:))) == .stopAndBlank else { return }
         ChromiumLog.info("tab \(tabID): stopped an AI page Darni does not open; the tab goes blank")
         stopLoading()
-        DispatchQueue.main.async { [weak self] in self?.load(URL(string: "about:blank")!) }
+        DispatchQueue.main.async { [weak self] in self?.load(BlankTab.url) }
     }
 
     /// The engine took the load (or refused it at once: it ends there, with no page).

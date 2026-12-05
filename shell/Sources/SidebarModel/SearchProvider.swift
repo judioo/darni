@@ -56,14 +56,32 @@ public struct SearchProvider: Codable, Hashable, Sendable {
     /// Known by the search template's host: Chromium's engines carry their own ids.
     private var imageSearchTemplate: String? {
         guard let host = URL(string: searchTemplate.replacingOccurrences(of: "%s", with: "q"))?.host()?.lowercased() else { return nil }
-        let labels = host.split(separator: ".")
-        if labels.contains("google"), labels.first == "www" || labels.first == "google" {
+        if Self.isGoogleSearchHost(host) {
             return "https://lens.google.com/uploadbyurl?url=%s"
         }
         if host == "www.bing.com" || host == "bing.com" {
             return "https://www.bing.com/images/search?view=detailv2&iss=sbi&q=imgurl:%s"
         }
         return nil
+    }
+
+    /// Google's own search host: `google.<tld>`, `google.co.<cc>` or `google.com.<cc>`, with or
+    /// without `www.` (google.com, www.google.co.uk, google.com.br, google.cat). One rule for the
+    /// image search template and the AI Mode guard (`AIPageGuard.isAIModePage`; consistency,
+    /// could 4). It errs towards Google: every Google country domain is one, so the guard never
+    /// lets AI Mode through on one it missed; `google.evil.com`, `notgoogle.com` and
+    /// `evil.google.com` are not.
+    public static func isGoogleSearchHost(_ host: String) -> Bool {
+        var labels = host.lowercased().split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+        if labels.first == "www" { labels.removeFirst() }
+        guard labels.first == "google" else { return false }
+        let suffix = Array(labels.dropFirst())
+        func isTLD(_ label: String) -> Bool { (2 ... 3).contains(label.count) && label.allSatisfy(\.isLetter) }
+        switch suffix.count {
+        case 1: return isTLD(suffix[0])
+        case 2: return ["co", "com"].contains(suffix[0]) && suffix[1].count == 2 && isTLD(suffix[1])
+        default: return false
+        }
     }
 
     /// Replaces `%s` with the percent-encoded terms.

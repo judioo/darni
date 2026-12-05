@@ -43,8 +43,8 @@ extension BrowserViewModel {
         if NavigationURLPolicy.isRefusedAIPage(url) {
             // A tab kept on one of Chromium's AI pages (restored, synced, from an older build)
             // becomes a blank tab: Darni never opens one (security NA-01).
-            url = URL(string: "about:blank")!
-            store.updateTab(tab.id, title: "New Tab", url: url)
+            url = BlankTab.url
+            store.updateTab(tab.id, title: BlankTab.title, url: url)
         }
         guard engine.currentURL != url, !engine.hasPendingLoad else { return }
         engine.load(url)
