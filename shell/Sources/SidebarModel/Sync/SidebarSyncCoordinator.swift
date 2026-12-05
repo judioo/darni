@@ -55,11 +55,14 @@ public struct SyncStatusDetails: Equatable, Sendable {
         }
     }
 
-    public var accountDescription: String {
+    /// The Mac's words.
+    public var accountDescription: String { accountText(for: .mac) }
+
+    public func accountText(for device: SyncDevice) -> String {
         switch account {
         case .available?: return "Signed in to iCloud"
-        case .noAccount?: return "No iCloud account on this Mac"
-        case .restricted?: return "iCloud is restricted on this Mac"
+        case .noAccount?: return "No iCloud account on \(device.this)"
+        case .restricted?: return "iCloud is restricted on \(device.this)"
         case .temporarilyUnavailable?: return "iCloud is temporarily unavailable"
         case .couldNotDetermine?: return "iCloud account status unknown"
         case nil: return "Not checked yet"
@@ -104,6 +107,8 @@ public final class SidebarSyncCoordinator {
     public private(set) var details: SyncStatusDetails
     public var onDetailsChange: ((SyncStatusDetails) -> Void)?
     public var now: () -> Date
+    /// Whose words the coordinator's messages use: the Mac's, unless the phone says otherwise.
+    public var device: SyncDevice = .mac
 
     private let stateStore: SidebarSyncStateStoring
     private var clock: HybridLogicalClock
@@ -223,15 +228,16 @@ public final class SidebarSyncCoordinator {
         }
         let detection: CloudSidebarDetection
         if let failure {
-            detection = failure == .notAuthenticated ? .signedOut(failure.userMessage) : .unreachable(Self.unreachableMessage(failure))
+            detection = failure == .notAuthenticated ? .signedOut(failure.message(for: device)) : .unreachable(Self.unreachableMessage(failure, device: device))
         } else {
             switch account {
             case .available(let userID):
                 detection = .of(accountID: userID, records: sanitized(wires ?? []))
             case .noAccount:
-                detection = .signedOut("Sign in to iCloud in System Settings to sync your sidebar.")
+                detection = .signedOut(device == .mac ? "Sign in to iCloud in System Settings to sync your sidebar."
+                                                      : "Sign in to iCloud in the Settings app to sync your sidebar.")
             case .restricted:
-                detection = .signedOut("iCloud is restricted on this Mac.")
+                detection = .signedOut("iCloud is restricted on \(device.this).")
             case .temporarilyUnavailable, .couldNotDetermine:
                 detection = .unreachable("iCloud is unavailable right now. Try again in a moment.")
             }
@@ -240,10 +246,10 @@ public final class SidebarSyncCoordinator {
         return detection
     }
 
-    private static func unreachableMessage(_ error: SyncTransportError) -> String {
+    private static func unreachableMessage(_ error: SyncTransportError, device: SyncDevice) -> String {
         switch error {
         case .networkUnavailable: return "Darni can't reach iCloud. Check your connection and try again."
-        case .permissionFailure: return error.userMessage
+        case .permissionFailure: return error.message(for: device)
         default: return "iCloud is unavailable right now. Try again in a moment."
         }
     }
@@ -393,7 +399,7 @@ public final class SidebarSyncCoordinator {
         deleteLocally: (() -> Void)?
     ) async -> CloudProfileDeletionResult {
         let first = await sync()
-        if let error = first.error, !error.isSchemaError { return .failed(error.userMessage) }
+        if let error = first.error, !error.isSchemaError { return .failed(error.message(for: device)) }
         guard let host else { return .failed("Sync isn't ready yet. Try again in a moment.") }
         let account = state.accountID ?? found.accountID
         guard let plan = CloudProfileDeletion(profileID: confirmed.profileID, in: syncedWires()) else {
@@ -455,7 +461,7 @@ public final class SidebarSyncCoordinator {
         let account = await transport.accountStatus()
         details.account = account
         guard case .available(let userID) = account else {
-            update(.signedOut(SyncStatusDetails(phase: .off, account: account).accountDescription))
+            update(.signedOut(SyncStatusDetails(phase: .off, account: account).accountText(for: device)))
             outcome.error = .notAuthenticated
             return outcome
         }
@@ -824,7 +830,7 @@ public final class SidebarSyncCoordinator {
                             throw error
                         }
                         skipped.insert(name)
-                        state.lastError = error.userMessage
+                        state.lastError = error.message(for: device)
                     }
                 }
                 state.clock = clock.last
@@ -877,20 +883,20 @@ public final class SidebarSyncCoordinator {
     private func fail(_ error: SyncTransportError, _ outcome: inout SyncCycleOutcome) {
         outcome.error = error
         details.technicalError = error.technicalDetail
-        state.lastError = error.userMessage
+        state.lastError = error.message(for: device)
         switch error {
         case .userDeletedZone:
             // The user removed the data on purpose: never re-upload on our own.
             state.resetServerState()
             state.enabled = false
             persist()
-            update(.failed(error.userMessage))
+            update(.failed(error.message(for: device)))
         case .notAuthenticated:
             persist()
-            update(.signedOut(error.userMessage))
+            update(.signedOut(error.message(for: device)))
         default:
             persist()
-            update(error.isTransient || error == .quotaExceeded ? .waiting(error.userMessage) : .failed(error.userMessage))
+            update(error.isTransient || error == .quotaExceeded ? .waiting(error.message(for: device)) : .failed(error.message(for: device)))
         }
     }
 

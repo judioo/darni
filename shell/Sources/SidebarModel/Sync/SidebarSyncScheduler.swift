@@ -229,7 +229,7 @@ public struct SyncSettingsPresentation: Equatable, Sendable {
     public var technicalError: String?
     public var canSyncNow: Bool
 
-    public init(details: SyncStatusDetails, enabled: Bool, now: Date = Date()) {
+    public init(details: SyncStatusDetails, enabled: Bool, now: Date = Date(), device: SyncDevice = .mac) {
         switch details.phase {
         case .off: statusText = "Off"
         case .unavailable(let reason): statusText = reason
@@ -239,7 +239,7 @@ public struct SyncSettingsPresentation: Equatable, Sendable {
         case .waiting: statusText = "Waiting to sync"
         case .failed: statusText = "Sync failed"
         }
-        accountText = details.accountDescription
+        accountText = details.accountText(for: device)
         if let last = details.lastSyncedAt {
             let formatter = RelativeDateTimeFormatter()
             formatter.unitsStyle = .full
@@ -268,30 +268,61 @@ public enum SyncCloudText {
         "It has " + summary.counts + (summary.updatedText(now: now).map { ", " + $0 } ?? "") + "."
     }
 
-    public static let sheetWarning = "Using it can replace or change what is on this Mac, including what you just imported. Sites may ask you to sign in again on this Mac."
+    /// The Mac's words.
+    public static var sheetWarning: String { warning(for: .mac) }
 
-    public static func title(_ choice: CloudSidebarChoice) -> String {
-        switch choice {
-        case .useCloud: return "Use the iCloud Sidebar on This Mac"
-        case .replaceCloud: return "Replace What's in iCloud with This Mac's Sidebar"
-        case .merge: return "Merge Both"
+    public static func warning(for device: SyncDevice) -> String {
+        switch device {
+        case .mac:
+            return "Using it can replace or change what is on this Mac, including what you just imported. Sites may ask you to sign in again on this Mac."
+        case .phone:
+            return "Using it replaces the spaces, pinned tabs and favorites on this device. Your Today tabs stay here. "
+                + "Nothing is sent to iCloud before you choose."
         }
     }
 
-    /// One line: what the choice does.
-    public static func consequence(_ choice: CloudSidebarChoice, backupFolder: String) -> String {
+    /// The choices' names: the Mac's buttons in title case, the phone's in Darni's iOS sentence
+    /// case. The phone's Use is the words security's ruling names.
+    public static func title(_ choice: CloudSidebarChoice, for device: SyncDevice = .mac) -> String {
+        switch (choice, device) {
+        case (.useCloud, .mac): return "Use the iCloud Sidebar on This Mac"
+        case (.useCloud, .phone): return "Use the sidebar from iCloud"
+        case (.replaceCloud, .mac): return "Replace What's in iCloud with This Mac's Sidebar"
+        case (.replaceCloud, .phone): return "Replace what's in iCloud with this device's sidebar"
+        case (.merge, .mac): return "Merge Both"
+        case (.merge, .phone): return "Merge both"
+        }
+    }
+
+    /// One line: what the choice does. The phone keeps no copy of its sidebar (milestone 7a).
+    public static func consequence(_ choice: CloudSidebarChoice, backupFolder: String, for device: SyncDevice = .mac) -> String {
         switch choice {
         case .useCloud:
-            return "This Mac's sidebar is replaced. A copy of it is saved first in \(backupFolder)."
+            return device == .mac
+                ? "This Mac's sidebar is replaced. A copy of it is saved first in \(backupFolder)."
+                : "This device's spaces, pinned tabs and favorites are replaced. Your Today tabs stay here."
         case .replaceCloud:
-            return "iCloud's sidebar is replaced with this one, and your other Macs get this Mac's sidebar."
+            return "iCloud's sidebar is replaced with this one, and your \(device.others) get \(device.this)'s sidebar."
         case .merge:
             return "Both come together. Each Arc space appears once; where both have an item, iCloud's version is kept."
         }
     }
 
     public static let cancel = "Cancel"
-    public static let cancelConsequence = "Nothing changes here or in iCloud, and Sync Sidebar stays off."
+    /// The Mac's words.
+    public static var cancelConsequence: String { cancelLine(for: .mac) }
+
+    public static func cancelLine(for device: SyncDevice) -> String {
+        device == .mac ? "Nothing changes here or in iCloud, and Sync Sidebar stays off."
+            : "Nothing changes here or in iCloud, and sync stays off."
+    }
+
+    /// What syncs and what stays, under the switch.
+    public static func whatSyncs(for device: SyncDevice) -> String {
+        "Spaces, pinned tabs, favorites, folders, tab groups, Boosts and blocking settings sync with your "
+            + (device == .mac ? "other Macs and devices" : "Mac") + ". Today tabs, private tabs, website data and "
+            + "\(device.this)'s settings stay here."
+    }
 
     /// The iCloud box in Settings › Account.
     public static func status(_ detection: CloudSidebarDetection?, now: Date = Date()) -> String {
