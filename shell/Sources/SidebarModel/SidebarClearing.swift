@@ -69,8 +69,7 @@ extension SidebarBackup {
                                         deletingDamagedCopies: Bool = false) -> ClearedCopies {
         var result = ClearedCopies()
         // A test never rewrites the person's own files (security QD-01).
-        let ownFolder = ShellDataLocation.defaultRoot.standardizedFileURL.path + "/"
-        guard !(ShellFileLog.isTestProcess && fileURL.standardizedFileURL.path.hasPrefix(ownFolder)) else { return result }
+        guard !SidebarBackup.isThePersonsFolderInATest(fileURL) else { return result }
         for copy in copies(besides: fileURL) {
             guard let data = try? Data(contentsOf: copy) else { continue }
             guard var object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
