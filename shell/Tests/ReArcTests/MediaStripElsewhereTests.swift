@@ -6,7 +6,6 @@ import XCTest
 /// folder in one space; in the other spaces the sidebar showed no player and
 /// nothing led back to it. Arc shows its strip in every space while the tab
 /// is off screen, and the strip goes back to the tab (MINI-PLAYER.md §3.2, §3.6).
-/// Since the report on 2103 the strip is there while the tab is on screen too.
 final class MediaStripElsewhereTests: XCTestCase {
 
     private struct Fixture {
@@ -61,7 +60,7 @@ final class MediaStripElsewhereTests: XCTestCase {
         for collapsed in [false, true] {
             let f = try makeFixture(collapsed: collapsed)
             f.model.mediaStateByTab[f.video.id] = youTube
-            XCTAssertEqual(f.model.mediaStrips(in: nil), [f.video.id], "on screen in Demo: there too")
+            XCTAssertEqual(f.model.mediaStrips(in: nil), [], "on screen in Demo")
             f.model.selectSpace(f.playground.id)
             XCTAssertEqual(f.model.mediaStrips(in: nil), [f.video.id], "Playground, folder \(collapsed ? "collapsed" : "open")")
             f.model.selectSpace(f.blogging.id)
@@ -70,8 +69,8 @@ final class MediaStripElsewhereTests: XCTestCase {
         }
     }
 
-    /// Each window shows its own space: the key window on Playground has the strip, and so has a second window on Demo.
-    func testEveryWindowHasTheStripWhateverItShows() throws {
+    /// Each window shows its own space: a second window on Demo has no strip, the key window on Playground has one.
+    func testTheStripBelongsToEachWindowNotToTheSpace() throws {
         let f = try makeFixture(collapsed: true)
         let first = SidebarWindowID(), second = SidebarWindowID()
         f.model.store.registerWindow(first)
@@ -79,7 +78,7 @@ final class MediaStripElsewhereTests: XCTestCase {
         f.model.mediaStateByTab[f.video.id] = youTube
         f.model.selectSpace(f.playground.id)
         XCTAssertEqual(f.model.mediaStrips(in: first), [f.video.id])
-        XCTAssertEqual(f.model.mediaStrips(in: second), [f.video.id], "that window shows the tab, and its strip")
+        XCTAssertEqual(f.model.mediaStrips(in: second), [], "that window shows the tab")
     }
 
     // MARK: A Picture in Picture window that is not on screen
@@ -156,7 +155,7 @@ final class MediaStripElsewhereTests: XCTestCase {
         XCTAssertEqual(f.model.store.selectedTabID, f.video.id)
         XCTAssertTrue(f.model.store.isFolderExpanded(f.folder.id), "Project C opened")
         XCTAssertEqual(f.model.sidebarRowReveal?.id, f.video.id, "the list scrolls to the row")
-        XCTAssertEqual(f.model.mediaStrips(in: nil), [f.video.id], "on screen again, its strip still there")
+        XCTAssertEqual(f.model.mediaStrips(in: nil), [], "on screen again")
 
         let serial = try XCTUnwrap(f.model.sidebarRowReveal?.serial)
         f.model.goToMediaTab(f.video.id)
@@ -172,7 +171,7 @@ final class MediaStripElsewhereTests: XCTestCase {
         let split = try XCTUnwrap(store.createSplit(tabIDs: [notes.id, clip.id], orientation: .horizontal, in: f.demo.id))
         store.selectSplit(split.id, focusTabID: notes.id)
         f.model.mediaStateByTab[clip.id] = youTube
-        XCTAssertEqual(f.model.mediaStrips(in: nil), [clip.id], "its split is on screen")
+        XCTAssertEqual(f.model.mediaStrips(in: nil), [], "its split is on screen")
         f.model.selectSpace(f.playground.id)
         XCTAssertEqual(f.model.mediaStrips(in: nil), [clip.id])
 

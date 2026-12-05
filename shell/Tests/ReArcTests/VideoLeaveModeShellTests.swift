@@ -26,7 +26,7 @@ final class VideoLeaveModeShellTests: XCTestCase {
         f.comeBack()
         XCTAssertEqual(f.engine.pipRequests, [true, false], "showing the tab again took the video out of Picture in Picture")
         XCTAssertTrue(f.model.autoPiPEnteredTabIDs.isEmpty)
-        XCTAssertEqual(f.model.mediaStrips(in: nil), [f.video.id], "on screen: its strip stays")
+        XCTAssertEqual(f.model.mediaStrips(in: nil), [], "on screen: no strip")
     }
 
     func testControlsOnlyLeavesTheStripAndNoVideo() {
@@ -44,7 +44,7 @@ final class VideoLeaveModeShellTests: XCTestCase {
                            "this one video can still be shown from its strip")
             f.comeBack()
             XCTAssertEqual(f.engine.pipRequests, [])
-            XCTAssertEqual(f.model.mediaStrips(in: nil), [f.video.id], "back on its tab, the strip stays")
+            XCTAssertEqual(f.model.mediaStrips(in: nil), [], "back on its tab")
         }
     }
 

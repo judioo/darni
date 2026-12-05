@@ -4,8 +4,10 @@ import XCTest
 
 /// The owner's report on Darni 2103 (2026-12-05): three tabs played music, two
 /// of a video site and one of a music shop, and the sidebar's players were
-/// only ever the video site's two. Every tab that plays has its player, in
-/// the order they started, with no count that drops one.
+/// only ever the video site's two. The shop's tab was the tab on screen,
+/// which has no player (Arc's rule, kept by the owner on 2026-12-06). Every
+/// tab that plays off screen has its player, in the order they started,
+/// with no count that drops one.
 final class MediaStripAllAudioTests: XCTestCase {
 
     private struct Fixture {
@@ -66,6 +68,28 @@ final class MediaStripAllAudioTests: XCTestCase {
         XCTAssertEqual(info.faviconToken, f.shop.faviconToken)
         XCTAssertTrue(info.isPlaying)
         XCTAssertEqual(info.location, "Music")
+    }
+
+    /// The report itself: three play, the shop's tab is the one on screen, two players show.
+    /// Stopping or closing the others changes nothing for the tab in front; leaving it does.
+    func testThreePlayingWithOneOnScreenShowTwoPlayers() {
+        let f = makeFixture()
+        f.model.mediaStateByTab[f.firstVideo.id] = video
+        f.model.mediaStateByTab[f.secondVideo.id] = video
+        f.model.mediaStateByTab[f.shop.id] = plainAudio
+        f.model.selectTab(f.shop.id)
+        XCTAssertEqual(f.model.mediaStrips(in: nil), [f.secondVideo.id, f.firstVideo.id], "three play, two show: the third is on screen")
+        f.model.mediaStateByTab[f.firstVideo.id] = WebMediaState(isPaused: true, title: "A mix")
+        XCTAssertEqual(f.model.mediaStrips(in: nil), [f.secondVideo.id, f.firstVideo.id], "one stopped: still not the tab in front")
+        f.model.closeTab(f.firstVideo.id)
+        f.model.closeTab(f.secondVideo.id)
+        XCTAssertEqual(f.model.store.selectedTabID, f.shop.id)
+        XCTAssertEqual(f.model.mediaStrips(in: nil), [], "the only one playing is on screen: no player")
+        f.model.selectTab(f.reading.id)
+        XCTAssertEqual(f.model.mediaStrips(in: nil), [f.shop.id], "another tab in front: its player is there")
+        // The same holds for a video site's tab in front.
+        f.model.mediaStateByTab[f.reading.id] = video
+        XCTAssertEqual(f.model.mediaStrips(in: nil), [f.shop.id])
     }
 
     func testStoppingOrClosingTheOthersLeavesTheShopsPlayer() {

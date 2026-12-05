@@ -8,26 +8,24 @@ final class Wave32MediaControlsTests: XCTestCase {
     private let playing = WebMediaState(isPlaying: true, isAudible: true)
     private let paused = WebMediaState(isPaused: true)
 
-    /// The owner's report on 2103: the tab on screen has its strip too, so
-    /// the strips are every tab that plays (Arc's has none while on screen).
-    func testAPlayingTabHasItsStripWhereverItIs() {
+    func testAStripAppearsOnlyWhileItsPlayingTabIsNotOnScreen() {
         var model = MediaControlsModel()
         model.update(media: [a: playing])
-        XCTAssertEqual(model.strips(), [a], "from the moment it plays, on screen or not")
-        XCTAssertTrue(model.contains(a))
-        model.update(media: [a: playing, b: playing])
-        XCTAssertEqual(model.strips(), [b, a], "nothing about which one is looked at changes the list")
+        XCTAssertEqual(model.strips(visibleTabIDs: [a]), [], "the source is on screen: no strip")
+        XCTAssertEqual(model.strips(visibleTabIDs: [b]), [a], "switched away: the strip enters")
+        XCTAssertEqual(model.strips(visibleTabIDs: [a]), [], "back on the tab: it leaves")
+        XCTAssertTrue(model.contains(a), "the entry stays for the next switch away")
     }
 
     func testAPausedStripStaysAndAnEndedSessionRemovesIt() {
         var model = MediaControlsModel()
         model.update(media: [a: playing])
         model.update(media: [a: paused])
-        XCTAssertEqual(model.strips(), [a], "pause keeps the strip, with the play glyph")
+        XCTAssertEqual(model.strips(visibleTabIDs: []), [a], "pause keeps the strip, with the play glyph")
         model.update(media: [a: .silent])
-        XCTAssertEqual(model.strips(), [], "the session ended")
+        XCTAssertEqual(model.strips(visibleTabIDs: []), [], "the session ended")
         model.update(media: [a: paused])
-        XCTAssertEqual(model.strips(), [], "a paused tab that never played here has no strip")
+        XCTAssertEqual(model.strips(visibleTabIDs: []), [], "a paused tab that never played here has no strip")
     }
 
     func testClosingTheTabRemovesItsStrip() {
@@ -35,19 +33,19 @@ final class Wave32MediaControlsTests: XCTestCase {
         model.update(media: [a: playing, b: playing])
         model.update(media: [b: playing])
         XCTAssertFalse(model.contains(a))
-        XCTAssertEqual(model.strips(), [b])
+        XCTAssertEqual(model.strips(visibleTabIDs: []), [b])
     }
 
     func testCloseHidesTheStripUntilTheTabPlaysAgain() {
         var model = MediaControlsModel()
         model.update(media: [a: playing])
         model.dismiss(a)
-        XCTAssertEqual(model.strips(), [])
+        XCTAssertEqual(model.strips(visibleTabIDs: []), [])
         model.update(media: [a: playing])
-        XCTAssertEqual(model.strips(), [], "still the same playback")
+        XCTAssertEqual(model.strips(visibleTabIDs: []), [], "still the same playback")
         model.update(media: [a: paused])
         model.update(media: [a: playing])
-        XCTAssertEqual(model.strips(), [a], "playing again brings it back")
+        XCTAssertEqual(model.strips(visibleTabIDs: []), [a], "playing again brings it back")
     }
 
     // MARK: - Every source has a strip (owner report 2026-12-05, Darni 2103)
@@ -58,10 +56,11 @@ final class Wave32MediaControlsTests: XCTestCase {
         model.update(media: [a: playing, b: playing])
         model.update(media: [a: playing, b: playing, c: playing])
         model.update(media: [a: playing, b: playing, c: playing, d: playing])
-        XCTAssertEqual(model.strips(), [d, c, b, a], "most recently started first, and all four")
+        XCTAssertEqual(model.strips(visibleTabIDs: []), [d, c, b, a], "most recently started first, and all four")
+        XCTAssertEqual(model.strips(visibleTabIDs: [d]), [c, b, a])
         model.update(media: [a: paused, b: playing, c: playing, d: playing])
         model.update(media: [a: playing, b: playing, c: playing, d: playing])
-        XCTAssertEqual(model.strips(), [a, d, c, b], "resuming makes it the most recent")
+        XCTAssertEqual(model.strips(visibleTabIDs: []), [a, d, c, b], "resuming makes it the most recent")
         XCTAssertEqual(model.order, [a, d, c, b])
     }
 
@@ -78,8 +77,8 @@ final class Wave32MediaControlsTests: XCTestCase {
             media[started] = paused
             model.update(media: media)
         }
-        XCTAssertEqual(model.strips(), [d, c, b, a])
-        XCTAssertTrue(model.strips().contains(a), "the tab that plays has its strip")
+        XCTAssertEqual(model.strips(visibleTabIDs: []), [d, c, b, a])
+        XCTAssertTrue(model.strips(visibleTabIDs: []).contains(a), "the tab that plays has its strip")
     }
 
     /// Three tabs with sound, one of them a page that names no track (a
@@ -92,11 +91,11 @@ final class Wave32MediaControlsTests: XCTestCase {
         model.update(media: [a: named])
         model.update(media: [a: named, b: named])
         model.update(media: [a: named, b: named, c: unnamed])
-        XCTAssertEqual(model.strips(), [c, b, a], "the one without metadata started last, so it is in front")
+        XCTAssertEqual(model.strips(visibleTabIDs: []), [c, b, a], "the one without metadata started last, so it is in front")
         model.update(media: [a: named, c: unnamed])
-        XCTAssertEqual(model.strips(), [c, a], "one of the named ones closed: the unnamed one is still there")
+        XCTAssertEqual(model.strips(visibleTabIDs: []), [c, a], "one of the named ones closed: the unnamed one is still there")
         model.update(media: [c: unnamed])
-        XCTAssertEqual(model.strips(), [c], "and when it is the only one playing")
+        XCTAssertEqual(model.strips(visibleTabIDs: []), [c], "and when it is the only one playing")
     }
 
     func testOrderIsByStartNeverBySite() {
@@ -109,12 +108,12 @@ final class Wave32MediaControlsTests: XCTestCase {
                 media[ids[index]] = playing
                 model.update(media: media)
             }
-            XCTAssertEqual(model.strips(), order.reversed().map { ids[$0] })
+            XCTAssertEqual(model.strips(visibleTabIDs: []), order.reversed().map { ids[$0] })
         }
         // Seen playing in one snapshot: by tab id, the same on every launch.
         var together = MediaControlsModel()
         together.update(media: [a: playing, b: playing, c: playing])
-        XCTAssertEqual(together.strips(), ids.sorted { $0.uuidString > $1.uuidString })
+        XCTAssertEqual(together.strips(visibleTabIDs: []), ids.sorted { $0.uuidString > $1.uuidString })
     }
 
     func testTheClosedPileDrawsThreeAndTheOpenListHasEveryStrip() {
@@ -158,12 +157,12 @@ final class Wave32MediaControlsTests: XCTestCase {
         let start = Date(timeIntervalSinceReferenceDate: 1_000)
         var model = MediaControlsModel()
         let next = model.update(media: [a: soundOnly], now: start)
-        XCTAssertEqual(model.strips(), [], "not at the first sound: a ping makes no strip")
+        XCTAssertEqual(model.strips(visibleTabIDs: []), [], "not at the first sound: a ping makes no strip")
         XCTAssertEqual(next, start.addingTimeInterval(MediaControlsModel.soundOnlyAfter), "the model says when to look again")
         XCTAssertNotNil(model.update(media: [a: soundOnly], now: start.addingTimeInterval(1.9)))
-        XCTAssertEqual(model.strips(), [])
+        XCTAssertEqual(model.strips(visibleTabIDs: []), [])
         XCTAssertNil(model.update(media: [a: soundOnly], now: start.addingTimeInterval(2)), "nothing left to wait for")
-        XCTAssertEqual(model.strips(), [a])
+        XCTAssertEqual(model.strips(visibleTabIDs: []), [a])
         XCTAssertEqual(model.entries.first?.isSoundOnly, true)
     }
 
@@ -173,11 +172,11 @@ final class Wave32MediaControlsTests: XCTestCase {
         model.update(media: [a: soundOnly], now: start)
         XCTAssertNil(model.update(media: [a: .silent], now: start.addingTimeInterval(1)), "over before it lasted: nothing to wait for")
         model.update(media: [a: .silent], now: start.addingTimeInterval(10))
-        XCTAssertEqual(model.strips(), [])
+        XCTAssertEqual(model.strips(visibleTabIDs: []), [])
         // A second ping later starts its own count.
         model.update(media: [a: soundOnly], now: start.addingTimeInterval(11))
         model.update(media: [a: soundOnly], now: start.addingTimeInterval(12))
-        XCTAssertEqual(model.strips(), [])
+        XCTAssertEqual(model.strips(visibleTabIDs: []), [])
     }
 
     func testASoundOnlyStripLingersAfterTheSoundStopsAndGoesWithItsTab() {
@@ -187,20 +186,20 @@ final class Wave32MediaControlsTests: XCTestCase {
         model.update(media: [a: soundOnly], now: start.addingTimeInterval(2))
         let quiet = start.addingTimeInterval(60)
         XCTAssertEqual(model.update(media: [a: .silent], now: quiet), quiet.addingTimeInterval(MediaControlsModel.soundOnlyLinger))
-        XCTAssertEqual(model.strips(), [a], "sound that comes and goes keeps its strip")
+        XCTAssertEqual(model.strips(visibleTabIDs: []), [a], "sound that comes and goes keeps its strip")
         XCTAssertNil(model.update(media: [a: soundOnly], now: quiet.addingTimeInterval(3)), "it sounds again: no deadline")
         model.update(media: [a: .silent], now: quiet.addingTimeInterval(4))
         model.update(media: [a: .silent], now: quiet.addingTimeInterval(8.9))
-        XCTAssertEqual(model.strips(), [a], "the linger counts from the last time it went quiet")
+        XCTAssertEqual(model.strips(visibleTabIDs: []), [a], "the linger counts from the last time it went quiet")
         XCTAssertNil(model.update(media: [a: .silent], now: quiet.addingTimeInterval(9)))
-        XCTAssertEqual(model.strips(), [])
+        XCTAssertEqual(model.strips(visibleTabIDs: []), [])
 
         model.update(media: [b: soundOnly], now: start)
         model.update(media: [b: soundOnly], now: start.addingTimeInterval(2))
         model.update(media: [b: .silent], now: start.addingTimeInterval(3))
-        XCTAssertEqual(model.strips(), [b])
+        XCTAssertEqual(model.strips(visibleTabIDs: []), [b])
         XCTAssertNil(model.update(media: [:], now: start.addingTimeInterval(3)))
-        XCTAssertEqual(model.strips(), [], "a closed tab's strip does not linger")
+        XCTAssertEqual(model.strips(visibleTabIDs: []), [], "a closed tab's strip does not linger")
     }
 
     func testASessionThatEndsStillTakesItsStripAtOnce() {
@@ -209,7 +208,7 @@ final class Wave32MediaControlsTests: XCTestCase {
         model.update(media: [a: playing], now: start)
         XCTAssertEqual(model.entries.first?.isSoundOnly, false)
         XCTAssertNil(model.update(media: [a: .silent], now: start.addingTimeInterval(1)))
-        XCTAssertEqual(model.strips(), [], "no linger for a session: only for sound alone")
+        XCTAssertEqual(model.strips(visibleTabIDs: []), [], "no linger for a session: only for sound alone")
     }
 
     func testASoundOnlyTabThatStartsASessionIsAnOrdinaryEntryAndTheNewest() {
@@ -217,13 +216,13 @@ final class Wave32MediaControlsTests: XCTestCase {
         var model = MediaControlsModel()
         model.update(media: [a: soundOnly, b: playing], now: start)
         model.update(media: [a: soundOnly, b: playing], now: start.addingTimeInterval(2))
-        XCTAssertEqual(model.strips(), [a, b], "sound that lasted is the most recent start")
+        XCTAssertEqual(model.strips(visibleTabIDs: []), [a, b], "sound that lasted is the most recent start")
         model.update(media: [a: soundOnly, b: playing, c: playing], now: start.addingTimeInterval(3))
         model.update(media: [a: playing, b: playing, c: playing], now: start.addingTimeInterval(4))
-        XCTAssertEqual(model.strips(), [a, c, b])
+        XCTAssertEqual(model.strips(visibleTabIDs: []), [a, c, b])
         XCTAssertEqual(model.entries.first, MediaControlsModel.Entry(tabID: a))
         XCTAssertNil(model.update(media: [a: .silent, b: playing, c: playing], now: start.addingTimeInterval(5)))
-        XCTAssertEqual(model.strips(), [c, b], "and ends as a session does")
+        XCTAssertEqual(model.strips(visibleTabIDs: []), [c, b], "and ends as a session does")
     }
 
     /// Three tabs sound at once: two sessions and a page with none (the brief's "every audible tab").
@@ -233,15 +232,15 @@ final class Wave32MediaControlsTests: XCTestCase {
         let media = [a: playing, b: WebMediaState(isPlaying: true, isAudible: true, title: "Named"), c: soundOnly]
         model.update(media: media, now: start)
         model.update(media: media, now: start.addingTimeInterval(MediaControlsModel.soundOnlyAfter))
-        XCTAssertEqual(Set(model.strips()), [a, b, c])
-        XCTAssertEqual(model.strips().first, c)
+        XCTAssertEqual(Set(model.strips(visibleTabIDs: [])), [a, b, c])
+        XCTAssertEqual(model.strips(visibleTabIDs: []).first, c)
     }
 
     func testAFloatingPanelSuppressesItsStripAndMinimizeBringsItBack() {
         var model = MediaControlsModel()
         model.update(media: [a: playing])
         XCTAssertTrue(LiveVideoPlacement.panel.suppressesStrip)
-        XCTAssertEqual(model.strips(suppressed: [a]), [])
+        XCTAssertEqual(model.strips(visibleTabIDs: [], suppressed: [a]), [])
         XCTAssertFalse(LiveVideoPlacement.minimized.suppressesStrip)
         // "Open Picture in Picture" in the strip (Arc `isBackToPIPButtonEnabled`): a minimized video can pop out again.
         XCTAssertTrue(VideoLeaveMode.moves(from: .current(isPictureInPicture: true, placement: .minimized),
