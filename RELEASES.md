@@ -24,6 +24,49 @@ that adds the entry, so write it as the last commit before the release, with
 Merged since the last release and not yet in a build. The next release's entry takes these
 lines and this section starts empty again.
 
+## Darni 2026.1206.2299 — 2026-12-06
+
+**New**
+- Every tab that plays in the background has its player in the sidebar. The limit of three is gone:
+  the newest is in front, and hovering opens the whole list, which scrolls when it's long. A page
+  that makes sound without a player of its own, such as a game, gets one after two seconds, with
+  Mute and a way back to its tab. As before, the tab you're looking at has no player. The media keys
+  go to the tab you're on when it's playing, and otherwise to the one that started most recently.
+- Search suggestions have a switch for each profile, in Settings › Profiles under the search engine.
+  Its line names the search engine that gets what you type. Suggestions stay on until you turn them
+  off, and a private window never asks for any.
+- Clear Browsing Data has an "Also clear the Archive" tick for each profile, on by default. With it
+  on, clearing a profile also empties that profile's Archive. Clear Command Bar History never takes
+  anything from the Archive.
+- Save a Copy of What's in iCloud, in Settings › Account › Sidebar in iCloud. It reads your synced
+  sidebar and saves it as a file on this Mac, and changes nothing in iCloud. Darni keeps the last
+  three copies and lists them with Delete. It needs Sync Sidebar on.
+
+**Changed**
+- Search suggestions in the command bar are now asked without your cookies or Chrome's codes; turn
+  them off per profile in Settings › Profiles. Darni asks the search engine itself and sends only
+  the words you type, never an address, and the browser engine no longer asks at all. Two kinds of
+  row went with that: your earlier searches offered again as suggestions, and suggestions from a
+  second search engine after its keyword. History rows are as before. A search engine Darni has no
+  suggestion address for (Yahoo, Yandex, one you added) shows none.
+- Links from other apps. A tab opened for a link shows its address only once the page arrives, so a
+  link that leads nowhere leaves no address behind. A link Darni won't open gets a short notice,
+  "Darni only opens web links", instead of silence. When an app sends more than five links in ten
+  seconds, Darni opens five and asks before the rest ("Open N more links?"), and Don't Open is the
+  default. If links came while no window was open and weren't opened, the next window says how many.
+- Darni refuses Chromium's built-in AI pages, such as chrome://contextual-tasks, chrome://glic and
+  chrome://skills, wherever an address can come from: typed, pasted, sent by another app, opened by
+  an extension or restored with the sidebar. The Contextual Tasks page is now an error page that
+  makes no request.
+- Clearing also removes site icons that nothing in your sidebar uses any more, and Clear Command Bar
+  History deletes damaged leftover copies of the sidebar file.
+- Engine: Chromium 159.0.8154.59, as in the last release.
+
+**Fixed**
+- A click that answers a Darni question no longer also acts on what's under it. Cancel on the
+  question you get when dragging a group's only tab out left the keyboard in the wrong pane of a
+  split view.
+
 ## Darni 2026.1205.2103 — 2026-12-05
 
 **New**
