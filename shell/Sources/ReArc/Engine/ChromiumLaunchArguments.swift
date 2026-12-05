@@ -157,6 +157,22 @@ enum ChromiumLaunchArguments {
     /// - On-device Web Speech recognition (`OnDeviceWebSpeech`, `OnDeviceWebSpeechGeminiNano`: a
     ///   model downloaded to recognise speech for the page, Gemini Nano among them; security's
     ///   NA-04 review, 12-02).
+    /// - The private extension APIs of Gemini in Chrome and contextual tasks (`ApiGlicPrivate`,
+    ///   `ApiContextualTasksPrivate`, `ApiContextualTasksPrivateAba`). Each one, on, makes the
+    ///   engine load a component extension into every profile by itself, with `Glic` and
+    ///   `ContextualTasks` off: "Gemini in Chrome" (`ApiGlicPrivate`, on by default) and
+    ///   "Contextual Tasks" (`ApiContextualTasksPrivate`, on in the testing config), each a
+    ///   running background process the Task Manager listed (security NA-01 addendum, 12-05).
+    ///   `check_disabled_features_exist.py` fails a pin whose tree has another such feature.
+    /// - Settings' "AI in Chrome" page, which those leave in place: `SkillsEnabled` (on by default
+    ///   on the Mac, and in the testing config: the page's "Skills in Chromium", Gemini prompts
+    ///   saved to the Google Account, and `chrome://skills`) and `GoogleSearchAiModeWorkspace`
+    ///   (on by default: its "Google Search AI Mode and connected apps" link). Off, the page, its
+    ///   menu entry and `chrome://skills` are gone (security NA-01 addendum, 12-05).
+    /// - `ContextualTasksRearchitecture` (on in the testing config): with it and
+    ///   `ApiContextualTasksPrivate` on, every https request to a Google domain (Search, YouTube,
+    ///   gstatic, doubleclick…) carried `Chrome-Search-Capabilities-Version: 1.1`, telling Google
+    ///   the browser can host its contextual-tasks AI panel (NA-01 addendum, 12-05).
     /// Several of these are on in the testing config Darni applies; `--disable-features` wins
     /// over it. `OptimizationHints` stays on: off, it takes the optimization guide's model
     /// services away, the client-side phishing model's plumbing among them. Nothing here writes
@@ -178,6 +194,8 @@ enum ChromiumLaunchArguments {
         "NtpComposebox", "CustomizeChromeWallpaperSearchButton", "NtpWallpaperSearchButton", "PdfGlicSummarize",
         "ClientSideDetectionServerModelForScamDetectionDesktop", "ClientSideDetectionImageEmbeddingMatch",
         "OnDeviceWebSpeech", "OnDeviceWebSpeechGeminiNano",
+        "ApiGlicPrivate", "ApiContextualTasksPrivate", "ApiContextualTasksPrivateAba",
+        "SkillsEnabled", "GoogleSearchAiModeWorkspace", "ContextualTasksRearchitecture",
     ]
     /// What a shipped bundle passes: `disabledEngineFeatures(isShipped: true)`.
     static let disabledEngineFeatures = disabledEngineFeatures(isShipped: true)

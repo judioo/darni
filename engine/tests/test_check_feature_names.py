@@ -75,6 +75,47 @@ class ReadersSeeEveryNameTests(unittest.TestCase):
         with self.assertRaises(AssertionError):
             disabled.off_names('static let disabledEngineFeatureNames = ["Alpha"]')
 
+    def test_ai_private_api_guard_picks_the_gates_of_ai_component_extensions(self):
+        # Security NA-01 addendum (12-05): these features load "Gemini in Chrome" and
+        # "Contextual Tasks" by themselves; the guard must pick them and any like them.
+        tree = {"ApiGlicPrivate", "ApiContextualTasksPrivate", "ApiContextualTasksPrivateAba",
+                "ApiGeminiFooPrivate", "ApiActorPrivate", "ApiOdfsConfigPrivate", "ApiProxyOverrideRulesPrivate",
+                "ApiEnterpriseReportingPrivateOnDataMaskingRulesTriggered", "Glic", "GlicActor", "ContextualTasks"}
+        self.assertEqual(disabled.ai_private_apis(tree),
+                         ["ApiActorPrivate", "ApiContextualTasksPrivate", "ApiContextualTasksPrivateAba",
+                          "ApiGeminiFooPrivate", "ApiGlicPrivate"])
+
+    def test_the_known_ai_private_api_gates_are_in_the_ai_list(self):
+        no_ai = {name for name, lists in disabled.off_names(self.text).items() if "noAIEngineFeatureNames" in lists}
+        for name in ("ApiGlicPrivate", "ApiContextualTasksPrivate", "ApiContextualTasksPrivateAba"):
+            self.assertIn(name, no_ai)
+        for name in ("SkillsEnabled", "GoogleSearchAiModeWorkspace", "ContextualTasksRearchitecture"):
+            self.assertIn(name, no_ai)
+
+    def test_wide_ai_guard_fails_new_and_stale_names(self):
+        tree = {"GlicNewThing": ("chrome/common/chrome_features.cc", 1, "on"),
+                "GlicOld": ("chrome/common/chrome_features.cc", 2, "on"),
+                "SkillsEnabled": ("components/skills/features.cc", 3, "on"),
+                "AiModeX": ("chrome/browser/x.cc", 4, "off"),
+                "Unrelated": ("chrome/browser/y.cc", 5, "on")}
+        no_ai = {"SkillsEnabled", "AiModeX"}
+        # A name with an AI word that is not off, kept or baselined is new.
+        new, stale = disabled.wide_check(tree, no_ai, {"GlicOld": "Glic"})
+        self.assertEqual(new, ["GlicNewThing"])
+        self.assertEqual(stale, [])
+        # A baseline entry the tree lost, or that is now off, is stale: the baseline only shrinks.
+        new, stale = disabled.wide_check(tree, no_ai, {"GlicOld": "Glic", "GlicNewThing": "Glic", "Gone": "Glic", "AiModeX": "AimEnabled"})
+        self.assertEqual(new, [])
+        self.assertEqual(stale, ["AiModeX", "Gone"])
+
+    def test_the_committed_baseline_names_a_parent_for_every_entry(self):
+        baseline = disabled.read_baseline()
+        self.assertGreater(len(baseline), 400)
+        self.assertEqual([name for name, parent in baseline.items() if not parent or "UNASSIGNED" in parent], [])
+        no_ai = {name for name, lists in disabled.off_names(self.text).items() if "noAIEngineFeatureNames" in lists}
+        self.assertEqual(sorted(set(baseline) & no_ai), [], "a name both off and baselined")
+        self.assertEqual(disabled.KEPT, {}, "security has named no kept AI feature")
+
     def test_release_runs_both_checks_with_a_floor(self):
         release = RELEASE.read_text()
         self.assertIn("check_disabled_features_exist.py", release)
