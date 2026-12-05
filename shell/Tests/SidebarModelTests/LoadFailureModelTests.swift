@@ -55,7 +55,7 @@ final class LoadFailureModelTests: XCTestCase {
         ]
         XCTAssertEqual(Set(expected.keys), Set(LoadFailure.Kind.allCases))
         for kind in LoadFailure.Kind.allCases {
-            let message = LoadFailure(tabID: UUID(), url: url, kind: kind).message
+            let message = LoadFailure(pageID: UUID(), url: url, kind: kind).message
             XCTAssertEqual(message, expected[kind])
             for mark in ["—", "–", ";", "!"] { XCTAssertFalse(message.contains(mark), message) }
             XCTAssertFalse(message.contains("example.com"), "the site's name is shown apart from the sentence")
@@ -64,7 +64,7 @@ final class LoadFailureModelTests: XCTestCase {
 
     func testTheSitesNameIsTheShortenedHost() throws {
         func host(_ text: String) throws -> String {
-            LoadFailure(tabID: UUID(), url: try XCTUnwrap(URL(string: text)), kind: .cannotReach).host
+            LoadFailure(pageID: UUID(), url: try XCTUnwrap(URL(string: text)), kind: .cannotReach).host
         }
         XCTAssertEqual(try host("https://example.com/a?b=c"), "example.com", "the host, not the whole address")
         XCTAssertEqual(try host("https://www.example.com/"), "example.com")
@@ -74,9 +74,19 @@ final class LoadFailureModelTests: XCTestCase {
         XCTAssertEqual(shortened, PageOrigin.shortenedHost("login.\(long)"))
         XCTAssertTrue(shortened.hasSuffix("example.co.uk"), "a long host keeps its registrable domain (N-06): \(shortened)")
         XCTAssertLessThanOrEqual(shortened.count, 37)
-        XCTAssertEqual(LoadFailure(tabID: UUID(), url: URL(fileURLWithPath: "/tmp/folder/page.html"), kind: .cannotReach).host,
+        XCTAssertEqual(LoadFailure(pageID: UUID(), url: URL(fileURLWithPath: "/tmp/folder/page.html"), kind: .cannotReach).host,
                        "page.html", "a local file on the Mac: its name")
         XCTAssertEqual(try host("about:blank"), "")
+    }
+
+    /// `pageID` names the page (a Mac Little Darni window too); iOS's `tabID` names stay for its call sites.
+    func testThePageIDAndTheIOSTabIDAreOne() throws {
+        let id = UUID()
+        let url = try XCTUnwrap(URL(string: "https://example.com/"))
+        let failure = LoadFailure(tabID: id, url: url, kind: .offline)
+        XCTAssertEqual(failure.pageID, id)
+        XCTAssertEqual(failure.tabID, id)
+        XCTAssertEqual(failure, LoadFailure(pageID: id, url: url, kind: .offline))
     }
 
     func testTheFailingAddressIsReadFromEitherKey() throws {

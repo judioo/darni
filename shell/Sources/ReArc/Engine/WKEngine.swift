@@ -902,7 +902,7 @@ extension WKEngine: WKNavigationDelegate {
             // cancel or a video handed to the media player (`LoadFailure.kind(for:)`).
             if let kind = LoadFailure.kind(for: error), !PendingLoadTracker.showsAPage(committedURL),
                let failed = pendingLoad ?? LoadFailure.failingURL(of: error) {
-                loadFailure = LoadFailure(tabID: shellID, url: failed, kind: kind)
+                loadFailure = LoadFailure(pageID: shellID, url: failed, kind: kind)
             }
             pendingLoad = nil
             pendingNavigation = nil

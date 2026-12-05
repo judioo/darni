@@ -162,7 +162,7 @@ final class WebKitIncomingLinkTests: XCTestCase {
         let failure = try XCTUnwrap(engine.loadFailure)
         XCTAssertEqual(failure.url, link)
         XCTAssertEqual(failure.kind, .cannotReach, "the server closed the connection")
-        XCTAssertEqual(failure.tabID, tab.id, "the failure names the tab it is drawn in")
+        XCTAssertEqual(failure.pageID, tab.id, "the failure names the tab it is drawn in")
         XCTAssertEqual(failure.host, "127.0.0.1")
         let texts = Build1164TestSupport.accessibilityTexts(of: engine.makeView(), size: NSSize(width: 600, height: 400))
         XCTAssertTrue(texts.contains { $0.contains("Darni can't reach this site.") && $0.contains("127.0.0.1") },
@@ -218,7 +218,7 @@ final class WebKitIncomingLinkTests: XCTestCase {
         XCTAssertNil(engine.loadFailure, "a stop is not a failure")
 
         fail(NSURLErrorDomain, NSURLErrorCannotConnectToHost)
-        XCTAssertEqual(engine.loadFailure, LoadFailure(tabID: shell, url: URL(string: video)!, kind: .cannotReach),
+        XCTAssertEqual(engine.loadFailure, LoadFailure(pageID: shell, url: URL(string: video)!, kind: .cannotReach),
                        "the string key names the address")
         let other = URL(string: "https://www.other.example/x")!
         fail(NSURLErrorDomain, NSURLErrorTimedOut, info: [NSURLErrorFailingURLErrorKey: other])

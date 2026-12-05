@@ -26,17 +26,26 @@ public struct LoadFailure: Equatable, Sendable {
         case pageStopped
     }
 
-    /// The page whose load failed: a tab, or on the Mac a Little Darni window.
-    public let tabID: Tab.ID
+    /// The page whose load failed: a tab, or on the Mac a Little Darni window (the engine's
+    /// `shellID`).
+    public let pageID: UUID
     /// The address that failed. Try Again loads this one.
     public let url: URL
     public let kind: Kind
 
-    public init(tabID: Tab.ID, url: URL, kind: Kind) {
-        self.tabID = tabID
+    public init(pageID: UUID, url: URL, kind: Kind) {
+        self.pageID = pageID
         self.url = url
         self.kind = kind
     }
+
+    /// The iOS app's names for the same thing (on iOS every failing page is a tab), kept until its
+    /// call sites switch to `pageID`.
+    public init(tabID: Tab.ID, url: URL, kind: Kind) {
+        self.init(pageID: tabID, url: url, kind: kind)
+    }
+
+    public var tabID: Tab.ID { pageID }
 
     /// What happened, in one plain sentence.
     public var message: String {
