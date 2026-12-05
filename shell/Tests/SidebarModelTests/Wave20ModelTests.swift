@@ -182,6 +182,36 @@ final class Wave20ModelTests: XCTestCase {
         XCTAssertEqual(DownloadFormat.sanitizedFileName("  "), "download")
     }
 
+    /// The one naming rule for downloads, the Mac's WebKit path and iOS (security, iOS 7b
+    /// item 7): nothing reaches another folder, hides, or reads as another name.
+    func testADownloadsNameIsTheLastPartWithNothingHiddenOrInvisible() {
+        let cases: [(String, String)] = [
+            ("report.pdf", "report.pdf"),
+            ("../../etc/passwd", "passwd"),
+            ("a/b\\c.pdf", "c.pdf"),
+            ("..", "download"),
+            (" .. ", "download"),
+            (".hidden", "hidden"),
+            ("folder/", "folder"),
+            ("x\u{0}y\n.txt", "xy.txt"),
+            ("invoice\u{202E}fdp.exe", "invoicefdp.exe"),
+            ("name.pdf. . ", "name.pdf"),
+            ("time 10:30.txt", "time 10_30.txt"),
+            ("", "download"),
+        ]
+        for (given, expected) in cases {
+            XCTAssertEqual(DownloadFormat.sanitizedFileName(given), expected, given)
+        }
+        let long = DownloadFormat.sanitizedFileName(String(repeating: "a", count: 400) + ".pdf")
+        XCTAssertEqual(long.count, DownloadFormat.maxFileNameLength)
+        XCTAssertTrue(long.hasSuffix(".pdf"))
+        XCTAssertEqual(DownloadFormat.sanitizedFileName("b." + String(repeating: "x", count: 300)).count, DownloadFormat.maxFileNameLength)
+
+        let directory = URL(fileURLWithPath: "/tmp/dl", isDirectory: true)
+        let made = DownloadFormat.uniqueDestination(for: ".\u{202E}gpj.exe", in: directory) { _ in false }
+        XCTAssertEqual(made.lastPathComponent, "gpj.exe", "the Mac's WebKit downloads get the same protection")
+    }
+
     // MARK: Visit history
 
     private let now = Date(timeIntervalSince1970: 2_000_000)
