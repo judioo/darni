@@ -11,12 +11,15 @@ import Testing
 struct DeviceTabsTests {
     private static let space = UUID(uuidString: "11111111-2222-4333-8444-555555555555")!
     private static let now = Date(timeIntervalSince1970: 1_800_000_000)
+    /// Sync ids as `SyncDeviceIdentity` makes them: random UUIDs, lowercased.
+    private static let macID = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+    private static let phoneID = "5f6e7d8c-9b0a-4f1e-8d2c-3b4a5f6e7d8c"
 
     private static func tab(_ address: String, _ title: String = "T", pinned: Bool = false) -> DeviceTabs.Tab {
         DeviceTabs.Tab(url: URL(string: address)!, title: title, pinned: pinned)
     }
 
-    private static func tabs(device: String = "mac-a", kind: SyncDevice = .mac, space: UUID = space,
+    private static func tabs(device: String = Self.macID, kind: SyncDevice = .mac, space: UUID = space,
                              _ list: [DeviceTabs.Tab], at: Date = now) -> DeviceTabs {
         DeviceTabs(device: device, deviceKind: kind, space: space, tabs: list, updatedAt: at)
     }
@@ -40,7 +43,7 @@ struct DeviceTabsTests {
 
     @Test func itReadsBackAsWritten() throws {
         let written = Self.tabs([Self.tab("https://a.example/one", "One", pinned: true), Self.tab("https://b.example/two?q=1", "Two")])
-        let payload = SyncRecordPayload(kind: .deviceTabs, fields: written.values.mapValues { SyncField(value: $0, stamp: SyncStamp(millis: 1, device: "mac-a")) })
+        let payload = SyncRecordPayload(kind: .deviceTabs, fields: written.values.mapValues { SyncField(value: $0, stamp: SyncStamp(millis: 1, device: Self.macID)) })
         let read = try #require(DeviceTabs(recordName: written.recordName, payload: try SyncRecordPayload.decode(payload.encoded())))
         #expect(read == written)
         #expect(read.tabs.map(\.url.absoluteString) == ["https://a.example/one", "https://b.example/two?q=1"])
@@ -122,7 +125,7 @@ struct DeviceTabsTests {
         let fat = (0 ..< 500).map { Self.tab("https://a.example/" + String(repeating: "p", count: 1900) + "\($0)", String(repeating: "t", count: 300)) }
         let record = Self.tabs(fat)
         #expect(record.tabs.count < 500, "cut to fit")
-        let payload = SyncRecordPayload(kind: .deviceTabs, fields: record.values.mapValues { SyncField(value: $0, stamp: SyncStamp(millis: 1, device: "mac-a")) })
+        let payload = SyncRecordPayload(kind: .deviceTabs, fields: record.values.mapValues { SyncField(value: $0, stamp: SyncStamp(millis: 1, device: Self.macID)) })
         #expect(try payload.encoded().count < 1 << 20, "under CloudKit's 1 MB, which the transport also checks")
     }
 
@@ -139,7 +142,7 @@ struct DeviceTabsTests {
     #if canImport(CloudKit)
     @Test func noAddressOrTitleIsInAPlainField() throws {
         let record = Self.tabs([Self.tab("https://secret-host.example/private-path", "Secret Title")])
-        let payload = SyncRecordPayload(kind: .deviceTabs, fields: record.values.mapValues { SyncField(value: $0, stamp: SyncStamp(millis: 1, device: "mac-a")) })
+        let payload = SyncRecordPayload(kind: .deviceTabs, fields: record.values.mapValues { SyncField(value: $0, stamp: SyncStamp(millis: 1, device: Self.macID)) })
         let ck = CKRecord(recordType: SyncRecordKind.deviceTabs.rawValue,
                           recordID: CKRecord.ID(recordName: record.recordName,
                                                 zoneID: CKRecordZone.ID(zoneName: CloudKitSyncTransport.zoneName, ownerName: CKCurrentUserDefaultName)))
@@ -174,12 +177,12 @@ struct DeviceTabsTests {
     @Test func eachDeviceWritesItsOwnAndReadsTheOthers() async throws {
         let server = InMemorySyncServer()
         var clock = Self.now
-        let mac = Device(server, id: "mac-a") { clock }
-        let phone = Device(server, id: "phone-b") { clock }
+        let mac = Device(server, id: Self.macID) { clock }
+        let phone = Device(server, id: Self.phoneID) { clock }
         _ = await mac.coordinator.sync()
         _ = await phone.coordinator.sync()
 
-        let macTabs = Self.tabs(device: "mac-a", [Self.tab("https://a.example/", "A")], at: clock)
+        let macTabs = Self.tabs(device: Self.macID, [Self.tab("https://a.example/", "A")], at: clock)
         mac.coordinator.publishDeviceTabs([macTabs])
         #expect(await mac.coordinator.sync().error == nil)
         #expect(await phone.coordinator.sync().error == nil)
@@ -194,7 +197,7 @@ struct DeviceTabsTests {
         #expect(server.records(account: "acct")[macTabs.recordName]?.payload.isAlive == true)
 
         // A device can't publish for another.
-        phone.coordinator.publishDeviceTabs([Self.tabs(device: "mac-a", [Self.tab("https://evil.example/")], at: clock)])
+        phone.coordinator.publishDeviceTabs([Self.tabs(device: Self.macID, [Self.tab("https://evil.example/")], at: clock)])
         #expect(await phone.coordinator.sync().error == nil)
         #expect(DeviceTabs(recordName: macTabs.recordName, payload: server.records(account: "acct")[macTabs.recordName]!.payload) == macTabs)
 
@@ -202,8 +205,8 @@ struct DeviceTabsTests {
         // only its own.
         let otherSpace = UUID()
         clock = clock.addingTimeInterval(60)
-        let changed = Self.tabs(device: "mac-a", [Self.tab("https://b.example/", "B")], at: clock)
-        let second = Self.tabs(device: "mac-a", space: otherSpace, [Self.tab("https://c.example/")], at: clock)
+        let changed = Self.tabs(device: Self.macID, [Self.tab("https://b.example/", "B")], at: clock)
+        let second = Self.tabs(device: Self.macID, space: otherSpace, [Self.tab("https://c.example/")], at: clock)
         mac.coordinator.publishDeviceTabs([changed, second])
         #expect(await mac.coordinator.sync().error == nil)
         #expect(await phone.coordinator.sync().error == nil)
@@ -215,7 +218,7 @@ struct DeviceTabsTests {
         #expect(await phone.coordinator.sync().error == nil)
         #expect(phone.coordinator.otherDevicesTabs().map(\.recordName) == [second.recordName], "a space it no longer has goes")
 
-        let phoneTabs = Self.tabs(device: "phone-b", kind: .phone, [Self.tab("https://p.example/")], at: clock)
+        let phoneTabs = Self.tabs(device: Self.phoneID, kind: .phone, [Self.tab("https://p.example/")], at: clock)
         phone.coordinator.publishDeviceTabs([phoneTabs])
         #expect(await phone.coordinator.sync().error == nil)
         mac.coordinator.publishDeviceTabs([])
@@ -228,10 +231,10 @@ struct DeviceTabsTests {
     @Test func aStaleRecordIsIgnoredAndCleanedUpByItsOwnDevice() async throws {
         let server = InMemorySyncServer()
         var clock = Self.now
-        let mac = Device(server, id: "mac-a") { clock }
-        let phone = Device(server, id: "phone-b") { clock }
+        let mac = Device(server, id: Self.macID) { clock }
+        let phone = Device(server, id: Self.phoneID) { clock }
         _ = await mac.coordinator.sync()
-        let old = Self.tabs(device: "mac-a", [Self.tab("https://a.example/")], at: clock)
+        let old = Self.tabs(device: Self.macID, [Self.tab("https://a.example/")], at: clock)
         mac.coordinator.publishDeviceTabs([old])
         _ = await mac.coordinator.sync()
         clock = clock.addingTimeInterval(31 * 24 * 3600)
@@ -246,32 +249,410 @@ struct DeviceTabsTests {
     @Test func theSameTabsAreNotUploadedAgainUntilADayLater() async {
         let server = InMemorySyncServer()
         var clock = Self.now
-        let mac = Device(server, id: "mac-a") { clock }
+        let mac = Device(server, id: Self.macID) { clock }
         _ = await mac.coordinator.sync()
-        mac.coordinator.publishDeviceTabs([Self.tabs(device: "mac-a", [Self.tab("https://a.example/")], at: clock)])
+        mac.coordinator.publishDeviceTabs([Self.tabs(device: Self.macID, [Self.tab("https://a.example/")], at: clock)])
         _ = await mac.coordinator.sync()
         #expect(mac.coordinator.state.pendingCount == 0)
         clock = clock.addingTimeInterval(3600)
-        mac.coordinator.publishDeviceTabs([Self.tabs(device: "mac-a", [Self.tab("https://a.example/")], at: clock)])
+        mac.coordinator.publishDeviceTabs([Self.tabs(device: Self.macID, [Self.tab("https://a.example/")], at: clock)])
         #expect(mac.coordinator.state.pendingCount == 0, "an hour later, the same tabs: nothing to send")
         clock = clock.addingTimeInterval(SidebarSyncCoordinator.deviceTabsRefresh)
-        mac.coordinator.publishDeviceTabs([Self.tabs(device: "mac-a", [Self.tab("https://a.example/")], at: clock)])
+        mac.coordinator.publishDeviceTabs([Self.tabs(device: Self.macID, [Self.tab("https://a.example/")], at: clock)])
         #expect(mac.coordinator.state.pendingCount == 1, "a day on, sent again so it never looks stale")
     }
 
     @Test func publishingDoesNothingWhileSyncIsOff() {
-        let coordinator = SidebarSyncCoordinator(transport: InMemorySyncServer().transport(account: "a"), stateStore: InMemorySyncStateStore(), deviceID: "mac-a")
+        let coordinator = SidebarSyncCoordinator(transport: InMemorySyncServer().transport(account: "a"), stateStore: InMemorySyncStateStore(), deviceID: Self.macID)
         coordinator.publishDeviceTabs([Self.tabs([Self.tab("https://a.example/")])])
         #expect(coordinator.state.records.isEmpty)
     }
 
     @Test func theSidebarProjectionNeverShowsThem() {
         let record = Self.tabs([Self.tab("https://a.example/", "A")])
-        let payload = SyncRecordPayload(kind: .deviceTabs, fields: record.values.mapValues { SyncField(value: $0, stamp: SyncStamp(millis: 1, device: "mac-a")) })
+        let payload = SyncRecordPayload(kind: .deviceTabs, fields: record.values.mapValues { SyncField(value: $0, stamp: SyncStamp(millis: 1, device: Self.macID)) })
         #expect(!SidebarSyncProjection.canMaterialize(record.recordName, payload))
         let store = SidebarStore()
         let before = store.makeSnapshot()
         let after = SidebarSyncProjection.apply([record.recordName: payload], onto: before)
         #expect(after.tabsByID.values.allSatisfy { $0.url.host != "a.example" })
+    }
+
+    // MARK: - Security's three points on the contract
+
+    /// 1. The device is the random sync id, never a name, a host name or a hardware id.
+    @Test func theDeviceIsTheRandomSyncIDAndNeverAName() {
+        let persisted = SyncDeviceIdentity.deviceID(storage: UserDefaults(suiteName: "DeviceTabsTests-\(UUID().uuidString)")!)
+        #expect(DeviceTabs.isSyncDeviceID(persisted.uuidString.lowercased()), "what SyncDeviceIdentity makes, as the coordinator holds it")
+        for name in ["Jane's MacBook Air", "janes-mbp.local", "MacBookAir10,1", "C02XL0GZJGH5", "", Self.macID.uppercased()] {
+            #expect(!DeviceTabs.isSyncDeviceID(name), "\(name)")
+        }
+        // A record naming a device by name is not read.
+        let named = DeviceTabs(device: "Jane's MacBook Air", deviceKind: .mac, space: Self.space, tabs: [Self.tab("https://a.example/")], updatedAt: Self.now)
+        let payload = SyncRecordPayload(kind: .deviceTabs, fields: named.values.mapValues { SyncField(value: $0, stamp: SyncStamp(millis: 1, device: "x")) })
+        #expect(DeviceTabs(recordName: named.recordName, payload: payload) == nil)
+        // A coordinator whose device isn't a sync id publishes nothing.
+        let coordinator = SidebarSyncCoordinator(transport: InMemorySyncServer().transport(account: "a"), stateStore: InMemorySyncStateStore(), deviceID: "Jane's MacBook Air")
+        coordinator.setEnabled(true)
+        coordinator.publishDeviceTabs([named])
+        #expect(coordinator.state.records.isEmpty)
+        // Readers label by kind alone: nothing in the record names the device but its id.
+        #expect(Set(Self.tabs([]).values.keys).isDisjoint(with: ["name", "deviceName", "host", "hostname", "model", "serial"]))
+    }
+
+    /// 2. A reader never writes another device's records, but for the person's "Remove" of a
+    /// device whose every record is stale.
+    @Test func onlyTheRemoveOfAStaleDeviceWritesAnotherDevicesRecords() async throws {
+        let server = InMemorySyncServer()
+        var clock = Self.now
+        let mac = Device(server, id: Self.macID) { clock }
+        let phone = Device(server, id: Self.phoneID) { clock }
+        _ = await mac.coordinator.sync()
+        let first = Self.tabs(device: Self.macID, [Self.tab("https://a.example/")], at: clock)
+        let second = Self.tabs(device: Self.macID, space: UUID(), [Self.tab("https://b.example/")], at: clock)
+        mac.coordinator.publishDeviceTabs([first, second])
+        _ = await mac.coordinator.sync()
+        _ = await phone.coordinator.sync()
+        let before = server.records(account: "acct")
+
+        // Everything else the phone does leaves the Mac's records as they are.
+        phone.coordinator.publishDeviceTabs([])
+        phone.coordinator.publishDeviceTabs([Self.tabs(device: Self.phoneID, kind: .phone, [Self.tab("https://p.example/")], at: clock)])
+        _ = phone.store.addSpace(name: "Edit")
+        _ = await phone.coordinator.sync()
+        for name in [first.recordName, second.recordName] {
+            #expect(server.records(account: "acct")[name]?.payload == before[name]?.payload, "untouched: \(name)")
+        }
+
+        // Remove is refused while a record is fresh, for this device itself, and for a device with none.
+        #expect(!phone.coordinator.removeStaleDevice(Self.macID))
+        #expect(!phone.coordinator.removeStaleDevice(Self.phoneID))
+        #expect(!phone.coordinator.removeStaleDevice("9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"))
+        // One record still fresh: still refused.
+        clock = clock.addingTimeInterval(20 * 24 * 3600)
+        mac.coordinator.publishDeviceTabs([first, Self.tabs(device: Self.macID, space: second.space, [Self.tab("https://c.example/")], at: clock)])
+        _ = await mac.coordinator.sync()
+        _ = await phone.coordinator.sync()
+        clock = clock.addingTimeInterval(15 * 24 * 3600)
+        #expect(!phone.coordinator.removeStaleDevice(Self.macID), "one of its records is 15 days old")
+
+        // Every record stale: removed, and only that device's.
+        clock = clock.addingTimeInterval(20 * 24 * 3600)
+        #expect(phone.coordinator.removeStaleDevice(Self.macID))
+        _ = await phone.coordinator.sync()
+        #expect(server.records(account: "acct")[first.recordName]?.payload.isAlive == false)
+        #expect(server.records(account: "acct")[second.recordName]?.payload.isAlive == false)
+        let phoneRecord = DeviceTabs.recordName(device: Self.phoneID, space: Self.space)
+        #expect(server.records(account: "acct")[phoneRecord]?.payload.isAlive == true, "the phone's own is untouched")
+    }
+
+    /// 3. Control characters are taken out of titles, on write and on read.
+    @Test func controlCharactersAreTakenOutOfTitles() {
+        #expect(DeviceTabs.cleanedTitle("Bank\u{0007}\u{001B}[31m Login\n\tPage\r") == "Bank [31m Login Page")
+        #expect(DeviceTabs.cleanedTitle("\u{0000}\u{0085}Inbox") == "Inbox")
+        #expect(DeviceTabs.cleanedTitle("Café 東京 🙂") == "Café 東京 🙂", "nothing else changes")
+        let written = Self.tabs([Self.tab("https://a.example/", "One\u{0008}Two")])
+        #expect(written.tabs.first?.title == "One Two", "on write")
+        var values = written.values
+        values["tabs"] = .array([.object(["url": .string("https://a.example/"), "title": .string("Evil\u{001B}]0;x\u{0007}Title"), "pinned": .bool(false)])])
+        let payload = SyncRecordPayload(kind: .deviceTabs, fields: values.mapValues { SyncField(value: $0, stamp: SyncStamp(millis: 1, device: "x")) })
+        let read = DeviceTabs(recordName: written.recordName, payload: payload)
+        #expect(read?.tabs.first?.title == "Evil ]0;x Title", "on read, from another device")
+        #expect(read?.tabs.first?.title.unicodeScalars.contains { $0.properties.generalCategory == .control } == false)
+    }
+
+    // MARK: - Deleted records keep no address or title
+
+    /// The text of a store's whole state, as sync-state.json would hold it.
+    private static func stateText(_ coordinator: SidebarSyncCoordinator) throws -> String {
+        String(decoding: try JSONEncoder().encode(coordinator.state), as: UTF8.self)
+    }
+
+    @Test func aDeletedRecordCarriesNoAddressOrTitleForTheWriterOrTheReader() async throws {
+        let server = InMemorySyncServer()
+        let clock = Self.now
+        let macState = InMemorySyncStateStore()
+        let mac = SidebarSyncCoordinator(transport: server.transport(account: "acct"), stateStore: macState, deviceID: Self.macID, now: { clock })
+        let macStore = SidebarStore()
+        mac.host = macStore
+        mac.setEnabled(true)
+        let phone = Device(server, id: Self.phoneID) { clock }
+        _ = await mac.sync()
+        let record = Self.tabs(device: Self.macID, [Self.tab("https://secret-host.example/a", "Secret Title")], at: clock)
+        mac.publishDeviceTabs([record])
+        _ = await mac.sync()
+        _ = await phone.coordinator.sync()
+        #expect(try Self.stateText(phone.coordinator).contains("secret-host"), "the reader holds it while it is alive")
+
+        // The writer deletes it: blanked before the tombstone, in its state and in iCloud.
+        mac.publishDeviceTabs([])
+        let writerText = try Self.stateText(mac)
+        #expect(!writerText.contains("secret-host") && !writerText.contains("Secret Title"))
+        _ = await mac.sync()
+        let wire = try #require(server.records(account: "acct")[record.recordName])
+        #expect(!wire.payload.isAlive)
+        let cloudText = String(decoding: try wire.payload.encoded(), as: UTF8.self)
+        #expect(!cloudText.contains("secret-host") && !cloudText.contains("Secret Title"), "iCloud's copy too")
+        #expect(!String(decoding: try SyncCoding.encoder.encode(macState.state), as: UTF8.self).contains("secret-host"), "the saved state")
+
+        // The reader drops the tabs the moment it reads the tombstone, without writing anything.
+        let modifies = server.modifyCount
+        _ = await phone.coordinator.sync()
+        let readerText = try Self.stateText(phone.coordinator)
+        #expect(!readerText.contains("secret-host") && !readerText.contains("Secret Title"))
+        #expect(phone.coordinator.state.records[record.recordName]?.pending == false, "a reader never writes the Mac's record")
+        #expect(server.modifyCount == modifies)
+    }
+
+    @Test func aReaderDropsTheTabsOfATombstoneThatStillCarriesThem() async throws {
+        // A tombstone written by a writer that didn't blank (say an older build): the reader
+        // still keeps no address or title from it.
+        let server = InMemorySyncServer()
+        let phone = Device(server, id: Self.phoneID) { Self.now }
+        _ = await phone.coordinator.sync()
+        let record = Self.tabs(device: Self.macID, [Self.tab("https://secret-host.example/a", "Secret Title")], at: Self.now)
+        var payload = SyncRecordPayload(kind: .deviceTabs, fields: record.values.mapValues { SyncField(value: $0, stamp: SyncStamp(millis: 1, device: Self.macID)) })
+        payload.tombstone = SyncStamp(millis: 2, device: Self.macID)
+        server.overwrite(account: "acct", record: SyncWireRecord(recordName: record.recordName, payload: payload))
+        let modifies = server.modifyCount
+        _ = await phone.coordinator.sync()
+        #expect(!(try Self.stateText(phone.coordinator).contains("secret-host")))
+        #expect(phone.coordinator.state.records[record.recordName]?.pending == false)
+        #expect(server.modifyCount == modifies, "nothing sent")
+    }
+
+    // MARK: - At most 500 tabs per device
+
+    @Test func atMost500TabsPerDeviceAcrossItsSpaces() async throws {
+        let spaces = (0 ..< 4).map { _ in UUID() }
+        // Each space: 50 pinned then 100 Today = 600 tabs in all, 100 over.
+        let records = spaces.enumerated().map { index, space in
+            Self.tabs(device: Self.macID, space: space,
+                      (0 ..< 50).map { Self.tab("https://s\(index).example/pinned\($0)", pinned: true) }
+                      + (0 ..< 100).map { Self.tab("https://s\(index).example/today\($0)") })
+        }
+        let capped = DeviceTabs.cappedPerDevice(records)
+        #expect(capped.reduce(0) { $0 + $1.tabs.count } == 500)
+        // Keep order: every space's Today (400 tabs), then the pinned of space 1, 2, 3, 4. The first
+        // 500 are kept: all Today, space 1's and space 2's pinned; spaces 3 and 4 lose their pinned.
+        #expect(capped.map { $0.tabs.filter { !$0.pinned }.count } == [100, 100, 100, 100], "every Today tab is kept")
+        #expect(capped.map { $0.tabs.filter(\.pinned).count } == [50, 50, 0, 0], "the last spaces' pinned tabs went first")
+        #expect(capped[0].tabs.first?.url.absoluteString == "https://s0.example/pinned0", "each record keeps its own order")
+
+        // Cut partway through a space's list: from the end of it.
+        let partway = DeviceTabs.cappedPerDevice(spaces.enumerated().map { index, space in
+            Self.tabs(device: Self.macID, space: space,
+                      (0 ..< 30).map { Self.tab("https://s\(index).example/pinned\($0)", pinned: true) }
+                      + (0 ..< 100).map { Self.tab("https://s\(index).example/today\($0)") })
+        })
+        // 400 Today + 120 pinned = 520: the last 20 of space 4's 30 pinned go.
+        #expect(partway.map { $0.tabs.filter(\.pinned).count } == [30, 30, 30, 10])
+        #expect(partway[3].tabs.filter(\.pinned).map(\.url.absoluteString) == (0 ..< 10).map { "https://s3.example/pinned\($0)" },
+                "the first of its list stay")
+
+        // More Today than 500: Today of the earlier spaces is kept, no pinned at all.
+        let tooMany = DeviceTabs.cappedPerDevice(spaces.enumerated().map { index, space in
+            Self.tabs(device: Self.macID, space: space,
+                      [Self.tab("https://s\(index).example/pin", pinned: true)] + (0 ..< 200).map { Self.tab("https://s\(index).example/t\($0)") })
+        })
+        #expect(tooMany.map(\.tabs.count) == [200, 200, 100, 0])
+        #expect(tooMany.allSatisfy { $0.tabs.allSatisfy { !$0.pinned } })
+        #expect(tooMany[2].tabs.last?.url.absoluteString == "https://s2.example/t99")
+
+        // Through publish: no record over, the device's total at 500, an emptied space not sent.
+        let server = InMemorySyncServer()
+        let mac = Device(server, id: Self.macID) { Self.now }
+        _ = await mac.coordinator.sync()
+        mac.coordinator.publishDeviceTabs(spaces.enumerated().map { index, space in
+            Self.tabs(device: Self.macID, space: space, (0 ..< 200).map { Self.tab("https://s\(index).example/p\($0)", pinned: true) }, at: Self.now)
+        })
+        _ = await mac.coordinator.sync()
+        let sent = server.records(account: "acct").compactMap { DeviceTabs(recordName: $0.key, payload: $0.value.payload) }
+        #expect(sent.reduce(0) { $0 + $1.tabs.count } == 500)
+        #expect(sent.allSatisfy { $0.tabs.count <= DeviceTabs.maxTabs })
+        #expect(sent.count == 3, "the space left with no tab has no record")
+        #expect(sent.map(\.tabs.count).sorted() == [100, 200, 200], "spaces 1 and 2 whole, space 3 cut, space 4 none")
+    }
+
+    // MARK: - Sync off: the final push of this device's deletions
+
+    /// The fake server's transport, slowed down on every save.
+    private final class SlowTransport: SidebarSyncTransport, SidebarCloudReading, @unchecked Sendable {
+        let inner: InMemorySyncTransport
+        let delay: TimeInterval
+        private let lock = NSLock()
+        private var active = 0
+        private(set) var maxActive = 0
+        private(set) var saves = 0
+        var activeNow: Int { lock.lock(); defer { lock.unlock() }; return active }
+        init(_ inner: InMemorySyncTransport, delay: TimeInterval) { self.inner = inner; self.delay = delay }
+        func accountStatus() async -> SyncAccountStatus { await inner.accountStatus() }
+        func prepareZone() async throws { try await inner.prepareZone() }
+        func fetchChanges(since token: Data?) async throws -> SyncFetchResult { try await inner.fetchChanges(since: token) }
+        func modify(saving records: [SyncWireRecord], deleting names: [String]) async throws -> SyncModifyResult {
+            lock.lock(); active += 1; saves += 1; maxActive = max(maxActive, active); lock.unlock()
+            defer { lock.lock(); active -= 1; lock.unlock() }
+            try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            return try await inner.modify(saving: records, deleting: names)
+        }
+        func readAllRecords(progress: @escaping @Sendable (Int) -> Void) async throws -> [SyncWireRecord]? { try await inner.readAllRecords(progress: progress) }
+        func deleteZone() async throws { try await inner.deleteZone() }
+    }
+
+    @Test func syncOffPushesThisDevicesDeletionsFirst() async throws {
+        let server = InMemorySyncServer()
+        let mac = Device(server, id: Self.macID) { Self.now }
+        _ = await mac.coordinator.sync()
+        let record = Self.tabs(device: Self.macID, [Self.tab("https://a.example/")], at: Self.now)
+        mac.coordinator.publishDeviceTabs([record])
+        _ = await mac.coordinator.sync()
+        #expect(await mac.coordinator.finalPushThenOff())
+        #expect(!mac.coordinator.isEnabled, "off")
+        #expect(server.records(account: "acct")[record.recordName]?.payload.isAlive == false, "deleted in iCloud")
+        #expect(await mac.coordinator.finalPushThenOff(), "already off: nothing to do")
+    }
+
+    @Test func syncOffStillTurnsOffWhenItCannotReachICloud() async throws {
+        // Offline.
+        let server = InMemorySyncServer()
+        let mac = Device(server, id: Self.macID) { Self.now }
+        _ = await mac.coordinator.sync()
+        let record = Self.tabs(device: Self.macID, [Self.tab("https://a.example/")], at: Self.now)
+        mac.coordinator.publishDeviceTabs([record])
+        _ = await mac.coordinator.sync()
+        server.fault = .networkUnavailable
+        #expect(await mac.coordinator.finalPushThenOff() == false, "reported")
+        #expect(!mac.coordinator.isEnabled, "off anyway")
+        #expect(server.records(account: "acct")[record.recordName]?.payload.isAlive == true, "still in iCloud")
+        #expect(mac.coordinator.state.records[record.recordName]?.pending == true, "the deletion waits for the next time sync is on")
+        #expect(mac.coordinator.state.records[record.recordName]?.payload.values["tabs"] == .array([]), "and holds no address here")
+
+        // Signed out.
+        let signedOut = SidebarSyncCoordinator(transport: InMemorySyncServer().transport(account: nil), stateStore: InMemorySyncStateStore(), deviceID: Self.macID)
+        signedOut.host = Self.host()
+        signedOut.setEnabled(true)
+        signedOut.publishDeviceTabs([record])
+        #expect(await signedOut.finalPushThenOff() == false)
+        #expect(!signedOut.isEnabled)
+        #expect(SyncCloudText.openTabsStay(for: .phone) == "This device's open tabs stay in iCloud until it's back online, or for up to 30 days.",
+                "security's words, fixed")
+        #expect(SyncCloudText.openTabsStay(for: .mac) == "This Mac's open tabs stay in iCloud until it's back online, or for up to 30 days.")
+    }
+
+    @Test func syncOffWaitsForItsLastCycleOnlySoLong() async throws {
+        let server = InMemorySyncServer()
+        let slow = SlowTransport(server.transport(account: "acct"), delay: 5)
+        let mac = SidebarSyncCoordinator(transport: slow, stateStore: InMemorySyncStateStore(), deviceID: Self.macID, now: { Self.now })
+        mac.host = Self.host()
+        mac.setEnabled(true)
+        mac.publishDeviceTabs([Self.tabs(device: Self.macID, [Self.tab("https://a.example/")], at: Self.now)])
+        let started = Date()
+        #expect(await mac.finalPushThenOff(timeout: 0.5) == false, "too slow: reported as not reached")
+        let took = Date().timeIntervalSince(started)
+        #expect(took < 3, "bounded: \(took) s")
+        #expect(!mac.isEnabled)
+        #expect(SidebarSyncCoordinator.finalPushTimeout == 10)
+    }
+
+    // MARK: - Sync off through the scheduler, and after a crash
+
+    /// A scheduler whose own timers never fire in a test: cycles run only when the test asks.
+    /// The sidebars the coordinators sync, kept alive here: a coordinator holds its host weakly.
+    private static var hosts: [SidebarStore] = []
+
+    private static func host() -> SidebarStore {
+        let store = SidebarStore()
+        hosts.append(store)
+        return store
+    }
+
+    private func quietScheduler(_ transport: SidebarSyncTransport, store: InMemorySyncStateStore) -> SidebarSyncScheduler {
+        let coordinator = SidebarSyncCoordinator(transport: transport, stateStore: store, deviceID: Self.macID, now: { Self.now })
+        coordinator.host = Self.host()
+        coordinator.setEnabled(true)
+        let scheduler = SidebarSyncScheduler(coordinator: coordinator)
+        scheduler.sleeper = { _ in try? await Task.sleep(nanoseconds: 600_000_000_000) }
+        scheduler.start()
+        return scheduler
+    }
+
+    @Test func syncOffThroughTheSchedulerWaitsForACycleInFlightAndNeverRunsBesideIt() async throws {
+        let server = InMemorySyncServer()
+        let slow = SlowTransport(server.transport(account: "acct"), delay: 0.6)
+        let scheduler = quietScheduler(slow, store: InMemorySyncStateStore())
+        let record = Self.tabs(device: Self.macID, [Self.tab("https://a.example/")], at: Self.now)
+        scheduler.coordinator.publishDeviceTabs([record])
+        let inFlight = Task { await scheduler.runCycle() }
+        while slow.activeNow == 0 { try await Task.sleep(nanoseconds: 10_000_000) }
+        let reached = await scheduler.finalPushThenOff(timeout: 10)
+        await inFlight.value
+        #expect(reached)
+        #expect(slow.maxActive == 1, "its last cycle never ran beside the one in flight")
+        #expect(!scheduler.coordinator.isEnabled)
+        #expect(server.records(account: "acct")[record.recordName]?.payload.isAlive == false)
+    }
+
+    @Test func syncOffThroughTheSchedulerIsBoundedWhileACycleIsStuck() async throws {
+        let server = InMemorySyncServer()
+        let slow = SlowTransport(server.transport(account: "acct"), delay: 4)
+        let scheduler = quietScheduler(slow, store: InMemorySyncStateStore())
+        let record = Self.tabs(device: Self.macID, [Self.tab("https://a.example/")], at: Self.now)
+        scheduler.coordinator.publishDeviceTabs([record])
+        let inFlight = Task { await scheduler.runCycle() }
+        while slow.activeNow == 0 { try await Task.sleep(nanoseconds: 10_000_000) }
+        let started = Date()
+        #expect(await scheduler.finalPushThenOff(timeout: 0.5) == false)
+        #expect(Date().timeIntervalSince(started) < 2, "bounded, the wait included")
+        #expect(slow.maxActive == 1, "no last cycle beside the stuck one")
+        #expect(!scheduler.coordinator.isEnabled, "off anyway")
+        let own = scheduler.coordinator.state.records[record.recordName]
+        #expect(own?.payload.isAlive == false && own?.pending == true, "the deletion is queued")
+        inFlight.cancel()
+    }
+
+    @Test func turningOffIsRecordedBeforeTheWait() async throws {
+        let server = InMemorySyncServer()
+        let slow = SlowTransport(server.transport(account: "acct"), delay: 0.8)
+        let store = InMemorySyncStateStore()
+        let coordinator = SidebarSyncCoordinator(transport: slow, stateStore: store, deviceID: Self.macID, now: { Self.now })
+        coordinator.host = Self.host()
+        coordinator.setEnabled(true)
+        coordinator.publishDeviceTabs([Self.tabs(device: Self.macID, [Self.tab("https://a.example/")], at: Self.now)])
+        let off = Task { await coordinator.finalPushThenOff(timeout: 5) }
+        while slow.activeNow == 0 { try await Task.sleep(nanoseconds: 10_000_000) }
+        #expect(store.state.turningOff == true, "saved before the wait")
+        _ = await off.value
+        #expect(store.state.turningOff == nil, "cleared once off")
+        #expect(!store.state.enabled)
+    }
+
+    @Test func aLaunchThatFindsTurningOffFinishesItBeforeAnyCycle() async throws {
+        let server = InMemorySyncServer()
+        let store = InMemorySyncStateStore()
+        let first = SidebarSyncCoordinator(transport: server.transport(account: "acct"), stateStore: store, deviceID: Self.macID, now: { Self.now })
+        first.host = Self.host()
+        first.setEnabled(true)
+        let record = Self.tabs(device: Self.macID, [Self.tab("https://secret-host.example/")], at: Self.now)
+        first.publishDeviceTabs([record])
+        _ = await first.sync()
+        #expect(server.records(account: "acct")[record.recordName]?.payload.isAlive == true)
+        // The app ended in the wait: the flag is saved, sync still on.
+        var saved = store.state
+        saved.turningOff = true
+        store.save(saved)
+
+        let modifies = server.modifyCount
+        let relaunched = SidebarSyncCoordinator(transport: server.transport(account: "acct"), stateStore: store, deviceID: Self.macID, now: { Self.now })
+        relaunched.host = Self.host()
+        #expect(!relaunched.isEnabled, "off, before anything runs")
+        #expect(store.state.turningOff == nil)
+        let own = try #require(relaunched.state.records[record.recordName])
+        #expect(!own.payload.isAlive && own.pending, "its open tabs deleted, the deletion kept queued")
+        #expect(own.payload.values["tabs"] == .array([]), "with no address left")
+        #expect(await relaunched.sync().skipped, "no cycle")
+        #expect(server.modifyCount == modifies)
+        // An old state file has no flag, and decodes as before.
+        let old = try SyncCoding.decoder.decode(SidebarSyncState.self, from: Data(#"{"version":1,"enabled":true,"decision":"user","joined":false,"zoneReady":false,"records":{}}"#.utf8))
+        #expect(old.turningOff == nil)
     }
 }

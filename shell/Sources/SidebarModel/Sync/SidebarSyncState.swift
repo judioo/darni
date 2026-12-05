@@ -55,6 +55,11 @@ public struct SidebarSyncState: Equatable, Codable, Sendable {
     /// `resetServerState` (a choice resets it before the join), dropped
     /// once joined and when sync is switched off.
     public var putInICloud: Set<Profile.ID>?
+    /// Set by `SidebarSyncCoordinator.finalPushThenOff` before it waits for its last cycle, and
+    /// cleared when sync is off. A launch that finds it set finishes turning off before any
+    /// cycle: this device's open tabs are deleted (the deletions stay queued) and sync is off.
+    /// Nil in every file from before it, which older builds ignore.
+    public var turningOff: Bool?
 
     public init() {}
 
