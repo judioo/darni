@@ -289,7 +289,9 @@ extension SidebarBackup {
         return removed
     }
 
-    /// A test never removes or rewrites the person's own files (security QD-01).
+    /// A test never removes or rewrites the person's own files (security QD-01): the saved
+    /// copies here, and Clear Browsing Data's rewrite of the sidebar's copies
+    /// (`forgetForClear`). One test for both.
     static func isThePersonsFolderInATest(_ fileURL: URL) -> Bool {
         ShellFileLog.isTestProcess && fileURL.standardizedFileURL.path.hasPrefix(ShellDataLocation.defaultRoot.standardizedFileURL.path + "/")
     }
