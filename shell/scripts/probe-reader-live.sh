@@ -5,7 +5,10 @@
 #
 #   1. `swift test` writes the real scripts to a scratch folder.
 #   2. probe-reader-live.mjs opens each page in the engine out dir's Chromium, headless, reads
-#      the article, does the reader's lazy pictures step, and reads the article again.
+#      the article, does the reader's lazy pictures step, and reads the article again. The engine
+#      starts through the shared launcher (engine_probe.py, security 12-05): a QA copy with its
+#      one QA identifier (engine_probe.QA_ID) under ~/Library/Caches/rearc-qa/, mock keychain, basic password
+#      store, a scratch profile and home folder, and the shipped feature lists.
 #   3. `swift test` puts both answers through ReaderExtraction and prints, for each page, how
 #      many pictures the reader shows and how many it says are not shown, before and after.
 #
@@ -29,24 +32,25 @@ while [[ $# -gt 0 ]]; do
     --out-dir) OUT_DIR="$2"; shift 2 ;;
     --skip-build) SKIP_BUILD="--skip-build"; shift ;;
     --count) COUNT="$2"; shift 2 ;;
-    -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
     --*) echo "probe-reader-live: unknown argument $1" >&2; exit 2 ;;
     *) SITES+=("$1"); shift ;;
   esac
 done
 [[ ${#SITES[@]} -gt 0 ]] || SITES=(guardian npr hakai)
-CHROMIUM="$OUT_DIR/Chromium.app/Contents/MacOS/Chromium"
-[[ -x $CHROMIUM ]] || { echo "probe-reader-live: no Chromium in $OUT_DIR" >&2; exit 2; }
+ENGINE_APP="$OUT_DIR/Chromium.app"
+ENGINE_PROBE="$SHELL_DIR/scripts/engine_probe.py"
+[[ -f $ENGINE_APP/Contents/Info.plist ]] || { echo "probe-reader-live: no Chromium in $OUT_DIR" >&2; exit 2; }
 command -v node >/dev/null || { echo "probe-reader-live: node is needed" >&2; exit 2; }
 
-# Scratch outside the repository and outside any session's temporary folder; removed on exit.
-SCRATCH="$(mktemp -d "$HOME/Library/Caches/darni-reader-live.XXXXXX")"
+# Scratch under ~/Library/Caches/rearc-qa/ (the launcher's), outside the repository; removed on exit.
+SCRATCH="$(python3 -I "$ENGINE_PROBE" scratch --name reader-live)"
 # `swift test` rewrites Package.resolved without the Sparkle pin. Put it back on every exit,
 # a failed one too, unless it already had changes of its own (check-webkit.sh's rule).
 resolved_was_clean=0
 if git -C "$SHELL_DIR" diff --quiet -- Package.resolved 2>/dev/null; then resolved_was_clean=1; fi
 finish() {
-  rm -rf "$SCRATCH"
+  python3 -I "$ENGINE_PROBE" cleanup "$SCRATCH" || true
   if [[ $resolved_was_clean == 1 ]] && ! git -C "$SHELL_DIR" diff --quiet -- Package.resolved 2>/dev/null; then
     git -C "$SHELL_DIR" checkout -- Package.resolved
   fi
@@ -60,8 +64,9 @@ DARNI_READER_DUMP_DIR="$SCRATCH/scripts" swift test $SKIP_BUILD \
   || { tail -30 "$SCRATCH/dump.log"; exit 1; }
 [[ -s $SCRATCH/scripts/lazy-pictures.js ]] || { echo "probe-reader-live: the scripts were not written" >&2; tail -30 "$SCRATCH/dump.log"; exit 1; }
 
-echo "==> opening the pages in $OUT_DIR"
-node "$SHELL_DIR/scripts/probe-reader-live.mjs" --chromium "$CHROMIUM" --scripts "$SCRATCH/scripts" \
+echo "==> opening the pages in a QA copy of $OUT_DIR's engine"
+COPY="$(python3 -I "$ENGINE_PROBE" copy --app "$ENGINE_APP" --name reader-live --into "$SCRATCH")" || exit 2
+node "$SHELL_DIR/scripts/probe-reader-live.mjs" --engine-probe "$ENGINE_PROBE" --app "$COPY" --scripts "$SCRATCH/scripts" \
   --profile "$SCRATCH/profile" --out "$SCRATCH/answers" --count "$COUNT" "${SITES[@]}"
 
 echo "==> what the reader shows, before and after"

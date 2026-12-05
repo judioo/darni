@@ -1,7 +1,9 @@
 // The reader on live pages, with nothing on screen: what it shows before and after it asks a
 // page to load its own lazy article pictures. Run through probe-reader-live.sh.
 //
-// It starts the engine out dir's Chromium headless on a scratch profile, opens each page, and,
+// It starts a QA copy of the engine out dir's Chromium through the shared launcher (engine_probe.py
+// exec: mock keychain, basic password store, scratch profile and home, the shipped feature lists)
+// headless on a scratch profile, opens each page, and,
 // over the DevTools protocol, does what the engine bridge does for ReArcTabEvaluateScript with
 // world 0 (an isolated world of the page) and what ReaderCenter does on the person's opening:
 // reads the article (before), asks for the lazy pictures and looks every 100 ms until they have
@@ -11,7 +13,7 @@
 //
 // This visits public sites from this Mac, as any browser would, with an empty profile.
 //
-// usage: node probe-reader-live.mjs --chromium <binary> --scripts <dir> --profile <dir> --out <dir>
+// usage: node probe-reader-live.mjs --engine-probe <engine_probe.py> --app <QA copy> --scripts <dir> --profile <dir> --out <dir>
 //        [--count <articles per site>] <guardian|npr|hakai|https://…>...
 
 import { spawn } from "node:child_process";
@@ -22,7 +24,7 @@ const argv = process.argv.slice(2), args = {}, sites = [];
 for (let i = 0; i < argv.length; i++) {
   if (argv[i].startsWith("--")) args[argv[i].slice(2)] = argv[++i]; else sites.push(argv[i]);
 }
-for (const name of ["chromium", "scripts", "profile", "out"]) {
+for (const name of ["engine-probe", "app", "scripts", "profile", "out"]) {
   if (!args[name]) { console.error(`missing --${name}`); process.exit(2); }
 }
 const script = (name) => readFileSync(join(args.scripts, name), "utf8");
@@ -40,11 +42,16 @@ const SITES = {
 
 mkdirSync(args.profile, { recursive: true });
 mkdirSync(args.out, { recursive: true });
-const browser = spawn(args.chromium, [
-  "--headless=new", `--user-data-dir=${args.profile}`, "--no-first-run", "--no-default-browser-check", "--use-mock-keychain",
+// The launcher refuses an app that is not a QA copy and becomes the engine (exec), so `browser` is the engine.
+const browser = spawn("python3", ["-I", args["engine-probe"], "exec", "--app", args.app, "--profile", args.profile, "--",
+  "--headless=new", "--no-first-run", "--no-default-browser-check",
   "--remote-debugging-port=0", "--remote-allow-origins=*", "--window-size=1280,900",
   "--disable-background-networking", "--disable-component-update", "--disable-sync", "about:blank",
-], { stdio: "ignore", env: { ...process.env, BREAKPAD_DUMP_LOCATION: join(args.profile, "crashes") } });
+], { stdio: ["ignore", "ignore", "pipe"] });
+// The engine's own log is dropped; a refusal of the launcher's is shown.
+browser.stderr.on("data", (chunk) => {
+  for (const line of chunk.toString("utf8").split("\n")) if (line.startsWith("engine_probe:")) console.error(line);
+});
 let exitCode = 1;
 try {
   const portFile = join(args.profile, "DevToolsActivePort");

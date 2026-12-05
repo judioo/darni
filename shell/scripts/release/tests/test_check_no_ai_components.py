@@ -61,8 +61,11 @@ class ShellListTests(unittest.TestCase):
 
     def test_the_launch_is_a_shipped_ones(self):
         # The bridge's own launch adds two to --enable-features; the gate launches as Darni does.
+        # Through the one launcher (security 12-05), which passes the shipped lists.
         script = SCRIPT.read_text()
-        self.assertIn("enable, disable = launch_features.shipped_feature_lists(args.swift.read_text())", script)
+        self.assertIn("engine_probe.command(engine, profile, [", script)
+        self.assertIn("engine_probe.qa_copy(args.engine_app, scratch, QA_NAME)", script)
+        self.assertIn("shipped_feature_lists", check.engine_probe.__loader__.get_source("engine_probe"))
         enable, _ = check.launch_features.shipped_feature_lists(SWIFT.read_text())
         for name in ("WebContentsDiscard", "UseSCContentSharingPicker"):
             self.assertIn(name, enable)
@@ -81,6 +84,7 @@ class WiringTests(unittest.TestCase):
     def test_scratch_is_under_rearc_qa_and_identity_is_rewritten(self):
         self.assertEqual(check.SCRATCH_ROOT, Path.home() / "Library/Caches/rearc-qa")
         self.assertFalse(check.QA_ID.startswith("com.rearc.browser"))
+        self.assertEqual(check.QA_ID, "com.rearc.qa.noai", "the launcher's one identifier")
 
 
 if __name__ == "__main__":
