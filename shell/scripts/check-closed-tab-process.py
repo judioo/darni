@@ -67,7 +67,6 @@ launch_features = engine_probe.launch_features
 NAME = "check-closed-tab-process"
 QA_NAME = "closed-tab"
 KEEP_ALIVE_FEATURES = ["TransientKeepAlivePolicy"]
-PROBE_ADDRESS = "2001:4860:4860::8888"
 CONTROL_SECONDS = 10
 
 PAGE = b"""<!doctype html><meta charset=utf-8><title>loading</title><body><script>
@@ -176,21 +175,11 @@ class Engine:
         self.log.close()
 
 
-def route_guard(run):
-    answer = subprocess.run(["route", "-n", "get", "-inet6", PROBE_ADDRESS], capture_output=True, text=True)
-    text = answer.stdout + answer.stderr  # `route` exits 0 either way: only "not in table" allows the launch
-    if "not in table" not in text:
-        print("%s: NOT LAUNCHED (%s): this Mac has a route to %s, so the engine's IPv6 probe would reach the network" % (NAME, run, PROBE_ADDRESS),
-              file=sys.stderr)
-        sys.exit(3)
-    print('route guard (%s): no route to %s ("not in table")' % (run, PROBE_ADDRESS))
-
-
 def run(name, copy, scratch, fixture_port, megabytes, within, drop_disabled=()):
     """One launch: (seconds the page's renderer took to end, or None if it still ran when the watch ended)."""
     folder = os.path.join(scratch, name)
     shutil.rmtree(folder, ignore_errors=True)
-    route_guard(name)
+    engine_probe.route_guard(NAME, name)
     engine = Engine(copy, folder, drop_disabled)
     try:
         time.sleep(2)
