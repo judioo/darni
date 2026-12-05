@@ -465,7 +465,9 @@ final class WKEngine: NSObject, WebEngine {
     var hasPendingLoad: Bool { pendingLoad != nil }
     /// A load that failed in a tab showing no page, for the line the shell draws there
     /// (`PageLoadFailureView`); nil once another load starts or a page commits.
-    private(set) var loadFailure: PageLoadFailure?
+    private(set) var loadFailure: LoadFailure?
+    /// The tab or Little Darni window this page is (`EngineHost` sets it), for its `LoadFailure`.
+    @ObservationIgnored var shellID = UUID()
 
     /// An address the person asked for (typed, a suggestion, a saved tab): it shows at once, and
     /// goes back to the page shown if the load ends with no page.
@@ -896,9 +898,11 @@ extension WKEngine: WKNavigationDelegate {
         // that a newer one replaced leaves the newer one pending.
         if navigation === provisionalNavigation { provisionalNavigation = nil }
         if pendingNavigation == nil || navigation === pendingNavigation {
-            let failed = pendingLoad ?? (error as NSError).userInfo[NSURLErrorFailingURLErrorKey] as? URL
-            if Self.isFailure(error), !PendingLoadTracker.showsAPage(committedURL), let failed {
-                loadFailure = PageLoadFailure(url: failed)
+            // Said only in a tab that shows no page, and not for a stop, a download, Darni's own
+            // cancel or a video handed to the media player (`LoadFailure.kind(for:)`).
+            if let kind = LoadFailure.kind(for: error), !PendingLoadTracker.showsAPage(committedURL),
+               let failed = pendingLoad ?? LoadFailure.failingURL(of: error) {
+                loadFailure = LoadFailure(tabID: shellID, url: failed, kind: kind)
             }
             pendingLoad = nil
             pendingNavigation = nil
@@ -913,15 +917,6 @@ extension WKEngine: WKNavigationDelegate {
     /// testing (2026-12-05), so this narrows what WebKit is told, and is not a wall on its own.
     static func readAccess(for file: URL, readsItsFolder: Bool) -> URL {
         readsItsFolder ? file.deletingLastPathComponent() : file
-    }
-
-    /// A load that could not be opened, as opposed to one stopped (cancelled) or turned into a
-    /// download (WebKit's "frame load interrupted", 102).
-    static func isFailure(_ error: Error) -> Bool {
-        let error = error as NSError
-        if error.domain == NSURLErrorDomain, error.code == NSURLErrorCancelled { return false }
-        if error.domain == "WebKitErrorDomain", error.code == 102 { return false }
-        return true
     }
 
     // MARK: Downloads (WKDownload)

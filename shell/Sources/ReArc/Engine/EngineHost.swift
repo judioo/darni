@@ -183,6 +183,7 @@ final class EngineHost {
         #endif
         let engine = WKEngine(context: context, privateSession: privateSession)
         engine.downloadCenter = downloadCenter
+        engine.shellID = shellID
         return engine
     }
 

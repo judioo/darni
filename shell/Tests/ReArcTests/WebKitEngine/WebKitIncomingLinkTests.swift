@@ -157,16 +157,19 @@ final class WebKitIncomingLinkTests: XCTestCase {
         XCTAssertFalse(failed.onDisk.contains("/fails"), "sidebar.json names no part of the link")
         XCTAssertEqual(failed.title, "New Tab")
 
-        // WebKit draws no error page: the shell draws its line over the empty page, with the host,
-        // and it is the engine's state only (security, MERGE-5f7a44b76..6c061d7f5).
-        XCTAssertEqual(engine.loadFailure, PageLoadFailure(url: link))
-        XCTAssertEqual(engine.loadFailure?.place, "127.0.0.1")
+        // WebKit draws no error page: the shell draws the failure's sentence over the empty page,
+        // with the host, and it is the engine's state only (security, MERGE-5f7a44b76..6c061d7f5).
+        let failure = try XCTUnwrap(engine.loadFailure)
+        XCTAssertEqual(failure.url, link)
+        XCTAssertEqual(failure.kind, .cannotReach, "the server closed the connection")
+        XCTAssertEqual(failure.tabID, tab.id, "the failure names the tab it is drawn in")
+        XCTAssertEqual(failure.host, "127.0.0.1")
         let texts = Build1164TestSupport.accessibilityTexts(of: engine.makeView(), size: NSSize(width: 600, height: 400))
-        XCTAssertTrue(texts.contains { $0.contains("This page couldn't be opened") && $0.contains("127.0.0.1") },
-                      "the line is drawn in the tab: \(texts)")
+        XCTAssertTrue(texts.contains { $0.contains("Darni can't reach this site.") && $0.contains("127.0.0.1") },
+                      "the sentence is drawn in the tab: \(texts)")
         browser.model.persistence.flush()
         let disk = (try? String(contentsOf: browser.file, encoding: .utf8)) ?? ""
-        XCTAssertFalse(disk.contains("couldn't be opened"), "never saved as the tab's address or title")
+        XCTAssertFalse(disk.contains("can't reach"), "never saved as the tab's address or title")
         XCTAssertEqual(browser.store.tab(withID: tab.id)?.url, IncomingLinkCommit.noPageYet)
 
         // A load that works takes the line away.
@@ -192,12 +195,36 @@ final class WebKitIncomingLinkTests: XCTestCase {
         XCTAssertEqual(engine.currentURL, server.url("/a"))
     }
 
-    func testTheFailureLineNamesTheHostOnly() throws {
-        XCTAssertEqual(PageLoadFailure(url: try XCTUnwrap(URL(string: "https://www.example.com/a/b?c=d"))).place, "example.com")
-        XCTAssertEqual(PageLoadFailure(url: URL(fileURLWithPath: "/tmp/folder/page.html")).place, "page.html")
-        XCTAssertTrue(WKEngine.isFailure(NSError(domain: NSURLErrorDomain, code: NSURLErrorCannotConnectToHost)))
-        XCTAssertFalse(WKEngine.isFailure(NSError(domain: NSURLErrorDomain, code: NSURLErrorCancelled)), "a stop is not a failure")
-        XCTAssertFalse(WKEngine.isFailure(NSError(domain: "WebKitErrorDomain", code: 102)), "a download is not a failure")
+    /// The engine's own reading of WebKit's errors (`LoadFailure.kind(for:)`), delivered to its
+    /// delegate method as WebKit would: a video handed to the media player (204), a download or
+    /// Darni's own cancel (102) and a stop say nothing; a refused connection says why, for the
+    /// address in either of the error's URL keys. Before the move a video link on the Mac drew
+    /// "couldn't be opened".
+    func testTheEngineSaysNothingForAVideoAStopOrADownload() throws {
+        let store = SidebarStore(spaces: [Space(name: "Engage", sortRank: "a")])
+        for profile in store.profiles { dataStores.insert(profile.id) }
+        let engine = WKEngine(context: EngineProfileContext(profileID: store.activeProfileID, isEphemeral: false))
+        let shell = UUID()
+        engine.shellID = shell
+        let video = "https://media.example/clip.mp4"
+        func fail(_ domain: String, _ code: Int, info: [String: Any] = [NSURLErrorFailingURLStringErrorKey: video]) {
+            engine.webView(engine.webView, didFailProvisionalNavigation: nil, withError: NSError(domain: domain, code: code, userInfo: info))
+        }
+        fail(LoadFailure.webKitErrorDomain, 204)
+        XCTAssertNil(engine.loadFailure, "a video link handed to the media player is not a failure")
+        fail(LoadFailure.webKitErrorDomain, 102)
+        XCTAssertNil(engine.loadFailure, "a download or Darni's own cancel is not a failure")
+        fail(NSURLErrorDomain, NSURLErrorCancelled)
+        XCTAssertNil(engine.loadFailure, "a stop is not a failure")
+
+        fail(NSURLErrorDomain, NSURLErrorCannotConnectToHost)
+        XCTAssertEqual(engine.loadFailure, LoadFailure(tabID: shell, url: URL(string: video)!, kind: .cannotReach),
+                       "the string key names the address")
+        let other = URL(string: "https://www.other.example/x")!
+        fail(NSURLErrorDomain, NSURLErrorTimedOut, info: [NSURLErrorFailingURLErrorKey: other])
+        XCTAssertEqual(engine.loadFailure?.url, other, "the URL key names the address")
+        XCTAssertEqual(engine.loadFailure?.kind, .tookTooLong)
+        XCTAssertEqual(engine.loadFailure?.host, "other.example")
     }
 
     // MARK: - A file from another app
