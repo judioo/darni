@@ -21,6 +21,19 @@ final class SidebarPersistenceTests: XCTestCase {
         tempDirectory.appendingPathComponent("sidebar.json")
     }
 
+    func testTheMacWritesAtomicallyAndAnotherCallerMayAddOptions() throws {
+        XCTAssertEqual(SidebarFilePersistence(fileURL: fileURL()).writeOptions, [.atomic])
+        let options: Data.WritingOptions = [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
+        let persistence = SidebarFilePersistence(fileURL: fileURL(), writeOptions: options)
+        XCTAssertEqual(persistence.writeOptions, options)
+        let store = SidebarStore.sample()
+        persistence.start(autoSave: store, onMutate: nil)
+        persistence.flush()
+        persistence.stop()
+        XCTAssertEqual(SidebarFilePersistence.loadStore(fileURL: fileURL()).makeSnapshot().spaces.map(\.id),
+                       store.makeSnapshot().spaces.map(\.id), "the file written with them reads back")
+    }
+
     func testRoundTripSnapshotPreservesState() throws {
         let store = SidebarStore.sample()
         let persistence = SidebarFilePersistence(fileURL: fileURL(), debounceInterval: 0.01)

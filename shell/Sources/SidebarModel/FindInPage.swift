@@ -29,8 +29,7 @@ public struct FindInPageState: Equatable, Sendable {
     /// "3 of 12", "No matches", or empty while there is nothing to show.
     public var statusText: String {
         guard !query.isEmpty, let matchCount else { return "" }
-        if matchCount == 0 { return "No matches" }
-        return "\(max(activeOrdinal, 1)) of \(matchCount)"
+        return FindCountText.line(current: max(activeOrdinal, 1), count: matchCount)
     }
 
     public var hasNoMatches: Bool { !query.isEmpty && matchCount == 0 }
@@ -125,5 +124,21 @@ public enum FindOrdinal {
             range = found.upperBound ..< text.endIndex
         }
         return count
+    }
+}
+
+/// Find on page's count, in the same words on the Mac and on iOS: "No matches", "3 of 12",
+/// "12 matches" before any match is chosen, and "1 match". A count that stopped at a limit
+/// says so with a plus: "100+", "3 of 100+", "100+ matches".
+public enum FindCountText {
+    public static let noMatches = "No matches"
+
+    /// `current`: the chosen match, counted from 1. Nil while none is chosen.
+    /// `capped`: the count stopped at its limit, so there may be more.
+    public static func line(current: Int?, count: Int, capped: Bool = false) -> String {
+        guard count > 0 else { return noMatches }
+        let total = capped ? "\(count)+" : "\(count)"
+        if let current { return "\(current) of \(total)" }
+        return count == 1 && !capped ? "1 match" : "\(total) matches"
     }
 }
