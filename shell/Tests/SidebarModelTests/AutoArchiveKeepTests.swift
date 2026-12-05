@@ -48,6 +48,21 @@ final class AutoArchiveKeepTests: XCTestCase {
         XCTAssertEqual(AutoArchiveThreshold.allCases.compactMap(\.interval), [43_200, 86_400, 604_800, 2_592_000])
     }
 
+    /// Every time has words for inside a sentence. 24 hours reads "1 day" there and "24 Hours"
+    /// as a Mac menu title, until the owner chooses one wording for both.
+    func testEveryThresholdHasASentenceCasePhrase() {
+        XCTAssertEqual(AutoArchiveThreshold.allCases.map(\.phrase), ["12 hours", "1 day", "7 days", "30 days", "Never"])
+        XCTAssertEqual(AutoArchiveThreshold.oneDay.phrase, "1 day")
+        XCTAssertEqual(AutoArchiveThreshold.oneDay.title, "24 Hours")
+        for threshold in AutoArchiveThreshold.allCases {
+            XCTAssertFalse(threshold.phrase.isEmpty)
+            XCTAssertEqual(threshold.phrase.lowercased(), threshold.title.lowercased() == "24 hours" ? "1 day" : threshold.title.lowercased(),
+                           "\(threshold): the phrase is the title in sentence case, but for 24 hours")
+            XCTAssertEqual(threshold.phrase.dropFirst(), threshold.phrase.dropFirst().lowercased()[...], "\(threshold): only the first letter may be a capital")
+        }
+        XCTAssertEqual(AutoArchiveThreshold.default, .twelveHours)
+    }
+
     func testNeverArchivesNothing() {
         let f = Fixture(start: start)
         let idle = f.today("Idle")

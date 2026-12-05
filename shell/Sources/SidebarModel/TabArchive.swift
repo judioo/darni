@@ -71,6 +71,20 @@ public enum AutoArchiveThreshold: String, Codable, CaseIterable, Sendable {
         case .never: return "Never"
         }
     }
+
+    /// The time as words inside a sentence, in sentence case: "12 hours", "1 day", "Never".
+    /// iOS builds its archiving row, choices and footnote from it; the Mac's menus use `title`.
+    /// 24 hours reads "1 day" here and "24 Hours" in `title`: the owner has still to choose one
+    /// wording for both, and that choice is the `.oneDay` line below (and the one in `title`).
+    public var phrase: String {
+        switch self {
+        case .twelveHours: return "12 hours"
+        case .oneDay: return "1 day"
+        case .sevenDays: return "7 days"
+        case .thirtyDays: return "30 days"
+        case .never: return "Never"
+        }
+    }
 }
 
 /// The per-tab choice "Keep from Auto-Archive" for some sidebar rows: which
