@@ -196,6 +196,53 @@ class CommandTests(LauncherCase):
                 engine_probe.command(copy, scratch / "profile", [switch], engine_lists_reason="harness")
 
 
+class HarnessListTests(LauncherCase):
+    """The C ABI harness's own lists never turn on what a shipped Darni turns off (security follow-up)."""
+
+    def test_the_harness_may_not_enable_a_shipped_off_feature(self):
+        scratch, copy = self.copy()
+        for value in ("Glic", "ApiGlicPrivate:x/1", "A,TransientKeepAlivePolicy<Study", "*AimEnabled", "SystemNotifications"):
+            with self.assertRaises(engine_probe.Refused, msg=value):
+                engine_probe.command(copy, scratch / "profile", [f"--enable-features={value}"],
+                                     source=SWIFT.read_text(), engine_lists_reason="harness")
+
+    def test_a_pinned_lock_check_may_and_still_gets_the_launchers_parts(self):
+        scratch, copy = self.copy()
+        line = engine_probe.command(copy, scratch / "profile", ["--enable-features=RemoveOldDownloadsFromHistory"],
+                                    source=SWIFT.read_text(), engine_lists_reason="harness")
+        self.assertEqual(line[0], str(copy / "Contents/MacOS/Chromium"))
+        self.assertTrue(engine_probe.is_qa_copy(copy))
+        self.assertIn("--use-mock-keychain", line)
+        self.assertIn("--password-store=basic", line)
+        self.assertIn(f"--user-data-dir={(scratch / 'profile').resolve()}", line)
+        self.assertEqual(line[-1], "--disable-features=SystemNotifications,NativeNotifications")
+
+    def test_every_pinned_exception_is_shipped_off_and_used(self):
+        _, disabled = engine_probe.launch_features.shipped_feature_lists(SWIFT.read_text())
+        enabled_in_tests = set()
+        for path in sorted((REPO / "engine/tests").glob("*.py")):
+            for value in re.findall(r"--enable-features=([^\"' \]]+)", path.read_text(errors="replace")):
+                enabled_in_tests.update(engine_probe.feature_names(value))
+        for name, reason in engine_probe.HARNESS_MAY_ENABLE.items():
+            self.assertIn(name, disabled, f"{name} is no longer shipped off: take it out of HARNESS_MAY_ENABLE")
+            self.assertIn(name, enabled_in_tests, f"no harness turns {name} on: take it out")
+            self.assertTrue(reason)
+
+    def test_no_harness_script_turns_on_a_shipped_off_feature(self):
+        # Static, for every --enable-features in engine/tests (run_c_abi.py's kinds, the gates'
+        # --switch values for run_abi_stress.py): the launcher refuses them at launch too.
+        _, disabled = engine_probe.launch_features.shipped_feature_lists(SWIFT.read_text())
+        found = {}
+        for path in sorted((REPO / "engine/tests").glob("*.py")):
+            if path.name.startswith("check_"):
+                continue  # the switch checkers' fixtures are text, never launched
+            for value in re.findall(r"--enable-features=([^\"' \]]+)", path.read_text(errors="replace")):
+                bad = [n for n in engine_probe.feature_names(value) if n in disabled and n not in engine_probe.HARNESS_MAY_ENABLE]
+                if bad:
+                    found.setdefault(path.name, []).extend(bad)
+        self.assertEqual(found, {})
+
+
 class EnvironmentTests(LauncherCase):
     def test_no_keys_crashes_and_home_in_the_scratch_folder(self):
         scratch = engine_probe.scratch("env")

@@ -66,6 +66,13 @@ QA_PREFIX = "com.rearc.qa."
 QA_ID = QA_PREFIX + "noai"
 # Off on every launch: no macOS notification bridge, so no notification-permission request.
 NO_NOTIFICATION_FEATURES = ("SystemNotifications", "NativeNotifications")
+# The C ABI harness brings its own lists, but may not turn on what a shipped Darni turns off
+# (security follow-up, 2026-12-05), except these, each to show that an engine lock holds without
+# the shell's off list.
+HARNESS_MAY_ENABLE = {
+    "RemoveOldDownloadsFromHistory": "old_downloads kind, second run: the engine's own download history load "
+                                     "(tab/067) keeps old rows with the feature on; the shell's off list is the second lock",
+}
 KEYCHAIN_SWITCHES = ("--use-mock-keychain", "--password-store=basic")
 # Switches only this file passes. A caller's own would come later on the command line and win.
 OWNED_SWITCHES = ("--user-data-dir", "--use-mock-keychain", "--password-store", "--enable-features", "--disable-features")
@@ -230,6 +237,11 @@ def feature_switches(source=None, drop_disabled=(), add_disabled=()):
     return ["--enable-features=" + ",".join(enabled), "--disable-features=" + ",".join(disabled)]
 
 
+def feature_names(value):
+    """The names in a --enable-features/--disable-features value, without parameters or trials."""
+    return [re.split(r"[:<]", item, 1)[0].lstrip("*") for item in value.split(",") if item]
+
+
 def owned(switch):
     return any(switch == name or switch.startswith(name + "=") for name in OWNED_SWITCHES)
 
@@ -239,13 +251,22 @@ def command(app, profile, extra=(), source=None, drop_disabled=(), add_disabled=
 
     engine_lists_reason: only for the C ABI harness, which passes its own feature lists (the
     bridge as built). The launch then carries no shipped lists, and the caller's own
-    --enable-features/--disable-features are allowed."""
+    --enable-features/--disable-features are allowed, but its --enable-features may not name a
+    feature the shipped off list (or NO_NOTIFICATION_FEATURES) turns off, HARNESS_MAY_ENABLE
+    excepted. The QA copy, keychain switches and scratch profile apply as to any launch."""
     program = executable(app)
     require_under_scratch_root(profile, "the profile")
     for switch in extra:
         if owned(switch) and not (engine_lists_reason and switch.split("=", 1)[0] in ("--enable-features", "--disable-features")):
             raise Refused(f"{switch.split('=', 1)[0]} is the launcher's to pass")
     if engine_lists_reason:
+        _, shipped_off = launch_features.shipped_feature_lists(source if source is not None else launch_features.load())
+        turned_on = [name for switch in extra if switch.startswith("--enable-features=")
+                     for name in feature_names(switch.split("=", 1)[1])]
+        forbidden = sorted({name for name in turned_on if name in shipped_off and name not in HARNESS_MAY_ENABLE}
+                           | {name for name in turned_on if name in NO_NOTIFICATION_FEATURES})
+        if forbidden:
+            raise Refused(f"a shipped Darni turns these off; the harness may not turn them on: {', '.join(forbidden)}")
         # The harness's own lists, with the notification bridge off: its --disable-features are
         # joined into one, last (Chromium reads only the last one).
         own_off = [name for switch in extra if switch.startswith("--disable-features=")
