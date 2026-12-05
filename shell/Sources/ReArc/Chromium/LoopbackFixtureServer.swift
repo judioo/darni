@@ -697,7 +697,8 @@ final class LoopbackFixtureServer {
                 connection.cancel()
             })
         }
-        if path == "/slow" {
+        // "/slow" with a query too: each run of the incoming-link step asks for its own address.
+        if route == "/slow" {
             DispatchQueue.global().asyncAfter(deadline: .now() + slowResponseDelay, execute: send)
         } else {
             send()

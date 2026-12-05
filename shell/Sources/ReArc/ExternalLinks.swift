@@ -136,12 +136,14 @@ struct SystemDefaultBrowser: DefaultBrowserSetting {
 
 extension BrowserViewModel {
 
-    /// A link from another app: an Air Traffic Control rule's space or Little
-    /// Arc profile, else Little Arc or the current space, per the user's
-    /// choice (`ExternalLinkRouting.route`).
-    func openExternalURL(_ url: URL) {
+    /// A link from another app that passed the flood guard (`openExternalURL`): an Air Traffic
+    /// Control rule's space or Little Arc profile, else Little Arc or the current space, per the
+    /// user's choice (`ExternalLinkRouting.route`). A new tab or Little Darni window shows and
+    /// saves the link's address only once its page commits (`BrowserViewModel+IncomingLinks`).
+    func routeExternalURL(_ url: URL) {
         let route = ExternalLinkRouting.route(url, destination: externalLinkDestination, in: store,
-                                              engine: engineHost.navigationSchemes, rules: linkRouting)
+                                              engine: engineHost.navigationSchemes, rules: linkRouting,
+                                              waitingLinks: incomingLinkAddresses.filter { incomingLinkWaits($0.key) })
         // A rule's archived space comes back for the link, whether it opens a
         // new tab or focuses one already there (RC-802 AC-01). Never the
         // default route, which would take a container's site into the main profile.
@@ -153,18 +155,12 @@ extension BrowserViewModel {
         asProgram {
             switch route {
             case .littleArc(let url, let profileID):
-                openLittleArc(url: url, profileID: profileID)
+                openLittleArc(url: url, profileID: profileID, incomingLink: url)
             case .focusLittleArc(let id):
                 requestLittleArcWindow(id)
             case .newTab(let url, let spaceID):
-                if spaceID == store.activeSpaceID {
-                    openInNewTab(url)
-                } else {
-                    // An Air Traffic Control space: switch to it (and its profile) first.
-                    let tab = store.addTab(kind: .today, title: url.host() ?? "New Tab", url: url, in: spaceID)
-                    store.focusTab(tab.id)
-                    loadSelectedIfNeeded()
-                }
+                // An Air Traffic Control space is switched to (with its profile) first.
+                openIncomingLinkTab(url, in: spaceID)
             case .focusTab(let id):
                 store.focusTab(id)
                 loadSelectedIfNeeded()

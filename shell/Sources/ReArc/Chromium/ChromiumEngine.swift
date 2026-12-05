@@ -363,6 +363,7 @@ final class ChromiumEngine: WebEngine, NavigationCommitReporting, FirstPaintRepo
             _ = pendingLoads.committed(at: event.url.flatMap(URL.init(string:)), sameDocument: event.isSameDocument)
             lastError = nil
             if !event.isSameDocument {
+                showsErrorPage = event.isErrorPage
                 // A new document means a live renderer: the crash is over
                 // (the engine reports the crash, not the recovery).
                 isCrashed = false
@@ -585,6 +586,8 @@ final class ChromiumEngine: WebEngine, NavigationCommitReporting, FirstPaintRepo
     private var pendingLoads = PendingLoadTracker()
     var pendingLoad: URL? { pendingLoads.url }
     var hasPendingLoad: Bool { pendingLoads.isPending }
+    /// The document committed last is Chromium's error page (the bridge's `is_error_page`).
+    private(set) var showsErrorPage = false
 
     func load(_ url: URL) {
         guard takesNavigations else { return }
@@ -612,6 +615,16 @@ final class ChromiumEngine: WebEngine, NavigationCommitReporting, FirstPaintRepo
         if !waits { currentURL = url }
         let generation = pendingLoads.asked(url, keepingShownAddress: waits)
         enqueueNavigation { [weak self] in self?.handOver(generation, self?.navigateNow(url, transition: 1)) }
+    }
+
+    /// A link from another app (`WebEngine.loadIncomingLink`): the address is not set here, and the
+    /// engine's addresses are not taken until the link's page commits, as for a page's link in a tab
+    /// that shows a page (`PendingLoadTracker.keepsShownAddress`). Chromium's visible URL is the
+    /// link's at once (the load is the browser's own), so this is what keeps it out of the bar.
+    func loadIncomingLink(_ url: URL) {
+        guard takesNavigations else { return }
+        let generation = pendingLoads.asked(url, keepingShownAddress: true)
+        enqueueNavigation { [weak self] in self?.handOver(generation, self?.navigateNow(url)) }
     }
 
     /// The engine took the load (or refused it at once: it ends there, with no page).

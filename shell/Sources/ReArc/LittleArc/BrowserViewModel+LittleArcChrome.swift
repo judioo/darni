@@ -28,7 +28,7 @@ extension BrowserViewModel {
     /// with its address field ready for typing.
     @discardableResult
     func openBlankLittleArc() -> LittleArcWindow {
-        let record = openLittleArc(url: URL(string: "about:blank")!, title: "Little Darni")
+        let record = openLittleArc(url: URL(string: "about:blank")!, title: Self.blankLittleArcTitle)
         littleArcFocusRequest = record.id
         return record
     }
@@ -51,12 +51,15 @@ extension BrowserViewModel {
         engineHost.removeLittleArc(id, profileID: record.profileID)
         if let current { store.updateLittleArcWindow(id: id, title: nil, url: current) }
         loadLittleArcIfNeeded(id)
+        // A link's page that had not arrived: asked for again in the new profile, still kept out of the bar.
+        if let link = incomingLinkAddresses[id], incomingLinkWaits(id) { littleArcEngine(for: id).loadIncomingLink(link) }
     }
 
     /// The address the window shows now, when it shows a page: its record can
     /// be a navigation behind. Nil for a blank window and for one with no engine.
     private func liveLittleArcURL(_ id: LittleArcWindow.ID, profileID: Profile.ID) -> URL? {
-        guard let url = engineHost.existingLittleArcEngine(id, profileID: profileID)?.currentURL,
+        // A link's error page is not the window's address (`IncomingLinkCommit`).
+        guard !incomingLinkWaits(id), let url = engineHost.existingLittleArcEngine(id, profileID: profileID)?.currentURL,
               url.absoluteString != "about:blank" else { return nil }
         return url
     }
@@ -257,7 +260,7 @@ extension BrowserViewModel {
             return false
         }
         guard canSplitLittleArcWindow(id) else { return false }
-        if let engine = engineHost.existingLittleArcEngine(id, profileID: record.profileID) {
+        if let engine = engineHost.existingLittleArcEngine(id, profileID: record.profileID), !incomingLinkWaits(id) {
             store.updateLittleArcWindow(id: id, title: engine.pageTitle.flatMap { $0.isEmpty ? nil : $0 }, url: engine.currentURL)
         }
         guard store.splitLittleArcToCurrentTab(id: id) != nil else { return false }

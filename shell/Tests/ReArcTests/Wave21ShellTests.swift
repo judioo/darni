@@ -426,13 +426,13 @@ final class Wave21ShellTests: XCTestCase {
         model.externalLinkDestination = .littleArc
         let page = URL(string: "https://example.com/news")!
         model.openExternalURL(page)
-        XCTAssertEqual(model.store.littleArcLiveWindows.last?.url, page)
+        XCTAssertEqual(model.linkOrSavedAddress(of: model.store.littleArcLiveWindows.last?.id), page)
         let tabCount = model.store.displayTabs().count
 
         model.externalLinkDestination = .activeSpace
         let other = URL(string: "https://example.org/")!
         model.openExternalURL(other)
-        XCTAssertEqual(model.store.selectedTab?.url, other)
+        XCTAssertEqual(model.linkOrSavedAddress(of: model.store.selectedTab?.id), other)
         XCTAssertEqual(model.store.displayTabs().count, tabCount + 1)
 
         model.openExternalURL(other)
@@ -469,7 +469,7 @@ final class Wave21ShellTests: XCTestCase {
         model.externalLinkDefaults = UserDefaults(suiteName: "rearc-w21-\(UUID().uuidString)")!
         model.externalLinkDestination = .activeSpace
         router.attach(model)
-        XCTAssertEqual(model.store.selectedTab?.url, page)
+        XCTAssertEqual(model.linkOrSavedAddress(of: model.store.selectedTab?.id), page)
     }
 
     /// Chromium's early window attaches its model before the engine is ready:
@@ -483,17 +483,17 @@ final class Wave21ShellTests: XCTestCase {
         let model = makeModel()
         model.externalLinkDefaults = UserDefaults(suiteName: "rearc-w21-\(UUID().uuidString)")!
         model.externalLinkDestination = .activeSpace
-        let before = model.store.selectedTab?.url
+        let before = model.linkOrSavedAddress(of: model.store.selectedTab?.id)
         router.attach(model)
         router.receive(second)
-        XCTAssertEqual(model.store.selectedTab?.url, before)
+        XCTAssertEqual(model.linkOrSavedAddress(of: model.store.selectedTab?.id), before)
         XCTAssertEqual(router.pendingURLs, [first, second])
         router.release()
         XCTAssertEqual(router.pendingURLs, [])
-        XCTAssertEqual(model.store.selectedTab?.url, second)
+        XCTAssertEqual(model.linkOrSavedAddress(of: model.store.selectedTab?.id), second)
         let third = URL(string: "https://example.net/third")!
         router.receive(third)
-        XCTAssertEqual(model.store.selectedTab?.url, third)
+        XCTAssertEqual(model.linkOrSavedAddress(of: model.store.selectedTab?.id), third)
     }
 
     /// Settings' default-browser row: the tick plays only when ReArc turns

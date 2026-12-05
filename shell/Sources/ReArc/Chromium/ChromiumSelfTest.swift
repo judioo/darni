@@ -3838,18 +3838,21 @@ final class ChromiumSelfTest {
         ])
         let tabsBefore = store.displayTabs().count
         ExternalLinkRouter.shared.receive(URL(string: "\(base)/a?atc=1")!)
-        guard let routed = store.littleArcLiveWindows.last, routed.url.query == "atc=1",
+        // The window waits for the link's page before it takes the link's address (`IncomingLinkCommit`).
+        guard let routed = store.littleArcLiveWindows.last, model.incomingLinkAddresses[routed.id]?.query == "atc=1",
               let routedEngine = model.littleArcEngine(for: routed.id) as? ChromiumEngine else {
             throw Failure(description: "Air Traffic Control sent the link nowhere (\(store.displayTabs().count - tabsBefore) new tabs)")
         }
         try await wait("Air Traffic Control Little ReArc loaded", timeout: 20) {
             routedEngine.pageTitle == Self.titleA && !routedEngine.isLoading && routedEngine.attachmentID != nil
+                && store.littleArcWindow(withID: routed.id)?.url.query == "atc=1"
         }
         try check(store.displayTabs().count == tabsBefore, "the routed link also opened a tab")
         model.windowPresenter?.dismissLittleArcWindow(routed.id)
         try await wait("Air Traffic Control Little ReArc closed") { store.littleArcWindow(withID: routed.id) == nil }
         log("PASS Air Traffic Control: a 'URL contains' rule sent a GetURL link to a Little ReArc (tab \(routedEngine.tabID)) "
             + "instead of the default (current space)")
+        try await incomingLinkAddressChecks(model: model, store: store, base: base)
 
         // Site Control Center on tab A: the panel's zoom acts on this page; site data lives in Chromium's Site Settings.
         guard let site = SiteControlCenter.site(for: engine.currentURL) else { throw Failure(description: "tab A has no site") }
@@ -3873,6 +3876,70 @@ final class ChromiumSelfTest {
         log("PASS Site Control Center for \(site.host): panel zoom in and reset on tab A (zoom events); cookies and site data "
             + "-> chrome://settings/content/siteDetails; Arc's panel: \(rows.count) settings rows, ⋯ menu \(menu.count) sections, "
             + "footer '\(footer.title)'")
+    }
+
+    /// A link from another app shows and saves its address only at commit (security ruling
+    /// 2026-12-05, `IncomingLinkCommit`). `open -g -a <this bundle> <slow loopback URL>` hands this
+    /// copy the link as another app would (the GetURL Apple Event); the fixture answers `/slow`
+    /// after 6 s. Before the commit the new tab's saved address, its title, the bar and
+    /// sidebar.json (the run's throwaway data folder) name nothing of the link, while Chromium's
+    /// load is on its way; after it they are the committed page's. Run inside the Air Traffic
+    /// Control step's scratch link defaults (current space, no rules).
+    @MainActor
+    private func incomingLinkAddressChecks(model: BrowserViewModel, store: SidebarStore, base: String) async throws {
+        model.externalLinkDestination = .activeSpace
+        model.linkRouting = LinkRoutingState()
+        let marker = "incoming-\(UUID().uuidString.prefix(8))"
+        guard let link = URL(string: "\(base)/slow?\(marker)=1") else { throw Failure(description: "incoming link URL") }
+        let before = Set(store.displayTabs().map(\.id))
+        let bundle = Bundle.main.bundleURL
+        let started = Date()
+        var how = "open -g -a"
+        if bundle.pathExtension == "app" {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+            process.arguments = ["-g", "-a", bundle.path, link.absoluteString]
+            try process.run()
+            process.waitUntilExit()
+            try check(process.terminationStatus == 0, "open -g -a \(bundle.lastPathComponent) <link> exited \(process.terminationStatus)")
+        } else {
+            // `swift run`: no bundle for LaunchServices to send the link to.
+            how = "ExternalLinkRouter (no app bundle)"
+            ExternalLinkRouter.shared.receive(link)
+        }
+        try await wait("the incoming link's new tab", timeout: 10) {
+            store.displayTabs().contains { !before.contains($0.id) && model.incomingLinkAddresses[$0.id] == link }
+        }
+        guard let tab = store.displayTabs().first(where: { !before.contains($0.id) && model.incomingLinkAddresses[$0.id] == link }),
+              let engine = model.engineHost.engine(forTabID: tab.id, profileID: model.profileID(for: tab)) as? ChromiumEngine else { throw Failure(description: "the incoming link's tab has no Chromium page") }
+        defer { model.deleteTab(tab.id) }
+        try await wait("Chromium's load of the incoming link under way", timeout: 5) { engine.hasPendingLoad || engine.isLoading }
+        func barAddress() -> URL? { engine.currentURL ?? store.tab(withID: tab.id)?.url }
+        func onDisk() -> String {
+            model.persistence.flush()
+            return (try? String(contentsOf: model.persistence.fileURL, encoding: .utf8)) ?? ""
+        }
+        let pendingSaved = store.tab(withID: tab.id)?.url
+        let pendingBar = barAddress()
+        let pendingTitle = store.tab(withID: tab.id)?.title
+        let pendingDisk = onDisk()
+        let pendingAt = Date().timeIntervalSince(started)
+        log("incoming link before commit (\(String(format: "%.1f", pendingAt)) s): bar \(pendingBar?.absoluteString ?? "nil"), "
+            + "saved \(pendingSaved?.absoluteString ?? "nil"), title \(pendingTitle ?? "nil"), engine pending \(engine.hasPendingLoad)")
+        try check(pendingAt < LoopbackFixtureServer.slowResponseDelay, "the before-commit read came after the fixture answered (\(pendingAt) s)")
+        try check(pendingSaved == IncomingLinkCommit.noPageYet, "before commit the saved address was \(pendingSaved?.absoluteString ?? "nil")")
+        try check(pendingBar.flatMap(SidebarURLField.displayHost) == nil, "before commit the bar showed \(pendingBar?.absoluteString ?? "nil")")
+        try check(pendingTitle == IncomingLinkCommit.tabTitle, "before commit the tab's title was \(pendingTitle ?? "nil")")
+        try check(!pendingDisk.contains(marker), "before commit sidebar.json named the link")
+        try await wait("the incoming link's page committed", timeout: LoopbackFixtureServer.slowResponseDelay + 15) {
+            engine.pageTitle == "slow-loaded" && !engine.isLoading && store.tab(withID: tab.id)?.url == link
+        }
+        try check(barAddress() == link, "after commit the bar showed \(barAddress()?.absoluteString ?? "nil")")
+        try check(onDisk().contains(marker), "after commit sidebar.json did not have the link's address")
+        try check(model.incomingLinkAddresses[tab.id] == nil, "the tab still waits after its page committed")
+        log("PASS incoming link address at commit (\(how)): before the slow page answered the tab saved and showed nothing "
+            + "(saved about:blank, title New Tab, sidebar.json without it); after the commit at "
+            + "\(String(format: "%.1f", Date().timeIntervalSince(started))) s the bar, the tab and sidebar.json had \(link.path)")
     }
 
     /// ⌥⌘-click on a link in tab A: Chromium makes a background tab, which the

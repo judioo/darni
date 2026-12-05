@@ -2,8 +2,8 @@ import AppKit
 import SidebarModel
 
 /// A browser window's questions belong to the window they were asked in: Move to Profile,
-/// a space's Change Profile, and "Delete tab group?" (with its "Close/Remove tabs and
-/// delete group?" forms).
+/// a space's Change Profile, "Delete tab group?" (with its "Close/Remove tabs and
+/// delete group?" forms), and "Open N more links?" (withdrawn as Don't Open).
 ///
 /// One model serves every window, and each question is one value on it. It shows in the
 /// key browser window, so while its own window is open it follows the key window and can be
@@ -24,6 +24,8 @@ enum BrowserQuestion: CaseIterable {
     case profileMove
     case spaceProfileChange
     case tabGroupDeletion
+    /// "Open N more links?", the flood guard on links from other apps (`BrowserViewModel+IncomingLinks`).
+    case heldLinks
 
     /// It waits for its answer and its card shows: what it names is still there.
     func isPending(in model: BrowserViewModel) -> Bool {
@@ -31,6 +33,7 @@ enum BrowserQuestion: CaseIterable {
         case .profileMove: model.pendingProfileMove != nil
         case .spaceProfileChange: model.pendingSpaceProfileChange != nil
         case .tabGroupDeletion: model.shownTabGroupDeletionQuestion != nil
+        case .heldLinks: model.heldExternalLinks != nil
         }
     }
 
@@ -41,6 +44,7 @@ enum BrowserQuestion: CaseIterable {
         case .profileMove: model.askedProfileMove != nil
         case .spaceProfileChange: model.pendingSpaceProfileChange != nil
         case .tabGroupDeletion: model.pendingTabGroupDeletion != nil
+        case .heldLinks: model.heldExternalLinks != nil
         }
     }
 
@@ -50,6 +54,7 @@ enum BrowserQuestion: CaseIterable {
         case .profileMove: model.pendingProfileMove = nil
         case .spaceProfileChange: model.pendingSpaceProfileChange = nil
         case .tabGroupDeletion: model.answerPendingTabGroupDeletion(delete: false)
+        case .heldLinks: model.answerHeldLinks(open: false)
         }
     }
 }

@@ -479,6 +479,13 @@ final class WKEngine: NSObject, WebEngine {
         start(url)
     }
 
+    /// A link from another app: the address stays the empty page's until the link's page commits
+    /// (`WebEngine.loadIncomingLink`). WebKit shows no error page: a load that fails leaves the
+    /// tab with no page and no address.
+    func loadIncomingLink(_ url: URL) {
+        start(url)
+    }
+
     private func start(_ url: URL) {
         pendingLoad = url
         if url.isFileURL {

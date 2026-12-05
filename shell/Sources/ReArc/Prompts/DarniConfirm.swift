@@ -31,6 +31,8 @@ struct DarniConfirm: View {
     /// and Enter give and the button drawn as the default, as in the alert this stands
     /// for: the action takes a click on its own button.
     var isDestructive = false
+    /// The cancel button's title ("Don't Open" for links held back).
+    var cancelTitle = "Cancel"
     @Environment(\.themeChrome) private var chrome
     @State private var keyboard = DarniConfirmKeyboard()
 
@@ -59,7 +61,7 @@ struct DarniConfirm: View {
                 }
                 HStack(spacing: 8) {
                     Spacer()
-                    Button("Cancel") { answer(cancel) }
+                    Button(cancelTitle) { answer(cancel) }
                         .buttonStyle(PromptButtonStyle(prominent: isDestructive, large: true))
                     Button(action) { answer(confirm) }
                         .buttonStyle(PromptButtonStyle(prominent: !isDestructive, large: true))

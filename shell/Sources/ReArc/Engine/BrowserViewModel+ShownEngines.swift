@@ -31,8 +31,12 @@ extension BrowserViewModel {
     /// replace it with the stored page (2026-12-01). The stored page follows that load's commit,
     /// and the address bar (the engine's address) shows the page on screen once it commits, or the
     /// page still shown if it ends without one.
+    ///
+    /// A tab made for a link from another app has no stored page until the link's page commits
+    /// (`IncomingLinkCommit`): showing it never loads its empty page over the link's load, or over
+    /// the error page of a link that failed.
     func loadStoredPageIfNeeded(_ engine: any WebEngine, for tab: Tab) {
-        guard engine.currentURL != tab.url, !engine.hasPendingLoad else { return }
+        guard engine.currentURL != tab.url, !engine.hasPendingLoad, !incomingLinkWaits(tab.id) else { return }
         engine.load(tab.url)
     }
 }

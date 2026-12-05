@@ -80,6 +80,14 @@ protocol WebEngine: AnyObject {
     var hasPendingLoad: Bool { get }
     /// A page-sourced context-menu navigation, never a typed visit.
     func loadPageLink(_ url: URL)
+    /// A link from another app, in the tab or Little Darni window made for it. Its address is not
+    /// shown until its page commits (security, 2026-12-05: it is neither the person's choice nor a
+    /// page seen to answer): the engine's address stays the empty page's meanwhile, and a load that
+    /// ends with no page leaves it so (`IncomingLinkCommit`).
+    func loadIncomingLink(_ url: URL)
+    /// The page committed last is the engine's error page for an address that failed (Chromium
+    /// commits one at that address). A link from another app saves no address from it.
+    var showsErrorPage: Bool { get }
     /// `ignoringCache` is the hard reload (Shift+Cmd+R).
     func reload(ignoringCache: Bool)
     func stopLoading()
@@ -122,6 +130,9 @@ extension WebEngine {
     /// Engines that do not track it (test engines): none pending.
     var hasPendingLoad: Bool { false }
     func loadPageLink(_ url: URL) { load(url) }
+    /// Test engines: a plain load (both real engines keep the address back).
+    func loadIncomingLink(_ url: URL) { load(url) }
+    var showsErrorPage: Bool { false }
     func reload() { reload(ignoringCache: false) }
 
     /// Loading or crashed, for the sidebar row and the content bar.

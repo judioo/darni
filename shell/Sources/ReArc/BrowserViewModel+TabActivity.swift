@@ -282,7 +282,9 @@ extension BrowserViewModel {
         ), !tab.isUnread {
             store.setUnread(true, for: tabID)
         }
+        // A link's tab keeps its neutral title until the link's page commits (an error page's title names the site).
         if !engine.isLoading, let title, !title.isEmpty, title != tab.title, !Self.isBlankDocumentTitle(title, for: tab.url),
+           !incomingLinkWaits(tabID),
            engine.currentURL.map({ $0.absoluteString == tab.url.absoluteString }) ?? false {
             store.updateTab(tabID, title: title)
             noteTitleForTidy(tabID)

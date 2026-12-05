@@ -59,8 +59,8 @@ private struct TabGroupDeletionCard: View {
 }
 
 /// A browser window's questions of Darni's own, as one link of the window's chain of
-/// modifiers: the questions before a page changes session (`BrowserSessionCrossingPrompts`)
-/// and "Delete tab group?". (One link more on `BrowserView`'s chain was more than the
+/// modifiers: the questions before a page changes session (`BrowserSessionCrossingPrompts`),
+/// "Delete tab group?" and "Open N more links?" (`HeldLinksPrompt`). (One link more on `BrowserView`'s chain was more than the
 /// compiler type-checks in reasonable time.)
 struct BrowserWindowQuestions: ViewModifier {
     let model: BrowserViewModel
@@ -71,5 +71,6 @@ struct BrowserWindowQuestions: ViewModifier {
         content
             .modifier(BrowserSessionCrossingPrompts(model: model, window: window, isOwner: isOwner))
             .modifier(TabGroupDeletionPrompt(model: model, window: window, isOwner: isOwner))
+            .modifier(HeldLinksPrompt(model: model, window: window, isOwner: isOwner))
     }
 }

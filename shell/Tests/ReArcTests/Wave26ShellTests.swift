@@ -358,11 +358,12 @@ final class Wave26ShellTests: XCTestCase {
 
         model.openExternalURL(URL(string: "https://github.com/rearc")!)
         XCTAssertEqual(model.store.activeSpaceID, work.id, "the rule's space comes to the front")
-        XCTAssertEqual(model.store.selectedTab?.url.absoluteString, "https://github.com/rearc")
+        XCTAssertEqual(model.linkOrSavedAddress(of: model.store.selectedTab?.id)?.absoluteString, "https://github.com/rearc")
         XCTAssertTrue(model.store.littleArcLiveWindows.isEmpty)
 
         model.openExternalURL(URL(string: "https://elsewhere.test/")!)
-        XCTAssertEqual(model.store.littleArcLiveWindows.last?.url.absoluteString, "https://elsewhere.test/", "other links use the default")
+        XCTAssertEqual(model.linkOrSavedAddress(of: model.store.littleArcLiveWindows.last?.id)?.absoluteString, "https://elsewhere.test/",
+                       "other links use the default")
 
         model.removeLinkRoutingRule(rule.id)
         XCTAssertTrue(model.linkRouting.rules.isEmpty)
@@ -385,7 +386,7 @@ final class Wave26ShellTests: XCTestCase {
         model.openExternalURL(URL(string: "https://github.com/rearc")!)
         XCTAssertEqual(model.store.space(withID: work.id)?.isArchived, false, "restored for the link")
         XCTAssertEqual(model.store.activeSpaceID, work.id)
-        XCTAssertEqual(model.store.selectedTab?.url.absoluteString, "https://github.com/rearc")
+        XCTAssertEqual(model.linkOrSavedAddress(of: model.store.selectedTab?.id)?.absoluteString, "https://github.com/rearc")
         XCTAssertTrue(model.store.littleArcLiveWindows.isEmpty, "not the default route")
         XCTAssertEqual(model.toast?.message, "Restored Work for a link")
     }

@@ -887,7 +887,7 @@ final class DarniQuestionWindowTests: XCTestCase {
     func testEveryBrowserQuestionsPromptAsksShowsQuestion() throws {
         let prompts = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources/ReArc/Prompts")
-        let code = try ["SessionCrossingPrompt.swift", "TabGroupDeletionPrompt.swift"]
+        let code = try ["SessionCrossingPrompt.swift", "TabGroupDeletionPrompt.swift", "HeldLinksPrompt.swift"]
             .map { try String(contentsOf: prompts.appendingPathComponent($0), encoding: .utf8) }.joined()
         for question in BrowserQuestion.allCases {
             XCTAssertTrue(code.contains("model.showsQuestion(.\(question), in: window)"), "\(question) is shown by its window's rule")

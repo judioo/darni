@@ -186,8 +186,8 @@ public struct ExtensionTabRate: Equatable, Sendable {
     }
 
     private struct Recent: Equatable, Sendable {
-        /// When it asked, oldest first; never more than `limit` are kept.
-        var asked: [Date] = []
+        /// When it asked; the newest `limit` are kept (`SlidingWindowCount`).
+        var asked = SlidingWindowCount(limit: ExtensionTabRate.limit, window: ExtensionTabRate.window)
         var lastDeclined: Date?
     }
 
@@ -204,20 +204,16 @@ public struct ExtensionTabRate: Equatable, Sendable {
     public mutating func ask(by extensionID: String, in profile: UUID, at now: Date = Date()) -> Verdict {
         // Extensions that have been quiet for the window are forgotten.
         recent = recent.filter { entry in
-            entry.value.asked.last.map { Self.isRecent($0, at: now) } ?? false
+            entry.value.asked.latest.map { Self.isRecent($0, at: now) } ?? false
                 || entry.value.lastDeclined.map { Self.isRecent($0, at: now) } ?? false
         }
         let key = ExtensionInProfile(extensionID: extensionID, profile: profile)
         var entry = recent[key] ?? Recent()
-        entry.asked.removeAll { !Self.isRecent($0, at: now) }
+        let full = entry.asked.isFull(at: now)
+        // Counted whatever the answer. The newest `limit` requests decide; a flood does not grow the list.
+        entry.asked.record(at: now)
         defer { recent[key] = entry }
-        guard entry.asked.count >= Self.limit else {
-            entry.asked.append(now)
-            return .open
-        }
-        // The newest `limit` requests decide; a flood does not grow the list.
-        entry.asked.removeFirst()
-        entry.asked.append(now)
+        guard full else { return .open }
         let first = !(entry.lastDeclined.map { Self.isRecent($0, at: now) } ?? false)
         entry.lastDeclined = now
         return .decline(firstOfBurst: first)

@@ -366,6 +366,18 @@ final class BrowserViewModel {
     @ObservationIgnored var extensionBlankTabs = ExtensionBlankTabs()
     /// How often each extension asked for a new tab or window lately.
     @ObservationIgnored var extensionTabRate = ExtensionTabRate()
+    /// Links from other apps lately, and those held behind "Open N more links?"
+    /// (`BrowserViewModel+IncomingLinks`). Observed: the card shows while links are held.
+    /// Holding links asks the question of the key browser window; the answer ends it.
+    var externalLinkFlood = ExternalLinkFlood() {
+        didSet {
+            guard (oldValue.held == nil) != (externalLinkFlood.held == nil) else { return }
+            if externalLinkFlood.held == nil { questionGone(.heldLinks) } else { questionAsked(.heldLinks) }
+        }
+    }
+    /// The address each tab or Little Darni window made for a link from another app waits
+    /// for, by its id, until the link's page commits (`IncomingLinkCommit`).
+    @ObservationIgnored var incomingLinkAddresses: [UUID: URL] = [:]
     /// The Little Darni windows extensions opened behind the window in front
     /// that the user has not brought forward yet, oldest first
     /// (`extensionWindowNotice`).
@@ -1611,6 +1623,7 @@ final class BrowserViewModel {
             self.reconcileEngineOwnership()
             // A tab that left the sidebar (closed, archived, deleted, here or by sync) takes its mark with it.
             self.pruneTabOpenedMarks()
+            self.pruneIncomingLinkAddresses()
             // A boost that sync just brought, or one just switched on: a file's script boost
             // scoped to a public suffix does not stay on until the next launch (security BO-01).
             self.switchOffFileScriptBoostsScopedToASuffix()
@@ -1664,6 +1677,8 @@ final class BrowserViewModel {
     func handleTabNavigationCommit(tabID: Tab.ID, url: URL?, title: String?) {
         boostSessionApplyByTab[tabID] = BoostSessionApplyMap()
         lastNavigationAt[tabID] = Date()
+        // A link from another app: no address is saved until its page commits.
+        guard incomingLinkCommitted(tabID, url: url) else { return }
         guard let url else { return }
         // That empty document commits before the tab's page: not the tab going
         // to about:blank, so its URL and title stay (break check 426).
@@ -1688,6 +1703,7 @@ final class BrowserViewModel {
     }
 
     func handleLittleArcNavigationCommit(windowID: LittleArcWindow.ID, url: URL?, title: String?) {
+        guard incomingLinkCommitted(windowID, url: url) else { return }
         guard let url else { return }
         if let window = store.littleArcWindow(withID: windowID) {
             websiteDarkModePageCommitted(.littleArc(windowID), profile: window.profileID, url: url)
@@ -2091,18 +2107,27 @@ final class BrowserViewModel {
         }
     }
 
+    /// `incomingLink`: a link from another app. The window is made with no page and a neutral
+    /// title, and the link's address is shown and saved once its page commits (`IncomingLinkCommit`).
     @discardableResult
-    func openLittleArc(url: URL, title: String? = nil, profileID: Profile.ID? = nil, pageLink: Bool = false) -> LittleArcWindow {
+    func openLittleArc(url: URL, title: String? = nil, profileID: Profile.ID? = nil, pageLink: Bool = false,
+                       incomingLink: URL? = nil) -> LittleArcWindow {
         PerfSignposts.interaction(.littleArcOpen)
         let originProfile = profileID ?? store.activeProfileID
         let preparedID = engineHost.takePreparedLittleArc(profileID: originProfile)
-        let record = store.createLittleArcWindow(id: preparedID ?? UUID(), url: url, title: title, profileID: originProfile)
+        let record = store.createLittleArcWindow(id: preparedID ?? UUID(), url: incomingLink == nil ? url : IncomingLinkCommit.noPageYet,
+                                                 title: incomingLink == nil ? title : Self.blankLittleArcTitle, profileID: originProfile)
+        if let incomingLink { incomingLinkAddresses[record.id] = incomingLink }
         scheduleTransientWarmup()
         if pageLink { loadLittleArcIfNeeded(record.id, pageLink: true) }
         requestLittleArcWindow(record.id)
         if !pageLink { loadLittleArcIfNeeded(record.id) }
+        if let incomingLink { littleArcEngine(for: record.id).loadIncomingLink(incomingLink) }
         return record
     }
+
+    /// A Little Darni window with no page yet.
+    static let blankLittleArcTitle = "Little Darni"
 
     func littleArcEngine(for id: LittleArcWindow.ID) -> any WebEngine {
         guard let record = store.littleArcWindow(withID: id) else {
@@ -2115,7 +2140,8 @@ final class BrowserViewModel {
         guard let record = store.littleArcWindow(withID: id) else { return }
         let engine = engineHost.engine(forLittleArc: id, profileID: record.profileID)
         engine.linkPeekHandler = nil
-        if engine.currentURL != record.url {
+        // A window waiting for a link's page never loads its empty page over it (or over the link's error).
+        if engine.currentURL != record.url, !incomingLinkWaits(id) {
             if pageLink { engine.loadPageLink(record.url) } else { engine.load(record.url) }
         }
         if let wk = engine as? NavigationCommitReporting {
