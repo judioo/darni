@@ -97,6 +97,9 @@ struct SyncDeviceWordsTests {
             #expect(!text.contains("—") && !text.contains(";") || text.contains("Each Arc space"), "\(text)")
         }
         #expect(SyncCloudText.title(.useCloud, for: .phone) == "Use the sidebar from iCloud", "the words security's ruling names")
+        #expect(SyncCloudText.whatSyncs(for: .phone)
+                == "Uses your iCloud. Spaces, pinned tabs, folders and Favourites match your Mac. Off until you turn it on.",
+                "the owner's Settings design, word for word")
         #expect(SyncStatusDetails(phase: .off, account: .restricted).accountText(for: .phone) == "iCloud is restricted on this device")
         #expect(SyncTransportError.other("x").message(for: .phone) == "Sync isn't available right now. Your sidebar is safe on this device and will sync when it is.")
     }

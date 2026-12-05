@@ -317,11 +317,16 @@ public enum SyncCloudText {
             : "Nothing changes here or in iCloud, and sync stays off."
     }
 
-    /// What syncs and what stays, under the switch.
+    /// The line under the sync switch: what syncs. The phone's is the owner's Settings design,
+    /// word for word.
     public static func whatSyncs(for device: SyncDevice) -> String {
-        "Spaces, pinned tabs, favorites, folders, tab groups, Boosts and blocking settings sync with your "
-            + (device == .mac ? "other Macs and devices" : "Mac") + ". Today tabs, private tabs, website data and "
-            + "\(device.this)'s settings stay here."
+        switch device {
+        case .mac:
+            return "Spaces, pinned tabs, favorites, folders, tab groups, Boosts and blocking settings sync with your "
+                + "other Macs and devices. Today tabs, private tabs, website data and this Mac's settings stay here."
+        case .phone:
+            return "Uses your iCloud. Spaces, pinned tabs, folders and Favourites match your Mac. Off until you turn it on."
+        }
     }
 
     /// The iCloud box in Settings › Account.
