@@ -846,6 +846,14 @@ final class ContentBlockingSiteRowTests: XCTestCase {
         SiteControlCenter.contentBlockingRow(settings: settings, pageURL: url, blockedCount: count, listsAvailable: lists, isPrivate: isPrivate)
     }
 
+    /// One name for the whole-site exception on both platforms: the Mac's title, and iOS's
+    /// sentence case of it.
+    func testTheWholeSiteExceptionHasOneNameInBothCases() {
+        XCTAssertEqual(SiteControlCenter.Action.turnOffBlockingForSite.title, "Turn Off Blocking for This Site")
+        XCTAssertEqual(SiteControlCenter.Action.turnOffBlockingForSite.sentenceTitle, "Turn off blocking for this site")
+        XCTAssertEqual(SiteControlCenter.Action.turnOnBlockingForSite.sentenceTitle, "Turn on blocking for this site")
+    }
+
     func testOnShowsTheCountAndAClickTurnsBlockingOffForTheSite() {
         let on = row(ContentBlockingSettings(isEnabled: true))
         XCTAssertEqual(on.title, "Block ads and trackers")
