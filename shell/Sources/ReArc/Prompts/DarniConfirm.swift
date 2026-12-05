@@ -119,6 +119,34 @@ final class DarniQuestions {
         asked[ObjectIdentifier(view)] = nil
     }
 
+    // MARK: Clicks
+
+    /// Each card's key view while it is in a window, answered or not: a card fades out after
+    /// its answer. Not observed: only clicks ask about it.
+    @ObservationIgnored private var shown: [ObjectIdentifier: Question] = [:]
+
+    func cardEntered(_ view: DarniConfirmKeyView, in window: NSWindow) {
+        shown[ObjectIdentifier(view)] = Question(view: view, window: window)
+    }
+
+    func cardLeft(_ view: DarniConfirmKeyView) {
+        shown[ObjectIdentifier(view)] = nil
+    }
+
+    /// A click at `location` (the window's coordinates) in `window` is a question's: one is
+    /// up there, or a card just answered is still over that point while it fades out. What
+    /// lies under the card (a split's pane: `PaneClickMonitor`) does not take it as its own.
+    /// On screen, 2026-12-05: Cancel on the card that asked about dragging a group's only
+    /// member out also made the pane under the button the split's focus.
+    func takesClick(at location: NSPoint, in window: NSWindow?) -> Bool {
+        if isUp(in: window) { return true }
+        guard let window else { return false }
+        return shown.values.contains { card in
+            guard let view = card.view, !view.isHold, view.window === window, card.window === window else { return false }
+            return view.bounds.contains(view.convert(location, from: nil))
+        }
+    }
+
     // MARK: A question's two times
 
     /// How long after a question has the keyboard Return and Enter are not yet its answer
@@ -264,9 +292,13 @@ final class DarniConfirmKeyView: NSView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         NotificationCenter.default.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: nil)
-        guard let window else { return DarniQuestions.shared.end(self) }
+        guard let window else {
+            DarniQuestions.shared.cardLeft(self)
+            return DarniQuestions.shared.end(self)
+        }
         isAsked = true
         DarniQuestions.shared.begin(self, in: window)
+        if !isHold { DarniQuestions.shared.cardEntered(self, in: window) }
         NotificationCenter.default.addObserver(self, selector: #selector(windowBecameKey), name: NSWindow.didBecomeKeyNotification, object: window)
         // Not inside the update that put the question up.
         DispatchQueue.main.async { [weak self] in self?.takeKeyboard() }
