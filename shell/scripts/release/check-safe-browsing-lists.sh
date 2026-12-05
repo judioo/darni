@@ -42,10 +42,12 @@ PROFILE="$DATA/Chromium"
 LISTS="$PROFILE/Safe Browsing"
 LOG="$DATA/rearc.log"
 
-# The launched instance's pid: its own executable, started with this run's data dir.
+# The launched instance's pid: its own executable, started with this run's data dir. Empty,
+# never a failure, while there is none yet: under pipefail an empty grep would end the script
+# at once with status 1 and no message (the flaky test of 2026-12-05).
 instance() {
-  ps -axo pid=,command= | grep -F -- "$EXE" | grep -F -- "--user-data-dir=$PROFILE" \
-    | awk 'NR == 1 { print $1 }'
+  { ps -axo pid=,command= | grep -F -- "$EXE" | grep -F -- "--user-data-dir=$PROFILE" \
+      | awk 'NR == 1 { print $1 }'; } || true
 }
 
 # Non-empty list stores, as SafeBrowsingStatus counts them.
