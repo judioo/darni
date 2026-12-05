@@ -24,6 +24,31 @@ that adds the entry, so write it as the last commit before the release, with
 Merged since the last release and not yet in a build. The next release's entry takes these
 lines and this section starts empty again.
 
+## Darni 2026.1205.2103 — 2026-12-05
+
+**New**
+- A split view can go into a tab group. Drag the split onto the group, or hold a tab on the middle
+  of a tab in the group to make one there; Split with Current Tab and the other ways work there
+  too. Every space that shows the group shows the same split. With Sync Sidebar on, a split's layout
+  in a group syncs to your other Macs: which tabs are its panes, their order and sizes, and its
+  name. A Mac on an older Darni shows the same tabs as plain tabs of the group.
+- Deleting a tab group asks with a Darni prompt, and so does dragging out a group's only tab.
+
+**Changed**
+- Clearing browsing data now also forgets recently closed tabs. Clear Browsing Data forgets the
+  closed tabs of that profile, and Clear Command Bar History forgets every profile's, so ⇧⌘T and
+  Task Manager no longer bring back what you cleared. Open and pinned tabs, folders, Favorites
+  and the Archive stay.
+- A Darni question belongs to its window. Closing the window cancels it, and it never shows up in
+  another window afterwards. While it's up, that window's own commands are grey, a key you're
+  holding down can't reach the page or answer it, and no tooltip shows over the dimming.
+- Extensions can't group or ungroup one pane of a split view, and can't group a pinned tab: the call
+  fails with a message that says why. Separate the split or unpin the tab first. When an extension
+  closes a group, a page another window is showing from it stays on screen.
+- Darni no longer loads the Gemini and Contextual Tasks parts left in Chromium, and the "AI in
+  Chrome" settings page is gone. They never sent anything; now they don't load at all.
+- Engine: Chromium 159.0.8154.59, with one Darni change for the extension rule above.
+
 ## Darni 2026.1204.2024 — 2026-12-04
 
 **Changed**
