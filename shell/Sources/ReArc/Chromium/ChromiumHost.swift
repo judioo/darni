@@ -1311,6 +1311,12 @@ final class ChromiumShell: NSObject, BrowserWindowPresenting, NSWindowDelegate {
     @MainActor
     private func adopt(_ event: ChromiumTabEvent) -> Bool {
         guard let model, !terminating else { return false }
+        // A new tab on one of Chromium's AI pages (a WebUI page's link, a popup) is closed,
+        // never shown (security NA-01).
+        if NavigationURLPolicy.isRefusedAIPage(event.url) {
+            ChromiumLog.info("not adopting tab \(event.tabID): it opens an AI page Darni does not open")
+            return false
+        }
         let key = runtime.profileKey(forEngineProfile: event.profileID)
         if runtime.capabilities.profiles, key == nil, event.profileID != runtime.defaultProfileID {
             // A profile that is closing (or unknown): relabeling the contents would mix storage.

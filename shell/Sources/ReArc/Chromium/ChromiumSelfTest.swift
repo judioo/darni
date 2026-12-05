@@ -4104,7 +4104,9 @@ final class ChromiumSelfTest {
         }
 
         var rejected: [String] = []
-        for bad in ["javascript:void(0)", "chrome://flags", "view-source:view-source:\(base)/a"] {
+        // Chromium's AI pages too (NA-01): the engine refuses them as the shell does (NavigationURLPolicy.refusedAIWebUIHosts).
+        for bad in ["javascript:void(0)", "chrome://flags", "view-source:view-source:\(base)/a",
+                    "chrome://contextual-tasks/", "chrome://glic/", "chrome-untrusted://glic/", "chrome://skills/"] {
             let status = engine.navigateNow(URL(string: bad)!)
             try check(status == ReArcStatus(REARC_INVALID_URL), "\(bad) returned \(status.rearcName)")
             rejected.append(bad)

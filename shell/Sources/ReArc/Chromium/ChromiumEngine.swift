@@ -323,6 +323,7 @@ final class ChromiumEngine: WebEngine, NavigationCommitReporting, FirstPaintRepo
 
     func handle(_ event: ChromiumTabEvent) {
         guard event.tabID == tabID else { return }
+        refuseAIPageIfReported(event)
         if event.contentGeneration != 0 { contentGeneration = event.contentGeneration }
         if event.profileID != 0 { engineProfileID = event.profileID }
         switch event.kind {
@@ -583,6 +584,8 @@ final class ChromiumEngine: WebEngine, NavigationCommitReporting, FirstPaintRepo
     /// The load asked for last, until its main frame commits, it fails, or a "Leave site?" keeps
     /// the page (`hasPendingLoad`).
     private var pendingLoads = PendingLoadTracker()
+    /// Chromium's AI pages reached without the shell (an extension, a WebUI link): stopped (NA-01).
+    private var aiPageGuard = AIPageGuard()
     var pendingLoad: URL? { pendingLoads.url }
     var hasPendingLoad: Bool { pendingLoads.isPending }
 
@@ -612,6 +615,22 @@ final class ChromiumEngine: WebEngine, NavigationCommitReporting, FirstPaintRepo
         if !waits { currentURL = url }
         let generation = pendingLoads.asked(url, keepingShownAddress: waits)
         enqueueNavigation { [weak self] in self?.handOver(generation, self?.navigateNow(url, transition: 1)) }
+    }
+
+    /// The engine reports one of Chromium's AI pages for this tab (its address, a main-frame
+    /// commit or failure), or the AI Mode page it redirects one to: stop, then go blank
+    /// (`AIPageGuard`). The blank load waits a turn, so it comes after the engine's own posted load.
+    private func refuseAIPageIfReported(_ event: ChromiumTabEvent) {
+        let reported: String?
+        switch event.kind {
+        case .updated: reported = event.changes.contains(.url) ? event.url : nil
+        case .committed, .failed: reported = event.isMainFrame ? event.url : nil
+        default: reported = nil
+        }
+        guard aiPageGuard.engineReported(reported.flatMap(URL.init(string:))) == .stopAndBlank else { return }
+        ChromiumLog.info("tab \(tabID): stopped an AI page Darni does not open; the tab goes blank")
+        stopLoading()
+        DispatchQueue.main.async { [weak self] in self?.load(URL(string: "about:blank")!) }
     }
 
     /// The engine took the load (or refused it at once: it ends there, with no page).
