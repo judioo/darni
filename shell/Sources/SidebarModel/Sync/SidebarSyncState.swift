@@ -98,9 +98,17 @@ public protocol SidebarSyncStateStoring: AnyObject {
 public final class SidebarSyncStateFile: SidebarSyncStateStoring {
     public static let fileName = "sync-state.json"
     public let fileURL: URL
+    /// How the file is written: atomically on the Mac. The iOS app adds its file protection
+    /// (`MobileSyncStateFile`), since the file holds the synced tabs' addresses.
+    public let writeOptions: Data.WritingOptions
+    /// The folder's attributes, given when it is made and again on each save: the iOS app's
+    /// protection class. None on the Mac.
+    public let folderAttributes: [FileAttributeKey: Any]
 
-    public init(fileURL: URL) {
+    public init(fileURL: URL, writeOptions: Data.WritingOptions = [.atomic], folderAttributes: [FileAttributeKey: Any] = [:]) {
         self.fileURL = fileURL
+        self.writeOptions = writeOptions
+        self.folderAttributes = folderAttributes
     }
 
     /// Never on without the person's choice. No file, a file a build
@@ -116,8 +124,11 @@ public final class SidebarSyncStateFile: SidebarSyncStateStoring {
 
     public func save(_ state: SidebarSyncState) {
         guard let data = try? SyncCoding.encoder.encode(state) else { return }
-        try? FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? data.write(to: fileURL, options: [.atomic])
+        let folder = fileURL.deletingLastPathComponent()
+        let manager = FileManager.default
+        try? manager.createDirectory(at: folder, withIntermediateDirectories: true, attributes: folderAttributes.isEmpty ? nil : folderAttributes)
+        if !folderAttributes.isEmpty { try? manager.setAttributes(folderAttributes, ofItemAtPath: folder.path) }
+        try? data.write(to: fileURL, options: writeOptions)
     }
 }
 
