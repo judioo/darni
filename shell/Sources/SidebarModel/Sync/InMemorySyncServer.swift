@@ -266,6 +266,8 @@ public final class InMemorySyncTransport: SidebarSyncTransport, SidebarCloudEdit
     public let server: InMemorySyncServer
     /// The signed-in account; set to simulate sign-out or switching accounts.
     public var account: String?
+    /// Nobody's iCloud: a test run may copy from it.
+    public let isStandIn = true
 
     init(server: InMemorySyncServer, account: String?) {
         self.server = server

@@ -66,6 +66,10 @@ final class BrowserViewModel {
     var syncCloudChoice: CloudSidebarFound?
     /// Why the switch stayed off, or an iCloud action failed.
     var syncCloudMessage: String?
+    /// Settings › Account's "Save a Copy of What's in iCloud": how the last one went.
+    var cloudCopy: CloudCopyState = .idle
+    /// Counts each copy saved or deleted: the list of copies is read from their folder.
+    var cloudCopiesRevision = 0
     /// Settings › Profiles: deleting one profile from iCloud.
     let cloudProfileDeletes = CloudProfileDeletes()
     @ObservationIgnored var syncActivationObserver: NSObjectProtocol?

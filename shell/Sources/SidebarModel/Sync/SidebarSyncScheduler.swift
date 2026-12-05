@@ -22,6 +22,9 @@ public protocol SyncControlling: AnyObject {
     /// Deletes one profile from iCloud (`SidebarSyncCoordinator.deleteCloudProfile`).
     func deleteCloudProfile(_ confirmed: CloudProfileDeletion, in found: CloudSidebarFound,
                             backup: ([SyncWireRecord]) throws -> URL, deleteLocally: (() -> Void)?) async -> CloudProfileDeletionResult
+    /// Reads everything in iCloud for a copy kept on this Mac, changing nothing
+    /// (`SidebarSyncCoordinator.readCloudSidebarCopy`).
+    func readCloudSidebarCopy(progress: @escaping @MainActor (CloudLookProgress) -> Void) async -> CloudSidebarCopyRead
 }
 
 /// Runs `SidebarSyncCoordinator` cycles: soon after local edits (debounced),
@@ -97,13 +100,26 @@ public final class SidebarSyncScheduler: SyncEngine, SyncControlling, @unchecked
     @MainActor
     public func deleteCloudProfile(_ confirmed: CloudProfileDeletion, in found: CloudSidebarFound,
                                    backup: ([SyncWireRecord]) throws -> URL, deleteLocally: (() -> Void)?) async -> CloudProfileDeletionResult {
+        await betweenCycles { await coordinator.deleteCloudProfile(confirmed, in: found, backup: backup, deleteLocally: deleteLocally) }
+    }
+
+    /// Between cycles, so the copy is never of a zone this Mac is half way through writing.
+    @MainActor
+    public func readCloudSidebarCopy(progress: @escaping @MainActor (CloudLookProgress) -> Void) async -> CloudSidebarCopyRead {
+        await betweenCycles { await coordinator.readCloudSidebarCopy(progress: progress) }
+    }
+
+    /// Runs `work` once the cycle under way has ended, and holds the next one until it is
+    /// done: a cycle asked for meanwhile runs right after.
+    @MainActor
+    private func betweenCycles<Result>(_ work: () async -> Result) async -> Result {
         while running { try? await Task.sleep(nanoseconds: 50_000_000) }
         running = true
         defer {
             running = false
             if rerun { schedule(after: 0) }
         }
-        return await coordinator.deleteCloudProfile(confirmed, in: found, backup: backup, deleteLocally: deleteLocally)
+        return await work()
     }
 
     @MainActor

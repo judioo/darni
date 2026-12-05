@@ -199,6 +199,28 @@ public final class SidebarSyncCoordinator {
         guard let reader = transport as? SidebarCloudReading else {
             return .unavailable("This build can't look at iCloud.")
         }
+        let detection: CloudSidebarDetection
+        switch await readZone(reader, progress: progress) {
+        case .read(let accountID, let wires): detection = .of(accountID: accountID, records: sanitized(wires ?? []))
+        case .not(let why): detection = why
+        }
+        stagedCloudSidebar = detection.found
+        return detection
+    }
+
+    /// What a look's read gave.
+    private enum ZoneRead {
+        /// Signed in; every record of the zone as the transport returned it, nil when
+        /// there is no zone.
+        case read(accountID: String, wires: [SyncWireRecord]?)
+        /// Signed out, or out of reach, in the look's words.
+        case not(CloudSidebarDetection)
+    }
+
+    /// The look's read: who is signed in, then every record of the zone. Nothing in iCloud
+    /// changes, and nothing here. A look and a copy (`readCloudSidebarCopy`) both read this
+    /// way. `progress` is never called after this returns.
+    private func readZone(_ reader: SidebarCloudReading, progress: @escaping @MainActor (CloudLookProgress) -> Void) async -> ZoneRead {
         let finished = LookFinished()
         let report: @Sendable (CloudLookProgress) -> Void = { step in
             Task { @MainActor in if !finished.value { progress(step) } }
@@ -212,38 +234,55 @@ public final class SidebarSyncCoordinator {
         progress(.account)
         let account = await reader.accountStatus()
         watch.touch()
-        var wires: [SyncWireRecord]?
-        var failure: SyncTransportError?
-        if case .available = account {
+        switch account {
+        case .available(let userID):
             do {
-                wires = try await reader.readAllRecords { count in
+                let wires = try await reader.readAllRecords { count in
                     watch.touch()
                     report(.records(count))
                 }
+                return .read(accountID: userID, wires: wires)
             } catch let error as SyncTransportError {
-                failure = error
+                return .not(error == .notAuthenticated ? .signedOut(error.message(for: device)) : .unreachable(Self.unreachableMessage(error, device: device)))
             } catch {
-                failure = .other(error.localizedDescription)
+                return .not(.unreachable(Self.unreachableMessage(.other(error.localizedDescription), device: device)))
             }
+        case .noAccount:
+            return .not(.signedOut(device == .mac ? "Sign in to iCloud in System Settings to sync your sidebar."
+                                                  : "Sign in to iCloud in the Settings app to sync your sidebar."))
+        case .restricted:
+            return .not(.signedOut("iCloud is restricted on \(device.this)."))
+        case .temporarilyUnavailable, .couldNotDetermine:
+            return .not(.unreachable("iCloud is unavailable right now. Try again in a moment."))
         }
-        let detection: CloudSidebarDetection
-        if let failure {
-            detection = failure == .notAuthenticated ? .signedOut(failure.message(for: device)) : .unreachable(Self.unreachableMessage(failure, device: device))
-        } else {
-            switch account {
-            case .available(let userID):
-                detection = .of(accountID: userID, records: sanitized(wires ?? []))
-            case .noAccount:
-                detection = .signedOut(device == .mac ? "Sign in to iCloud in System Settings to sync your sidebar."
-                                                      : "Sign in to iCloud in the Settings app to sync your sidebar.")
-            case .restricted:
-                detection = .signedOut("iCloud is restricted on \(device.this).")
-            case .temporarilyUnavailable, .couldNotDetermine:
-                detection = .unreachable("iCloud is unavailable right now. Try again in a moment.")
-            }
+    }
+
+    /// A run that is not the person's own (`ShellDataLocation.isOverridden`: a test, QA)
+    /// copies only from a stand-in for iCloud. Set in tests.
+    var isPersonsOwnRun = !ShellDataLocation.isOverridden
+
+    /// Reads everything in the sidebar zone, for a copy kept on this Mac ("Save a Copy of
+    /// What's in iCloud", security/PRE-mac-icloud-save-a-copy.md). It reads the way a look
+    /// does and changes nothing: no save, no delete, no zone, no subscription, and none of
+    /// this Mac's sync state or sidebar. Every record comes back as the transport returned
+    /// it: unlike a look's, none is left out for what it holds, since a copy is of what is
+    /// there. Only while Sync Sidebar is on and iCloud is signed in, and never the person's
+    /// iCloud in a run that is not theirs.
+    public func readCloudSidebarCopy(progress: @escaping @MainActor (CloudLookProgress) -> Void = { _ in }) async -> CloudSidebarCopyRead {
+        guard let reader = transport as? SidebarCloudReading else { return .refused(.unavailable) }
+        if let refusal = CloudSidebarCopyRefusal.beforeReading(personsOwnRun: isPersonsOwnRun, standIn: reader.isStandIn, syncOn: state.isActive) {
+            return .refused(refusal)
         }
-        stagedCloudSidebar = detection.found
-        return detection
+        switch await readZone(reader, progress: progress) {
+        case .not(.signedOut(let message)): return .refused(.signedOut(message))
+        case .not(.unreachable(let message)), .not(.unavailable(let message)): return .refused(.unreachable(message))
+        case .not(.empty), .not(.found): return .refused(.nothingInICloud)
+        case .read(let accountID, let wires):
+            guard let wires, !wires.isEmpty else { return .refused(.nothingInICloud) }
+            // A read stops past the limit, so more than it may be a part of the zone.
+            guard wires.count <= recordLimit else { return .refused(.tooMany) }
+            return .read(CloudSidebarCopy(savedAt: now(), accountID: accountID, records: wires))
+        }
     }
 
     private static func unreachableMessage(_ error: SyncTransportError, device: SyncDevice) -> String {
