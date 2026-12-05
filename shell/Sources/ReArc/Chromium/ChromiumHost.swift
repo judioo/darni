@@ -672,7 +672,14 @@ final class ChromiumShell: NSObject, BrowserWindowPresenting, NSWindowDelegate {
             // Placed before the first order-in: the early window goes up where it was, with no jump.
             if let saved { window.applySavedPlacement(saved) }
         case .first:
-            window.center()
+            // A self-test run keeps it clear of Notification Centre's alerts (RC 2103).
+            if SelfTestWindowPlacement.isRequested(ProcessInfo.processInfo.arguments),
+               let visible = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame {
+                window.setFrame(SelfTestWindowPlacement.firstWindowFrame(size: window.frame.size, visible: visible,
+                                                                         minimum: BrowserView.minimumSize), display: false)
+            } else {
+                window.center()
+            }
         case .beside(let placement):
             NewWindowPlacement.apply(placement, to: window)
         case .cascade:
@@ -1311,6 +1318,12 @@ final class ChromiumShell: NSObject, BrowserWindowPresenting, NSWindowDelegate {
     @MainActor
     private func adopt(_ event: ChromiumTabEvent) -> Bool {
         guard let model, !terminating else { return false }
+        // A new tab on one of Chromium's AI pages (a WebUI page's link, a popup) is closed,
+        // never shown (security NA-01).
+        if NavigationURLPolicy.isRefusedAIPage(event.url) {
+            ChromiumLog.info("not adopting tab \(event.tabID): it opens an AI page Darni does not open")
+            return false
+        }
         let key = runtime.profileKey(forEngineProfile: event.profileID)
         if runtime.capabilities.profiles, key == nil, event.profileID != runtime.defaultProfileID {
             // A profile that is closing (or unknown): relabeling the contents would mix storage.

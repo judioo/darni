@@ -10,11 +10,8 @@ import json
 import base64
 import hashlib
 import os
-from pathlib import Path
-import shutil
 import ssl
 import subprocess
-import tempfile
 import threading
 import time
 from http.server import ThreadingHTTPServer
@@ -82,13 +79,9 @@ class Store(common.Fixture):
 
 def main():
     common.build_gate()
-    workspace = Path(tempfile.mkdtemp(prefix='rearc-bulk-abi-'))
+    # A QA copy under ~/Library/Caches/rearc-qa/ (the shared launcher, security 12-05).
+    workspace, app, executable = common.qa_engine('rearc-bulk-abi')
     print(f'fixtures: {workspace}', flush=True)
-    app = workspace / 'Chromium.app'
-    subprocess.run(['cp', '-cR', str(common.OUT / 'Chromium.app'), str(app)], check=True)
-    for library in common.OUT.glob('*.dylib'):
-        (workspace / library.name).symlink_to(library)
-    executable = app / 'Contents/MacOS/Chromium'
     subprocess.run(['xcrun', 'clang++', '-std=c++20', '-fobjc-arc', f'-I{common.BRIDGE}',
                     str(common.ENGINE / 'tests/c_abi_bulk_extensions_host.mm'), '-framework', 'AppKit',
                     f'-F{common.OUT}', '-framework', 'Chromium Framework', f'-Wl,-rpath,{common.OUT}',
@@ -119,9 +112,8 @@ def main():
     common.quiet_local_state(profile)
     log = common.ENGINE / 'runtime-abi-bulk-extensions.log'
     netlog = workspace / 'netlog.json'
-    env = dict(os.environ, REARC_BULK_LOADED_ID=loaded_id, REARC_BULK_REMOVED_ID=Store.removed_id)
-    args = common.merge_disabled_features([
-        'timeout', '-k', '5', '120', str(executable), f'--user-data-dir={profile}', '--use-mock-keychain',
+    env = common.host_environment(workspace, REARC_BULK_LOADED_ID=loaded_id, REARC_BULK_REMOVED_ID=Store.removed_id)
+    args = common.host_command(app, profile, timeout='120', switches=[
         f'--log-net-log={netlog}', *common.NO_OUTSIDE_NETWORK,
         f'--host-resolver-rules=MAP chromewebstore.googleapis.com 127.0.0.1:{server.server_port}, MAP * ~NOTFOUND, EXCLUDE localhost',
         f'--ignore-certificate-errors-spki-list={spki}',
@@ -139,7 +131,7 @@ def main():
     print(f'bulk extensions PASS; maximum concurrent metadata requests={Store.peak}; {log}')
     server.shutdown()
     plain.shutdown()
-    shutil.rmtree(workspace)
+    common.engine_probe.cleanup(workspace)
 
 
 if __name__ == '__main__':

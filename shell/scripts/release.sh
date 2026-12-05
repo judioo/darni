@@ -401,7 +401,7 @@ if [[ $VERIFY == 1 ]]; then
   echo "==> self-test fixture host: cdhash $FIXTURE_CDHASH"
   screen_check "self-test"
   start=(env REARC_SELFTEST_OPENAI_HOST_HOME="$FIXTURE_HOME" REARC_RELEASE_VERIFICATION=1 MallocNanoZone=0
-         "$APP/Contents/MacOS/ReArc" --rearc-selftest --user-data-dir="$PROFILE")
+         "$APP/Contents/MacOS/ReArc" --rearc-selftest --user-data-dir="$PROFILE" --rearc-selftest-clear-of-notifications)
   qa_start_guard "${start[@]}" || die "the self-test was not started"
   owner_watch_begin "self-test"
   t0=$SECONDS

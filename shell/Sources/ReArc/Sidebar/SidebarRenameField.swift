@@ -138,6 +138,9 @@ struct SidebarRenameField: NSViewRepresentable {
         func watchClicks(outside field: NSTextField) {
             monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self, weak field] event in
                 guard let self, let field else { return event }
+                // A click on a question's card is the question's: the rename waits under it, and
+                // the field has the keyboard back with the answer.
+                if DarniQuestions.shared.takesClick(at: event.locationInWindow, in: event.window) { return event }
                 let inside = event.window === field.window && field.bounds.contains(field.convert(event.locationInWindow, from: nil))
                 if !inside { self.finish(.commit, byKey: false) }
                 return event

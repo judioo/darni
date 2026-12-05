@@ -8,8 +8,10 @@ Darni removes its blocker extension by itself, so a shipped Darni made that fold
 tab/121 makes the apps folder path empty. Run this at every pin and for every engine build, with
 nothing on screen and nothing leaving this Mac.
 
-One launch: the engine out dir's Chromium, headless, on an empty scratch profile and with an
-empty scratch home folder (CFFIXED_USER_HOME and HOME), with the --enable-features and
+One launch: the engine out dir's Chromium, through the shared launcher (engine_probe.py, security
+12-05: a QA copy with its one QA identifier (engine_probe.QA_ID) under ~/Library/Caches/rearc-qa/, mock keychain,
+basic password store), headless, on an empty scratch profile and with an empty scratch home folder
+(CFFIXED_USER_HOME and HOME), with the --enable-features and
 --disable-features of ChromiumLaunchArguments.swift (read from the source) and one plain unpacked
 extension (no app, no permissions). The extension is left alone, then removes itself with
 chrome.management.uninstallSelf(). The scratch home's Applications folder is listed before the
@@ -44,8 +46,8 @@ Usage: scripts/heavy-job.sh apps-folder -- python3 scripts/check-no-apps-folder.
   --expect WHAT     none (default) or folder
   --read-only-applications   see above; implies --expect none
   --settle S        seconds to watch after the removal (default 30)
-  --scratch DIR     keep the profile, home and logs there (default: a folder in ~/Library/Caches,
-                    removed on exit)
+  --scratch DIR     keep the copy, profile, home and logs there; under ~/Library/Caches/rearc-qa/
+                    (default: a new folder there, removed on exit)
 Exit status: 0 as expected; 1 not as expected (with --expect none: the engine made the folder or
              left a fault report); 2 wrong usage or no engine; 3 not launched (a route to the probe
              address exists) or stopped (a switch was dropped); 5 the real ~/Applications changed.
@@ -59,21 +61,20 @@ import shutil
 import signal
 import subprocess
 import sys
-import tempfile
 import time
 import urllib.parse
 import urllib.request
 
 import importlib.util as _importlib_util
 
-# The shell's feature lists, read once for every script (launch_features.py; loaded by path for python3 -I).
-_spec = _importlib_util.spec_from_file_location("launch_features", os.path.join(os.path.dirname(os.path.abspath(__file__)), "launch_features.py"))
-launch_features = _importlib_util.module_from_spec(_spec)
-_spec.loader.exec_module(launch_features)
+# The one engine launcher (security 12-05) and, through it, the shell's feature lists (loaded by path for python3 -I).
+_spec = _importlib_util.spec_from_file_location("engine_probe", os.path.join(os.path.dirname(os.path.abspath(__file__)), "engine_probe.py"))
+engine_probe = _importlib_util.module_from_spec(_spec)
+_spec.loader.exec_module(engine_probe)
+launch_features = engine_probe.launch_features
 
 NAME = "check-no-apps-folder"
-SHELL_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-PROBE_ADDRESS = "2001:4860:4860::8888"
+QA_NAME = "apps-folder"
 REPORTS = os.path.expanduser("~/Library/Logs/DiagnosticReports")
 REAL_APPLICATIONS = os.path.expanduser("~/Applications")
 
@@ -82,11 +83,6 @@ REMOVE_PAGE = "<!doctype html><meta charset=utf-8><title>wa01-loaded</title><scr
 REMOVE_SCRIPT = """document.title = 'wa01-removing';
 setTimeout(() => chrome.management.uninstallSelf({showConfirmDialog: false}), 1500);
 """
-
-
-def main_checkout():
-    common = subprocess.check_output(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=SHELL_DIR, text=True).strip()
-    return os.path.dirname(common)
 
 
 def feature_lists():
@@ -149,7 +145,7 @@ def report_is_of(name, pid):
 
 
 class Engine:
-    def __init__(self, chromium, folder, extension, enabled, disabled, read_only_applications=False):
+    def __init__(self, copy, folder, extension, read_only_applications=False):
         for name in ("profile", "home", "crashes"):
             os.makedirs(os.path.join(folder, name))
         if read_only_applications:
@@ -159,13 +155,15 @@ class Engine:
             state.write('{"dns_over_https":{"mode":"off"}}')  # Secure DNS off before the first start
         self.home = os.path.join(folder, "home")
         self.log_path = os.path.join(folder, "engine.log")
-        environment = dict(os.environ, CFFIXED_USER_HOME=self.home, HOME=self.home, BREAKPAD_DUMP_LOCATION=os.path.join(folder, "crashes"))
+        # The shared launcher: QA copy, mock keychain, basic password store, scratch profile, the
+        # scratch home (CFFIXED_USER_HOME and HOME: folder/home) and the shipped feature lists.
+        environment = engine_probe.environment(folder)
         self.log = open(self.log_path, "w")
         self.process = subprocess.Popen(
-            [chromium, "--headless=new", "--user-data-dir=" + os.path.join(folder, "profile"), "--no-first-run", "--use-mock-keychain",
-             "--enable-logging=stderr", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1", "--remote-debugging-port=0",
-             "--enable-features=" + ",".join(enabled), "--disable-features=" + ",".join(disabled),
-             "--load-extension=" + extension, "about:blank"],
+            engine_probe.command(copy, os.path.join(folder, "profile"), [
+                "--headless=new", "--no-first-run", "--enable-logging=stderr",
+                "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1", "--remote-debugging-port=0",
+                "--load-extension=" + extension, "about:blank"]),
             env=environment, stdout=self.log, stderr=subprocess.STDOUT)
         port_file = os.path.join(folder, "profile", "DevToolsActivePort")
         deadline = time.time() + 90
@@ -204,16 +202,6 @@ class Engine:
         self.log.close()
 
 
-def route_guard():
-    answer = subprocess.run(["route", "-n", "get", "-inet6", PROBE_ADDRESS], capture_output=True, text=True)
-    text = answer.stdout + answer.stderr  # `route` exits 0 either way: only "not in table" allows the launch
-    if "not in table" not in text:
-        print("%s: NOT LAUNCHED: this Mac has a route to %s, so the engine's IPv6 probe would reach the network" % (NAME, PROBE_ADDRESS),
-              file=sys.stderr)
-        sys.exit(3)
-    print('route guard: no route to %s ("not in table")' % PROBE_ADDRESS)
-
-
 def show(title, entries):
     print("%s: %s" % (title, "nothing" if not entries else ""))
     for path, kind, size, born in entries:
@@ -245,15 +233,19 @@ def main():
     if options.read_only_applications and options.expect == "folder":
         print("%s: --read-only-applications expects no folder" % NAME, file=sys.stderr)
         return 2
-    out_dir = options.out_dir or os.path.join(main_checkout(), "engine/chromium/src/out/ReArc-codecs-arm64")
-    chromium = os.path.join(out_dir, "Chromium.app/Contents/MacOS/Chromium")
-    if not os.access(chromium, os.X_OK):
+    out_dir = options.out_dir or str(engine_probe.default_out_dir())
+    app = os.path.join(out_dir, "Chromium.app")
+    if not os.path.isfile(os.path.join(app, "Contents/Info.plist")):
         print("%s: no Chromium in %s" % (NAME, out_dir), file=sys.stderr)
         return 2
-    enabled, disabled = feature_lists()
+    feature_lists()  # a missing list stops it here
 
     remove_scratch = options.scratch is None
-    scratch = options.scratch or tempfile.mkdtemp(prefix="darni-apps-folder.", dir=os.path.expanduser("~/Library/Caches"))
+    if options.scratch and not engine_probe.under_scratch_root(options.scratch):
+        print("%s: --scratch must be under %s" % (NAME, engine_probe.SCRATCH_ROOT), file=sys.stderr)
+        return 2
+    scratch = options.scratch or str(engine_probe.scratch(QA_NAME))
+    os.makedirs(scratch, exist_ok=True)
     scratch = os.path.realpath(scratch)
     folder = os.path.join(scratch, "run")
     shutil.rmtree(folder, ignore_errors=True)
@@ -275,8 +267,14 @@ def main():
                                                  if options.read_only_applications else ""))
     real_before = real_applications()
     reports_before = fault_reports()
-    route_guard()
-    engine = Engine(chromium, folder, extension, enabled, disabled, options.read_only_applications)
+    copy = os.path.join(scratch, "Chromium.app")
+    if os.path.isdir(copy) and not engine_probe.is_qa_copy(copy):
+        print("%s: %s is not a QA copy" % (NAME, copy), file=sys.stderr)
+        return 2
+    if not os.path.isdir(copy):
+        copy = str(engine_probe.qa_copy(app, scratch, QA_NAME))
+    engine_probe.route_guard(NAME)
+    engine = Engine(copy, folder, extension, options.read_only_applications)
     status = 0
     try:
         pid = engine.process.pid
@@ -392,8 +390,7 @@ def main():
         leftover = subprocess.run(["pgrep", "-f", folder], capture_output=True, text=True).stdout.split()
         if leftover:
             print("note: processes of this run still alive: %s" % " ".join(leftover))
-        if remove_scratch:
-            shutil.rmtree(scratch, ignore_errors=True)
+        engine_probe.cleanup(scratch, keep=not remove_scratch)
     return status
 
 

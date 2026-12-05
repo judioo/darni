@@ -14,12 +14,18 @@ profile and FAILS if:
   2. chrome://settings/ai stays on the AI page, or Settings' showAiPage is true;
   3. chrome://skills opens (anything but an error page);
   4. a navigation to https://www.google.com/ (mapped to a TLS stand-in on loopback) carries
-     Chrome-Search-Capabilities-Version. The stand-in must see the request, or the check fails.
+     Chrome-Search-Capabilities-Version. The stand-in must see the request, or the check fails;
+  5. chrome://contextual-tasks opens, or makes any request to the www.google.com stand-in. Until
+     ContextualTasksSidePanel was turned off (12-05 next-nightly review), the 159 engine sent it to
+     Google's AI Mode (https://www.google.com/search?udm=50…); now it must be an error page. The
+     shell also refuses the host (NavigationURLPolicy.refusedAIWebUIHosts), but this checks the
+     engine alone and fails whatever the shell does.
 
-Off-screen and loopback only: `MAP * ~NOTFOUND` but the stand-in, --headless=new, mock keychain,
-basic password store. The engine app is cloned (cp -c) to a scratch folder under
-~/Library/Caches/rearc-qa/ and every bundle ID in it is rewritten and re-signed ad hoc, so the
-launch never shares an identity, defaults or Keychain item with the owner's Darni.
+Off-screen and loopback only: `MAP * ~NOTFOUND` but the stand-in, --headless=new. The launch goes
+through the shared launcher (shell/scripts/engine_probe.py): a QA copy of the engine under
+~/Library/Caches/rearc-qa/ with every bundle ID rewritten and re-signed ad hoc, mock keychain,
+basic password store, a scratch profile and home, so the launch never shares an identity,
+defaults or Keychain item with the owner's Darni.
 
 Usage: check-no-ai-components.py --engine-app <out>/Chromium.app [--swift <ChromiumLaunchArguments.swift>]
        [--keep] [--wait S]
@@ -30,34 +36,32 @@ import base64
 import hashlib
 import http.server
 import json
-import os
-import plistlib
 import re
 import secrets
-import shutil
 import socket
 import ssl
 import struct
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 SWIFT = HERE.parents[1] / "Sources/ReArc/Engine/ChromiumLaunchArguments.swift"
-SCRATCH_ROOT = Path.home() / "Library/Caches/rearc-qa"
 ALLOWED_EXTENSIONS = {"mhjfbmdgcfjbbpaeojofohoefgiehjai": "Chromium PDF Viewer"}
 HEADER = "Chrome-Search-Capabilities-Version"
-QA_ID = "com.rearc.qa.noai"
+QA_NAME = "noai"
 
 import importlib.util as _importlib_util
 
-# The shell's feature lists, read once for every script (launch_features.py; loaded by path for python3 -I).
-_spec = _importlib_util.spec_from_file_location("launch_features", HERE.parent / "launch_features.py")
-launch_features = _importlib_util.module_from_spec(_spec)
-_spec.loader.exec_module(launch_features)
+# The one engine launcher (security 12-05) and, through it, the shell's feature lists (loaded by path for python3 -I).
+_spec = _importlib_util.spec_from_file_location("engine_probe", HERE.parent / "engine_probe.py")
+engine_probe = _importlib_util.module_from_spec(_spec)
+_spec.loader.exec_module(engine_probe)
+launch_features = engine_probe.launch_features
+SCRATCH_ROOT = engine_probe.SCRATCH_ROOT
+QA_ID = engine_probe.QA_ID  # the one QA identifier of every copy
 
 
 # ---- the shell's lists -------------------------------------------------------------------------
@@ -68,6 +72,17 @@ def shell_feature_lists(text):
 
 
 # ---- the verdict (pure, tested) ----------------------------------------------------------------
+
+def contextual_tasks_reached(tasks):
+    """What chrome://contextual-tasks did in the engine alone: None (an error page), or a description."""
+    href = str(tasks.get("href", ""))
+    if tasks.get("standin_requests") or href.startswith("http"):
+        return (f"chrome://contextual-tasks reached {href or 'the web'} "
+                f"(stand-in requests: {', '.join(tasks.get('standin_requests') or []) or 'none'})")
+    if not href.startswith("chrome-error://"):
+        return f"chrome://contextual-tasks opens: {href} ({tasks.get('title')})"
+    return None
+
 
 def verdict(results):
     """List of failure strings from the probe's results dict."""
@@ -87,6 +102,11 @@ def verdict(results):
     skills = results.get("skills") or {}
     if not str(skills.get("href", "")).startswith("chrome-error://"):
         failures.append(f"chrome://skills opens: {skills.get('href')} ({skills.get('title')})")
+    tasks = results.get("contextual_tasks")
+    if not isinstance(tasks, dict):
+        failures.append(f"could not read chrome://contextual-tasks: {tasks!r}"[:300])
+    elif reached := contextual_tasks_reached(tasks):
+        failures.append(reached)
     requests = results.get("standin_requests")
     if not requests:
         failures.append("the www.google.com stand-in saw no request: the header check did not run")
@@ -95,25 +115,6 @@ def verdict(results):
         if sent:
             failures.append(f"{HEADER} sent to www.google.com on {len(sent)} of {len(requests)} requests ({', '.join(sent)})")
     return failures
-
-
-# ---- a scratch copy of the engine -------------------------------------------------------------
-
-def clone_engine(app, scratch):
-    copy = scratch / "Engine.app"
-    subprocess.run(["cp", "-cR", str(app), str(copy)], check=True)
-    for plist in copy.rglob("Info.plist"):
-        try:
-            data = plistlib.loads(plist.read_bytes())
-        except Exception:
-            continue
-        ident = data.get("CFBundleIdentifier", "")
-        if ident.startswith("com.rearc.browser") or ident.startswith("org.chromium"):
-            data["CFBundleIdentifier"] = QA_ID + ident.split("browser", 1)[-1] if "browser" in ident else QA_ID + ".x"
-            plist.write_bytes(plistlib.dumps(data))
-    subprocess.run(["codesign", "--force", "--deep", "--sign", "-", str(copy)], check=True,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    return copy
 
 
 # ---- the TLS stand-in -------------------------------------------------------------------------
@@ -236,19 +237,17 @@ SETTINGS_JS = """(async () => { const o = {href: location.href, title: document.
 PAGE_JS = "({href: location.href, title: document.title})"
 
 
-def probe(engine, scratch, enable, disable, wait):
+def probe(engine, scratch, source, wait):
     key, cert, spki = make_cert(scratch)
     server, seen = start_standin(key, cert)
     port = server.server_address[1]
     profile = scratch / "profile"
-    args = [str(engine / "Contents/MacOS/Chromium"), "--headless=new", f"--user-data-dir={profile}", "--no-first-run",
-            "--no-default-browser-check", "--use-mock-keychain", "--password-store=basic", "--remote-debugging-port=0",
-            f"--host-resolver-rules=MAP www.google.com:443 127.0.0.1:{port}, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
-            f"--ignore-certificate-errors-spki-list={spki}",
-            "--enable-features=" + ",".join(enable), "--disable-features=" + ",".join(disable), "about:blank"]
-    env = {k: v for k, v in os.environ.items() if k not in ("GOOGLE_API_KEY", "GOOGLE_DEFAULT_CLIENT_ID", "GOOGLE_DEFAULT_CLIENT_SECRET", "SSLKEYLOGFILE")}
-    env["BREAKPAD_DUMP_LOCATION"] = str(scratch / "crash")
-    process = subprocess.Popen(args, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    # As a shipped Darni's engine starts: the shell's lists and the bridge's own (the launcher's).
+    args = engine_probe.command(engine, profile, [
+        "--headless=new", "--no-first-run", "--no-default-browser-check", "--remote-debugging-port=0",
+        f"--host-resolver-rules=MAP www.google.com:443 127.0.0.1:{port}, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+        f"--ignore-certificate-errors-spki-list={spki}", "about:blank"], source=source)
+    process = subprocess.Popen(args, env=engine_probe.environment(scratch), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     results = {}
     try:
         port_file = profile / "DevToolsActivePort"
@@ -264,6 +263,11 @@ def probe(engine, scratch, enable, disable, wait):
         results["extensions"] = tools.evaluate_in("chrome://extensions-internals", EXTENSIONS_JS, 4)
         results["settings_ai"] = tools.evaluate_in("chrome://settings/ai", SETTINGS_JS, 5)
         results["skills"] = tools.evaluate_in("chrome://skills", PAGE_JS, 4)
+        before = len(seen)
+        tasks = tools.evaluate_in("chrome://contextual-tasks", PAGE_JS, 5)
+        if isinstance(tasks, dict):
+            tasks["standin_requests"] = [r["path"] for r in seen[before:]]
+        results["contextual_tasks"] = tasks
         tools.evaluate_in("https://www.google.com/search?q=darni", PAGE_JS, 5)
         results["standin_requests"] = list(seen)
         try:
@@ -286,34 +290,33 @@ def main(argv):
     parser.add_argument("--keep", action="store_true", help="keep the scratch folder")
     parser.add_argument("--wait", type=float, default=10.0)
     args = parser.parse_args(argv)
-    if not (args.engine_app / "Contents/MacOS/Chromium").is_file():
+    if not (args.engine_app / "Contents/Info.plist").is_file():
         print(f"check-no-ai-components: no engine at {args.engine_app}", file=sys.stderr)
         return 2
-    # As a shipped Darni's engine starts: the shell's lists and the bridge's own two.
-    enable, disable = launch_features.shipped_feature_lists(args.swift.read_text())
-    SCRATCH_ROOT.mkdir(parents=True, exist_ok=True)
-    scratch = Path(tempfile.mkdtemp(prefix="no-ai-components-", dir=SCRATCH_ROOT))
+    source = args.swift.read_text()
+    launch_features.shipped_feature_lists(source)  # a missing list stops it here
+    scratch = engine_probe.scratch("no-ai-components")
     try:
-        engine = clone_engine(args.engine_app.resolve(), scratch)
-        results = probe(engine, scratch, enable, disable, args.wait)
+        engine = engine_probe.qa_copy(args.engine_app, scratch, QA_NAME)
+        results = probe(engine, scratch, source, args.wait)
     except Exception as error:
         print(f"check-no-ai-components: could not run: {error}", file=sys.stderr)
         return 2
     finally:
-        if not args.keep:
-            shutil.rmtree(scratch, ignore_errors=True)
+        engine_probe.cleanup(scratch, keep=args.keep)
     extensions = results.get("extensions")
     names = ", ".join(f"{e.get('name')} ({e.get('id')})" for e in extensions) if isinstance(extensions, list) else extensions
     print(f"component extensions: {names}")
     print(f"chrome://settings/ai: {results.get('settings_ai')}")
     print(f"chrome://skills: {results.get('skills')}")
+    print(f"chrome://contextual-tasks: {results.get('contextual_tasks')}")
     print(f"www.google.com stand-in: {len(results.get('standin_requests') or [])} requests, "
           f"{sum(1 for r in results.get('standin_requests') or [] if r.get('header') is not None)} with {HEADER}")
     failures = verdict(results)
     if failures:
         print("check-no-ai-components: FAIL\n  " + "\n  ".join(failures), file=sys.stderr)
         return 1
-    print("check-no-ai-components: PASS: no AI component extension, no AI settings page or chrome://skills, no capability header")
+    print("check-no-ai-components: PASS: no AI component extension, no AI settings page, chrome://skills or chrome://contextual-tasks, no capability header")
     return 0
 
 

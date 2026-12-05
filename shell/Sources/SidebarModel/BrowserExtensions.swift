@@ -579,6 +579,13 @@ public struct ExtensionTabRequest: Identifiable, Equatable, Sendable {
         self.extensionID = extensionID
         self.index = index
     }
+
+    /// Why the shell opens nothing for this request whatever its kind: its page is one of
+    /// Chromium's AI pages (`NavigationURLPolicy.isRefusedAIPage`, security NA-01).
+    public var refusedPageReason: String? {
+        guard NavigationURLPolicy.isRefusedAIPage(url) else { return nil }
+        return "an AI page Darni does not open (\(url))"
+    }
 }
 
 /// Where the shell answers an extension tab request.
@@ -629,6 +636,7 @@ public enum ExtensionTabPlacement: Equatable, Sendable {
             if case .newTab(let space) = placed { return .backgroundTab(space: space) }
             return placed
         }
+        if let refusal = request.refusedPageReason { return .decline(refusal) }
         switch request.kind {
         case .move:
             // tabs.move is placed by ExtensionTabMove, never here.

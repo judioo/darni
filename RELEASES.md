@@ -29,9 +29,9 @@ lines and this section starts empty again.
 **New**
 - A split view can go into a tab group. Drag the split onto the group, or hold a tab on the middle
   of a tab in the group to make one there; Split with Current Tab and the other ways work there
-  too. Every space that shows the group shows the same split. With Sync Sidebar on, a split's layout
-  in a group syncs to your other Macs: which tabs are its panes, their order and sizes, and its
-  name. A Mac on an older Darni shows the same tabs as plain tabs of the group.
+  too. Every space that shows the group shows the same split. For now a split's layout in a group
+  stays on this Mac. With Sync Sidebar on, the group and its tabs sync as before, and other Macs show
+  the panes as plain tabs of the group.
 - Deleting a tab group asks with a Darni prompt, and so does dragging out a group's only tab.
 
 **Changed**
@@ -46,7 +46,8 @@ lines and this section starts empty again.
   fails with a message that says why. Separate the split or unpin the tab first. When an extension
   closes a group, a page another window is showing from it stays on screen.
 - Darni no longer loads the Gemini and Contextual Tasks parts left in Chromium, and the "AI in
-  Chrome" settings page is gone. They never sent anything; now they don't load at all.
+  Chrome" settings page is gone. They made no requests of their own, but one of them added a line to
+  requests to Google saying the browser supported Google's AI side panel. That's gone too.
 - Engine: Chromium 159.0.8154.59, with one Darni change for the extension rule above.
 
 ## Darni 2026.1204.2024 — 2026-12-04

@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """The reading half of check-aim-eligibility-egress.sh.
 
-  --features enabled|disabled|disabled-control <ChromiumLaunchArguments.swift>
+  --features enabled|disabled|disabled-control|control-drop <ChromiumLaunchArguments.swift>
       Print the feature list the shell passes, read from the source. "disabled-control" is
-      the disabled list without the two AI Mode features.
+      the disabled list without the AI Mode features; "control-drop" is the AI Mode features in
+      the off list, which the control launch takes out (engine_probe.py exec --drop-disabled).
 
   --expect darni|control [--scratch <dir>] [--lsof <file>] [--annotations <xml>] <net log>
       Read one launch's net log and print a summary without this Mac's paths. --annotations:
@@ -58,6 +59,8 @@ def print_features(kind, path):
         names = disabled
         if kind == "disabled-control":
             names = [name for name in names if name not in AIM_FEATURES]
+        elif kind == "control-drop":
+            names = [name for name in AIM_FEATURES if name in names]
     print(",".join(names))
 
 
@@ -251,7 +254,7 @@ def analyse(arguments):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--features", choices=["enabled", "disabled", "disabled-control"])
+    parser.add_argument("--features", choices=["enabled", "disabled", "disabled-control", "control-drop"])
     parser.add_argument("--expect", choices=["darni", "control"])
     parser.add_argument("--scratch")
     parser.add_argument("--lsof")

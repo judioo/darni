@@ -508,12 +508,14 @@ semantics. This does not grant authorization, disable encryption, change the
 stored key, force-close profile databases or interrupt user-data writes.
 The framework still must stay loaded until process exit, as required by ABI 1.
 
-The native stress runner supports a test-only Safe Storage interposer using
-`--block-keychain`; it makes lookup wait forever without accessing a real key.
-It runs the host directly because the SIP-protected `/usr/bin/timeout` strips
-DYLD injection variables. The runner owns and terminates only its own child on
-watchdog failure. `--mock-keychain` is mutually exclusive and is for disposable
-profiles in normal deterministic tests. Neither option is a production fix.
+The native stress runner had a test-only Safe Storage interposer, `--block-keychain`,
+that made the lookup wait forever without reading a real key. Since 2026-12-05 every
+run of an out dir's engine goes through `shell/scripts/engine_probe.py` (security
+ruling: a QA copy with its QA identifier (com.rearc.qa.noai), `--use-mock-keychain
+--password-store=basic`, a scratch profile), so the runner refuses `--block-keychain`
+(it reaches for the real Keychain behind the interposer) until security rules on it;
+`--mock-keychain` is accepted and always on. Neither option is a production fix.
+The runner owns and terminates only its own child on watchdog failure.
 Swift requires no shutdown-call change: retain callback contexts until Run
 returns and keep the existing completion-driven teardown. Production first-load
 Keychain access still requires stable signing/authorization; this fix bounds

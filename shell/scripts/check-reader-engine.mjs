@@ -1,8 +1,10 @@
 // The reader view's page scripts in a real Chromium, with nothing on screen
 // (docs/FEATURE-SPECS/READER-VIEW.md §10). Run through check-reader-engine.sh.
 //
-// It serves the reader fixture's pages on 127.0.0.1, starts the engine out
-// dir's Chromium headless on a scratch profile that can reach loopback only,
+// It serves the reader fixture's pages on 127.0.0.1, starts a QA copy of the
+// engine out dir's Chromium through the shared launcher (engine_probe.py exec:
+// mock keychain, basic password store, scratch profile and home, the shipped
+// feature lists) headless on a profile that can reach loopback only,
 // and, over the DevTools protocol, does what the engine bridge does for
 // ReArcTabEvaluateScript with world 0: evaluates the script in an isolated
 // world of the page. It checks the answers, that the page's own world and
@@ -16,7 +18,8 @@
 // page saw nothing change, and that the lazy step asks for a put-back photo's
 // picture.
 //
-// usage: node check-reader-engine.mjs --chromium <binary> --fixtures <dir> --profile <dir> --out <dir>
+// usage: node check-reader-engine.mjs --engine-probe <engine_probe.py> --app <QA copy> --fixtures <dir>
+//        --profile <dir> --out <dir>
 
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
@@ -27,7 +30,7 @@ const args = Object.fromEntries(process.argv.slice(2).reduce((pairs, value, inde
   if (value.startsWith("--")) pairs.push([value.slice(2), all[index + 1]]);
   return pairs;
 }, []));
-for (const name of ["chromium", "fixtures", "profile", "out"]) {
+for (const name of ["engine-probe", "app", "fixtures", "profile", "out"]) {
   if (!args[name]) { console.error(`missing --${name}`); process.exit(2); }
 }
 const fixture = (name) => readFileSync(join(args.fixtures, name));
@@ -96,19 +99,21 @@ const base = `http://127.0.0.1:${server.address().port}`;
 
 mkdirSync(args.profile, { recursive: true });
 mkdirSync(args.out, { recursive: true });
-const browser = spawn(args.chromium, [
-  "--headless=new", `--user-data-dir=${args.profile}`, "--no-first-run", "--no-default-browser-check", "--use-mock-keychain",
+// The launcher refuses an app that is not a QA copy and becomes the engine (exec), so `browser` is the engine.
+const browser = spawn("python3", ["-I", args["engine-probe"], "exec", "--app", args.app, "--profile", args.profile, "--",
+  "--headless=new", "--no-first-run", "--no-default-browser-check",
   "--remote-debugging-port=0", "--remote-allow-origins=*", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost",
   // The photo pages are judged as laid out (a photo is large on the page): a window's size, as a tab has.
   "--window-size=1280,900",
   "--disable-background-networking", "--disable-component-update", "--disable-sync",
-  // Security DM-01: on the 159 engine, overlay tab/105 stops the engine on a CHECK when one of Chromium's
-  // window WebUIs (here headless Chromium's own) commits a navigation in the separate WebUI profile that
-  // TopChromeWebUISharedRenderer (testing config) makes. Darni turns the feature off in every launch
-  // (ChromiumLaunchArguments.disabledEngineFeatureNames); this launch is plain Chromium.app, so it says so too.
-  "--disable-features=TopChromeWebUISharedRenderer",
+  // Security DM-01 (TopChromeWebUISharedRenderer off, else tab/105 stops a 159 engine on a CHECK) comes
+  // with the shipped off list the launcher passes (ChromiumLaunchArguments.disabledEngineFeatureNames).
   "about:blank",
-], { stdio: "ignore", env: { ...process.env, BREAKPAD_DUMP_LOCATION: join(args.profile, "crashes") } });
+], { stdio: ["ignore", "ignore", "pipe"] });
+// The engine's own log is dropped; a refusal of the launcher's is shown.
+browser.stderr.on("data", (chunk) => {
+  for (const line of chunk.toString("utf8").split("\n")) if (line.startsWith("engine_probe:")) console.error(line);
+});
 let exitCode = 1;
 try {
   const portFile = join(args.profile, "DevToolsActivePort");

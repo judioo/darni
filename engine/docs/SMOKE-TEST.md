@@ -90,6 +90,15 @@ five smoke processes have no outside connection. The 13 legacy ABI 1.17 and
 
 ## 1. Known-good gate commands (CI-style runtime gate)
 
+> **Do not run these lines by hand (security ruling 2026-12-05).** The out dir's `Chromium.app` has
+> Darni's bundle identifier (`com.rearc.browser`) and its framework holds "ReArc Safe Storage": a bare
+> launch shares the owner's defaults (it sets `LastRunAppBundlePath` in them) and can reach their
+> Keychain item. `engine/tests/run_smoke_gate.py` runs the same gates through the shared launcher,
+> `shell/scripts/engine_probe.py` (a QA copy with the one QA identifier `com.rearc.qa.noai` under `~/Library/Caches/rearc-qa/`,
+> `--use-mock-keychain --password-store=basic`, a scratch profile, the shipped feature lists). For a
+> one-off launch: `engine_probe.py scratch`, `copy`, then `exec ... -- <switches>`. The lines below are
+> the record of what the gates check.
+
 All of the following exit 0 with the **default sandbox** (no `--no-sandbox`
 needed) in 7.5–19.1 s wall each (matrix avg 11.2 s). Use a fresh
 `--user-data-dir` per run to stay hermetic; `timeout -k 5 45` is the watchdog.

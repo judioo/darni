@@ -3,6 +3,7 @@
 import os
 import contextlib
 import hashlib
+import importlib.util
 import re
 import json
 import sys
@@ -11,7 +12,6 @@ import shutil
 import struct
 import sqlite3
 import subprocess
-import tempfile
 import threading
 import time
 import socket
@@ -22,6 +22,40 @@ ENGINE = Path(__file__).resolve().parents[1]
 SRC = ENGINE / "chromium/src"
 OUT = Path(os.environ.get("REARC_CHROMIUM_OUT", SRC / "out/ReArc-dev-arm64"))
 BRIDGE = Path(os.environ.get("REARC_TEST_ABI_HEADER_DIR", SRC / "chrome/browser/rearc_bridge"))
+
+# The one engine launcher (security 12-05): every run of an out dir's Chromium.app, a host
+# written into a copy of it too, is a QA copy with its one QA identifier (engine_probe.QA_ID) under
+# ~/Library/Caches/rearc-qa/, with the mock keychain, basic password store and a scratch profile.
+_spec = importlib.util.spec_from_file_location("engine_probe", ENGINE.parent / "shell/scripts/engine_probe.py")
+engine_probe = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(engine_probe)
+QA_NAME = "c-abi"
+# The harness tests the bridge as built, so its launches carry its own feature lists
+# (merge_disabled_features), not a shipped Darni's (pinned in test_engine_probe.py).
+ENGINE_LISTS_REASON = "C ABI harness: the bridge as built, with the harness's own feature lists"
+
+
+def qa_engine(prefix):
+    """(scratch folder, QA copy of OUT's Chromium.app in it, its main executable) for a host."""
+    workspace = engine_probe.scratch(prefix)
+    app = engine_probe.qa_copy(OUT / "Chromium.app", workspace, QA_NAME)
+    return workspace, app, engine_probe.executable(app)
+
+
+def host_command(app, profile, switches, timeout=None):
+    """A host's command line through the launcher (timeout first when given), its lists merged."""
+    line = engine_probe.command(app, profile, switches, engine_lists_reason=ENGINE_LISTS_REASON)
+    return merge_disabled_features([*(["timeout", "-k", "5", timeout] if timeout else []), *line])
+
+
+def host_environment(workspace, **values):
+    """The environment of a host: the launcher's (no Google keys, crashes in the workspace), the
+    real home (the harness's kinds plant their own fake homes), and the QA identifier the
+    branding host checks."""
+    env = engine_probe.environment(workspace, scratch_home=False)
+    env["REARC_TEST_BUNDLE_ID"] = engine_probe.QA_ID
+    env.update(values)
+    return env
 
 
 def build_gate():
@@ -1711,14 +1745,9 @@ def main():
         print(f"{OUT} has no {REQUIRE_TEST_SWITCHES_ENV} refusal (before tab/117): a host is refused only by its "
               "source (refuse_offline_unsafe_host)", flush=True)
     route_skips = []
-    workspace = Path(tempfile.mkdtemp(prefix="rearc-c-abi-"))
-    app = workspace / "Chromium.app"
-    # Keep physical helper bundles/Info.plists. A symlinked Frameworks directory
-    # prevents sandboxed NSBundle metadata discovery in this native harness.
-    subprocess.run(["cp", "-cR", str(OUT / "Chromium.app"), str(app)], check=True)
-    for library in OUT.glob("*.dylib"):
-        (workspace / library.name).symlink_to(library)
-    executable = app / "Contents/MacOS/Chromium"
+    # Keep physical helper bundles/Info.plists (qa_copy clones, never links). A symlinked
+    # Frameworks directory prevents sandboxed NSBundle metadata discovery in this native harness.
+    workspace, app, executable = qa_engine("c-abi")
     server = ThreadingHTTPServer(("127.0.0.1", 0), Fixture)
     worker = threading.Thread(target=server.serve_forever, daemon=True)
     worker.start()
@@ -1774,7 +1803,7 @@ def main():
             ], check=True)
             build_gate()
             profile = workspace / f"profile-{kind}"
-            env = dict(os.environ, REARC_TEST_PORT=str(server.server_port), **{REQUIRE_TEST_SWITCHES_ENV: "1"})
+            env = host_environment(workspace, REARC_TEST_PORT=str(server.server_port), **{REQUIRE_TEST_SWITCHES_ENV: "1"})
             if off_screen:
                 env["REARC_HOST_REFUSES_ACTIVATION"] = "1"
             else:
@@ -1905,9 +1934,8 @@ def main():
                 netlog = workspace / f"netlog-{kind}{suffix}.json"
                 quiet_local_state(profile)
                 with log.open("wb") as output:
-                    result = subprocess.run(merge_disabled_features([
-                        "timeout", "-k", "5", scaled_timeout("300" if kind in ("freeze", "freeze_now") else "120" if kind in ("devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "helpers", "webui", "urls", "profiles", "migration", "dialogs", "files", "permissions", "context", "passwords", "display_capture", "dark_mode", "otr_actions", "otr_visibility", "boost_markers", "debugger_sessions", "agent_compat", "extension_tab_groups", "pending_address") else "45"), str(executable),
-                        f"--user-data-dir={profile}", "--use-mock-keychain", f"--log-net-log={netlog}",
+                    result = subprocess.run(host_command(app, profile, timeout=scaled_timeout("300" if kind in ("freeze", "freeze_now") else "120" if kind in ("devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "helpers", "webui", "urls", "profiles", "migration", "dialogs", "files", "permissions", "context", "passwords", "display_capture", "dark_mode", "otr_actions", "otr_visibility", "boost_markers", "debugger_sessions", "agent_compat", "extension_tab_groups", "pending_address") else "45"), switches=[
+                        f"--log-net-log={netlog}",
                         "--enable-logging=stderr",  # so an ignored test switch shows in the log (below)
                         # Chromium's "Your profile could not be opened correctly" is a modal alert on
                         # the screen that stops the host until its timeout. Without it the host's own
@@ -1951,7 +1979,7 @@ def main():
                         *(["--ignore-certificate-errors-spki-list=" + env["REARC_TEST_SPKI"],
                            "--disable-features=RWHVMacHasFocusReturnsFalseForNonKeyWindow"] if kind in ("autofill", "save") else []),
                         # Test-only memory ClientCertStore (debug builds only, also
-                        # requires --use-mock-keychain); no Keychain identity lookup.
+                        # requires the mock keychain); no Keychain identity lookup.
                         *(["--ignore-certificate-errors-spki-list=" + env["REARC_TEST_SPKI"],
                            f"--rearc-test-client-cert-dir={CLIENT_CERTS}", "--enable-logging=stderr"] if kind == "client_certificates" else []),
                         *(["--load-extension=" + env["REARC_EXTENSION_DIRS"],
@@ -2103,6 +2131,7 @@ def main():
             lsof.stopping.set()
         server.shutdown()
         server.server_close()
+    engine_probe.cleanup(workspace, keep=True)  # LaunchServices and the QA defaults domain; the files stay
     print(f"Native app and profiles retained at {workspace}", flush=True)
     if route_skips:
         raise SystemExit(f"NOT STARTED (IPv6 route to {IPV6_PROBE_ADDRESS}): {' '.join(route_skips)}")

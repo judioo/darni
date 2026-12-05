@@ -22,7 +22,8 @@ while [[ $# -gt 0 ]]; do
   shift
 done
 printf 'open:%s\n' "$app" >> "$TEST_LOG"
-env "${envs[@]}" "$app/Contents/MacOS/ReArc" "$@" >>"$out" 2>&1 &
+# OPEN_DELAY: the process appears that long after `open` returns, as a slow launch would.
+( sleep "${OPEN_DELAY:-0}"; exec env "${envs[@]}" "$app/Contents/MacOS/ReArc" "$@" ) >>"$out" 2>&1 &
 exit 0
 """
 
@@ -109,6 +110,21 @@ class CheckSafeBrowsingTests(unittest.TestCase):
             result, _, _ = self.run_check(Path(temp), timeout="10", STUB_EXIT="3")
             self.assertNotEqual(result.returncode, 0)
             self.assertTrue("did not appear" in result.stderr or "exited before" in result.stderr, result.stderr)
+
+    def test_waits_for_an_instance_that_appears_late(self):
+        # The first look finds no process: under pipefail the empty grep once ended the script
+        # at once, status 1, nothing said (the flaky early-exit test, 2026-12-05).
+        with tempfile.TemporaryDirectory(prefix="rearc-sb-test-") as temp:
+            result, calls, _ = self.run_check(Path(temp), OPEN_DELAY="2", STUB_DELAY="1")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("PASS: phishing and malware lists stored", result.stdout)
+            self.assertIn("terminated", calls)
+
+    def test_an_instance_that_never_appears_is_said_so(self):
+        with tempfile.TemporaryDirectory(prefix="rearc-sb-test-") as temp:
+            result, _, _ = self.run_check(Path(temp), OPEN_DELAY="2", STUB_EXIT="3")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("did not appear", result.stderr)
 
 
     def test_a_shipped_bundle_is_refused_before_anything_launches(self):

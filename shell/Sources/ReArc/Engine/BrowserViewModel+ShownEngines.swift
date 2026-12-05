@@ -36,7 +36,17 @@ extension BrowserViewModel {
     /// (`IncomingLinkCommit`): showing it never loads its empty page over the link's load, or over
     /// the error page of a link that failed.
     func loadStoredPageIfNeeded(_ engine: any WebEngine, for tab: Tab) {
-        guard engine.currentURL != tab.url, !engine.hasPendingLoad, !incomingLinkWaits(tab.id) else { return }
-        engine.load(tab.url)
+        // A tab waiting for a link's page keeps the engine's load (or the link's error page); its
+        // saved address is the empty page, never an AI page.
+        guard !incomingLinkWaits(tab.id) else { return }
+        var url = tab.url
+        if NavigationURLPolicy.isRefusedAIPage(url) {
+            // A tab kept on one of Chromium's AI pages (restored, synced, from an older build)
+            // becomes a blank tab: Darni never opens one (security NA-01).
+            url = URL(string: "about:blank")!
+            store.updateTab(tab.id, title: "New Tab", url: url)
+        }
+        guard engine.currentURL != url, !engine.hasPendingLoad else { return }
+        engine.load(url)
     }
 }
