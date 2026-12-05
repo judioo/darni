@@ -5,7 +5,10 @@
 #   1. `swift test` writes the real scripts and the fixture pages to a scratch folder.
 #   2. check-reader-engine.mjs serves the pages on 127.0.0.1 and runs the scripts in an
 #      isolated world of each page in the engine out dir's Chromium, headless, on a scratch
-#      profile that can reach loopback only.
+#      profile that can reach loopback only. The engine starts through the shared launcher
+#      (engine_probe.py, security 12-05): a QA copy with its one QA identifier (engine_probe.QA_ID) under
+#      ~/Library/Caches/rearc-qa/, mock keychain, basic password store, a scratch profile and
+#      home folder, and the feature lists a shipped Darni's engine starts with.
 #   3. `swift test` puts Chromium's answers through ReaderExtraction and the sanitiser.
 #
 # Usage: scripts/check-reader-engine.sh [--out-dir <engine out dir>] [--skip-build]
@@ -26,22 +29,23 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --out-dir) OUT_DIR="$2"; shift 2 ;;
     --skip-build) SKIP_BUILD="--skip-build"; shift ;;
-    -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
     *) echo "check-reader-engine: unknown argument $1" >&2; exit 2 ;;
   esac
 done
-CHROMIUM="$OUT_DIR/Chromium.app/Contents/MacOS/Chromium"
-[[ -x $CHROMIUM ]] || { echo "check-reader-engine: no Chromium in $OUT_DIR" >&2; exit 2; }
+ENGINE_APP="$OUT_DIR/Chromium.app"
+ENGINE_PROBE="$SHELL_DIR/scripts/engine_probe.py"
+[[ -f $ENGINE_APP/Contents/Info.plist ]] || { echo "check-reader-engine: no Chromium in $OUT_DIR" >&2; exit 2; }
 command -v node >/dev/null || { echo "check-reader-engine: node is needed" >&2; exit 2; }
 
-# Scratch outside the repository and outside any session's temporary folder; removed on exit.
-SCRATCH="$(mktemp -d "$HOME/Library/Caches/darni-reader-check.XXXXXX")"
+# Scratch under ~/Library/Caches/rearc-qa/ (the launcher's), outside the repository; removed on exit.
+SCRATCH="$(python3 -I "$ENGINE_PROBE" scratch --name reader-check)"
 # `swift test` rewrites Package.resolved without the Sparkle pin. Put it back on every exit,
 # a failed one too, unless it already had changes of its own (check-webkit.sh's rule).
 resolved_was_clean=0
 if git -C "$SHELL_DIR" diff --quiet -- Package.resolved 2>/dev/null; then resolved_was_clean=1; fi
 finish() {
-  rm -rf "$SCRATCH"
+  python3 -I "$ENGINE_PROBE" cleanup "$SCRATCH" || true
   if [[ $resolved_was_clean == 1 ]] && ! git -C "$SHELL_DIR" diff --quiet -- Package.resolved 2>/dev/null; then
     git -C "$SHELL_DIR" checkout -- Package.resolved
   fi
@@ -55,8 +59,9 @@ DARNI_READER_DUMP_DIR="$SCRATCH/fixtures" swift test $SKIP_BUILD \
   || { tail -30 "$SCRATCH/dump.log"; exit 1; }
 [[ -s $SCRATCH/fixtures/extraction.js ]] || { echo "check-reader-engine: the scripts were not written" >&2; tail -30 "$SCRATCH/dump.log"; exit 1; }
 
-echo "==> running them in $OUT_DIR"
-node "$SHELL_DIR/scripts/check-reader-engine.mjs" --chromium "$CHROMIUM" --fixtures "$SCRATCH/fixtures" \
+echo "==> running them in a QA copy of $OUT_DIR's engine"
+COPY="$(python3 -I "$ENGINE_PROBE" copy --app "$ENGINE_APP" --name reader-check --into "$SCRATCH")" || exit 2
+node "$SHELL_DIR/scripts/check-reader-engine.mjs" --engine-probe "$ENGINE_PROBE" --app "$COPY" --fixtures "$SCRATCH/fixtures" \
   --profile "$SCRATCH/profile" --out "$SCRATCH/answers"
 
 echo "==> sanitising the engine's answers"

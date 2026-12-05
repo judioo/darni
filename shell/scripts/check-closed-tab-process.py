@@ -8,7 +8,8 @@ Closing heavy tabs then freed nothing for half a minute (owner, 2026-12-03), so 
 off (`disabledEngineFeatureNames` in ChromiumLaunchArguments.swift). The testing config changes
 at every pin: run this at each one, with nothing on screen and nothing leaving this Mac.
 
-  1. "darni":   the engine out dir's Chromium, headless, on an empty scratch profile, with the
+  1. "darni":   the engine out dir's Chromium (a QA copy, through engine_probe.py), headless, on an
+                empty scratch profile, with the
                 --enable-features and --disable-features of ChromiumLaunchArguments.swift (read
                 from the source, so the check follows the list). A local page fills --megabytes
                 of memory; its tab is closed; the page's renderer must be gone within --within
@@ -21,8 +22,10 @@ Only loopback is reached: the launch carries --host-resolver-rules="MAP * ~NOTFO
 127.0.0.1", which no option removes; the scratch profile starts with Secure DNS off; there is no
 launch when this Mac has a route to the resolver's IPv6 probe address (security
 PRE-tab-117-no-ipv6-probe.md); the launch is stopped if the engine says it dropped a switch. The
-engine runs with a scratch home folder, so it reads and writes no preferences of the person's own
-Darni (the out dir's Chromium has Darni's bundle identifier). The tab is opened and closed over
+engine starts through the shared launcher (engine_probe.py, security 12-05): a QA copy with its
+one QA identifier (engine_probe.QA_ID) under ~/Library/Caches/rearc-qa/, mock keychain, basic password store, a
+scratch profile and home folder, so it reaches no preferences or Keychain item of the person's
+own Darni (the out dir's Chromium has Darni's bundle identifier). The tab is opened and closed over
 the engine's own debugging port on 127.0.0.1, which only this out-dir launcher accepts
 (ReArcEngineRun drops it in every release engine).
 
@@ -32,8 +35,8 @@ Usage: scripts/heavy-job.sh closed-tab -- python3 scripts/check-closed-tab-proce
   --megabytes N     what the page holds (default 200)
   --within S        "darni": seconds the renderer may take to end (default 5)
   --only RUN        darni or control: one launch only
-  --scratch DIR     keep the profiles and logs there (default: a folder in ~/Library/Caches,
-                    removed on exit)
+  --scratch DIR     keep the copy, profiles and logs there; under ~/Library/Caches/rearc-qa/
+                    (default: a new folder there, removed on exit)
 Exit status: 0 both verdicts as expected; 1 "darni" failed (a closed tab's renderer stayed);
              2 wrong usage or no engine; 3 not launched (a route to the probe address exists) or
              stopped (a switch was dropped); 4 the control did not keep the renderer (the study
@@ -48,7 +51,6 @@ import shutil
 import signal
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import urllib.parse
@@ -56,15 +58,15 @@ import urllib.request
 
 import importlib.util as _importlib_util
 
-# The shell's feature lists, read once for every script (launch_features.py; loaded by path for python3 -I).
-_spec = _importlib_util.spec_from_file_location("launch_features", os.path.join(os.path.dirname(os.path.abspath(__file__)), "launch_features.py"))
-launch_features = _importlib_util.module_from_spec(_spec)
-_spec.loader.exec_module(launch_features)
+# The one engine launcher (security 12-05) and, through it, the shell's feature lists (loaded by path for python3 -I).
+_spec = _importlib_util.spec_from_file_location("engine_probe", os.path.join(os.path.dirname(os.path.abspath(__file__)), "engine_probe.py"))
+engine_probe = _importlib_util.module_from_spec(_spec)
+_spec.loader.exec_module(engine_probe)
+launch_features = engine_probe.launch_features
 
 NAME = "check-closed-tab-process"
-SHELL_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+QA_NAME = "closed-tab"
 KEEP_ALIVE_FEATURES = ["TransientKeepAlivePolicy"]
-PROBE_ADDRESS = "2001:4860:4860::8888"
 CONTROL_SECONDS = 10
 
 PAGE = b"""<!doctype html><meta charset=utf-8><title>loading</title><body><script>
@@ -74,11 +76,6 @@ for (let i = 0; i < megabytes; i++) { const a = new Uint8Array(1 << 20); for (le
 document.title = 'ready';
 </script></body>
 """
-
-
-def main_checkout():
-    common = subprocess.check_output(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=SHELL_DIR, text=True).strip()
-    return os.path.dirname(common)
 
 
 def feature_lists():
@@ -111,19 +108,20 @@ class Fixture(http.server.BaseHTTPRequestHandler):
 
 
 class Engine:
-    def __init__(self, chromium, folder, enabled, disabled):
-        for name in ("profile", "home", "crashes"):
-            os.makedirs(os.path.join(folder, name))
+    def __init__(self, copy, folder, drop_disabled=()):
+        os.makedirs(os.path.join(folder, "profile"))
         with open(os.path.join(folder, "profile", "Local State"), "w") as state:
             state.write('{"dns_over_https":{"mode":"off"}}')  # Secure DNS off before the first start
         self.log_path = os.path.join(folder, "engine.log")
-        environment = dict(os.environ, CFFIXED_USER_HOME=os.path.join(folder, "home"), BREAKPAD_DUMP_LOCATION=os.path.join(folder, "crashes"))
         self.log = open(self.log_path, "w")
+        # The shared launcher: QA copy, mock keychain, basic password store, scratch profile and
+        # home, and the feature lists a shipped Darni's engine starts with (less a control's).
         self.process = subprocess.Popen(
-            [chromium, "--headless=new", "--user-data-dir=" + os.path.join(folder, "profile"), "--no-first-run", "--use-mock-keychain",
-             "--enable-logging=stderr", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1", "--remote-debugging-port=0",
-             "--enable-features=" + ",".join(enabled), "--disable-features=" + ",".join(disabled), "about:blank"],
-            env=environment, stdout=self.log, stderr=subprocess.STDOUT)
+            engine_probe.command(copy, os.path.join(folder, "profile"), [
+                "--headless=new", "--no-first-run", "--enable-logging=stderr",
+                "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1", "--remote-debugging-port=0", "about:blank"],
+                drop_disabled=drop_disabled),
+            env=engine_probe.environment(folder), stdout=self.log, stderr=subprocess.STDOUT)
         port_file = os.path.join(folder, "profile", "DevToolsActivePort")
         deadline = time.time() + 30
         while not os.path.exists(port_file):
@@ -177,22 +175,12 @@ class Engine:
         self.log.close()
 
 
-def route_guard(run):
-    answer = subprocess.run(["route", "-n", "get", "-inet6", PROBE_ADDRESS], capture_output=True, text=True)
-    text = answer.stdout + answer.stderr  # `route` exits 0 either way: only "not in table" allows the launch
-    if "not in table" not in text:
-        print("%s: NOT LAUNCHED (%s): this Mac has a route to %s, so the engine's IPv6 probe would reach the network" % (NAME, run, PROBE_ADDRESS),
-              file=sys.stderr)
-        sys.exit(3)
-    print('route guard (%s): no route to %s ("not in table")' % (run, PROBE_ADDRESS))
-
-
-def run(name, chromium, scratch, fixture_port, megabytes, within, enabled, disabled):
+def run(name, copy, scratch, fixture_port, megabytes, within, drop_disabled=()):
     """One launch: (seconds the page's renderer took to end, or None if it still ran when the watch ended)."""
     folder = os.path.join(scratch, name)
     shutil.rmtree(folder, ignore_errors=True)
-    route_guard(name)
-    engine = Engine(chromium, folder, enabled, disabled)
+    engine_probe.route_guard(NAME, name)
+    engine = Engine(copy, folder, drop_disabled)
     try:
         time.sleep(2)
         before = engine.renderers()
@@ -231,21 +219,30 @@ def main():
     if options.help:
         print(__doc__)
         return 0
-    out_dir = options.out_dir or os.path.join(main_checkout(), "engine/chromium/src/out/ReArc-codecs-arm64")
-    chromium = os.path.join(out_dir, "Chromium.app/Contents/MacOS/Chromium")
-    if not os.access(chromium, os.X_OK):
+    out_dir = options.out_dir or str(engine_probe.default_out_dir())
+    app = os.path.join(out_dir, "Chromium.app")
+    if not os.path.isfile(os.path.join(app, "Contents/Info.plist")):
         print("%s: no Chromium in %s" % (NAME, out_dir), file=sys.stderr)
         return 2
-    enabled, disabled = feature_lists()
+    _, disabled = feature_lists()
     missing = [feature for feature in KEEP_ALIVE_FEATURES if feature not in disabled]
     if missing:
         print("%s: FAIL: ChromiumLaunchArguments.swift does not turn %s off" % (NAME, ", ".join(missing)), file=sys.stderr)
         return 1
 
     remove_scratch = options.scratch is None
-    scratch = options.scratch or tempfile.mkdtemp(prefix="darni-closed-tab.", dir=os.path.expanduser("~/Library/Caches"))
+    if options.scratch and not engine_probe.under_scratch_root(options.scratch):
+        print("%s: --scratch must be under %s" % (NAME, engine_probe.SCRATCH_ROOT), file=sys.stderr)
+        return 2
+    scratch = options.scratch or str(engine_probe.scratch(QA_NAME))
     os.makedirs(scratch, exist_ok=True)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    copy = os.path.join(scratch, "Chromium.app")
+    if os.path.isdir(copy) and not engine_probe.is_qa_copy(copy):
+        print("%s: %s is not a QA copy" % (NAME, copy), file=sys.stderr)
+        return 2
+    if not os.path.isdir(copy):
+        copy = str(engine_probe.qa_copy(app, scratch, QA_NAME))
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Fixture)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     versions = os.path.join(out_dir, "Chromium.app/Contents/Frameworks/Chromium Framework.framework/Versions")
@@ -253,15 +250,14 @@ def main():
     status = 0
     try:
         if options.only != "control":
-            ended = run("darni", chromium, scratch, server.server_address[1], options.megabytes, options.within, enabled, disabled)
+            ended = run("darni", copy, scratch, server.server_address[1], options.megabytes, options.within)
             if ended is None:
                 print("darni: FAIL: the closed tab's renderer still ran %.0f s after the close" % options.within)
                 status = 1
             else:
                 print("darni: PASS: the closed tab's renderer ended %.1f s after the close" % ended)
         if options.only != "darni" and status == 0:
-            control = [feature for feature in disabled if feature not in KEEP_ALIVE_FEATURES]
-            ended = run("control", chromium, scratch, server.server_address[1], options.megabytes, options.within, enabled, control)
+            ended = run("control", copy, scratch, server.server_address[1], options.megabytes, options.within, KEEP_ALIVE_FEATURES)
             if ended is None:
                 print("control: PASS: without %s in the off list the renderer still ran %d s after the close"
                       % (", ".join(KEEP_ALIVE_FEATURES), CONTROL_SECONDS))
@@ -271,8 +267,7 @@ def main():
                 status = 4
     finally:
         server.shutdown()
-        if remove_scratch:
-            shutil.rmtree(scratch, ignore_errors=True)
+        engine_probe.cleanup(scratch, keep=not remove_scratch)
     return status
 
 

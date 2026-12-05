@@ -1,22 +1,27 @@
 // What Chromium's own capture of a tab tells the page it captures (engine patch tab/102).
 //
 // The stock launcher of an engine out dir, headless, on a scratch profile, loopback only: no
-// window, no input. One tab asks (getDisplayMedia, the tab chosen by its title), another tab in
+// window, no input. It starts through the shared launcher (shell/scripts/engine_probe.py, security
+// 12-05): a QA copy with its one QA identifier (engine_probe.QA_ID) under ~/Library/Caches/rearc-qa/, mock
+// keychain, basic password store, scratch profile and home, the shipped feature lists. One tab asks (getDisplayMedia, the tab chosen by its title), another tab in
 // the background is shared. Printed: the shared page's state before, during and after.
 //
-//   node engine/tests/headless_tab_capture.mjs <out dir>/Chromium.app/Contents/MacOS/Chromium <scratch dir>
+//   node engine/tests/headless_tab_capture.mjs <out dir>/Chromium.app [--keep] [switches]
 //
 // The stock launcher is no bridge host: its tabs have Chrome's delegate, so this shows Chromium's
 // behaviour with and without the patch alike (document.hidden true -> false -> true and two
 // visibilitychange events on 156.0.8078.114). The bridge's own behaviour is checked by
 // c_abi_display_capture_host.mm.
 import http from 'node:http';
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
-const [app, scratch, ...flags] = process.argv.slice(2);
-const extra = flags.filter(f => f.startsWith('--'));
+const [app, ...flags] = process.argv.slice(2);
+const keep = flags.includes('--keep');
+const extra = flags.filter(f => f.startsWith('--') && f !== '--keep');
+const PROBE = path.join(path.dirname(new URL(import.meta.url).pathname), '../../shell/scripts/engine_probe.py');
+const probe = (...words) => execFileSync('python3', ['-I', PROBE, ...words], { encoding: 'utf8' }).trim();
 
 const PAGE = `<!doctype html><html><head><title>TITLE</title></head>
 <body style="margin:0;background:#2a6"><div id="box" style="width:50px;height:50px;background:#fff"></div><script>
@@ -61,20 +66,22 @@ const server = http.createServer((req, res) => {
 await new Promise(r => server.listen(0, '127.0.0.1', r));
 const base = `http://127.0.0.1:${server.address().port}`;
 
-fs.rmSync(scratch, { recursive: true, force: true });
-fs.mkdirSync(scratch, { recursive: true });
-const child = spawn(app, ['--headless=new', `--user-data-dir=${scratch}/profile`, '--no-first-run', '--use-mock-keychain',
-  '--remote-debugging-port=0', '--disable-background-networking', '--disable-component-update',
+const scratch = probe('scratch', '--name', 'tab-capture');
+const copy = probe('copy', '--app', app, '--name', 'tab-capture', '--into', scratch);
+console.log(`scratch: ${scratch}`);
+// The launcher becomes the engine (exec), so `child` is the engine.
+const child = spawn('python3', ['-I', PROBE, 'exec', '--app', copy, '--profile', `${scratch}/profile`, '--',
+  '--headless=new', '--no-first-run', '--remote-debugging-port=0', '--disable-background-networking', '--disable-component-update',
   '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', '--auto-select-tab-capture-source-by-title=capture-target',
   '--enable-logging=stderr', ...extra, 'about:blank'],
-  { env: { ...process.env, BREAKPAD_DUMP_LOCATION: `${scratch}/crashes` }, stdio: ['ignore', 'ignore', fs.openSync(`${scratch}/chromium.log`, 'w')] });
+  { stdio: ['ignore', 'ignore', fs.openSync(`${scratch}/chromium.log`, 'w')] });
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 let port;
 for (let i = 0; i < 100 && !port; i++) {
   await sleep(200);
   try { port = fs.readFileSync(path.join(scratch, 'profile/DevToolsActivePort'), 'utf8').split('\n'); } catch {}
 }
-if (!port) { child.kill(); throw new Error('no DevTools port'); }
+if (!port) { child.kill(); probe('cleanup', ...(keep ? ['--keep'] : []), scratch); throw new Error('no DevTools port'); }
 const ws = new WebSocket(`ws://127.0.0.1:${port[0]}${port[1]}`);
 await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; });
 let id = 0; const waiting = new Map();
@@ -117,4 +124,6 @@ try {
   await sleep(500);
   child.kill();
   server.close();
+  await sleep(500);
+  probe('cleanup', ...(keep ? ['--keep'] : []), scratch);
 }
