@@ -33,6 +33,20 @@ extension BrowserViewModel {
         return mediaControls.strips(visibleTabIDs: visibleTabIDs(in: window), suppressed: suppressed)
     }
 
+    /// The strips follow the media snapshots, and the clock where a tab
+    /// sounds with no media session: its strip comes once the sound has
+    /// lasted and goes a while after it stops
+    /// (`MediaControlsModel.soundOnlyAfter`, `.soundOnlyLinger`), so the
+    /// model says when to look again.
+    func followMediaControls(now: Date = Date()) {
+        mediaControlsRecheck?.cancel()
+        mediaControlsRecheck = nil
+        guard let next = mediaControls.update(media: mediaStateByTab, now: now) else { return }
+        let work = DispatchWorkItem { [weak self] in self?.followMediaControls() }
+        mediaControlsRecheck = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0.05, next.timeIntervalSince(now)), execute: work)
+    }
+
     /// Tabs using the camera or microphone that this window isn't showing:
     /// each gets a call card above the strips (Arc's Meet card).
     func callCards(in window: SidebarWindowID?) -> [Tab.ID] {
@@ -210,6 +224,8 @@ extension BrowserViewModel {
             favicon: favicon(for: tab),
             faviconToken: tab.faviconToken,
             isPlaying: video?.isPlaying ?? media.isPlaying,
+            // Sound with no media session has nothing the engine can pause.
+            canPlayPause: media.isPlaying || media.isPaused || video != nil,
             isMuted: isUserMuted(tabID),
             canPreviousTrack: media.canPreviousTrack || video?.canSkipTracks.previous == true,
             canNextTrack: media.canNextTrack || video?.canSkipTracks.next == true,

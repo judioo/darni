@@ -86,13 +86,15 @@ final class BrowserViewModel {
 
     var mediaStateByTab: [Tab.ID: WebMediaState] = [:] {
         didSet {
-            mediaControls.update(media: mediaStateByTab)
+            followMediaControls()
             notePlaybackChanges(from: oldValue)
             reconcileLivePlacements()
         }
     }
-    /// Arc's sidebar media strips (wave 32), following `mediaStateByTab`.
+    /// Arc's sidebar media strips (wave 32), following `mediaStateByTab` (`followMediaControls`).
     var mediaControls = MediaControlsModel()
+    /// The next look at the strips that only the clock brings: sound with no media session.
+    @ObservationIgnored var mediaControlsRecheck: DispatchWorkItem?
     /// The floating PiP panel for a live video (Arc mode, or popped out).
     @ObservationIgnored lazy var livePanel = MainActor.assumeIsolated { LiveVideoPanelController(model: self) }
     /// Where each tab's live video shows (Chromium `pip_embedded`).

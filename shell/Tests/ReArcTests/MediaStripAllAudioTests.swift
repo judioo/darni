@@ -124,4 +124,42 @@ final class MediaStripAllAudioTests: XCTestCase {
         f.model.mediaStateByTab[f.secondVideo.id] = WebMediaState(isPaused: true)
         XCTAssertEqual(keysTab(), f.shop.id, "the shop's page, though a video site's tab still plays")
     }
+    // MARK: Sound with no media session
+
+    @MainActor
+    func testATabThatOnlySoundsGetsAPlayerThatMutesItAndGoesBackToIt() throws {
+        let f = makeFixture()
+        f.model.mediaStateByTab[f.shop.id] = WebMediaState(isAudible: true)
+        XCTAssertEqual(f.model.mediaStrips(in: nil), [], "not at the first sound")
+        XCTAssertNotNil(f.model.mediaControlsRecheck, "the model looks again by itself when the sound has lasted")
+        f.model.followMediaControls(now: Date().addingTimeInterval(MediaControlsModel.soundOnlyAfter + 0.5))
+        XCTAssertEqual(f.model.mediaStrips(in: nil), [f.shop.id])
+        XCTAssertNil(f.model.mediaControlsRecheck, "and has nothing more to wait for")
+
+        let info = try XCTUnwrap(f.model.mediaStripInfo(for: f.shop.id))
+        XCTAssertEqual(info.title, "An album")
+        XCTAssertFalse(info.canPlayPause, "no session: nothing to pause")
+        XCTAssertEqual(DarniMenuTesting.titles(MediaStripMenu.items(for: info, model: f.model)),
+                       ["Back to Tab", "Mute", "—", "Close Mini Player"])
+        f.model.goToMediaTab(f.shop.id)
+        XCTAssertEqual(f.model.store.selectedTabID, f.shop.id)
+    }
+
+    func testAPlayersPlayButtonWorksOnlyWithASession() throws {
+        let f = makeFixture()
+        f.model.mediaStateByTab[f.firstVideo.id] = video
+        XCTAssertTrue(try XCTUnwrap(f.model.mediaStripInfo(for: f.firstVideo.id)).canPlayPause)
+        f.model.mediaStateByTab[f.firstVideo.id] = WebMediaState(isPaused: true)
+        XCTAssertTrue(try XCTUnwrap(f.model.mediaStripInfo(for: f.firstVideo.id)).canPlayPause, "paused: Play brings it back")
+    }
+
+    /// A call's far end is sound with no session too, and a call has its card, not a strip.
+    func testACallThatSoundsKeepsItsCallCard() {
+        let f = makeFixture()
+        f.model.captureStateByTab[f.shop.id] = MediaCaptureState(isCapturingVideo: false, isCapturingAudio: true)
+        f.model.mediaStateByTab[f.shop.id] = WebMediaState(isAudible: true)
+        f.model.followMediaControls(now: Date().addingTimeInterval(MediaControlsModel.soundOnlyAfter + 0.5))
+        XCTAssertEqual(f.model.mediaStrips(in: nil), [])
+        XCTAssertEqual(f.model.callCards(in: nil), [f.shop.id])
+    }
 }

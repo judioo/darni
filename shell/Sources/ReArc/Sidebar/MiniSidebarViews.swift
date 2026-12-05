@@ -664,9 +664,10 @@ struct MiniMediaColumn: View {
             }
             ForEach(strips) { info in
                 MiniMediaTile(favicon: info.favicon, token: info.faviconToken,
-                              badge: info.isPlaying ? (info.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill") : "pause.fill",
-                              badgeTint: nil, help: "\(info.title)\n\(info.location)\nClick to \(info.isPlaying ? "pause" : "play")",
-                              menuLabel: MediaStripMenu.label(for: info), action: { model.mediaTogglePlayPause(info.id) }) {
+                              badge: info.miniBadge,
+                              badgeTint: nil, help: "\(info.title)\n\(info.location)\n\(info.miniClickHelp)",
+                              menuLabel: MediaStripMenu.label(for: info),
+                              action: { info.canPlayPause ? model.mediaTogglePlayPause(info.id) : model.toggleMute(info.id) }) {
                     MediaStripMenu.items(for: info, model: model)
                 }
                 .transition(MediaStackMotion.card(reduceMotion: reduceMotion))

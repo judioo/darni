@@ -149,6 +149,93 @@ final class Wave32MediaControlsTests: XCTestCase {
                        ids.min { $0.uuidString < $1.uuidString })
     }
 
+    // MARK: - Sound with no media session
+
+    private let soundOnly = WebMediaState(isAudible: true)
+
+    func testSoundWithNoSessionGetsAStripOnceItHasLasted() {
+        let start = Date(timeIntervalSinceReferenceDate: 1_000)
+        var model = MediaControlsModel()
+        let next = model.update(media: [a: soundOnly], now: start)
+        XCTAssertEqual(model.strips(visibleTabIDs: []), [], "not at the first sound: a ping makes no strip")
+        XCTAssertEqual(next, start.addingTimeInterval(MediaControlsModel.soundOnlyAfter), "the model says when to look again")
+        XCTAssertNotNil(model.update(media: [a: soundOnly], now: start.addingTimeInterval(1.9)))
+        XCTAssertEqual(model.strips(visibleTabIDs: []), [])
+        XCTAssertNil(model.update(media: [a: soundOnly], now: start.addingTimeInterval(2)), "nothing left to wait for")
+        XCTAssertEqual(model.strips(visibleTabIDs: []), [a])
+        XCTAssertEqual(model.entries.first?.isSoundOnly, true)
+    }
+
+    func testAPingMakesNoStrip() {
+        let start = Date(timeIntervalSinceReferenceDate: 1_000)
+        var model = MediaControlsModel()
+        model.update(media: [a: soundOnly], now: start)
+        XCTAssertNil(model.update(media: [a: .silent], now: start.addingTimeInterval(1)), "over before it lasted: nothing to wait for")
+        model.update(media: [a: .silent], now: start.addingTimeInterval(10))
+        XCTAssertEqual(model.strips(visibleTabIDs: []), [])
+        // A second ping later starts its own count.
+        model.update(media: [a: soundOnly], now: start.addingTimeInterval(11))
+        model.update(media: [a: soundOnly], now: start.addingTimeInterval(12))
+        XCTAssertEqual(model.strips(visibleTabIDs: []), [])
+    }
+
+    func testASoundOnlyStripLingersAfterTheSoundStopsAndGoesWithItsTab() {
+        let start = Date(timeIntervalSinceReferenceDate: 1_000)
+        var model = MediaControlsModel()
+        model.update(media: [a: soundOnly], now: start)
+        model.update(media: [a: soundOnly], now: start.addingTimeInterval(2))
+        let quiet = start.addingTimeInterval(60)
+        XCTAssertEqual(model.update(media: [a: .silent], now: quiet), quiet.addingTimeInterval(MediaControlsModel.soundOnlyLinger))
+        XCTAssertEqual(model.strips(visibleTabIDs: []), [a], "sound that comes and goes keeps its strip")
+        XCTAssertNil(model.update(media: [a: soundOnly], now: quiet.addingTimeInterval(3)), "it sounds again: no deadline")
+        model.update(media: [a: .silent], now: quiet.addingTimeInterval(4))
+        model.update(media: [a: .silent], now: quiet.addingTimeInterval(8.9))
+        XCTAssertEqual(model.strips(visibleTabIDs: []), [a], "the linger counts from the last time it went quiet")
+        XCTAssertNil(model.update(media: [a: .silent], now: quiet.addingTimeInterval(9)))
+        XCTAssertEqual(model.strips(visibleTabIDs: []), [])
+
+        model.update(media: [b: soundOnly], now: start)
+        model.update(media: [b: soundOnly], now: start.addingTimeInterval(2))
+        model.update(media: [b: .silent], now: start.addingTimeInterval(3))
+        XCTAssertEqual(model.strips(visibleTabIDs: []), [b])
+        XCTAssertNil(model.update(media: [:], now: start.addingTimeInterval(3)))
+        XCTAssertEqual(model.strips(visibleTabIDs: []), [], "a closed tab's strip does not linger")
+    }
+
+    func testASessionThatEndsStillTakesItsStripAtOnce() {
+        let start = Date(timeIntervalSinceReferenceDate: 1_000)
+        var model = MediaControlsModel()
+        model.update(media: [a: playing], now: start)
+        XCTAssertEqual(model.entries.first?.isSoundOnly, false)
+        XCTAssertNil(model.update(media: [a: .silent], now: start.addingTimeInterval(1)))
+        XCTAssertEqual(model.strips(visibleTabIDs: []), [], "no linger for a session: only for sound alone")
+    }
+
+    func testASoundOnlyTabThatStartsASessionIsAnOrdinaryEntryAndTheNewest() {
+        let start = Date(timeIntervalSinceReferenceDate: 1_000)
+        var model = MediaControlsModel()
+        model.update(media: [a: soundOnly, b: playing], now: start)
+        model.update(media: [a: soundOnly, b: playing], now: start.addingTimeInterval(2))
+        XCTAssertEqual(model.strips(visibleTabIDs: []), [a, b], "sound that lasted is the most recent start")
+        model.update(media: [a: soundOnly, b: playing, c: playing], now: start.addingTimeInterval(3))
+        model.update(media: [a: playing, b: playing, c: playing], now: start.addingTimeInterval(4))
+        XCTAssertEqual(model.strips(visibleTabIDs: []), [a, c, b])
+        XCTAssertEqual(model.entries.first, MediaControlsModel.Entry(tabID: a))
+        XCTAssertNil(model.update(media: [a: .silent, b: playing, c: playing], now: start.addingTimeInterval(5)))
+        XCTAssertEqual(model.strips(visibleTabIDs: []), [c, b], "and ends as a session does")
+    }
+
+    /// Three tabs sound at once: two sessions and a page with none (the brief's "every audible tab").
+    func testEveryAudibleTabHasAStripSessionOrNot() {
+        let start = Date(timeIntervalSinceReferenceDate: 1_000)
+        var model = MediaControlsModel()
+        let media = [a: playing, b: WebMediaState(isPlaying: true, isAudible: true, title: "Named"), c: soundOnly]
+        model.update(media: media, now: start)
+        model.update(media: media, now: start.addingTimeInterval(MediaControlsModel.soundOnlyAfter))
+        XCTAssertEqual(Set(model.strips(visibleTabIDs: [])), [a, b, c])
+        XCTAssertEqual(model.strips(visibleTabIDs: []).first, c)
+    }
+
     func testAFloatingPanelSuppressesItsStripAndMinimizeBringsItBack() {
         var model = MediaControlsModel()
         model.update(media: [a: playing])

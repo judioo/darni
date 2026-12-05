@@ -4,17 +4,29 @@ import Foundation
 /// one entry per source tab with a media session. A tab gets an entry when it
 /// starts playing; the entry stays while the session lives, paused included.
 /// Ending the session, closing the tab or the strip's close button removes it.
+/// A tab that sounds with no session at all gets one after `soundOnlyAfter`.
 ///
 /// Every entry has a strip: none is dropped for a count. Up to Darni 2103
 /// the list was cut to the three most recently started, so a tab still
 /// playing lost its strip to three newer ones that were paused.
 public struct MediaControlsModel: Equatable, Sendable {
+    /// Sound from a page with no media session (Web Audio, a stream's far
+    /// end: nothing the engine can pause) gets a strip too, to mute it and
+    /// find its tab. It must last this long first, so a notification's ping
+    /// makes none.
+    public static let soundOnlyAfter: TimeInterval = 2
+    /// Such a strip stays this long after the sound stops, so sound that
+    /// comes and goes (a game's effects) does not make it come and go.
+    public static let soundOnlyLinger: TimeInterval = 5
+
     public struct Entry: Equatable, Sendable {
         public var tabID: UUID
         /// `userRequestedClose`: hidden until the tab starts playing again or
         /// moves to another item (Arc keys it on the media content: the next
         /// video of a playlist brings the strip back).
         public var isDismissed = false
+        /// Made for sound alone: its tab has had no media session playing.
+        public var isSoundOnly = false
     }
 
     /// Most recently started first. A tie (two tabs first seen playing in the
@@ -22,24 +34,55 @@ public struct MediaControlsModel: Equatable, Sendable {
     public private(set) var entries: [Entry] = []
     private var playing: Set<UUID> = []
     private var titles: [UUID: String] = [:]
+    /// Tabs that sound with nothing playing, since when.
+    private var heardSince: [UUID: Date] = [:]
+    /// Sound-only entries whose sound has stopped, since when.
+    private var quietSince: [UUID: Date] = [:]
 
     public init() {}
 
     /// Follows the engines' media snapshots. A tab missing from `media` was
-    /// closed or released, so its entry goes.
-    public mutating func update(media: [UUID: WebMediaState]) {
+    /// closed or released, so its entry goes. Returns when to call again
+    /// with the same snapshot, if only time will change the answer (sound
+    /// with no session: `soundOnlyAfter`, `soundOnlyLinger`).
+    @discardableResult
+    public mutating func update(media: [UUID: WebMediaState], now: Date = Date()) -> Date? {
         let startedNow = Set(media.filter { $0.value.isPlaying }.map(\.key))
         for id in startedNow.subtracting(playing).sorted(by: { $0.uuidString < $1.uuidString }) {
             entries.removeAll { $0.tabID == id }
             entries.insert(Entry(tabID: id), at: 0)
         }
         playing = startedNow
-        entries.removeAll { media[$0.tabID]?.hasSession != true }
+
+        let sounding = Set(media.filter { $0.value.isAudible && !$0.value.isPlaying }.map(\.key))
+        heardSince = heardSince.filter { sounding.contains($0.key) }
+        for id in sounding where heardSince[id] == nil { heardSince[id] = now }
+        for id in sounding.sorted(by: { $0.uuidString < $1.uuidString }) where !contains(id) {
+            if let since = heardSince[id], now.timeIntervalSince(since) >= Self.soundOnlyAfter {
+                entries.insert(Entry(tabID: id, isSoundOnly: true), at: 0)
+            }
+        }
+
+        // A session that ended takes its entry at once. Sound alone lingers, while its tab is open.
+        let quiet = Set(entries.filter { $0.isSoundOnly && media[$0.tabID] != nil && media[$0.tabID]?.hasSession != true }.map(\.tabID))
+        quietSince = quietSince.filter { quiet.contains($0.key) }
+        for id in quiet where quietSince[id] == nil { quietSince[id] = now }
+        entries.removeAll { entry in
+            guard media[entry.tabID]?.hasSession != true else { return false }
+            guard let since = quietSince[entry.tabID] else { return true }
+            return now.timeIntervalSince(since) >= Self.soundOnlyLinger
+        }
+        quietSince = quietSince.filter { contains($0.key) }
+
         for index in entries.indices where entries[index].isDismissed {
             let id = entries[index].tabID
             if let title = media[id]?.title, let before = titles[id], title != before { entries[index].isDismissed = false }
         }
         titles = media.compactMapValues(\.title)
+
+        let waiting = heardSince.filter { !contains($0.key) }.values.map { $0.addingTimeInterval(Self.soundOnlyAfter) }
+        let lingering = quietSince.values.map { $0.addingTimeInterval(Self.soundOnlyLinger) }
+        return (waiting + lingering).min()
     }
 
     /// The strip's close button (Arc "Close Mini Player").

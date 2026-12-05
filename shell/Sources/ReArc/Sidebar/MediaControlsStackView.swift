@@ -12,6 +12,10 @@ struct MediaStripInfo: Identifiable {
     let favicon: NSImage?
     let faviconToken: String
     let isPlaying: Bool
+    /// The page has a media session (or a live video) to play and pause. A
+    /// tab that only sounds (Web Audio) has none: its strip mutes it and
+    /// goes back to it, and its play button is dimmed.
+    let canPlayPause: Bool
     let isMuted: Bool
     let canPreviousTrack: Bool
     let canNextTrack: Bool
@@ -21,6 +25,17 @@ struct MediaStripInfo: Identifiable {
 
     /// "Open Picture in Picture": the panel was minimized, or the video can enter PiP.
     var offersPictureInPicture: Bool { videoMoves.contains(.pictureInPicture) }
+
+    // The mini sidebar's icon: its badge, what a click does and the line that says so.
+    var miniBadge: String {
+        if canPlayPause, !isPlaying { return "pause.fill" }
+        return isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill"
+    }
+
+    var miniClickHelp: String {
+        guard canPlayPause else { return "Click to \(isMuted ? "unmute" : "mute")" }
+        return "Click to \(isPlaying ? "pause" : "play")"
+    }
 }
 
 /// A strip's menu (right-click, VoiceOver's Show Menu, ⌃Return): the tab, its
@@ -33,10 +48,10 @@ enum MediaStripMenu {
 
     static func items(for info: MediaStripInfo, model: BrowserViewModel) -> [DarniMenuItem] {
         let id = info.id
-        var items = [
-            DarniMenuItem("Back to Tab") { [weak model] in model?.goToMediaTab(id) },
-            DarniMenuItem(info.isPlaying ? "Pause" : "Play") { [weak model] in model?.mediaTogglePlayPause(id) },
-        ]
+        var items = [DarniMenuItem("Back to Tab") { [weak model] in model?.goToMediaTab(id) }]
+        if info.canPlayPause {
+            items.append(DarniMenuItem(info.isPlaying ? "Pause" : "Play") { [weak model] in model?.mediaTogglePlayPause(id) })
+        }
         if info.canPreviousTrack { items.append(DarniMenuItem("Previous Track") { [weak model] in model?.mediaPreviousTrack(id) }) }
         if info.canNextTrack { items.append(DarniMenuItem("Next Track") { [weak model] in model?.mediaNextTrack(id) }) }
         items.append(DarniMenuItem(info.isMuted ? "Unmute" : "Mute") { [weak model] in model?.toggleMute(id) })
@@ -336,7 +351,7 @@ struct MediaStripRow: View {
                     }
                     .frame(width: pitch)
                     MediaStripButton(systemName: info.isPlaying ? "pause.fill" : "play.fill", size: 12,
-                                     help: info.isPlaying ? "Pause" : "Play") { model.mediaTogglePlayPause(info.id) }
+                                     help: info.isPlaying ? "Pause" : "Play", enabled: info.canPlayPause) { model.mediaTogglePlayPause(info.id) }
                         .accessibilityIdentifier(info.isPlaying ? "mediaControlsPauseButton" : "mediaControlsPlayButton")
                         .frame(width: pitch)
                     MediaStripButton(systemName: "forward.end.fill", size: 11, help: "Next", enabled: info.canNextTrack) {
