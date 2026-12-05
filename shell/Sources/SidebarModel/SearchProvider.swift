@@ -10,7 +10,8 @@ public struct SearchProvider: Codable, Hashable, Sendable {
     public var keyword: String
     /// Search URL with `%s` where the terms go.
     public var searchTemplate: String
-    /// OpenSearch suggestions URL with `%s`; nil when the engine has none.
+    /// Suggestions URL with `%s`; nil when the engine has none. Its answer is read as
+    /// `suggestFormat` says.
     public var suggestTemplate: String?
 
     public init(id: String, name: String, keyword: String, searchTemplate: String, suggestTemplate: String? = nil) {
@@ -102,7 +103,7 @@ public struct SearchProvider: Codable, Hashable, Sendable {
     public static let google = SearchProvider(
         id: "google", name: "Google", keyword: "google.com",
         searchTemplate: "https://www.google.com/search?q=%s",
-        suggestTemplate: "https://www.google.com/complete/search?client=firefox&q=%s"
+        suggestTemplate: "https://www.google.com/complete/search?output=toolbar&q=%s"
     )
     public static let bing = SearchProvider(
         id: "bing", name: "Bing", keyword: "bing.com",
@@ -121,6 +122,11 @@ public struct SearchProvider: Codable, Hashable, Sendable {
     )
 
     /// The WebKit path's choices; DuckDuckGo stays the default, as before wave 23.
+    ///
+    /// A suggest address carries the typed text and at most one fixed key that names the
+    /// answer's format (`SearchSuggestionFormat`). It carries no client, partner or referral
+    /// code (security, 2026-12-05: Google's was `client=firefox`, another browser's name).
+    /// `Wave23ModelTests` pins every address and its keys. A new key is security's to review.
     public static let builtIn: [SearchProvider] = [.duckDuckGo, .google, .bing, .ecosia, .brave]
 }
 
@@ -153,25 +159,5 @@ public struct SearchProviderPreference: Equatable, Sendable {
     public func save(to defaults: UserDefaults) {
         defaults.set(providerID, forKey: Self.providerKey)
         defaults.set(suggestionsEnabled, forKey: Self.suggestionsKey)
-    }
-}
-
-/// Parses an OpenSearch suggestions response, `["terms", ["s1", "s2", …], …]`,
-/// which every built-in provider's suggest endpoint returns.
-public enum SearchSuggestionParser {
-    public static let limit = 6
-
-    public static func parse(_ data: Data, limit: Int = limit) -> [String] {
-        guard let array = (try? JSONSerialization.jsonObject(with: data)) as? [Any], array.count >= 2,
-              let items = array[1] as? [Any] else { return [] }
-        var seen: Set<String> = []
-        var output: [String] = []
-        for case let text as String in items {
-            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, seen.insert(trimmed.lowercased()).inserted else { continue }
-            output.append(trimmed)
-            if output.count == limit { break }
-        }
-        return output
     }
 }

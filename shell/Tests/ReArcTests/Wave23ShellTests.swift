@@ -12,9 +12,9 @@ private final class FakeFetch: SuggestFetch {
 private final class FakeSuggestFetcher: SuggestFetching {
     var urls: [URL] = []
     var fetches: [FakeFetch] = []
-    var completions: [(Data?) -> Void] = []
+    var completions: [(SuggestAnswer?) -> Void] = []
 
-    func fetch(_ url: URL, completion: @escaping (Data?) -> Void) -> SuggestFetch {
+    func fetch(_ url: URL, completion: @escaping (SuggestAnswer?) -> Void) -> SuggestFetch {
         urls.append(url)
         let fetch = FakeFetch()
         fetches.append(fetch)
@@ -157,9 +157,9 @@ final class Wave23ShellTests: XCTestCase {
         services.query("red", profileID: UUID(), isPrivate: false) { delivered.append($0) }
         XCTAssertEqual(fetcher.urls.map(\.absoluteString), ["https://duckduckgo.com/ac/?q=re&type=list", "https://duckduckgo.com/ac/?q=red&type=list"])
         XCTAssertTrue(fetcher.fetches[0].cancelled, "the next keystroke cancels the request in flight")
-        fetcher.completions[0](Data(#"["re", ["react"]]"#.utf8))
+        fetcher.completions[0](SuggestAnswer(Data(#"["re", ["react"]]"#.utf8)))
         XCTAssertTrue(delivered.isEmpty, "a cancelled request's late answer is dropped")
-        fetcher.completions[1](Data(#"["red", ["red pandas"]]"#.utf8))
+        fetcher.completions[1](SuggestAnswer(Data(#"["red", ["red pandas"]]"#.utf8)))
         XCTAssertEqual(delivered.map(\.query), ["red"])
         XCTAssertEqual(delivered.first?.suggestions.first?.destinationURL.absoluteString, "https://duckduckgo.com/?q=red%20pandas")
 
@@ -169,6 +169,26 @@ final class Wave23ShellTests: XCTestCase {
         XCTAssertEqual(fetcher.urls.count, 2)
         services.preference = SearchProviderPreference(providerID: "bing")
         XCTAssertEqual(SearchProviderPreference.load(from: defaults).provider, .bing, "the preference is remembered")
+    }
+
+    /// Google is asked at its toolbar address, with no client code, and its XML answer makes the rows.
+    func testGooglesSuggestionsAreAskedWithNoClientCodeAndItsXMLIsRead() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "rearc-w23-\(UUID().uuidString)"))
+        let fetcher = FakeSuggestFetcher()
+        let services = WebKitCommandBarServices(defaults: defaults, fetcher: fetcher, debounce: 0)
+        services.preference = SearchProviderPreference(providerID: "google")
+        var delivered: [CommandBarLiveResults] = []
+        services.query("caf", profileID: UUID(), isPrivate: false) { delivered.append($0) }
+        XCTAssertEqual(fetcher.urls.map(\.absoluteString), ["https://www.google.com/complete/search?output=toolbar&q=caf"])
+        let answer = #"<?xml version="1.0"?><toplevel><CompleteSuggestion><suggestion data="caf"#.data(using: .isoLatin1)! + Data([0xE9])
+            + #" near me"/></CompleteSuggestion><CompleteSuggestion><suggestion data="fish &amp; chips"/></CompleteSuggestion></toplevel>"#.data(using: .isoLatin1)!
+        fetcher.completions[0](SuggestAnswer(answer, encoding: .isoLatin1))
+        XCTAssertEqual(delivered.first?.suggestions.map(\.text), ["café near me", "fish & chips"])
+        XCTAssertEqual(delivered.first?.suggestions.map(\.destinationURL.absoluteString),
+                       ["https://www.google.com/search?q=caf%C3%A9%20near%20me", "https://www.google.com/search?q=fish%20%26%20chips"])
+
+        services.query("secret", profileID: UUID(), isPrivate: true) { _ in XCTFail("private text was sent") }
+        XCTAssertEqual(fetcher.urls.count, 1)
     }
 
     // MARK: Command bar
@@ -349,6 +369,74 @@ final class Wave23ShellTests: XCTestCase {
                                        receivedBytes: 100, totalBytes: 100, state: .complete, dangerType: 6), source: .chromium)
         XCTAssertFalse(controller.needsDecision(controller.records[0]))
         XCTAssertNil(controller.warnings["d"], "finished items drop their warning")
+    }
+}
+
+/// The command bar's suggest session against a local server (audit of 2026-12-05,
+/// `docs/releases/next/mac-suggestions-audit.md`): what a suggest request carries.
+final class SuggestSessionTests: XCTestCase {
+    private func get(_ url: URL) -> (Data?, URLResponse?) {
+        let done = expectation(description: url.path)
+        var result: (Data?, URLResponse?) = (nil, nil)
+        URLSessionSuggestFetcher.session.dataTask(with: URLSessionSuggestFetcher.request(for: url)) { data, response, _ in
+            result = (data, response)
+            done.fulfill()
+        }.resume()
+        wait(for: [done], timeout: 10)
+        return result
+    }
+
+    func testTheSessionKeepsNoCookiesAndNoCache() {
+        let configuration = URLSessionSuggestFetcher.session.configuration
+        XCTAssertNil(configuration.identifier, "not a background session")
+        XCTAssertEqual(configuration.httpCookieAcceptPolicy, .never)
+        XCTAssertFalse(configuration.httpShouldSetCookies)
+        XCTAssertNil(configuration.urlCache)
+        XCTAssertFalse(configuration.httpCookieStorage === HTTPCookieStorage.shared, "an ephemeral session has no part in the app's cookies")
+        XCTAssertTrue(URLSessionSuggestFetcher.session.delegate is SuggestHTTPSRedirects)
+    }
+
+    /// The real session and the real request: a cookie the provider sets is never sent back,
+    /// a cookie the app holds for the provider is not sent, and nothing says where the
+    /// request came from. `fetch` itself refuses plain http, so the session is asked directly.
+    func testOnRealRequestsNoCookieGoesToTheProvider() throws {
+        let server = try WebKitFixtureServer()
+        defer { server.stop() }
+        let body = Data(#"["we",["weather"]]"#.utf8)
+        server.route("/first", .init(type: "application/json", headers: ["Set-Cookie": "tracked=yes; Path=/"], body: body))
+        server.route("/second", .init(type: "application/json", body: body))
+        // A cookie in the process's own store for the provider's host, as a default session would send.
+        let held = try XCTUnwrap(HTTPCookie(properties: [.name: "held", .value: "yes", .domain: "127.0.0.1", .path: "/"]))
+        HTTPCookieStorage.shared.setCookie(held)
+        defer { HTTPCookieStorage.shared.deleteCookie(held) }
+
+        XCTAssertEqual((get(server.url("/first")).1 as? HTTPURLResponse)?.statusCode, 200)
+        let (data, response) = get(server.url("/second?q=we"))
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        XCTAssertEqual(data.map { SearchSuggestionParser.parse($0) }, ["weather"])
+        for path in ["/first", "/second"] {
+            let request = try XCTUnwrap(server.requests(for: path).first, path)
+            XCTAssertNil(request.headers["cookie"], "\(path): a cookie went to the provider")
+            XCTAssertNil(request.headers["referer"], path)
+            XCTAssertNil(request.headers["authorization"], path)
+            XCTAssertEqual(request.headers["accept"], "application/x-suggestions+json, application/json, text/xml", path)
+            let known: Set<String> = ["host", "accept", "accept-language", "accept-encoding", "user-agent", "connection"]
+            XCTAssertTrue(Set(request.headers.keys).isSubset(of: known), "\(path): a header that was not reviewed: \(request.headers)")
+            print("[suggest-audit] \(path) headers: \(request.headers.sorted { $0.key < $1.key })")
+        }
+        XCTAssertEqual(server.requests(for: "/second").first?.query, "q=we")
+    }
+
+    func testTheAnswersCharsetIsRead() throws {
+        func response(_ type: String?) -> URLResponse? {
+            HTTPURLResponse(url: URL(string: "https://suggest.test/")!, statusCode: 200, httpVersion: nil,
+                            headerFields: type.map { ["Content-Type": $0] })
+        }
+        XCTAssertEqual(URLSessionSuggestFetcher.encoding(of: response("text/xml; charset=ISO-8859-1")), .isoLatin1)
+        XCTAssertEqual(URLSessionSuggestFetcher.encoding(of: response("application/json; charset=utf-8")), .utf8)
+        XCTAssertNil(URLSessionSuggestFetcher.encoding(of: response("text/xml")))
+        XCTAssertNil(URLSessionSuggestFetcher.encoding(of: response("text/xml; charset=no-such-charset")))
+        XCTAssertNil(URLSessionSuggestFetcher.encoding(of: nil))
     }
 }
 

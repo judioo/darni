@@ -38,9 +38,21 @@ protocol SuggestFetch: AnyObject {
     func cancel()
 }
 
-/// Fetches a provider's OpenSearch suggestions (injected in tests).
+/// A provider's answer to a suggest request.
+struct SuggestAnswer {
+    var data: Data
+    /// The text encoding the response named (`charset`); nil when it named none.
+    var encoding: String.Encoding?
+
+    init(_ data: Data, encoding: String.Encoding? = nil) {
+        self.data = data
+        self.encoding = encoding
+    }
+}
+
+/// Fetches a provider's suggestions (injected in tests).
 protocol SuggestFetching {
-    func fetch(_ url: URL, completion: @escaping (Data?) -> Void) -> SuggestFetch
+    func fetch(_ url: URL, completion: @escaping (SuggestAnswer?) -> Void) -> SuggestFetch
 }
 
 extension URLSessionDataTask: SuggestFetch {}
@@ -70,16 +82,31 @@ struct URLSessionSuggestFetcher: SuggestFetching {
         return URLSession(configuration: configuration, delegate: SuggestHTTPSRedirects(), delegateQueue: nil)
     }()
 
-    func fetch(_ url: URL, completion: @escaping (Data?) -> Void) -> SuggestFetch {
+    /// The request for a suggest address: a GET that says which answers it reads (OpenSearch
+    /// JSON, or Google's toolbar XML).
+    static func request(for url: URL) -> URLRequest {
+        var request = URLRequest(url: url)
+        request.setValue("application/x-suggestions+json, application/json, text/xml", forHTTPHeaderField: "Accept")
+        return request
+    }
+
+    /// The encoding a response's `charset` names; nil when it names none or one not known.
+    static func encoding(of response: URLResponse?) -> String.Encoding? {
+        guard let name = response?.textEncodingName else { return nil }
+        let encoding = CFStringConvertIANACharSetNameToEncoding(name as CFString)
+        guard encoding != kCFStringEncodingInvalidId else { return nil }
+        return String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(encoding))
+    }
+
+    func fetch(_ url: URL, completion: @escaping (SuggestAnswer?) -> Void) -> SuggestFetch {
         guard url.scheme?.lowercased() == "https" else {
             DispatchQueue.main.async { completion(nil) }
             return RejectedSuggestFetch()
         }
-        var request = URLRequest(url: url)
-        request.setValue("application/x-suggestions+json, application/json", forHTTPHeaderField: "Accept")
-        let task = Self.session.dataTask(with: request) { data, response, _ in
+        let task = Self.session.dataTask(with: Self.request(for: url)) { data, response, _ in
             let ok = (response as? HTTPURLResponse).map { (200..<300).contains($0.statusCode) } ?? false
-            DispatchQueue.main.async { completion(ok ? data : nil) }
+            let answer = ok ? data.map { SuggestAnswer($0, encoding: Self.encoding(of: response)) } : nil
+            DispatchQueue.main.async { completion(answer) }
         }
         task.resume()
         return task
@@ -132,10 +159,12 @@ final class WebKitCommandBarServices: CommandBarServices {
             guard let self, self.token == token else { return }
             self.pendingWork = nil
             self.requestCount += 1
-            self.inFlight = self.fetcher.fetch(url) { [weak self] data in
+            self.inFlight = self.fetcher.fetch(url) { [weak self] answer in
                 guard let self, self.token == token else { return }
                 self.inFlight = nil
-                let suggestions = data.map { SearchSuggestionParser.parse($0) } ?? []
+                let suggestions = answer.map {
+                    SearchSuggestionParser.parse($0.data, format: provider.suggestFormat, encoding: $0.encoding)
+                } ?? []
                 deliver(CommandBarLiveResults(
                     query: text,
                     suggestions: suggestions.compactMap { phrase in
