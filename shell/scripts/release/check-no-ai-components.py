@@ -14,7 +14,12 @@ profile and FAILS if:
   2. chrome://settings/ai stays on the AI page, or Settings' showAiPage is true;
   3. chrome://skills opens (anything but an error page);
   4. a navigation to https://www.google.com/ (mapped to a TLS stand-in on loopback) carries
-     Chrome-Search-Capabilities-Version. The stand-in must see the request, or the check fails.
+     Chrome-Search-Capabilities-Version. The stand-in must see the request, or the check fails;
+  5. chrome://contextual-tasks opens, or makes any request to the www.google.com stand-in. Until
+     ContextualTasksSidePanel was turned off (12-05 next-nightly review), the 159 engine sent it to
+     Google's AI Mode (https://www.google.com/search?udm=50…); now it must be an error page. The
+     shell also refuses the host (NavigationURLPolicy.refusedAIWebUIHosts), but this checks the
+     engine alone and fails whatever the shell does.
 
 Off-screen and loopback only: `MAP * ~NOTFOUND` but the stand-in, --headless=new. The launch goes
 through the shared launcher (shell/scripts/engine_probe.py): a QA copy of the engine under
@@ -68,6 +73,17 @@ def shell_feature_lists(text):
 
 # ---- the verdict (pure, tested) ----------------------------------------------------------------
 
+def contextual_tasks_reached(tasks):
+    """What chrome://contextual-tasks did in the engine alone: None (an error page), or a description."""
+    href = str(tasks.get("href", ""))
+    if tasks.get("standin_requests") or href.startswith("http"):
+        return (f"chrome://contextual-tasks reached {href or 'the web'} "
+                f"(stand-in requests: {', '.join(tasks.get('standin_requests') or []) or 'none'})")
+    if not href.startswith("chrome-error://"):
+        return f"chrome://contextual-tasks opens: {href} ({tasks.get('title')})"
+    return None
+
+
 def verdict(results):
     """List of failure strings from the probe's results dict."""
     failures = []
@@ -86,6 +102,11 @@ def verdict(results):
     skills = results.get("skills") or {}
     if not str(skills.get("href", "")).startswith("chrome-error://"):
         failures.append(f"chrome://skills opens: {skills.get('href')} ({skills.get('title')})")
+    tasks = results.get("contextual_tasks")
+    if not isinstance(tasks, dict):
+        failures.append(f"could not read chrome://contextual-tasks: {tasks!r}"[:300])
+    elif reached := contextual_tasks_reached(tasks):
+        failures.append(reached)
     requests = results.get("standin_requests")
     if not requests:
         failures.append("the www.google.com stand-in saw no request: the header check did not run")
@@ -242,6 +263,11 @@ def probe(engine, scratch, source, wait):
         results["extensions"] = tools.evaluate_in("chrome://extensions-internals", EXTENSIONS_JS, 4)
         results["settings_ai"] = tools.evaluate_in("chrome://settings/ai", SETTINGS_JS, 5)
         results["skills"] = tools.evaluate_in("chrome://skills", PAGE_JS, 4)
+        before = len(seen)
+        tasks = tools.evaluate_in("chrome://contextual-tasks", PAGE_JS, 5)
+        if isinstance(tasks, dict):
+            tasks["standin_requests"] = [r["path"] for r in seen[before:]]
+        results["contextual_tasks"] = tasks
         tools.evaluate_in("https://www.google.com/search?q=darni", PAGE_JS, 5)
         results["standin_requests"] = list(seen)
         try:
@@ -283,13 +309,14 @@ def main(argv):
     print(f"component extensions: {names}")
     print(f"chrome://settings/ai: {results.get('settings_ai')}")
     print(f"chrome://skills: {results.get('skills')}")
+    print(f"chrome://contextual-tasks: {results.get('contextual_tasks')}")
     print(f"www.google.com stand-in: {len(results.get('standin_requests') or [])} requests, "
           f"{sum(1 for r in results.get('standin_requests') or [] if r.get('header') is not None)} with {HEADER}")
     failures = verdict(results)
     if failures:
         print("check-no-ai-components: FAIL\n  " + "\n  ".join(failures), file=sys.stderr)
         return 1
-    print("check-no-ai-components: PASS: no AI component extension, no AI settings page or chrome://skills, no capability header")
+    print("check-no-ai-components: PASS: no AI component extension, no AI settings page, chrome://skills or chrome://contextual-tasks, no capability header")
     return 0
 
 

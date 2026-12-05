@@ -171,6 +171,12 @@ enum PrivateTabRequestRule {
         case decline(String)
     }
 
+    /// The same for a whole request: one for an AI page is declined first, whatever its kind.
+    static func answer(for request: ExtensionTabRequest) -> Answer {
+        if let refusal = request.refusedPageReason { return .decline(refusal) }
+        return answer(for: request.kind)
+    }
+
     static func answer(for kind: ExtensionTabRequestKind) -> Answer {
         switch kind {
         case .createTab: return .openPrivateTab

@@ -43,8 +43,52 @@ public enum NavigationURLPolicy {
     private static let viewSourceTargets: Set<String> = ["http", "https", "file"]
     private static let viewSourcePrefix = "view-source:"
 
+    /// Chromium's AI pages (security NA-01, 2026-12-05), as named in 159.0.8154.59's
+    /// `chrome/common/webui_url_constants.h` (and `private_ai_internals/webui/url_constants.h`).
+    /// Darni ships no AI: the shell never opens one, under `chrome://` or `chrome-untrusted://`,
+    /// whoever asks (address bar, command bar, a page's new tab, an extension, a restored or
+    /// synced tab), even if an admitted host set grows to include one. With
+    /// ApiContextualTasksPrivate off, the engine sends chrome://contextual-tasks to Google's
+    /// AI Mode (`ShouldRedirectIneligibleRequest`, ContextualTasksSidePanel); the others are
+    /// Gemini in Chrome (glic), Skills, the actor (agent) pages, Help me write (compose), the
+    /// AI overlay, Lens (its overlay and side panel carry AI Mode) and the on-device and
+    /// private AI internals. `NavigationURLPolicyTests` lists each one.
+    public static let refusedAIWebUIHosts: Set<String> = [
+        "contextual-tasks", "contextual-cueing-internals",
+        "glic", "glic-fre", "glic-experimental-opt-in",
+        "skills",
+        "actor-overlay", "actor-internals",
+        "compose", "ai-overlay-dialog",
+        "lens", "lens-overlay",
+        "on-device-internals", "private-ai-internals",
+    ]
+
+    /// Stock settings pages about AI under the admitted `settings` host: "AI in Chrome"
+    /// (`/ai`: Gemini, Help me write, AI Mode search, and the rest under it) and
+    /// "Suggestions from Gemini" (`/enhancedAutofill`). A path and everything below it.
+    public static let refusedAISettingsPaths: [String] = ["/ai", "/enhancedAutofill"]
+
+    /// Whether `url` is one of Chromium's AI pages, which the shell refuses everywhere.
+    public static func isRefusedAIPage(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), scheme == "chrome" || scheme == "chrome-untrusted",
+              let host = url.host()?.lowercased() else { return false }
+        if refusedAIWebUIHosts.contains(host) { return true }
+        guard scheme == "chrome", host == BrowserInternalPage.stockSettingsHost else { return false }
+        let path = url.path.lowercased()
+        return refusedAISettingsPaths.contains { prefix in
+            let refused = prefix.lowercased()
+            return path == refused || path.hasPrefix(refused + "/")
+        }
+    }
+
+    /// The same for an address as the engine reports it (or nil).
+    public static func isRefusedAIPage(_ string: String?) -> Bool {
+        string.flatMap(URL.init(string:)).map(isRefusedAIPage) ?? false
+    }
+
     public static func allows(_ url: URL, engine: EngineSchemes = []) -> Bool {
         guard let scheme = url.scheme?.lowercased(), !scheme.isEmpty else { return false }
+        if isRefusedAIPage(url) { return false }
         if baseSchemes.contains(scheme) { return true }
         switch scheme {
         case "about":
@@ -88,5 +132,49 @@ public enum NavigationURLPolicy {
               viewSourceTargets.contains(scheme),
               let wrapped = URL(string: viewSourcePrefix + url.absoluteString) else { return nil }
         return wrapped
+    }
+}
+
+/// One tab's watch for Chromium's AI pages reached without the shell (security NA-01): an
+/// extension's `tabs.update`, a WebUI page's link, history. The shell never asks for one
+/// (`NavigationURLPolicy.allows`), but the engine still navigates there for others. When the
+/// engine reports one (its address, a commit or a failure), the tab stops and goes blank. With
+/// ApiContextualTasksPrivate off, the engine cancels chrome://contextual-tasks and loads
+/// Google's AI Mode page in its place (`GetContextualTasksAiPageUrl`, `udm=50`) a moment later:
+/// that follow-on load, within `redirectWindow`, is stopped too. AI Mode opened any other way is
+/// an ordinary web page and is left alone.
+public struct AIPageGuard: Sendable {
+    public enum Action: Equatable, Sendable {
+        case none
+        /// Stop the tab and load about:blank.
+        case stopAndBlank
+    }
+
+    /// How long after a refused AI page its redirect to AI Mode is still stopped.
+    public static let redirectWindow: TimeInterval = 5
+
+    private var refusedAt: Date?
+
+    public init() {}
+
+    public mutating func engineReported(_ url: URL?, at now: Date = Date()) -> Action {
+        guard let url else { return .none }
+        if NavigationURLPolicy.isRefusedAIPage(url) {
+            refusedAt = now
+            return .stopAndBlank
+        }
+        if let refusedAt, now.timeIntervalSince(refusedAt) < Self.redirectWindow, Self.isAIModePage(url) {
+            self.refusedAt = nil
+            return .stopAndBlank
+        }
+        return .none
+    }
+
+    /// Google's AI Mode results page: a google.<tld> search with `udm=50`.
+    public static func isAIModePage(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https", let host = url.host()?.lowercased(),
+              host == "google.com" || host.hasPrefix("www.google.") || host.hasPrefix("google."),
+              let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems else { return false }
+        return items.contains { $0.name == "udm" && $0.value == "50" }
     }
 }

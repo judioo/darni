@@ -20,8 +20,12 @@ CLEAN = {
     "extensions": [PDF],
     "settings_ai": {"href": "chrome://settings/", "title": "Settings", "showAiPage": False},
     "skills": {"href": "chrome-error://chromewebdata/", "title": "chrome://skills/"},
+    "contextual_tasks": {"href": "chrome-error://chromewebdata/", "title": "chrome://contextual-tasks/", "standin_requests": []},
     "standin_requests": [{"path": "/search", "header": None}, {"path": "/favicon.ico", "header": None}],
 }
+# What the 159.0.8154.59 engine did on 2026-12-05 before ContextualTasksSidePanel was off (a fresh profile).
+REDIRECTED = {"href": "https://www.google.com/search?udm=50&sourceid=chrome&ccb=1", "title": "stand-in",
+              "standin_requests": ["/search", "/pixel.png", "/favicon.ico"]}
 
 
 class VerdictTests(unittest.TestCase):
@@ -44,6 +48,22 @@ class VerdictTests(unittest.TestCase):
         self.assertTrue(check.verdict({**CLEAN, "extensions": "unreadable: "}))
         self.assertTrue(check.verdict({**CLEAN, "settings_ai": {"href": "chrome://settings/", "showAiPage": "error: x"}}))
         self.assertTrue(check.verdict({}))
+
+    def test_contextual_tasks_reaching_google_fails(self):
+        failures = check.verdict({**CLEAN, "contextual_tasks": REDIRECTED})
+        self.assertEqual(len(failures), 1, failures)
+        self.assertIn("www.google.com/search?udm=50", failures[0])
+        opened = {"href": "chrome://contextual-tasks/", "title": "Tasks", "standin_requests": []}
+        self.assertEqual(len(check.verdict({**CLEAN, "contextual_tasks": opened})), 1)
+        # A request to the stand-in during the step is enough, whatever the page ends on.
+        quiet = {"href": "chrome-error://chromewebdata/", "standin_requests": ["/search"]}
+        self.assertEqual(len(check.verdict({**CLEAN, "contextual_tasks": quiet})), 1)
+        self.assertTrue(check.verdict({**CLEAN, "contextual_tasks": "error"}), "not read at all")
+        self.assertFalse(hasattr(check, "notes"), "the shell's refusal no longer excuses the engine")
+
+    def test_the_off_list_has_the_side_panel(self):
+        _, disable = check.launch_features.shipped_feature_lists(SWIFT.read_text())
+        self.assertIn("ContextualTasksSidePanel", disable)
 
     def test_only_the_pdf_viewer_is_allowed(self):
         self.assertEqual(set(check.ALLOWED_EXTENSIONS), {"mhjfbmdgcfjbbpaeojofohoefgiehjai"})

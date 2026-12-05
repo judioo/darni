@@ -32,7 +32,14 @@ extension BrowserViewModel {
     /// and the address bar (the engine's address) shows the page on screen once it commits, or the
     /// page still shown if it ends without one.
     func loadStoredPageIfNeeded(_ engine: any WebEngine, for tab: Tab) {
-        guard engine.currentURL != tab.url, !engine.hasPendingLoad else { return }
-        engine.load(tab.url)
+        var url = tab.url
+        if NavigationURLPolicy.isRefusedAIPage(url) {
+            // A tab kept on one of Chromium's AI pages (restored, synced, from an older build)
+            // becomes a blank tab: Darni never opens one (security NA-01).
+            url = URL(string: "about:blank")!
+            store.updateTab(tab.id, title: "New Tab", url: url)
+        }
+        guard engine.currentURL != url, !engine.hasPendingLoad else { return }
+        engine.load(url)
     }
 }

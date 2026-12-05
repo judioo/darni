@@ -300,8 +300,12 @@ private struct PaneCardShadow: View {
 
 /// Reports a click anywhere in its frame, the page included: Chromium's and
 /// WebKit's views take the mouse, so a tap gesture over them never fires.
-/// The event is passed on untouched.
-private struct PaneClickMonitor: NSViewRepresentable {
+/// The event is passed on untouched. A click that is a question's of Darni's
+/// (`DarniQuestions.takesClick`: one is up in the window, or its card is still
+/// fading out under the pointer) is not reported: the pane under the card's
+/// button must not become the split's focus while the keyboard goes back to
+/// the other pane.
+struct PaneClickMonitor: NSViewRepresentable {
     var onClick: () -> Void
 
     func makeNSView(context: Context) -> MonitorView {
@@ -339,9 +343,10 @@ private struct PaneClickMonitor: NSViewRepresentable {
             monitor = nil
         }
 
-        private func handle(_ event: NSEvent) {
+        func handle(_ event: NSEvent) {
             guard let window, event.window === window, !isHiddenOrHasHiddenAncestor,
-                  bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
+                  bounds.contains(convert(event.locationInWindow, from: nil)),
+                  !DarniQuestions.shared.takesClick(at: event.locationInWindow, in: window) else { return }
             onClick?()
         }
     }

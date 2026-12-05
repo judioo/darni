@@ -326,7 +326,7 @@ final class ChromiumExtensionHost: ExtensionToolbarBackend {
         // A request made for a private session stays in it (`PrivateTabRequestRule`): its new tab is a
         // tab of the private window, never a sidebar tab or a Little Darni of the off-the-record profile.
         if case .offTheRecord(let session, let parent)? = runtime.profileKey(forEngineProfile: request.profileID) {
-            switch PrivateTabRequestRule.answer(for: request.kind) {
+            switch PrivateTabRequestRule.answer(for: request) {
             case .decline(let reason):
                 return decline(request, reason)
             case .activate:
