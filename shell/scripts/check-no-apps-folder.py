@@ -75,7 +75,6 @@ launch_features = engine_probe.launch_features
 
 NAME = "check-no-apps-folder"
 QA_NAME = "apps-folder"
-PROBE_ADDRESS = "2001:4860:4860::8888"
 REPORTS = os.path.expanduser("~/Library/Logs/DiagnosticReports")
 REAL_APPLICATIONS = os.path.expanduser("~/Applications")
 
@@ -203,16 +202,6 @@ class Engine:
         self.log.close()
 
 
-def route_guard():
-    answer = subprocess.run(["route", "-n", "get", "-inet6", PROBE_ADDRESS], capture_output=True, text=True)
-    text = answer.stdout + answer.stderr  # `route` exits 0 either way: only "not in table" allows the launch
-    if "not in table" not in text:
-        print("%s: NOT LAUNCHED: this Mac has a route to %s, so the engine's IPv6 probe would reach the network" % (NAME, PROBE_ADDRESS),
-              file=sys.stderr)
-        sys.exit(3)
-    print('route guard: no route to %s ("not in table")' % PROBE_ADDRESS)
-
-
 def show(title, entries):
     print("%s: %s" % (title, "nothing" if not entries else ""))
     for path, kind, size, born in entries:
@@ -284,7 +273,7 @@ def main():
         return 2
     if not os.path.isdir(copy):
         copy = str(engine_probe.qa_copy(app, scratch, QA_NAME))
-    route_guard()
+    engine_probe.route_guard(NAME)
     engine = Engine(copy, folder, extension, options.read_only_applications)
     status = 0
     try:

@@ -292,6 +292,34 @@ class CleanupTests(LauncherCase):
                 engine_probe.forget_defaults(identifier)
 
 
+class RouteGuardTests(unittest.TestCase):
+    """The one route guard: no launch while this Mac has a route to the IPv6 probe's address."""
+
+    @staticmethod
+    def answer(text):
+        return lambda *args, **kwargs: subprocess.CompletedProcess(args, 0, stdout=text, stderr="")
+
+    def test_no_route_lets_the_launch_go(self):
+        no_route = self.answer("route: writing to routing socket: not in table\n")
+        self.assertFalse(engine_probe.has_ipv6_route(run=no_route))
+        with mock.patch("sys.stdout") as out:
+            engine_probe.route_guard("probe", "first", run=no_route)
+        self.assertIn('route guard (first): no route to 2001:4860:4860::8888 ("not in table")', "".join(c.args[0] for c in out.write.call_args_list))
+
+    def test_a_route_stops_the_script_before_the_launch(self):
+        route = self.answer("   route to: 2001:4860:4860::8888\ngateway: fe80::1\n")
+        self.assertTrue(engine_probe.has_ipv6_route(run=route))
+        with mock.patch("sys.stderr"), self.assertRaises(SystemExit) as stop:
+            engine_probe.route_guard("probe", run=route)
+        self.assertEqual(stop.exception.code, 3)
+
+    def test_the_probes_use_the_launchers_guard(self):
+        for name in ("check-closed-tab-process.py", "check-no-apps-folder.py"):
+            text = (Path(PROBE).parent / name).read_text()
+            self.assertIn("engine_probe.route_guard(NAME", text, name)
+            self.assertNotIn('"route", "-n", "get"', text, f"{name} asks route itself")
+
+
 class CommandLineTests(unittest.TestCase):
     """The bash and node path: scratch, copy, exec --print, cleanup, in a temporary home."""
 

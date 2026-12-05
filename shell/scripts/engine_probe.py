@@ -293,6 +293,32 @@ def environment(folder, base=None, scratch_home=True):
     return env
 
 
+# ---- before: no route out --------------------------------------------------------------------------
+
+# The address Chromium's IPv6 reachability probe asks for. Resolver rules do not cover it: with a
+# route to it, the probe leaves the Mac whatever --host-resolver-rules says.
+IPV6_PROBE_ADDRESS = "2001:4860:4860::8888"
+
+
+def has_ipv6_route(address=IPV6_PROBE_ADDRESS, run=None):
+    """Whether this Mac has a route to `address`. `route` exits 0 either way, so only its
+    "not in table" answer means no route."""
+    answer = (run or subprocess.run)(["route", "-n", "get", "-inet6", address], capture_output=True, text=True)
+    return "not in table" not in answer.stdout + answer.stderr
+
+
+def route_guard(name, label=None, run=None):
+    """Before a launch: stop the script (exit 3) when this Mac has a route to the IPv6 probe's
+    address, so the engine's probe would reach the network. `name` is the script's, `label` the
+    run's (printed in brackets when given)."""
+    which = f" ({label})" if label else ""
+    if has_ipv6_route(run=run):
+        print(f"{name}: NOT LAUNCHED{which}: this Mac has a route to {IPV6_PROBE_ADDRESS}, so the engine's IPv6 probe "
+              "would reach the network", file=sys.stderr)
+        sys.exit(3)
+    print(f'route guard{which}: no route to {IPV6_PROBE_ADDRESS} ("not in table")')
+
+
 # ---- after -------------------------------------------------------------------------------------
 
 def forget_defaults(identifier):
