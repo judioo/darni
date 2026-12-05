@@ -17,10 +17,10 @@ public struct SyncStatusPresentation: Equatable, Sendable {
     public var indicator: Indicator
     public var help: String
 
-    public init(_ status: SyncEngineStatus) {
+    public init(_ status: SyncEngineStatus, device: SyncDevice = .mac) {
         switch status {
         case .local:
-            self.init(indicator: .grey, help: "Sidebar sync: off, changes stay on this Mac")
+            self.init(indicator: .grey, help: "Sidebar sync: off, changes stay on \(device.this)")
         case .syncing:
             self.init(indicator: .blue, help: "Sidebar sync: syncing…")
         case .idleSynced:

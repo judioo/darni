@@ -58,11 +58,14 @@ public enum SyncTransportError: Error, Equatable, Sendable {
         }
     }
 
-    public var userMessage: String {
+    /// The Mac's words.
+    public var userMessage: String { message(for: .mac) }
+
+    public func message(for device: SyncDevice) -> String {
         switch self {
-        case .serverRecordChanged: return "A change from another Mac is being merged."
+        case .serverRecordChanged: return "A change from \(device.another) is being merged."
         case .zoneNotFound: return "The iCloud sync zone is missing; it will be created again."
-        case .userDeletedZone: return "Darni's iCloud data was deleted. Turn sync on again to upload this Mac's sidebar."
+        case .userDeletedZone: return "Darni's iCloud data was deleted. Turn sync on again to upload \(device.this)'s sidebar."
         case .changeTokenExpired: return "Sync history expired; fetching everything again."
         case .unknownItem: return "A synced item no longer exists in iCloud."
         case .networkUnavailable: return "No network connection. Changes are queued."
@@ -72,9 +75,9 @@ public enum SyncTransportError: Error, Equatable, Sendable {
         case .notAuthenticated: return "Sign in to iCloud to sync."
         case .permissionFailure: return "iCloud refused access to Darni's container."
         case .schemaNotDeployed:
-            return "iCloud can't accept some changes from this version of Darni yet. They're kept on this Mac and upload once it can."
+            return "iCloud can't accept some changes from this version of Darni yet. They're kept on \(device.this) and upload once it can."
         case .other:
-            return "Sync isn't available right now. Your sidebar is safe on this Mac and will sync when it is."
+            return "Sync isn't available right now. Your sidebar is safe on \(device.this) and will sync when it is."
         }
     }
 }

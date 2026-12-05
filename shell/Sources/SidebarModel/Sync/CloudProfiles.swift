@@ -406,22 +406,36 @@ public struct CloudProfileDeletion: Equatable, Sendable {
 /// What Settings › Profiles says about iCloud, in the Account pane's words;
 /// kept out of the views so tests can read it.
 public enum ProfileCloudText {
-    public static let inICloud = "On this Mac and in iCloud"
+    // Each text that names the device has a form for each `SyncDevice`. Its old name is the
+    // Mac's words, as Settings › Profiles has always shown them.
+    public static var inICloud: String { inICloudLine(for: .mac) }
+    public static func inICloudLine(for device: SyncDevice) -> String { "On \(device.this) and in iCloud" }
     public static let synced = "Synced with iCloud"
-    public static let onlyHere = "Only on this Mac"
+    public static var onlyHere: String { onlyHereLine(for: .mac) }
+    public static func onlyHereLine(for device: SyncDevice) -> String { "Only on \(device.this)" }
     public static let cloudOnlySection = "In iCloud only"
-    public static let syncOffNote = "Sync Sidebar is off, so changes here don't reach iCloud and iCloud's don't reach this Mac."
+    public static var syncOffNote: String { syncOffLine(for: .mac) }
+    public static func syncOffLine(for device: SyncDevice) -> String {
+        "Sync Sidebar is off, so changes here don't reach iCloud and iCloud's don't reach \(device.this)."
+    }
     public static let syncOnNote = "Sync Sidebar keeps it the same here and in iCloud."
-    public static let cloudOnlyNote = "Not on this Mac. Its Spaces, pinned tabs and favorites are in iCloud, from another Mac or an earlier install."
+    public static var cloudOnlyNote: String { cloudOnlyLine(for: .mac) }
+    public static func cloudOnlyLine(for device: SyncDevice) -> String {
+        "Not on \(device.this). Its Spaces, pinned tabs and favorites are in iCloud, from \(device.another) or an earlier install."
+    }
 
     public static let deleteFromICloud = "Delete from iCloud"
-    public static let deleteFromThisMac = "Delete from This Mac"
-    public static let deleteFromBoth = "Delete from This Mac and iCloud"
+    public static var deleteFromThisMac: String { deleteFromThisDevice(for: .mac) }
+    public static func deleteFromThisDevice(for device: SyncDevice) -> String { device == .mac ? "Delete from This Mac" : "Delete from this device" }
+    public static var deleteFromBoth: String { deleteFromBothTitle(for: .mac) }
+    public static func deleteFromBothTitle(for device: SyncDevice) -> String {
+        device == .mac ? "Delete from This Mac and iCloud" : "Delete from this device and iCloud"
+    }
 
-    public static func status(_ presence: ProfileCloudPresence, syncOn: Bool = false) -> String {
+    public static func status(_ presence: ProfileCloudPresence, syncOn: Bool = false, device: SyncDevice = .mac) -> String {
         switch presence {
-        case .inICloud: return syncOn ? synced : inICloud
-        case .onlyHere: return onlyHere
+        case .inICloud: return syncOn ? synced : inICloudLine(for: device)
+        case .onlyHere: return onlyHereLine(for: device)
         case .looking(nil): return "Looking at iCloud…"
         case .looking(let count?): return "Looking at iCloud… \(count.formatted()) items"
         case .unknown(let message): return message
@@ -468,17 +482,17 @@ public enum ProfileCloudText {
     /// its spaces, as the "In iCloud only" detail lists them. "In iCloud it
     /// is “Personal”, from another Mac or an earlier install, with 2 spaces:
     /// Home (12 pinned tabs) and Work (1 pinned tab)."
-    public static func cloudCopy(_ cloud: CloudProfile) -> String {
+    public static func cloudCopy(_ cloud: CloudProfile, device: SyncDevice = .mac) -> String {
         var names = cloud.spaces.prefix(spacesNamed).map { "\($0.name) (\(part($0.pinnedTabs, "pinned tab", "pinned tabs")))" }
         if cloud.spaces.count > names.count { names.append("\((cloud.spaces.count - names.count).formatted()) more") }
-        return "In iCloud it is “\(cloud.profile.name)”, from another Mac or an earlier install, with "
+        return "In iCloud it is “\(cloud.profile.name)”, from \(device.another) or an earlier install, with "
             + part(cloud.spaces.count, "space", "spaces") + ": " + list(names) + "."
     }
 
     /// The delete was confirmed for iCloud's copy under another id, and by
     /// the look made then that profile is no longer a copy of this Mac's.
-    public static func noLongerACopy(_ name: String, of local: String) -> String {
-        "“\(name)” in iCloud now holds spaces that are not in this Mac’s “\(local)”, so it is a profile of its own. "
+    public static func noLongerACopy(_ name: String, of local: String, device: SyncDevice = .mac) -> String {
+        "“\(name)” in iCloud now holds spaces that are not in \(device.this)’s “\(local)”, so it is a profile of its own. "
             + "Nothing was deleted. It is listed under \(cloudOnlySection)."
     }
 
@@ -499,38 +513,43 @@ public enum ProfileCloudText {
     }
 
     /// The confirmation for a profile only in iCloud.
-    public static func deleteFromICloudMessage(_ plan: CloudProfileDeletion, receiving: [String], syncOn: Bool, backupFolder: String, changed: Bool = false) -> String {
+    public static func deleteFromICloudMessage(_ plan: CloudProfileDeletion, receiving: [String], syncOn: Bool, backupFolder: String, changed: Bool = false,
+                                               device: SyncDevice = .mac) -> String {
         (changed ? "It changed in iCloud since you looked. " : "") + removal(plan, receiving: receiving)
-            + (syncOn ? " Sync Sidebar is on, so this Mac and other Macs that sync lose them too." : " Other Macs that sync lose them too. This Mac is not changed.")
+            + (syncOn ? " Sync Sidebar is on, so \(device.this) and \(device.others) that sync lose them too."
+                : " \(device.othersAtStart) that sync lose them too. \(device.thisAtStart) is not changed.")
             + " A copy of what is deleted is saved first in \(backupFolder)."
     }
 
     /// "Delete from This Mac": one line.
-    public static let thisMacConsequence = "Its Spaces and their tabs go from this Mac. iCloud keeps it."
+    public static var thisMacConsequence: String { thisDeviceConsequence(for: .mac) }
+    public static func thisDeviceConsequence(for device: SyncDevice) -> String { "Its Spaces and their tabs go from \(device.this). iCloud keeps it." }
 
     /// "Delete from This Mac and iCloud": one line, then the backup.
-    public static func bothConsequence(_ plan: CloudProfileDeletion, receiving: [String], syncOn: Bool, backupFolder: String, changed: Bool = false) -> String {
+    public static func bothConsequence(_ plan: CloudProfileDeletion, receiving: [String], syncOn: Bool, backupFolder: String, changed: Bool = false,
+                                       device: SyncDevice = .mac) -> String {
         (changed ? "It changed in iCloud since you looked. " : "")
-            + (syncOn ? "Sync Sidebar is on, so deleting it here deletes it from iCloud and other Macs that sync. " : "It also goes from iCloud and other Macs that sync. ")
+            + (syncOn ? "Sync Sidebar is on, so deleting it here deletes it from iCloud and \(device.others) that sync. "
+                : "It also goes from iCloud and \(device.others) that sync. ")
             + removal(plan, receiving: receiving) + " A copy of iCloud's is saved first in \(backupFolder)."
     }
 
     /// The delete of a profile that is only on this Mac, or whose place in
     /// iCloud isn't known (only this Mac changes then, unless sync is on).
-    public static func localDeleteMessage(_ presence: ProfileCloudPresence, syncOn: Bool) -> String {
+    public static func localDeleteMessage(_ presence: ProfileCloudPresence, syncOn: Bool, device: SyncDevice = .mac) -> String {
         let base = "Its spaces and their tabs are deleted too. This can't be undone."
-        if syncOn { return base + " Sync Sidebar is on, so it is also deleted from iCloud and other Macs that sync." }
+        if syncOn { return base + " Sync Sidebar is on, so it is also deleted from iCloud and \(device.others) that sync." }
         switch presence {
-        case .looking: return base + " iCloud is still being checked, so only this Mac changes."
-        case .unknown: return base + " Darni couldn't check iCloud, so only this Mac changes."
+        case .looking: return base + " iCloud is still being checked, so only \(device.this) changes."
+        case .unknown: return base + " Darni couldn't check iCloud, so only \(device.this) changes."
         case .inICloud, .onlyHere: return base
         }
     }
 
     /// The detail pane's note for a profile of this Mac.
-    public static func note(_ presence: ProfileCloudPresence, syncOn: Bool) -> String? {
+    public static func note(_ presence: ProfileCloudPresence, syncOn: Bool, device: SyncDevice = .mac) -> String? {
         switch presence {
-        case .inICloud: return syncOn ? syncOnNote : syncOffNote
+        case .inICloud: return syncOn ? syncOnNote : syncOffLine(for: device)
         case .onlyHere: return syncOn ? "Sync Sidebar is on, so it goes to iCloud with the next sync." : putInICloudNote
         case .looking, .unknown: return nil
         }
@@ -544,10 +563,10 @@ public enum ProfileCloudText {
     public static let putInICloudNote = "Put in iCloud turns Sync Sidebar on. Darni looks at iCloud first and asks before changing anything there."
 
     /// The Profiles pane's Sync Sidebar row, under the switch.
-    public static func syncSwitchNote(on: Bool) -> String {
+    public static func syncSwitchNote(on: Bool, device: SyncDevice = .mac) -> String {
         on ? "On for every profile. Turning it off stops syncing and changes nothing in iCloud. "
             + tabGroupAddressesNote
-            : "Off for every profile: nothing on this Mac goes to iCloud. Turning it on looks at iCloud first. "
+            : "Off for every profile: nothing on \(device.this) goes to iCloud. Turning it on looks at iCloud first. "
             + tabGroupAddressesNote
     }
 
@@ -560,12 +579,15 @@ public enum ProfileCloudText {
         "Use, replace or delete the sidebar in iCloud in the “\(tab)” tab."
     }
 
-    public static let deleteFromICloudDetail = "Removes it, its spaces and what is in them from iCloud. This Mac is not changed."
+    public static var deleteFromICloudDetail: String { deleteFromICloudLine(for: .mac) }
+    public static func deleteFromICloudLine(for device: SyncDevice) -> String {
+        "Removes it, its spaces and what is in them from iCloud. \(device.thisAtStart) is not changed."
+    }
 
-    public static func deleted(_ name: String, fromThisMacToo: Bool, queued: Bool, backupFolder: String) -> String {
+    public static func deleted(_ name: String, fromThisMacToo: Bool, queued: Bool, backupFolder: String, device: SyncDevice = .mac) -> String {
         let done = queued
             ? "“\(name)” was deleted here. iCloud gets the change when sync next reaches it."
-            : "“\(name)” was deleted from \(fromThisMacToo ? "this Mac and iCloud" : "iCloud")."
+            : "“\(name)” was deleted from \(fromThisMacToo ? "\(device.this) and iCloud" : "iCloud")."
         return done + " A copy of what was deleted from iCloud is in \(backupFolder)."
     }
 
