@@ -11,6 +11,14 @@ public protocol SidebarCloudReading: AnyObject, Sendable {
     func readAllRecords(progress: @escaping @Sendable (Int) -> Void) async throws -> [SyncWireRecord]?
     /// Deletes the sidebar zone and everything in it.
     func deleteZone() async throws
+    /// A stand-in for iCloud that holds nobody's own sidebar (the tests' `InMemorySyncServer`).
+    /// A run that is not the person's own copies only from one (`CloudSidebarCopyRefusal`).
+    var isStandIn: Bool { get }
+}
+
+public extension SidebarCloudReading {
+    /// Anything that doesn't say otherwise is taken for the person's iCloud.
+    var isStandIn: Bool { false }
 }
 
 /// Changes records already in the sidebar zone outside CKSyncEngine, so it
