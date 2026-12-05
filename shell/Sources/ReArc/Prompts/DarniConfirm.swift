@@ -104,34 +104,39 @@ final class DarniQuestions {
     private struct Question {
         weak var view: DarniConfirmKeyView?
         weak var window: NSWindow?
+        /// Asked and not yet answered. False: the card was answered and is still in its window,
+        /// fading out (a hold is never kept once it ends).
+        var isAsked = true
     }
 
-    /// Each question's key view, and the window it is asked in.
-    private var asked: [ObjectIdentifier: Question] = [:]
+    /// Each card's key view and its window, from the moment it is in the window until it leaves:
+    /// asked, then (a card, not a hold) fading out after its answer.
+    private var cards: [ObjectIdentifier: Question] = [:]
+
+    /// The questions asked and not yet answered.
+    private var asked: [Question] { cards.values.filter(\.isAsked) }
 
     func begin(_ view: DarniConfirmKeyView, in window: NSWindow) {
-        guard asked[ObjectIdentifier(view)]?.window !== window else { return }
-        asked[ObjectIdentifier(view)] = Question(view: view, window: window)
+        if let card = cards[ObjectIdentifier(view)], card.isAsked, card.window === window { return }
+        cards[ObjectIdentifier(view)] = Question(view: view, window: window)
     }
 
+    /// Answered or gone: a card still in its window stays as fading; anything else is forgotten.
     func end(_ view: DarniConfirmKeyView) {
-        guard asked[ObjectIdentifier(view)] != nil else { return }
-        asked[ObjectIdentifier(view)] = nil
+        guard cards[ObjectIdentifier(view)]?.isAsked == true else { return }
+        if view.window != nil, !view.isHold {
+            cards[ObjectIdentifier(view)]?.isAsked = false
+        } else {
+            cards[ObjectIdentifier(view)] = nil
+        }
+    }
+
+    /// The card has left its window: nothing of it is kept.
+    func cardLeft(_ view: DarniConfirmKeyView) {
+        cards[ObjectIdentifier(view)] = nil
     }
 
     // MARK: Clicks
-
-    /// Each card's key view while it is in a window, answered or not: a card fades out after
-    /// its answer. Not observed: only clicks ask about it.
-    @ObservationIgnored private var shown: [ObjectIdentifier: Question] = [:]
-
-    func cardEntered(_ view: DarniConfirmKeyView, in window: NSWindow) {
-        shown[ObjectIdentifier(view)] = Question(view: view, window: window)
-    }
-
-    func cardLeft(_ view: DarniConfirmKeyView) {
-        shown[ObjectIdentifier(view)] = nil
-    }
 
     /// A click at `location` (the window's coordinates) in `window` is a question's: one is
     /// up there, or a card just answered is still over that point while it fades out. What
@@ -141,7 +146,7 @@ final class DarniQuestions {
     func takesClick(at location: NSPoint, in window: NSWindow?) -> Bool {
         if isUp(in: window) { return true }
         guard let window else { return false }
-        return shown.values.contains { card in
+        return cards.values.contains { card in
             guard let view = card.view, !view.isHold, view.window === window, card.window === window else { return false }
             return view.bounds.contains(view.convert(location, from: nil))
         }
@@ -183,19 +188,19 @@ final class DarniQuestions {
 
     /// The hold on `window`, if it is held for a card.
     func hold(in window: NSWindow) -> DarniConfirmKeyView? {
-        asked.values.first { $0.window === window && $0.view?.isHold == true }?.view
+        asked.first { $0.window === window && $0.view?.isHold == true }?.view
     }
 
     /// A question was answered or withdrawn, or another window is the key one: a window
     /// held for a card that will not come now is let go.
     func reviewHolds() {
-        for hold in asked.values.compactMap(\.view) where hold.isHold && !hold.stillDue() { hold.endHold() }
+        for hold in asked.compactMap(\.view) where hold.isHold && !hold.stillDue() { hold.endHold() }
     }
 
     /// Another question asked in `window` than `view`'s: two questions at once, or the
     /// same one drawn again while its first card is still leaving.
     func other(than view: DarniConfirmKeyView, in window: NSWindow) -> DarniConfirmKeyView? {
-        asked.values.first { $0.window === window && $0.view !== view && $0.view?.isAsked == true }?.view
+        asked.first { $0.window === window && $0.view !== view && $0.view?.isAsked == true }?.view
     }
 
     /// Whether a question is up in `window`, or in the window it is a sheet, a popover
@@ -214,7 +219,7 @@ final class DarniQuestions {
     }
 
     private func question(over window: NSWindow?) -> Question? {
-        let asking = asked.values.filter { $0.view != nil && $0.window != nil }
+        let asking = asked.filter { $0.view != nil && $0.window != nil }
         guard var window, !asking.isEmpty else { return nil }
         // At most a popover on a sheet on a window: a few steps.
         for _ in 0 ..< 8 {
@@ -292,13 +297,9 @@ final class DarniConfirmKeyView: NSView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         NotificationCenter.default.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: nil)
-        guard let window else {
-            DarniQuestions.shared.cardLeft(self)
-            return DarniQuestions.shared.end(self)
-        }
+        guard let window else { return DarniQuestions.shared.cardLeft(self) }
         isAsked = true
         DarniQuestions.shared.begin(self, in: window)
-        if !isHold { DarniQuestions.shared.cardEntered(self, in: window) }
         NotificationCenter.default.addObserver(self, selector: #selector(windowBecameKey), name: NSWindow.didBecomeKeyNotification, object: window)
         // Not inside the update that put the question up.
         DispatchQueue.main.async { [weak self] in self?.takeKeyboard() }

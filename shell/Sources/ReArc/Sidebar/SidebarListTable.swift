@@ -250,7 +250,9 @@ final class SidebarListController: NSObject, NSTableViewDataSource, NSTableViewD
         scroll.addSubview(rowKeys)
         model.sidebarRowKeyboardHolders.append { [weak self] id, window in self?.holdKeyboard(onRow: id, in: window) ?? .gone }
         controlShiftClickMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
-            self?.takesControlShiftClick(event) == true ? nil : event
+            // A click that is a question's of Darni's (its card's buttons over the sidebar) selects nothing.
+            if DarniQuestions.shared.takesClick(at: event.locationInWindow, in: event.window) { return event }
+            return self?.takesControlShiftClick(event) == true ? nil : event
         }
         return scroll
     }

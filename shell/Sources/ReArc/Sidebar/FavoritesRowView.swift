@@ -348,7 +348,8 @@ private struct DoubleClickMonitor: NSViewRepresentable {
 
         private func handle(_ event: NSEvent) {
             guard event.clickCount == 2, let window, event.window === window, !isHiddenOrHasHiddenAncestor,
-                  bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
+                  bounds.contains(convert(event.locationInWindow, from: nil)),
+                  !DarniQuestions.shared.takesClick(at: event.locationInWindow, in: window) else { return }
             // After the event, so the rename field comes up once the click is done with.
             DispatchQueue.main.async { [weak self] in self?.onDoubleClick?() }
         }
