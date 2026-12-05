@@ -25,8 +25,8 @@ struct HeldLinksPrompt: ViewModifier {
                     cancel: { answer(open: false) },
                     confirm: { answer(open: true) },
                     gone: { model.shownPageTakesKeyboardNobodyHas(in: window) },
-                    // Not destructive: this only makes Don't Open the default answer, as for a deletion.
-                    isDestructive: true,
+                    // Don't Open is the default answer: opening another app's burst takes a click.
+                    cancelIsDefault: true,
                     cancelTitle: ExternalLinkFlood.Held.dontOpenTitle
                 )
                 // A new burst is a new card.

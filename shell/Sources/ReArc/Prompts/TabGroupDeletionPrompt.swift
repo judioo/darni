@@ -48,7 +48,8 @@ private struct TabGroupDeletionCard: View {
             confirm: { answer(delete: true) },
             gone: { model.shownPageTakesKeyboardNobodyHas(in: window) },
             tick: (TabGroupDeleteConfirmation.dontAskTitle, $dontAskAgain),
-            isDestructive: true
+            // Return never deletes: Delete Group takes a click.
+            cancelIsDefault: true
         )
     }
 
