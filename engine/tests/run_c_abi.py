@@ -204,6 +204,11 @@ if (!query.has('pushed')) later(200, () => {
 
 class Fixture(BaseHTTPRequestHandler):
     suggest_queries = []
+    # The no_suggest kind (security MS-01, MS-02, MS-06): when each suggest request came and what
+    # it carried. While suggest_probe is on, a /visit- page sets a cookie, as a site the profile
+    # visited would, so a suggest request from the engine shows whether it carries the profile's.
+    suggest_requests = []
+    suggest_probe = False
     auth_seen = set()
     link_referrers = []
 
@@ -270,6 +275,7 @@ class Fixture(BaseHTTPRequestHandler):
             from urllib.parse import parse_qs, urlsplit
             query = parse_qs(urlsplit(self.path).query).get("q", [""])[0]
             Fixture.suggest_queries.append(query)
+            Fixture.suggest_requests.append((time.time() * 1000, self.path, dict(self.headers.items())))
             if self.path.startswith("/suggest-slow?"):
                 time.sleep(8)
             body = json.dumps([query, [query + " suggestion one", query + " suggestion two"]]).encode()
@@ -468,6 +474,8 @@ document.addEventListener('DOMContentLoaded',()=>{
         self.send_response(200)
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(body)))
+        if Fixture.suggest_probe and self.path.startswith("/visit-"):
+            self.send_header("Set-Cookie", NO_SUGGEST_COOKIE + "; Path=/; Max-Age=600")
         self.end_headers()
         self.wfile.write(body)
 
@@ -1494,6 +1502,97 @@ def refuse_offline_unsafe_host(kind, source_text, out):
                          f"could reach the outside network. Not run. Use a debug engine or add the call.")
 
 
+# ---- no_suggest: the engine asks no search engine while the command bar is typed in ------------
+NO_SUGGEST_COOKIE = "rearc_profile_cookie=1"
+# Chromium's name for an omnibox suggest request (remote_suggestions_service.cc).
+OMNIBOX_SUGGEST_ANNOTATION = "omnibox_suggest"
+
+
+def annotation_hash(name):
+    """net/traffic_annotation/network_traffic_annotation.h, COMPUTE_NETWORK_TRAFFIC_ANNOTATION_ID_HASH."""
+    value = 0
+    for character in name.encode():
+        value = (value * 31 + character) % 138003713
+    return value
+
+
+def check_no_suggest(text, netlog, requests):
+    """c_abi_no_suggest_host.mm typed "weather today" twice the way the shell's command bar asks
+    the engine (history and classification for each keystroke), then made the one call the shell
+    no longer makes. `requests` is the loopback suggest address's record: (ms, path, headers).
+
+    While typing: the loopback suggest address got nothing, and the net log has no request, name
+    lookup or connection for anything that is not loopback, and no omnibox suggest request at
+    all. The control: the engine's own suggest then asks the loopback address, so the record and
+    the net log would have shown a request while typing."""
+    import re
+    times = {(m[0], m[1]): int(m[2]) for m in re.findall(r"NOSUGGEST (\w+) (typing-start|typing-end) (\d+)", text)}
+    control_start = int(re.search(r"NOSUGGEST control-start (\d+)", text).group(1))
+    control = re.search(r"NOSUGGEST control-end (\d+) status=(\d+) matches=(\d+) remote=(\d)", text)
+    assert control and set(times) == {(p, e) for p in ("default", "loopback") for e in ("typing-start", "typing-end")}, times
+    windows = [(times[(p, "typing-start")], times[(p, "typing-end")], p) for p in ("default", "loopback")]
+    provider = re.search(r"NOSUGGEST default provider name=(.*?) keyword=(\S*) search=(\S*) suggest=(\S*)", text)
+    print(f"no_suggest: the profile's default search is {provider.group(1)}; the engine's own suggest address for it: "
+          f"{provider.group(4) or '(none)'}", flush=True)
+
+    # 1. The loopback suggest address: nothing before the control.
+    early = [(at, path) for at, path, _ in requests if at < control_start]
+    assert not early, f"the engine asked the suggest address while the command bar was typed in: {early}"
+
+    # 2. The net log, in the two typing windows: nothing leaves, and no suggest request at all.
+    raw = netlog.read_text(errors="replace")
+    try:
+        log = json.loads(raw)
+    except ValueError:
+        # The host left without an engine shutdown: the whole events of a log cut short.
+        log = cut_netlog(raw)
+    assert log, f"the net log can't be read: {netlog}"
+    names = {v: k for k, v in log["constants"]["logEventTypes"].items()}
+    offset = int(log["constants"]["timeTickOffset"])
+    suggest_hash = annotation_hash(OMNIBOX_SUGGEST_ANNOTATION)
+    suggest_events, typed_events, leaving = [], 0, []
+    for event in log["events"]:
+        at, params = int(event["time"]) + offset, event.get("params", {})
+        if params.get("traffic_annotation") == suggest_hash:
+            suggest_events.append(at)
+        window = next((name for start, end, name in windows if start <= at <= end), None)
+        if not window:
+            continue
+        typed_events += 1
+        dumped = json.dumps(params)
+        for host in set(re.findall(r'"(?:url|original_url)": ?"(?:https?|wss?|ftp)://([^/":?]+)', dumped)
+                        + re.findall(r'"host": ?"(?:[a-z]+://)?([^"/:]+)', dumped)):
+            if host not in LOOPBACK and not host.startswith("127."):
+                leaving.append((window, names.get(event["type"]), host, dumped[:200]))
+        assert "/complete/" not in dumped and "/suggest" not in dumped, (
+            f"a suggest address in the net log while typing ({window}): {names.get(event['type'])} {dumped[:300]}")
+    assert not leaving, f"the engine named an outside host while the command bar was typed in: {leaving[:5]}"
+    assert not [at for at in suggest_events if at < control_start], (
+        f"an omnibox suggest request before the control: {[at for at in suggest_events if at < control_start]}")
+    print(f"no_suggest: typed {len('weather today')} keystrokes twice (history + classification each): no request to the "
+          f"loopback suggest address, and in the net log's {typed_events} event(s) of the two typing windows "
+          f"({len(log['events'])} in the whole log) no outside host, no suggest address and no omnibox suggest request PASS", flush=True)
+
+    # 3. The control: the engine's own suggest does ask, so the record above would have shown it.
+    late = [(path, headers) for at, path, headers in requests if at >= control_start]
+    assert late and suggest_events and int(control.group(2)) == 0, (
+        f"the control showed no suggest request (record {late}, net log {suggest_events}, status {control.group(2)}): "
+        "the check can no longer tell an engine that asks from one that does not")
+    # The net log's clock and the host's are one: the control's request is where the host made it.
+    # Without this the typing windows could be looking at the wrong part of the log.
+    control_end = int(control.group(1))
+    assert all(control_start - 50 <= at <= control_end + 5000 for at in suggest_events), (
+        f"the net log's omnibox suggest request(s) at {suggest_events} are not at the control ({control_start} to {control_end})")
+    for path, headers in late:
+        carried = {name: headers[name] for name in headers if name.lower() in ("cookie", "x-client-data")}
+        print(f"no_suggest: control, the engine's own suggest (the call the shell no longer makes) asked {path} "
+              f"with Cookie {headers.get('Cookie')!r}; headers {sorted(headers)}; {carried}", flush=True)
+    cookie = any(NO_SUGGEST_COOKIE in headers.get("Cookie", "") for _, headers in late)
+    print(f"no_suggest: control: the engine's own suggest request {'carried' if cookie else 'did not carry'} the profile's "
+          f"cookie for the search engine's site (security MS-02); {len(late)} request(s), remote rows in the answer: "
+          f"{control.group(4)} PASS", flush=True)
+
+
 def cut_netlog(text):
     """The constants and the whole events of a net log that does not parse because its end is
     missing; None when its first line is not the constants."""
@@ -1756,10 +1855,12 @@ def main():
     if lsof:
         lsof.thread.start()
     try:
-        for kind in (sys.argv[1:] or ("launch", "devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "history", "danger", "discard", "passwords", "context", "permissions", "files", "dialogs", "helpers", "find", "downloads", "webui", "migration", "shutdown", "shutdown_veto", "fast_quit", "core", "services", "urls", "eval", "scheme_return", "profiles", "containers", "identity", "zoom", "messages", "branding", "theme", "display_capture", "dark_mode", "freeze", "freeze_now", "local_passkeys", "native_messaging", "safe_browsing_state", "old_downloads", "initial_preferences", "external_extensions", "otr_actions", "otr_visibility", "boost_markers", "debugger_sessions", "agent_compat", "extension_tab_groups", "pending_address", "no_ipv6_probe")):
+        for kind in (sys.argv[1:] or ("launch", "devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "history", "danger", "discard", "passwords", "context", "permissions", "files", "dialogs", "helpers", "find", "downloads", "webui", "migration", "shutdown", "shutdown_veto", "fast_quit", "core", "services", "urls", "eval", "scheme_return", "profiles", "containers", "identity", "zoom", "messages", "branding", "theme", "display_capture", "dark_mode", "freeze", "freeze_now", "local_passkeys", "native_messaging", "safe_browsing_state", "old_downloads", "initial_preferences", "external_extensions", "otr_actions", "otr_visibility", "boost_markers", "debugger_sessions", "agent_compat", "extension_tab_groups", "pending_address", "no_ipv6_probe", "no_suggest")):
             if lsof:
                 lsof.kind = kind
             ran_kinds.append(kind)
+            Fixture.suggest_probe = kind == "no_suggest"
+            Fixture.suggest_requests = []
             # Security (PRE-tab-117): no IPv6 route to the probe address, or the kind is not started.
             route = ipv6_probe_route()
             if route:
@@ -1837,6 +1938,10 @@ def main():
                     # A release engine with --load-extension ends ReArcEngineShutdown in Chromium's
                     # teardown watchdog (exit code 2), whatever the host did before it.
                     env["REARC_OTR_SKIP_SHUTDOWN"] = "1"
+            if kind == "no_suggest" and drops_test_switches(OUT):
+                # A release engine ends ReArcEngineShutdown in Chromium's teardown watchdog after
+                # this host's calls (seen 2026-12-05, three runs): the host leaves without it.
+                env["REARC_NO_SUGGEST_SKIP_SHUTDOWN"] = "1"
             if kind == "agent_compat":
                 # What an agent extension can do with Darni's windows (agent integration step 1).
                 # REARC_AGENT_VARIANT=openai: the calls of OpenAI's ChatGPT extension instead of Claude's.
@@ -1934,7 +2039,7 @@ def main():
                 netlog = workspace / f"netlog-{kind}{suffix}.json"
                 quiet_local_state(profile)
                 with log.open("wb") as output:
-                    result = subprocess.run(host_command(app, profile, timeout=scaled_timeout("300" if kind in ("freeze", "freeze_now") else "120" if kind in ("devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "helpers", "webui", "urls", "profiles", "migration", "dialogs", "files", "permissions", "context", "passwords", "display_capture", "dark_mode", "otr_actions", "otr_visibility", "boost_markers", "debugger_sessions", "agent_compat", "extension_tab_groups", "pending_address") else "45"), switches=[
+                    result = subprocess.run(host_command(app, profile, timeout=scaled_timeout("300" if kind in ("freeze", "freeze_now") else "120" if kind in ("devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "helpers", "webui", "urls", "profiles", "migration", "dialogs", "files", "permissions", "context", "passwords", "display_capture", "dark_mode", "otr_actions", "otr_visibility", "boost_markers", "debugger_sessions", "agent_compat", "extension_tab_groups", "pending_address", "no_suggest") else "45"), switches=[
                         f"--log-net-log={netlog}",
                         "--enable-logging=stderr",  # so an ignored test switch shows in the log (below)
                         # Chromium's "Your profile could not be opened correctly" is a modal alert on
@@ -2004,7 +2109,7 @@ def main():
                                      f"ReArcEngineAllowTestSwitches, or it may reach the outside network; {log}")
                 assert result.returncode == 0, f"{kind}: rc={result.returncode}; {log}"
                 print(f"{kind} phase={phase} PASS ({log})", flush=True)
-                if env.get("REARC_OTR_SKIP_SHUTDOWN") and not wait_for_netlog(netlog):
+                if (env.get("REARC_OTR_SKIP_SHUTDOWN") or env.get("REARC_NO_SUGGEST_SKIP_SHUTDOWN")) and not wait_for_netlog(netlog):
                     print(f"{kind}: the net log was not finished within 10 s; its whole events are audited", flush=True)
                 outside = audit_netlog(netlog, f"{kind}{suffix}")
                 # no_ipv6_probe phases 1 to 3 show the probe on purpose (checked below): the usual rule.
@@ -2014,6 +2119,8 @@ def main():
                 assert netlog.exists() and not connects, (kind, connects, netlog)
                 if kind == "no_ipv6_probe":
                     check_no_ipv6_probe(phase, log.read_text(errors="replace"), netlog)
+                if kind == "no_suggest":
+                    check_no_suggest(log.read_text(errors="replace"), netlog, list(Fixture.suggest_requests))
                 if kind == "fast_quit":
                     check_fast_quit_left_nothing(workspace, profile, quit_at)
                 if kind == "leak":

@@ -25,10 +25,14 @@ protocol SearchEngineSettings: AnyObject {
     func isEditable(for profileID: Profile.ID) -> Bool
     /// The profile's engines as command-bar site searches (keyword, name, template).
     func siteSearchEngines(for profileID: Profile.ID) -> [SiteSearchEngine]
+    /// The profile's default engine, as the pop-up shows it: what the "Search suggestions"
+    /// row names. Nil while the list loads.
+    func defaultProvider(for profileID: Profile.ID) -> SearchProvider?
 }
 
 extension SearchEngineSettings {
     func isEditable(for profileID: Profile.ID) -> Bool { true }
+    func defaultProvider(for profileID: Profile.ID) -> SearchProvider? { nil }
     func siteSearchEngines(for profileID: Profile.ID) -> [SiteSearchEngine] { [] }
 }
 
@@ -48,6 +52,10 @@ final class WebKitSearchEngineSettings: SearchEngineSettings {
 
     func setDefaultEngine(_ id: SearchEngineChoice.ID, for profileID: Profile.ID) {
         model?.webKitSearchPreference?.providerID = id
+    }
+
+    func defaultProvider(for profileID: Profile.ID) -> SearchProvider? {
+        model?.webKitSearchPreference?.provider
     }
 }
 

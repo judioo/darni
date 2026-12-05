@@ -351,6 +351,20 @@ final class ChromiumBench {
             runtime.setDefaultSearchProvider(profile: engine.engineProfileID, loopback) { status = $0 }
             try await settle("default search set", timeout: 10) { status != nil }
             services.refreshSearchProvider(for: model.store.activeProfileID)
+            // Suggestions are the shell's own request, to a pinned address the loopback search
+            // does not have. The bench stands in rows that come after `suggestDelay` with no
+            // network at all, and turns the profile's switch on in memory only: the choice goes
+            // to a scratch domain that is removed at once, never to the app's defaults.
+            services.fallback.suggestions.fetcher = BenchSuggestFetcher()
+            services.fallback.suggestions.request = BenchSuggestFetcher.request
+            let scratchName = "rearc-bench-suggestions-\(getpid())"
+            if let scratch = UserDefaults(suiteName: scratchName) {
+                let appDefaults = model.externalLinkDefaults
+                model.externalLinkDefaults = scratch
+                model.setAsksForSearchSuggestions(true, in: model.store.activeProfileID)
+                model.externalLinkDefaults = appDefaults
+                scratch.removePersistentDomain(forName: scratchName)
+            }
         }
         try await settle("first tab loaded", timeout: 30) { [self] in
             (try? selectedEngine()).map { !$0.isLoading && $0.attachmentID != nil } ?? false
@@ -704,8 +718,10 @@ final class ChromiumBench {
 
     /// One character at a time into an open bar, "wikipedia" repeatedly:
     /// echo (the character shown), local results (same text's rows), engine
-    /// history and suggestions for that text, with the loopback suggest
-    /// endpoint answering at once (d0) and after 100 ms (d100).
+    /// history and suggestions for that text, with the stand-in for the
+    /// search engine (`BenchSuggestFetcher`) answering at once (d0) and
+    /// after 100 ms (d100). Until 2026-12-05 the rows came from the engine's
+    /// autocomplete and a loopback suggest address; now they are the shell's.
     private func commandBarTyping() async throws {
         let word = Array("wikipedia")
         for delay in [0, 100] {
@@ -1394,6 +1410,37 @@ final class ChromiumBench {
 }
 
 /// The launch child's worker-built fixture, readable before the main loop runs.
+/// The bench's stand-in for the search engine's suggest address: two rows for the typed
+/// text after `LoopbackFixtureServer.settings.suggestDelay`, with no request to anything.
+/// The shell's own fetcher asks only https and only a pinned address, and the bench's
+/// search engine is a loopback one.
+final class BenchSuggestFetcher: SuggestFetching {
+    private final class Fetch: SuggestFetch {
+        var cancelled = false
+        func cancel() { cancelled = true }
+    }
+
+    /// An address that is never fetched: it carries the typed text to `fetch`.
+    static let request: ShellSearchSuggestions.Request = { text, _ in
+        var parts = URLComponents()
+        parts.scheme = "https"
+        parts.host = "suggest.bench.invalid"
+        parts.path = "/"
+        parts.queryItems = [URLQueryItem(name: "q", value: text)]
+        return parts.url.map { ($0, SearchSuggestionFormat.openSearch) }
+    }
+
+    func fetch(_ url: URL, completion: @escaping (SuggestAnswer?) -> Void) -> SuggestFetch {
+        let fetch = Fetch()
+        let terms = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "q" }?.value ?? ""
+        let body = (try? JSONSerialization.data(withJSONObject: [terms, ["\(terms) suggestion one", "\(terms) suggestion two"]])) ?? Data()
+        DispatchQueue.main.asyncAfter(deadline: .now() + LoopbackFixtureServer.settings.suggestDelay) {
+            if !fetch.cancelled { completion(SuggestAnswer(body)) }
+        }
+        return fetch
+    }
+}
+
 private final class EarlyFixtureSlot: @unchecked Sendable {
     private let lock = NSLock()
     private let filled = DispatchSemaphore(value: 0)

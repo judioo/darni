@@ -1109,6 +1109,23 @@ search, keyword and builtin matches only. Consistent with `history_query`,
 an OTR ID never reveals the original profile's browsing data, and SearchProvider
 never issues a suggest request for it.
 
+**The shell no longer calls `ReArcAutocompleteStart` (security MS-01, MS-02, MS-06,
+2026-12-05).** A regular profile's SearchProvider asks the default search's own suggest
+address through the profile's network context: with the profile's cookies for that site, and
+for Google with `client=chrome-omni`, `gs_ri`, `gs_rn` and the build's `sugkey`. The command
+bar uses `ReArcSearchGetDefaultProvider`, `ReArcSearchClassifyInput` and `ReArcHistoryQuery`
+only, and asks for suggestions itself (shell `ShellSearchSuggestions`: a pinned address, one
+ephemeral session, no cookies). The call stays in the ABI. A second lock inside the engine
+(the bridge's provider client answering "suggest disabled", and `search.suggest_enabled`
+false at profile open) is a follow-up: `docs/releases/next/mac-suggestions-shell-fetch.md`.
+
+**Tests:** `run_c_abi.py no_suggest` (`c_abi_no_suggest_host.mm`), which runs on the release
+engine: the host makes the calls the command bar makes for each keystroke, with the profile's
+own default search and then with a loopback one, and the runner finds no request at the
+loopback suggest address and nothing in the net log's typing windows. Its control then makes
+one `ReArcAutocompleteStart`, which does ask the loopback address, with the profile's cookie.
+`scripts/release.sh` runs it before a DMG.
+
 ## HTML fullscreen (1.27)
 
 Gate on minor >=27 and `html_fullscreen`. The tab delegate implements

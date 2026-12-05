@@ -18,6 +18,26 @@ struct ProfileSearchEngineRow: Equatable {
     }
 }
 
+/// Settings › Profiles' "Search suggestions" switch for one profile, as the row shows it:
+/// whether the command bar asks the profile's search engine as the person types, and the
+/// line that names the engine. Off until the person turns it on. A private window never
+/// asks, whatever it says.
+struct ProfileSearchSuggestionsRow: Equatable {
+    var isOn: Bool
+    /// What the switch sends, and to which engine.
+    var note: String
+    /// False for an engine Darni has no suggest address for: the switch then changes nothing.
+    var hasSuggestions: Bool
+
+    init(model: BrowserViewModel, profileID: Profile.ID) {
+        // The engine the pop-up above it shows. Nil while its list loads.
+        let engine = model.activeSearchEngineSettings?.defaultProvider(for: profileID)
+        isOn = model.asksForSearchSuggestions(in: profileID)
+        note = SearchSuggestionsPreference.note(engine: engine)
+        hasSuggestions = engine.map { SearchSuggestionRules.pinnedEngine(for: $0) != nil } ?? true
+    }
+}
+
 /// The row's box. The pop-up is Darni's own (`SettingsPopUp`); the engine's
 /// search settings page is never opened from here.
 struct ProfileSearchEngineGroup: View {
@@ -28,6 +48,7 @@ struct ProfileSearchEngineGroup: View {
 
     var body: some View {
         if let row = ProfileSearchEngineRow(model: model, profileID: profile.id) {
+            let suggestions = ProfileSearchSuggestionsRow(model: model, profileID: profile.id)
             SettingsGroup {
                 SettingsLabeledRow(label: Self.label) {
                     SettingsPopUp(label: Self.label, selection: Binding(
@@ -36,6 +57,11 @@ struct ProfileSearchEngineGroup: View {
                     ), options: row.options.map { ($0.id, $0.name) })
                     .disabled(!row.isEditable)
                 }
+                SettingsSwitchRow(label: SearchSuggestionsPreference.title, detail: suggestions.note, isOn: Binding(
+                    get: { suggestions.isOn },
+                    set: { model.setAsksForSearchSuggestions($0, in: profile.id) }
+                ))
+                .disabled(!suggestions.hasSuggestions)
             }
         }
     }

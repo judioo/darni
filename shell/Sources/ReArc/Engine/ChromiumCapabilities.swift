@@ -251,7 +251,8 @@ struct ChromiumCapabilities: Equatable {
     /// after the tab was last on screen; requires `tabFreeze`. Without it the
     /// person's Sleep asks as the automatic one does.
     var tabFreezeNow: Bool
-    /// Default search provider, input classification and `ReArcAutocompleteStart`.
+    /// Default search provider and input classification. The feature's autocomplete call is
+    /// never used: suggestions are the shell's own (`ShellSearchSuggestions`).
     var searchAutocomplete: Bool
     /// Page fullscreen requests (`ReArcEngineSetFullscreenCallback`, `ReArcTabExitFullscreen`).
     var htmlFullscreen: Bool

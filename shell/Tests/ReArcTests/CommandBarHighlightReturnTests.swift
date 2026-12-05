@@ -30,8 +30,9 @@ final class CommandBarHighlightReturnTests: XCTestCase {
         let model = BrowserViewModel(store: store, persistence: SidebarFilePersistence(
             fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("unused-\(UUID().uuidString).json")))
         let services = WebKitCommandBarServices(defaults: UserDefaults(suiteName: "rearc-highlight-\(UUID())")!)
-        services.preference.suggestionsEnabled = false
         model.commandBarServices = services
+        // These tests are not about the search engine's suggestions: nobody is asked.
+        model.searchSuggestionsHeld = true
         model.isCommandBarPresented = true
 
         let window = NSWindow(contentRect: NSRect(x: -30000, y: -30000, width: 900, height: 700),

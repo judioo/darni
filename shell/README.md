@@ -513,10 +513,15 @@ context at once (the self-test checks that none is left).
   builds the search row, the private window's address field and the page
   menu's "Search for". `ReArcSearchClassifyInput` decides URL versus
   search for the typed text (so `localhost:3000` or an intranet host
-  opens instead of searching). `ReArcAutocompleteStart` (inline
-  autocompletion off) runs per keystroke. A new start supersedes the
-  last, which ends cancelled, and closing the bar stops it. Its search
-  matches show after history, four at most, minus the typed text itself.
+  opens instead of searching). The engine's autocomplete
+  (`ReArcAutocompleteStart`) is never called: it asks the search engine
+  with the profile's cookies and Chrome's client codes. Suggestions are
+  the shell's own request on both engines (`ShellSearchSuggestions`), to
+  the engine's pinned address, through one session with no cookies, only
+  for text that is not an address, and only while the profile's "Search
+  suggestions" switch is on (Settings › Profiles, on until turned off;
+  never in a private window). They show after history, four at most,
+  minus the typed text itself.
   WebKit uses the ReArc > Search Engine preference (DuckDuckGo by
   default, or Google, Bing, Ecosia, Brave Search) and, unless Search
   Suggestions is off, asks the provider's OpenSearch suggest endpoint
@@ -968,9 +973,10 @@ The self-test:
       a real search engine. Then HistoryService lists `/nav`, the
       command bar shows it as an engine history row, and Shift+Delete
       removes it from HistoryService and `History.json`. Typed words
-      classify as a search on the loopback provider with suggestion rows
-      from its suggest endpoint, a `host:port/path` classifies as a URL,
-      and a superseded autocomplete query ends `cancelled`.
+      classify as a search on the loopback provider, and with "Search
+      suggestions" on nothing asks that provider's suggest endpoint (the
+      engine's own suggest stays unused). A `host:port/path` classifies
+      as a URL.
     - Discard (1.25): the shown tab is refused. Unload Tab on the hidden
       tab B discards it (kind 5, engine and content generation kept, row
       dimmed). Selecting B restores it as a new document.

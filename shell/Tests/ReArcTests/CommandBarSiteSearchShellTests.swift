@@ -13,7 +13,8 @@ private final class CountingCommandBarServices: CommandBarServices {
 
     func searchProvider(for profileID: Profile.ID) -> SearchProvider { provider }
     func commandBarWillOpen(profileID: Profile.ID) {}
-    func query(_ text: String, profileID: Profile.ID, isPrivate: Bool, deliver: @escaping (CommandBarLiveResults) -> Void) {
+    func query(_ text: String, profileID: Profile.ID, isPrivate: Bool, suggestionsFrom engine: SearchProvider?,
+               deliver: @escaping (CommandBarLiveResults) -> Void) {
         queries.append((text, deliver))
     }
     func cancel() {}

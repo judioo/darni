@@ -40,6 +40,10 @@ final class ChromiumSearchEngineSettings: SearchEngineSettings {
         list(for: profileID)?.isEditable ?? false
     }
 
+    func defaultProvider(for profileID: Profile.ID) -> SearchProvider? {
+        list(for: profileID)?.current.map(SearchEngineChoices.provider)
+    }
+
     /// Chromium's default-list engines (`ShowInDefaultList`). Site searches
     /// a profile holds beyond those are not in that list (ABI 1.46 has no
     /// call for them).

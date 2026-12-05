@@ -19,8 +19,9 @@ struct Perf2PipelineTests {
             syncEngine: LocalSyncEngine(), faviconStore: FaviconStore(directory: nil))
         let defaults = UserDefaults(suiteName: "rearc-perf2-\(UUID())")!
         let services = WebKitCommandBarServices(defaults: defaults)
-        services.preference.suggestionsEnabled = false
         model.commandBarServices = services
+        // These tests are not about the search engine's suggestions: nobody is asked.
+        model.searchSuggestionsHeld = true
         model.visitHistory = Perf2HistoryTests.history()
         model.isCommandBarPresented = true
         return model
@@ -110,22 +111,6 @@ struct Perf2PipelineTests {
             #expect(accumulator.results.suggestions.isEmpty)
         }
     }
-
-    @Test func partialSuggestionsFilterOldTextAndTerminalPreservesProviderOrder() {
-        func match(_ text: String) -> ChromiumAutocompleteMatch {
-            ChromiumAutocompleteMatch(kind: 2, matchType: 0, relevance: 100, allowedToBeDefault: false,
-                deletable: false, contents: text, description: "", destinationURL: "https://search.test/?q=\(text.replacingOccurrences(of: " ", with: "+"))", fillIntoEdit: text)
-        }
-        let rows = [match("react docs"), match("red panda"), match("RED fox"), match("panda red")]
-        #expect(ChromiumSearchMapping.suggestions(rows, partialQuery: "red").map(\.text) == ["red panda", "RED fox"])
-        #expect(ChromiumSearchMapping.suggestions(rows).map(\.text) == rows.map(\.contents))
-        var stream = CommandBarLiveAccumulator(query: "red")
-        stream.merge(.suggestions(ChromiumSearchMapping.suggestions(rows, partialQuery: "red")))
-        #expect(stream.results.suggestions.count == 2, "partial rows are available before done")
-        stream.merge(.suggestions(ChromiumSearchMapping.suggestions(Array(rows.suffix(2)))))
-        #expect(stream.results.suggestions.map(\.text) == ["RED fox", "panda red"], "final snapshot replaces partial order")
-    }
-
 
     /// Opt in with REARC_PERF2_TIMING=1 swift test -c release --filter Perf2PipelineTests.
     /// This measures model work only; it never posts input or opens a window.
