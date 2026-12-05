@@ -218,13 +218,6 @@ extension SiteControlCenter {
             case .openSiteSettings: return "Site Settings…"
             }
         }
-
-        /// The title in sentence case, as iOS writes its buttons: "Turn off blocking for
-        /// this site". One name for one action on both platforms.
-        public var sentenceTitle: String {
-            guard let first = title.first else { return title }
-            return String(first) + title.dropFirst().lowercased()
-        }
     }
 
     /// One Settings row: a round icon, a title and the site's state.
