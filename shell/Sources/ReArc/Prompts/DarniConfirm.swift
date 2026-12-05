@@ -27,10 +27,11 @@ struct DarniConfirm: View {
     var gone: () -> Void = {}
     /// A tick under the message, for a question that has one ("Don't ask again").
     var tick: (title: String, isOn: Binding<Bool>)? = nil
-    /// The action destroys something (Delete Group). Cancel is then the answer Return
-    /// and Enter give and the button drawn as the default, as in the alert this stands
-    /// for: the action takes a click on its own button.
-    var isDestructive = false
+    /// Cancel is the answer Return and Enter give and the button drawn as the default, so
+    /// the action takes a click on its own button. For an action that destroys something
+    /// (Delete Group), as in the alert this stands for, and for one another app asked for
+    /// (Open N more links?). Nothing else changes: no colour, no other words.
+    var cancelIsDefault = false
     /// The cancel button's title ("Don't Open" for links held back).
     var cancelTitle = "Cancel"
     @Environment(\.themeChrome) private var chrome
@@ -62,15 +63,15 @@ struct DarniConfirm: View {
                 HStack(spacing: 8) {
                     Spacer()
                     Button(cancelTitle) { answer(cancel) }
-                        .buttonStyle(PromptButtonStyle(prominent: isDestructive, large: true))
+                        .buttonStyle(PromptButtonStyle(prominent: cancelIsDefault, large: true))
                     Button(action) { answer(confirm) }
-                        .buttonStyle(PromptButtonStyle(prominent: !isDestructive, large: true))
+                        .buttonStyle(PromptButtonStyle(prominent: !cancelIsDefault, large: true))
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .ignoresSafeArea()
-        .background(DarniConfirmKeys(keyboard: keyboard, cancel: { answer(cancel) }, confirm: { answer(isDestructive ? cancel : confirm) }, gone: gone))
+        .background(DarniConfirmKeys(keyboard: keyboard, cancel: { answer(cancel) }, confirm: { answer(cancelIsDefault ? cancel : confirm) }, gone: gone))
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isModal)
         .accessibilityLabel(title)
