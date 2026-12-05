@@ -1,8 +1,8 @@
 import Foundation
 
-/// One autocomplete suggestion from the search provider (Chromium
-/// AutocompleteController search matches, or the provider's OpenSearch
-/// suggest endpoint on WebKit).
+/// One suggestion from the search engine: a row of the answer to the shell's own
+/// request at the engine's pinned suggest address (`SearchSuggestionRules`), on
+/// both browser engines.
 public struct SearchSuggestion: Equatable, Sendable {
     public var text: String
     public var destinationURL: URL
@@ -54,8 +54,7 @@ public struct CommandBarLiveResults: Equatable, Sendable {
 }
 
 /// Independent sources replace only their own snapshot. The final value is
-/// independent of whether history, classification or suggestions answers first;
-/// an autocomplete snapshot keeps the provider's order and replaces its partial.
+/// independent of whether history, classification or suggestions answers first.
 public struct CommandBarLiveAccumulator: Sendable {
     public enum Update: Sendable {
         case history([VisitRecord])

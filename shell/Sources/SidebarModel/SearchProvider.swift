@@ -35,6 +35,8 @@ public struct SearchProvider: Codable, Hashable, Sendable {
         Self.fill(searchTemplate, with: terms)
     }
 
+    /// The template filled as written. The command bar never asks this address: it asks only a
+    /// pinned one, for text that is not an address (`SearchSuggestionRules.url(for:pinned:)`).
     public func suggestURL(for terms: String) -> URL? {
         guard let template = suggestTemplate, let url = Self.fill(template, with: terms),
               url.scheme?.lowercased() == "https" else { return nil }
@@ -130,19 +132,16 @@ public struct SearchProvider: Codable, Hashable, Sendable {
     public static let builtIn: [SearchProvider] = [.duckDuckGo, .google, .bing, .ecosia, .brave]
 }
 
-/// WebKit's search settings, remembered in user defaults. Chromium keeps
+/// WebKit's search engine, remembered in user defaults. Chromium keeps
 /// its own in each profile (Settings › Profiles' search engine pop-up).
+/// Whether a profile asks its engine for suggestions is `SearchSuggestionsPreference`.
 public struct SearchProviderPreference: Equatable, Sendable {
     public static let providerKey = "ReArcSearchProvider"
-    public static let suggestionsKey = "ReArcSearchSuggestions"
 
     public var providerID: String
-    /// Ask the provider's suggest endpoint as you type (never in private windows).
-    public var suggestionsEnabled: Bool
 
-    public init(providerID: String = SearchProvider.duckDuckGo.id, suggestionsEnabled: Bool = true) {
+    public init(providerID: String = SearchProvider.duckDuckGo.id) {
         self.providerID = providerID
-        self.suggestionsEnabled = suggestionsEnabled
     }
 
     public var provider: SearchProvider {
@@ -150,14 +149,10 @@ public struct SearchProviderPreference: Equatable, Sendable {
     }
 
     public static func load(from defaults: UserDefaults) -> SearchProviderPreference {
-        SearchProviderPreference(
-            providerID: defaults.string(forKey: providerKey) ?? SearchProvider.duckDuckGo.id,
-            suggestionsEnabled: defaults.object(forKey: suggestionsKey) as? Bool ?? true
-        )
+        SearchProviderPreference(providerID: defaults.string(forKey: providerKey) ?? SearchProvider.duckDuckGo.id)
     }
 
     public func save(to defaults: UserDefaults) {
         defaults.set(providerID, forKey: Self.providerKey)
-        defaults.set(suggestionsEnabled, forKey: Self.suggestionsKey)
     }
 }

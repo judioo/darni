@@ -329,6 +329,15 @@ final class BrowserViewModel {
         didSet { externalLinkDestination.save(to: externalLinkDefaults) }
     }
     @ObservationIgnored var externalLinkDefaults: UserDefaults = .standard
+    /// "Search suggestions", per profile (Settings › Profiles): off until the person turns it
+    /// on. Only the choices people made are kept (`SearchSuggestionsPreference`).
+    var searchSuggestionsPreference: SearchSuggestionsPreference = .load(from: .standard) {
+        didSet { if searchSuggestionsPreference != oldValue { searchSuggestionsPreference.save(to: externalLinkDefaults) } }
+    }
+    /// True in the Chromium shell from the moment it takes the model until its own command-bar
+    /// services are in place (at ready). Before that the model still has the WebKit services,
+    /// whose search engine is not the profile's: nobody is asked for suggestions meanwhile.
+    @ObservationIgnored var searchSuggestionsHeld = false
     /// Air Traffic Control: rules that send links from other apps to a space
     /// or a Little Arc profile; saved with the external-link choice.
     var linkRouting: LinkRoutingState = .load(from: .standard) {
@@ -2522,10 +2531,32 @@ final class BrowserViewModel {
         guard let (text, generation) = pendingCommandBarQuery else { return }
         pendingCommandBarQuery = nil
         guard commandBarGate.isCurrent(generation) else { return }
-        commandBarServices.query(text, profileID: store.activeProfileID, isPrivate: false) { [weak self] live in
+        commandBarServices.query(text, profileID: store.activeProfileID, isPrivate: false,
+                                 suggestionsFrom: commandBarSuggestionEngine) { [weak self] live in
             guard let self, self.commandBarGate.isCurrent(generation) else { return }
             self.commandBarLive = live
         }
+    }
+
+    /// The search engine the command bar asks for suggestions as the person types: the active
+    /// profile's, while that profile's "Search suggestions" switch is on. Nil otherwise, and
+    /// then nothing typed leaves the Mac before Return. A container follows its parent, as
+    /// its search engine does. The bar never opens for a private window.
+    var commandBarSuggestionEngine: SearchProvider? {
+        guard !searchSuggestionsHeld, searchSuggestionsPreference.isOn(for: activeSearchProfileID) else { return nil }
+        _ = searchProviderRevision
+        return commandBarServices.suggestionEngine(for: activeSearchProfileID)
+    }
+
+    /// Settings › Profiles' "Search suggestions" switch of a profile (its parent's, for a container).
+    func asksForSearchSuggestions(in profileID: Profile.ID) -> Bool {
+        searchSuggestionsPreference.isOn(for: settingsProfileID(for: profileID))
+    }
+
+    func setAsksForSearchSuggestions(_ isOn: Bool, in profileID: Profile.ID) {
+        searchSuggestionsPreference.set(isOn, for: settingsProfileID(for: profileID))
+        // An open bar follows the switch at once.
+        if isCommandBarPresented { refreshCommandBarLive() }
     }
 
     func cancelCommandBarLive() {

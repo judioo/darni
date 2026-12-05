@@ -36,8 +36,13 @@ private final class FakeCommandBarServices: CommandBarServices {
     var opens = 0
     func commandBarWillOpen(profileID: Profile.ID) { opens += 1 }
 
-    func query(_ text: String, profileID: Profile.ID, isPrivate: Bool, deliver: @escaping (CommandBarLiveResults) -> Void) {
+    /// The engine each query was told to ask for suggestions (nil: nobody).
+    var suggestionEngines: [SearchProvider?] = []
+
+    func query(_ text: String, profileID: Profile.ID, isPrivate: Bool, suggestionsFrom engine: SearchProvider?,
+               deliver: @escaping (CommandBarLiveResults) -> Void) {
         queries.append((text, deliver))
+        suggestionEngines.append(engine)
     }
 
     func cancel() { cancels += 1 }
@@ -122,7 +127,7 @@ final class Wave23ShellTests: XCTestCase {
         XCTAssertEqual(ChromiumHistoryRow(title: "", url: "https://b.example", visitTimeUS: 0, visitCount: 0).record?.visitCount, 1)
     }
 
-    func testSearchProviderClassificationAndSuggestionsMap() throws {
+    func testSearchProviderAndClassificationMap() throws {
         let provider = try XCTUnwrap(ChromiumSearchMapping.provider(
             name: "Google", keyword: "google.com",
             searchURL: "https://www.google.com/search?q=%s", suggestURL: "https://www.google.com/complete/search?q=%s"
@@ -135,26 +140,21 @@ final class Wave23ShellTests: XCTestCase {
         XCTAssertEqual(ChromiumSearchMapping.classification(kind: 1, destination: "http://wiki/"), .url(URL(string: "http://wiki/")!))
         XCTAssertEqual(ChromiumSearchMapping.classification(kind: 2, destination: "https://s/?q=a"), .search(URL(string: "https://s/?q=a")!))
         XCTAssertNil(ChromiumSearchMapping.classification(kind: 0, destination: "https://s/"))
-
-        func match(_ kind: UInt32, _ contents: String, fill: String = "") -> ChromiumAutocompleteMatch {
-            ChromiumAutocompleteMatch(kind: kind, matchType: 0, relevance: 1, allowedToBeDefault: false, deletable: false,
-                                      contents: contents, description: "", destinationURL: "https://s/?q=\(contents.count)",
-                                      fillIntoEdit: fill)
-        }
-        let suggestions = ChromiumSearchMapping.suggestions([match(1, "a.example"), match(2, "red pandas", fill: "kw red pandas"),
-                                                             match(2, "", fill: "red fox"), match(2, " ")])
-        XCTAssertEqual(suggestions.map(\.text), ["red pandas", "red fox"], "URL matches and blank text are left out")
     }
 
-    // MARK: WebKit suggestions
+    // MARK: The shell's suggestions (both engines)
 
-    func testWebKitSuggestionsAreCancelledPerKeystrokeAndNeverPrivate() throws {
+    private func suggestServices() throws -> (WebKitCommandBarServices, FakeSuggestFetcher, UserDefaults) {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "rearc-w23-\(UUID().uuidString)"))
         let fetcher = FakeSuggestFetcher()
-        let services = WebKitCommandBarServices(defaults: defaults, fetcher: fetcher, debounce: 0)
+        return (WebKitCommandBarServices(defaults: defaults, fetcher: fetcher, debounce: 0), fetcher, defaults)
+    }
+
+    func testSuggestionsAreCancelledPerKeystrokeNeverPrivateAndNeverWithNoEngineToAsk() throws {
+        let (services, fetcher, defaults) = try suggestServices()
         var delivered: [CommandBarLiveResults] = []
-        services.query("re", profileID: UUID(), isPrivate: false) { delivered.append($0) }
-        services.query("red", profileID: UUID(), isPrivate: false) { delivered.append($0) }
+        services.query("re", profileID: UUID(), isPrivate: false, suggestionsFrom: .duckDuckGo) { delivered.append($0) }
+        services.query("red", profileID: UUID(), isPrivate: false, suggestionsFrom: .duckDuckGo) { delivered.append($0) }
         XCTAssertEqual(fetcher.urls.map(\.absoluteString), ["https://duckduckgo.com/ac/?q=re&type=list", "https://duckduckgo.com/ac/?q=red&type=list"])
         XCTAssertTrue(fetcher.fetches[0].cancelled, "the next keystroke cancels the request in flight")
         fetcher.completions[0](SuggestAnswer(Data(#"["re", ["react"]]"#.utf8)))
@@ -163,22 +163,19 @@ final class Wave23ShellTests: XCTestCase {
         XCTAssertEqual(delivered.map(\.query), ["red"])
         XCTAssertEqual(delivered.first?.suggestions.first?.destinationURL.absoluteString, "https://duckduckgo.com/?q=red%20pandas")
 
-        services.query("secret", profileID: UUID(), isPrivate: true) { _ in XCTFail("private text was sent") }
-        services.preference.suggestionsEnabled = false
-        services.query("anything", profileID: UUID(), isPrivate: false) { _ in XCTFail("suggestions are off") }
-        XCTAssertEqual(fetcher.urls.count, 2)
+        services.query("secret", profileID: UUID(), isPrivate: true, suggestionsFrom: .duckDuckGo) { _ in XCTFail("private text was sent") }
+        services.query("anything", profileID: UUID(), isPrivate: false, suggestionsFrom: nil) { _ in XCTFail("the switch is off") }
+        XCTAssertEqual(fetcher.urls.count, 2, "a private window and a profile with the switch off ask nobody")
+        XCTAssertEqual(services.requestCount, 2)
         services.preference = SearchProviderPreference(providerID: "bing")
         XCTAssertEqual(SearchProviderPreference.load(from: defaults).provider, .bing, "the preference is remembered")
     }
 
     /// Google is asked at its toolbar address, with no client code, and its XML answer makes the rows.
     func testGooglesSuggestionsAreAskedWithNoClientCodeAndItsXMLIsRead() throws {
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "rearc-w23-\(UUID().uuidString)"))
-        let fetcher = FakeSuggestFetcher()
-        let services = WebKitCommandBarServices(defaults: defaults, fetcher: fetcher, debounce: 0)
-        services.preference = SearchProviderPreference(providerID: "google")
+        let (services, fetcher, _) = try suggestServices()
         var delivered: [CommandBarLiveResults] = []
-        services.query("caf", profileID: UUID(), isPrivate: false) { delivered.append($0) }
+        services.query("caf", profileID: UUID(), isPrivate: false, suggestionsFrom: .google) { delivered.append($0) }
         XCTAssertEqual(fetcher.urls.map(\.absoluteString), ["https://www.google.com/complete/search?output=toolbar&q=caf"])
         let answer = #"<?xml version="1.0"?><toplevel><CompleteSuggestion><suggestion data="caf"#.data(using: .isoLatin1)! + Data([0xE9])
             + #" near me"/></CompleteSuggestion><CompleteSuggestion><suggestion data="fish &amp; chips"/></CompleteSuggestion></toplevel>"#.data(using: .isoLatin1)!
@@ -187,8 +184,182 @@ final class Wave23ShellTests: XCTestCase {
         XCTAssertEqual(delivered.first?.suggestions.map(\.destinationURL.absoluteString),
                        ["https://www.google.com/search?q=caf%C3%A9%20near%20me", "https://www.google.com/search?q=fish%20%26%20chips"])
 
-        services.query("secret", profileID: UUID(), isPrivate: true) { _ in XCTFail("private text was sent") }
+        services.query("secret", profileID: UUID(), isPrivate: true, suggestionsFrom: .google) { _ in XCTFail("private text was sent") }
         XCTAssertEqual(fetcher.urls.count, 1)
+    }
+
+    /// MS-08, MS-04: what could be an address stays on the Mac, and so does text too short
+    /// or too long to be typed words. The text that goes can't add a key to the address.
+    func testAnAddressShortTextAndAPasteAreNeverSent() throws {
+        let (services, fetcher, _) = try suggestServices()
+        for text in ["https://example.com/a?b=c", "example.com", "example.com/path", "write to me@example.com", "localhost", "mailto:x",
+                     "10.0.0.1", "see docs.example.org today", "a", " b ", String(repeating: "x", count: 101)] {
+            services.query(text, profileID: UUID(), isPrivate: false, suggestionsFrom: .duckDuckGo) { _ in XCTFail("\(text) was sent") }
+        }
+        XCTAssertTrue(fetcher.urls.isEmpty, "sent: \(fetcher.urls)")
+        services.query("c++ tips & tricks=1", profileID: UUID(), isPrivate: false, suggestionsFrom: .duckDuckGo) { _ in }
+        XCTAssertEqual(fetcher.urls.map(\.absoluteString), ["https://duckduckgo.com/ac/?q=c%2B%2B%20tips%20%26%20tricks%3D1&type=list"])
+    }
+
+    /// MS-01, MS-02: a Chromium profile's engine comes from the bridge with the engine's own
+    /// suggest address, Chrome's client codes and a session token in it. The shell never asks
+    /// that address: it asks the pinned one of the same engine, and a row searches with the
+    /// profile's own search address. An engine with no pinned address is asked nothing.
+    func testAChromiumProfilesEngineIsAskedAtThePinnedAddressNeverAtTheEnginesOwn() throws {
+        let (services, fetcher, _) = try suggestServices()
+        let google = try XCTUnwrap(ChromiumSearchMapping.provider(
+            name: "Google", keyword: "google.com", searchURL: "https://www.google.com/search?q=%s&sourceid=chrome&ie=UTF-8",
+            suggestURL: "https://www.google.com/complete/search?client=chrome-omni&gs_ri=chrome-ext-ansg&xssi=t&q=%s&oit=1&pgcl=4&gs_rn=42&psi=TOKEN&sugkey=KEY"))
+        var delivered: [CommandBarLiveResults] = []
+        services.query("red", profileID: UUID(), isPrivate: false, suggestionsFrom: google) { delivered.append($0) }
+        XCTAssertEqual(fetcher.urls.map(\.absoluteString), ["https://www.google.com/complete/search?output=toolbar&q=red"])
+        fetcher.completions[0](SuggestAnswer(Data(#"<toplevel><CompleteSuggestion><suggestion data="red pandas"/></CompleteSuggestion></toplevel>"#.utf8)))
+        XCTAssertEqual(delivered.first?.suggestions.first?.destinationURL.absoluteString,
+                       "https://www.google.com/search?q=red%20pandas&sourceid=chrome&ie=UTF-8", "a row searches as the profile's engine does")
+
+        let britain = try XCTUnwrap(ChromiumSearchMapping.provider(name: "Google", keyword: "google.co.uk",
+            searchURL: "https://www.google.co.uk/search?q=%s", suggestURL: "https://www.google.co.uk/complete/search?client=chrome-omni&q=%s"))
+        let bing = try XCTUnwrap(ChromiumSearchMapping.provider(name: "Microsoft Bing", keyword: "bing.com",
+            searchURL: "https://www.bing.com/search?q=%s&PC=U316&FORM=CHROMN", suggestURL: "https://www.bing.com/osjson.aspx?query=%s&language=en-GB"))
+        services.query("red", profileID: UUID(), isPrivate: false, suggestionsFrom: britain) { _ in }
+        services.query("red", profileID: UUID(), isPrivate: false, suggestionsFrom: bing) { _ in }
+        XCTAssertEqual(fetcher.urls.dropFirst().map(\.absoluteString),
+                       ["https://www.google.com/complete/search?output=toolbar&q=red", "https://api.bing.com/osjson.aspx?query=red"])
+
+        let yahoo = try XCTUnwrap(ChromiumSearchMapping.provider(name: "Yahoo!", keyword: "yahoo.com",
+            searchURL: "https://search.yahoo.com/search?p=%s", suggestURL: "https://search.yahoo.com/sugg/chrome?output=fxjson&command=%s"))
+        let loopback = SearchProvider(id: "selftest", name: "Loopback", keyword: "search.selftest.invalid",
+                                      searchTemplate: "http://127.0.0.1:9/search?q=%s", suggestTemplate: "http://127.0.0.1:9/suggest?q=%s")
+        let lookalike = SearchProvider(id: "x", name: "Not Google", keyword: "google.com",
+                                       searchTemplate: "https://google.com.evil.example/search?q=%s", suggestTemplate: "https://evil.example/s?q=%s")
+        for engine in [yahoo, loopback, lookalike] {
+            services.query("red", profileID: UUID(), isPrivate: false, suggestionsFrom: engine) { _ in XCTFail("\(engine.name) was asked") }
+        }
+        XCTAssertEqual(fetcher.urls.count, 3, "an engine with no pinned address is asked nothing: \(fetcher.urls)")
+        for url in fetcher.urls {
+            let query = (url.query() ?? "").lowercased()
+            for code in ["client", "gs_ri", "psi", "sugkey", "pgcl", "oit", "language", "pc=", "form="] {
+                XCTAssertFalse(query.contains(code), "\(url) carries \(code)")
+            }
+        }
+    }
+
+    // MARK: The profile's switch
+
+    private func switchModel() -> (BrowserViewModel, FakeCommandBarServices, UserDefaults) {
+        let model = makeModel()
+        let defaults = UserDefaults(suiteName: "rearc-w23-switch-\(UUID().uuidString)")!
+        model.externalLinkDefaults = defaults
+        let services = FakeCommandBarServices()
+        model.commandBarServices = services
+        return (model, services, defaults)
+    }
+
+    /// MS-03, MS-07: off until the person turns it on (the owner's decision of 5 December
+    /// 2026), per profile, and kept.
+    func testTheBarAsksNobodyUntilTheProfilesSwitchIsOn() {
+        XCTAssertFalse(SearchSuggestionsPreference.defaultIsOn, "the owner's default: off")
+        let (model, services, defaults) = switchModel()
+        let profile = model.store.activeProfileID
+        XCTAssertFalse(model.asksForSearchSuggestions(in: profile))
+        XCTAssertNil(model.commandBarSuggestionEngine)
+        model.newTab()
+        model.commandBarText = "pan"
+        model.commandBarAfterCommit.flush()
+        XCTAssertEqual(services.queries.map(\.text), ["pan"])
+        XCTAssertEqual(services.suggestionEngines, [nil], "with the switch off the bar names no engine to ask")
+
+        model.setAsksForSearchSuggestions(true, in: profile)
+        model.commandBarAfterCommit.flush()
+        XCTAssertEqual(services.suggestionEngines.last, .some(.google), "an open bar follows the switch at once, with the profile's engine")
+        XCTAssertTrue(SearchSuggestionsPreference.load(from: defaults).isOn(for: profile), "the choice is kept")
+
+        let other = model.store.addProfile(name: "Work")
+        XCTAssertFalse(model.asksForSearchSuggestions(in: other.id), "another profile has its own switch")
+        model.setAsksForSearchSuggestions(false, in: profile)
+        model.commandBarAfterCommit.flush()
+        XCTAssertNil(services.suggestionEngines.last ?? nil)
+        XCTAssertEqual(SearchSuggestionsPreference.load(from: defaults).chosen, [profile: false], "only what the person chose is kept")
+    }
+
+    /// MS-13: nobody is asked while the profile's engine is not known for sure. The Chromium
+    /// shell holds the model until its own services are in place, and those name an engine
+    /// only once the engine has reported the profile's default search.
+    func testNobodyIsAskedWhileTheProfilesEngineIsNotKnown() {
+        final class Unread: CommandBarServices {
+            var known: SearchProvider?
+            var onSearchProviderChange: (() -> Void)?
+            func searchProvider(for profileID: Profile.ID) -> SearchProvider { .duckDuckGo }
+            func suggestionEngine(for profileID: Profile.ID) -> SearchProvider? { known }
+            func commandBarWillOpen(profileID: Profile.ID) {}
+            func query(_ text: String, profileID: Profile.ID, isPrivate: Bool, suggestionsFrom engine: SearchProvider?,
+                       deliver: @escaping (CommandBarLiveResults) -> Void) {}
+            func cancel() {}
+            func deleteFromHistory(_ url: URL, profileID: Profile.ID, completion: @escaping (Bool) -> Void) -> Bool { false }
+        }
+        let (model, _, _) = switchModel()
+        model.setAsksForSearchSuggestions(true, in: model.store.activeProfileID)
+        XCTAssertEqual(model.commandBarSuggestionEngine, .google)
+        model.searchSuggestionsHeld = true
+        XCTAssertNil(model.commandBarSuggestionEngine, "the Chromium shell's services are not in place yet")
+        model.searchSuggestionsHeld = false
+        let services = Unread()
+        model.commandBarServices = services
+        XCTAssertEqual(model.searchProvider, .duckDuckGo, "the stand-in still searches")
+        XCTAssertNil(model.commandBarSuggestionEngine, "but it is not asked for suggestions")
+        services.known = .google
+        XCTAssertEqual(model.commandBarSuggestionEngine, .google)
+    }
+
+    /// MS-08 end to end: ⌘L puts the page's address in the bar and asks at once. With the
+    /// switch on, the address still goes nowhere.
+    func testThePagesAddressOnCommandLIsNeverSentEvenWithTheSwitchOn() throws {
+        let model = makeModel { store in
+            store.selectTab(store.addTab(kind: .today, title: "Account", url: URL(string: "https://bank.example/account?id=42")!).id)
+        }
+        model.externalLinkDefaults = UserDefaults(suiteName: "rearc-w23-switch-\(UUID().uuidString)")!
+        let fetcher = FakeSuggestFetcher()
+        let services = WebKitCommandBarServices(defaults: UserDefaults(suiteName: "rearc-w23-\(UUID().uuidString)")!, fetcher: fetcher, debounce: 0)
+        model.commandBarServices = services
+        model.setAsksForSearchSuggestions(true, in: model.store.activeProfileID)
+        model.focusLocation()
+        model.commandBarAfterCommit.flush()
+        XCTAssertTrue(model.isCommandBarPresented)
+        XCTAssertTrue(model.commandBarText.contains("bank.example/account"), "the bar opens on the page's address: \(model.commandBarText)")
+        XCTAssertTrue(fetcher.urls.isEmpty, "the page's address was sent: \(fetcher.urls)")
+        model.commandBarText = "bank holidays"
+        model.commandBarAfterCommit.flush()
+        XCTAssertEqual(fetcher.urls.map(\.absoluteString), ["https://duckduckgo.com/ac/?q=bank%20holidays&type=list"], "typed words are asked")
+    }
+
+    /// Settings › Profiles' row: off, with the engine named; an engine with no pinned
+    /// address says nothing is sent.
+    func testTheSettingsRowNamesTheEngineAndStartsOff() {
+        let (model, _, _) = switchModel()
+        let profile = model.store.activeProfileID
+        final class Engines: SearchEngineSettings {
+            var provider: SearchProvider? = .google
+            func engines(for profileID: Profile.ID) -> [SearchEngineChoice] { [] }
+            func defaultEngine(for profileID: Profile.ID) -> SearchEngineChoice.ID? { nil }
+            func setDefaultEngine(_ id: SearchEngineChoice.ID, for profileID: Profile.ID) {}
+            func defaultProvider(for profileID: Profile.ID) -> SearchProvider? { provider }
+        }
+        let engines = Engines()
+        model.searchEngineSettings = engines
+        var row = ProfileSearchSuggestionsRow(model: model, profileID: profile)
+        XCTAssertFalse(row.isOn)
+        XCTAssertTrue(row.hasSuggestions)
+        XCTAssertEqual(row.note, "As you type, Darni sends what you type to Google.")
+        model.setAsksForSearchSuggestions(true, in: profile)
+        XCTAssertTrue(ProfileSearchSuggestionsRow(model: model, profileID: profile).isOn)
+
+        engines.provider = SearchProvider(id: "yahoo", name: "Yahoo!", keyword: "yahoo.com", searchTemplate: "https://search.yahoo.com/search?p=%s")
+        row = ProfileSearchSuggestionsRow(model: model, profileID: profile)
+        XCTAssertFalse(row.hasSuggestions)
+        XCTAssertEqual(row.note, "Darni has no suggestions from Yahoo!. Nothing is sent while you type.")
+        engines.provider = nil
+        XCTAssertEqual(ProfileSearchSuggestionsRow(model: model, profileID: profile).note,
+                       "As you type, Darni sends what you type to the search engine.", "while the list loads")
     }
 
     // MARK: Command bar
@@ -372,8 +543,8 @@ final class Wave23ShellTests: XCTestCase {
     }
 }
 
-/// The command bar's suggest session against a local server (audit of 2026-12-05,
-/// `docs/releases/next/mac-suggestions-audit.md`): what a suggest request carries.
+/// The one session a suggest request goes through, against a local server (security MS-02,
+/// MS-09, MS-10; `docs/releases/next/mac-suggestions-audit.md`): what a request carries.
 final class SuggestSessionTests: XCTestCase {
     private func get(_ url: URL) -> (Data?, URLResponse?) {
         let done = expectation(description: url.path)
@@ -386,25 +557,36 @@ final class SuggestSessionTests: XCTestCase {
         return result
     }
 
-    func testTheSessionKeepsNoCookiesAndNoCache() {
-        let configuration = URLSessionSuggestFetcher.session.configuration
-        XCTAssertNil(configuration.identifier, "not a background session")
-        XCTAssertEqual(configuration.httpCookieAcceptPolicy, .never)
-        XCTAssertFalse(configuration.httpShouldSetCookies)
-        XCTAssertNil(configuration.urlCache)
-        XCTAssertFalse(configuration.httpCookieStorage === HTTPCookieStorage.shared, "an ephemeral session has no part in the app's cookies")
-        XCTAssertTrue(URLSessionSuggestFetcher.session.delegate is SuggestHTTPSRedirects)
+    func testTheSessionKeepsNoCookiesNoCacheAndNoCredentialsAndSaysDarni() {
+        for configuration in [URLSessionSuggestFetcher.sessionConfiguration(), URLSessionSuggestFetcher.session.configuration] {
+            XCTAssertNil(configuration.identifier, "not a background session")
+            XCTAssertNil(configuration.httpCookieStorage)
+            XCTAssertEqual(configuration.httpCookieAcceptPolicy, .never)
+            XCTAssertFalse(configuration.httpShouldSetCookies)
+            XCTAssertNil(configuration.urlCache)
+            XCTAssertNil(configuration.urlCredentialStorage)
+            XCTAssertEqual(configuration.requestCachePolicy, .reloadIgnoringLocalAndRemoteCacheData)
+            XCTAssertEqual(configuration.httpAdditionalHeaders as? [String: String], ["User-Agent": "Darni"])
+        }
+        XCTAssertTrue(URLSessionSuggestFetcher.session.delegate is SuggestNoRedirects)
+        let request = URLSessionSuggestFetcher.request(for: URL(string: "https://suggest.test/?q=a")!)
+        XCTAssertFalse(request.httpShouldHandleCookies)
+        XCTAssertEqual(request.httpMethod, "GET")
+        XCTAssertNil(request.allHTTPHeaderFields?["Cookie"])
     }
 
     /// The real session and the real request: a cookie the provider sets is never sent back,
-    /// a cookie the app holds for the provider is not sent, and nothing says where the
-    /// request came from. `fetch` itself refuses plain http, so the session is asked directly.
-    func testOnRealRequestsNoCookieGoesToTheProvider() throws {
+    /// a cookie the app holds for the provider is not sent, the user agent is "Darni" and no
+    /// more, nothing says where the request came from, and a redirect is not followed.
+    /// `fetch` itself refuses plain http, so the session is asked directly.
+    func testOnRealRequestsNoCookieGoesToTheProviderAndARedirectIsNotFollowed() throws {
         let server = try WebKitFixtureServer()
         defer { server.stop() }
         let body = Data(#"["we",["weather"]]"#.utf8)
         server.route("/first", .init(type: "application/json", headers: ["Set-Cookie": "tracked=yes; Path=/"], body: body))
         server.route("/second", .init(type: "application/json", body: body))
+        server.route("/moved", .init(status: 302, headers: ["Location": "/elsewhere"]))
+        server.route("/elsewhere", .init(type: "application/json", body: body))
         // A cookie in the process's own store for the provider's host, as a default session would send.
         let held = try XCTUnwrap(HTTPCookie(properties: [.name: "held", .value: "yes", .domain: "127.0.0.1", .path: "/"]))
         HTTPCookieStorage.shared.setCookie(held)
@@ -419,12 +601,19 @@ final class SuggestSessionTests: XCTestCase {
             XCTAssertNil(request.headers["cookie"], "\(path): a cookie went to the provider")
             XCTAssertNil(request.headers["referer"], path)
             XCTAssertNil(request.headers["authorization"], path)
-            XCTAssertEqual(request.headers["accept"], "application/x-suggestions+json, application/json, text/xml", path)
-            let known: Set<String> = ["host", "accept", "accept-language", "accept-encoding", "user-agent", "connection"]
+            XCTAssertEqual(request.headers["user-agent"], "Darni", "\(path): the user agent names more than Darni")
+            // What the system adds by itself. `Cache-Control: no-cache` comes with the request's
+            // cache policy (nothing is read from a cache); the iOS apps' request has it too.
+            let known: Set<String> = ["host", "accept", "accept-language", "accept-encoding", "user-agent", "connection", "cache-control"]
             XCTAssertTrue(Set(request.headers.keys).isSubset(of: known), "\(path): a header that was not reviewed: \(request.headers)")
+            XCTAssertEqual(request.headers["accept"], "*/*", "\(path): Darni adds no Accept of its own")
+            XCTAssertEqual(request.headers["cache-control"] ?? "no-cache", "no-cache", path)
             print("[suggest-audit] \(path) headers: \(request.headers.sorted { $0.key < $1.key })")
         }
         XCTAssertEqual(server.requests(for: "/second").first?.query, "q=we")
+
+        XCTAssertEqual((get(server.url("/moved")).1 as? HTTPURLResponse)?.statusCode, 302, "the redirect comes back unfollowed")
+        XCTAssertTrue(server.requests(for: "/elsewhere").isEmpty, "the redirect was followed")
     }
 
     func testTheAnswersCharsetIsRead() throws {
@@ -438,33 +627,86 @@ final class SuggestSessionTests: XCTestCase {
         XCTAssertNil(URLSessionSuggestFetcher.encoding(of: response("text/xml; charset=no-such-charset")))
         XCTAssertNil(URLSessionSuggestFetcher.encoding(of: nil))
     }
-}
 
-final class SuggestHTTPSRedirectTests: XCTestCase {
-    func testRejectsPlainHTTPBeforeStartingARequest() {
+    func testPlainHTTPIsRefusedBeforeARequestStarts() {
         let done = expectation(description: "rejected")
-        let fetch = URLSessionSuggestFetcher().fetch(URL(string: "http://127.0.0.1:9/?q=secret")!) { data in
-            XCTAssertNil(data)
+        let fetch = URLSessionSuggestFetcher().fetch(URL(string: "http://127.0.0.1:9/?q=secret")!) { answer in
+            XCTAssertNil(answer)
             done.fulfill()
         }
         wait(for: [done], timeout: 1)
         fetch.cancel()
     }
 
-    func testRejectsRedirectsToPlainHTTP() {
-        let delegate = SuggestHTTPSRedirects()
+    /// MS-10: no redirect is followed, to https or to anything else.
+    func testEveryRedirectIsRefused() {
+        let delegate = SuggestNoRedirects()
         let source = URL(string: "https://suggest.test/?q=secret")!
         let response = HTTPURLResponse(url: source, statusCode: 302, httpVersion: nil, headerFields: nil)!
         let session = URLSession(configuration: .ephemeral)
         let task = session.dataTask(with: source)
         defer { session.invalidateAndCancel() }
-        delegate.urlSession(session, task: task, willPerformHTTPRedirection: response,
-                            newRequest: URLRequest(url: URL(string: "http://suggest.test/?q=secret")!)) {
-            XCTAssertNil($0)
+        for target in ["http://suggest.test/?q=secret", "https://suggest.test/?q=secret", "https://elsewhere.test/?q=secret"] {
+            delegate.urlSession(session, task: task, willPerformHTTPRedirection: response,
+                                newRequest: URLRequest(url: URL(string: target)!)) {
+                XCTAssertNil($0, target)
+            }
         }
-        delegate.urlSession(session, task: task, willPerformHTTPRedirection: response,
-                            newRequest: URLRequest(url: source)) {
-            XCTAssertEqual($0?.url, source)
+    }
+}
+
+/// Source rules of the shell's suggestions (security's conditions of 2026-12-05). The
+/// Chromium files are not compiled by `swift test`, so these read the sources themselves.
+final class ShellSuggestionSourceTests: XCTestCase {
+    private func sources() throws -> [(name: String, code: String)] {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources")
+        var found: [(String, String)] = []
+        let files = try XCTUnwrap(FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil))
+        for case let file as URL in files where file.pathExtension == "swift" {
+            let text = try String(contentsOf: file, encoding: .utf8)
+            // Code only: a comment may name what the code must not call.
+            let code = text.split(separator: "\n", omittingEmptySubsequences: false).map { line -> Substring in
+                line.range(of: "//").map { line[..<$0.lowerBound] } ?? line
+            }.joined(separator: "\n")
+            found.append((String(file.path.dropFirst(root.path.count + 1)), code))
         }
+        XCTAssertGreaterThan(found.count, 300, "the shell's sources were not found at \(root.path)")
+        return found
+    }
+
+    /// MS-01, MS-02, MS-06: nothing in the shell starts the engine's autocomplete, whose
+    /// SearchProvider asks the search engine with the profile's cookies and Chrome's codes.
+    func testNothingInTheShellCallsTheEnginesAutocomplete() throws {
+        for (name, code) in try sources() {
+            for call in ["ReArcAutocompleteStart", "ReArcAutocompleteStop", "startAutocomplete(", "stopAutocomplete("] {
+                XCTAssertFalse(code.contains(call), "\(name) calls \(call): the engine's own suggest must stay unused")
+            }
+        }
+    }
+
+    /// One file makes the suggest request, through one session, and no shell code builds a
+    /// request from an engine's own suggest address (`suggestURL`).
+    func testOneFileAsksForSuggestionsThroughOneSessionAtPinnedAddressesOnly() throws {
+        let all = try sources()
+        let home = "ReArc/CommandBar/CommandBarServices.swift"
+        XCTAssertEqual(all.filter { $0.code.contains("SearchSuggestionParser") && $0.name.hasPrefix("ReArc/") }.map(\.name), [home])
+        XCTAssertEqual(all.filter { $0.code.contains("SearchSuggestionRules.url(") }.map(\.name), [home], "one place builds a suggest request")
+        for (name, code) in all where name.hasPrefix("ReArc/") {
+            XCTAssertFalse(code.contains("suggestURL("), "\(name) builds a request from an engine's own suggest address")
+        }
+        let file = try XCTUnwrap(all.first { $0.name == home }).code
+        XCTAssertEqual(file.components(separatedBy: "URLSession(configuration:").count - 1, 1, "one session")
+        XCTAssertEqual(file.components(separatedBy: ".dataTask(").count - 1, 1, "one place sends")
+        for line in ["let configuration = URLSessionConfiguration.ephemeral", "configuration.httpCookieStorage = nil",
+                     "configuration.httpCookieAcceptPolicy = .never", "configuration.httpShouldSetCookies = false",
+                     "configuration.urlCache = nil", "configuration.urlCredentialStorage = nil",
+                     "request.httpShouldHandleCookies = false", "guard !isPrivate, let engine, let (url, format) = request(text, engine)"] {
+            XCTAssertTrue(file.contains(line), "the suggest session has \"\(line)\"")
+        }
+        // Only the bench stands in its own fetcher and request, and only the model names the engine to ask.
+        XCTAssertEqual(all.filter { $0.code.contains("suggestions.request = ") || $0.code.contains("suggestions.fetcher = ") }.map(\.name),
+                       ["ReArc/Chromium/ChromiumBench.swift"])
+        XCTAssertEqual(all.filter { $0.code.contains("suggestionsFrom: commandBarSuggestionEngine") }.map(\.name), ["ReArc/BrowserViewModel.swift"])
     }
 }

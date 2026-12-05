@@ -600,7 +600,8 @@ private final class DeletingCommandBarServices: CommandBarServices {
     var onSearchProviderChange: (() -> Void)?
     func searchProvider(for profileID: Profile.ID) -> SearchProvider { .google }
     func commandBarWillOpen(profileID: Profile.ID) {}
-    func query(_ text: String, profileID: Profile.ID, isPrivate: Bool, deliver: @escaping (CommandBarLiveResults) -> Void) {}
+    func query(_ text: String, profileID: Profile.ID, isPrivate: Bool, suggestionsFrom engine: SearchProvider?,
+               deliver: @escaping (CommandBarLiveResults) -> Void) {}
     func cancel() {}
     func deleteFromHistory(_ url: URL, profileID: Profile.ID, completion: @escaping (Bool) -> Void) -> Bool {
         deleted.append(url)

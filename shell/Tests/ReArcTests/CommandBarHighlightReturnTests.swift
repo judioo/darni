@@ -30,7 +30,6 @@ final class CommandBarHighlightReturnTests: XCTestCase {
         let model = BrowserViewModel(store: store, persistence: SidebarFilePersistence(
             fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("unused-\(UUID().uuidString).json")))
         let services = WebKitCommandBarServices(defaults: UserDefaults(suiteName: "rearc-highlight-\(UUID())")!)
-        services.preference.suggestionsEnabled = false
         model.commandBarServices = services
         model.isCommandBarPresented = true
 

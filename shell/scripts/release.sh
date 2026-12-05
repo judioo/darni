@@ -149,6 +149,15 @@ if [[ $DMG == 1 ]]; then
   python3 -I "$SHELL_DIR/scripts/release/check-no-ai-components.py" --engine-app "$OUT/Chromium.app" \
     --swift "$SHELL_DIR/Sources/ReArc/Engine/ChromiumLaunchArguments.swift" \
     || die "the release engine runs an AI component extension, shows Chrome's AI settings or skills page, or sends the contextual-tasks capability header (security NA-01); see the output above"
+  # Typing in the command bar makes the engine ask no search engine (security MS-01, MS-02 and
+  # MS-06, 2026-12-05). The engine's own suggest sends the profile's cookies and Chrome's client
+  # codes, so the shell asks for suggestions itself and never starts it. The harness's kind makes
+  # the engine calls the command bar makes for each keystroke on this engine, with a loopback
+  # stand-in for the suggest address, and reads its record and the net log. Then it makes the
+  # one call the shell no longer makes, to show that a request would have been seen. Off-screen
+  # and loopback only (engine/tests/c_abi_no_suggest_host.mm).
+  REARC_CHROMIUM_OUT="$OUT" python3 -I -B "$REPO/engine/tests/run_c_abi.py" no_suggest \
+    || die "the release engine asked a search engine's suggest address while the command bar was typed in, or the check could not run (security MS-01, MS-02, MS-06); see the output above"
   # Every feature named on a command line (the shell's, the test runner's, the bridge's) and its
   # parameters, on the same tree. The floor stops a reader that quietly reads fewer names
   # (engine/tests/test_check_feature_names.py keeps it honest).

@@ -19,7 +19,6 @@ final class TabSwitcherRecoveryTests: XCTestCase {
             persistence: SidebarFilePersistence(fileURL: directory.appendingPathComponent("sidebar.json")),
             syncEngine: LocalSyncEngine(), faviconStore: FaviconStore(directory: nil))
         let services = WebKitCommandBarServices(defaults: UserDefaults(suiteName: "rearc-switcher-\(UUID())")!)
-        services.preference.suggestionsEnabled = false
         model.commandBarServices = services
         return model
     }

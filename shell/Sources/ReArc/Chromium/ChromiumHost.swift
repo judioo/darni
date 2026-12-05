@@ -353,6 +353,8 @@ final class ChromiumShell: NSObject, BrowserWindowPresenting, NSWindowDelegate {
     private func adopt(_ model: BrowserViewModel) {
         NSApp.setActivationPolicy(.regular)
         self.model = model
+        // Until `start` gives the model the engine's command-bar services (security MS-13).
+        model.searchSuggestionsHeld = true
         model.windowPresenter = self
         if ChromiumLog.traceEnabled {
             // Who moves the selection, for the self-test log.
@@ -462,6 +464,7 @@ final class ChromiumShell: NSObject, BrowserWindowPresenting, NSWindowDelegate {
             }
         }
         model.commandBarServices = ChromiumCommandBarServices(runtime: runtime)
+        model.searchSuggestionsHeld = false
         let extensionHost = ChromiumExtensionHost(runtime: runtime, model: model)
         extensionHost.install()
         self.extensionHost = extensionHost

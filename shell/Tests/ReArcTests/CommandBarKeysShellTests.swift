@@ -26,7 +26,6 @@ final class CommandBarKeysShellTests: XCTestCase {
         )
         model.externalLinkDefaults = UserDefaults(suiteName: "CommandBarKeysShellTests.\(UUID().uuidString)")!
         let services = WebKitCommandBarServices(defaults: UserDefaults(suiteName: "rearc-barkeys-\(UUID())")!)
-        services.preference.suggestionsEnabled = false
         model.commandBarServices = services
         model.commandBarCollapseHold = 0
         model.tabGroupsEnabled = true

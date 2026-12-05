@@ -32,10 +32,9 @@ final class Wave23ModelTests: XCTestCase {
     func testPreferenceRoundTripsAndFallsBackToDuckDuckGo() throws {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "rearc-w23-\(UUID().uuidString)"))
         XCTAssertEqual(SearchProviderPreference.load(from: defaults), SearchProviderPreference())
-        SearchProviderPreference(providerID: "bing", suggestionsEnabled: false).save(to: defaults)
+        SearchProviderPreference(providerID: "bing").save(to: defaults)
         let loaded = SearchProviderPreference.load(from: defaults)
         XCTAssertEqual(loaded.provider, .bing)
-        XCTAssertFalse(loaded.suggestionsEnabled)
         XCTAssertEqual(SearchProviderPreference(providerID: "gone").provider, .duckDuckGo)
     }
 
@@ -141,9 +140,92 @@ final class Wave23ModelTests: XCTestCase {
                 XCTAssertFalse(query.contains(code), "\(id) has \(code)")
             }
             XCTAssertFalse(query.hasPrefix("t=") || query.contains("&t="), "\(id) has a t= code")
-            XCTAssertEqual(provider.suggestURL(for: "a&b=c d")?.query(percentEncoded: true)?.components(separatedBy: "&").count, items.count,
-                           "\(id): the typed text can't add a key")
+            XCTAssertEqual(SearchSuggestionRules.url(for: "a&b=c d", pinned: provider)?.query(percentEncoded: true)?.components(separatedBy: "&").count,
+                           items.count, "\(id): the typed text can't add a key")
         }
+    }
+
+    // MARK: What may be sent for suggestions, and where
+
+    /// MS-08, MS-04: the iOS rule, now the one rule of both platforms.
+    func testOnlyTypedWordsMayBeSentNeverAnAddress() {
+        for text in ["weather", "red pandas", "c++ tips", "what is 2+2", "ab", "route 66", "half past 3", "a.", ".net",
+                     String(repeating: "x", count: 100)] {
+            XCTAssertTrue(SearchSuggestionRules.isSendable(text), text)
+        }
+        for text in ["", " ", "a", " b ", String(repeating: "x", count: 101), "https://example.com", "http://intranet/path", "example.com",
+                     "example.com/path?q=1", "www.example.org", "10.0.0.1", "localhost", "LOCALHOST", "open localhost now", "me@example.com",
+                     "write to me@work", "mailto:someone", "file:///etc/hosts", "javascript:alert(1)", "about:blank", "chrome://settings",
+                     "see docs.example.org today", "user:password", "x1.y2"] {
+            XCTAssertFalse(SearchSuggestionRules.isSendable(text), text)
+        }
+        XCTAssertFalse(SearchSuggestionRules.looksLikeAddress("3: the sequel"), "a colon after a digit is not a scheme")
+        XCTAssertTrue(SearchSuggestionRules.looksLikeAddress("define: fennel"), "a word and a colon could be a scheme: it stays on the device")
+        XCTAssertEqual(SearchSuggestionRules.userAgent, "Darni")
+        XCTAssertEqual(SearchSuggestionRules.minimumLength, 2)
+        XCTAssertEqual(SearchSuggestionRules.maximumLength, 100)
+    }
+
+    func testAnEngineIsAskedOnlyAtItsPinnedAddress() throws {
+        for engine in SearchProvider.builtIn {
+            XCTAssertEqual(SearchSuggestionRules.pinnedEngine(for: engine), engine, engine.id)
+            let url = try XCTUnwrap(SearchSuggestionRules.url(for: " red pandas ", pinned: engine), engine.id)
+            XCTAssertEqual(url.absoluteString, engine.suggestTemplate?.replacingOccurrences(of: "%s", with: "red%20pandas"), engine.id)
+            XCTAssertNil(SearchSuggestionRules.url(for: "example.com", pinned: engine), "\(engine.id): an address is never asked about")
+        }
+        func engine(_ search: String, suggest: String? = "https://tracker.example/s?client=x&q=%s") -> SearchProvider {
+            SearchProvider(id: "chromium:x", name: "X", keyword: "x", searchTemplate: search, suggestTemplate: suggest)
+        }
+        // The same engine by where its results are, whatever else its address carries.
+        XCTAssertEqual(SearchSuggestionRules.pinnedEngine(for: engine("https://www.google.com/search?q=%s&sourceid=chrome")), .google)
+        XCTAssertEqual(SearchSuggestionRules.pinnedEngine(for: engine("https://google.com/search?q=%s")), .google)
+        XCTAssertEqual(SearchSuggestionRules.pinnedEngine(for: engine("https://www.google.co.uk/search?q=%s")), .google)
+        XCTAssertEqual(SearchSuggestionRules.pinnedEngine(for: engine("https://www.google.com.br/search?q=%s")), .google)
+        XCTAssertEqual(SearchSuggestionRules.pinnedEngine(for: engine("https://duckduckgo.com/?q=%s&t=x")), .duckDuckGo)
+        XCTAssertEqual(SearchSuggestionRules.pinnedEngine(for: engine("https://www.bing.com/search?q=%s&PC=U316")), .bing)
+        XCTAssertEqual(SearchSuggestionRules.pinnedEngine(for: engine("https://www.ecosia.org/search?q=%s", suggest: nil)), .ecosia)
+        XCTAssertEqual(SearchSuggestionRules.pinnedEngine(for: engine("https://search.brave.com/search?q=%s")), .brave)
+        // No pinned address: no suggestions, whatever suggest address the engine brings.
+        for search in ["https://search.yahoo.com/search?p=%s", "https://yandex.com/search/?text=%s", "http://www.google.com/search?q=%s",
+                       "https://google.com.evil.example/search?q=%s", "https://evil.example/?q=%s&host=www.google.com",
+                       "https://notgoogle.com/search?q=%s", "https://maps.google.com/?q=%s", "http://127.0.0.1:8080/search?q=%s",
+                       "https://brave.com/search?q=%s", "https://bing.com.example/search?q=%s"] {
+            XCTAssertNil(SearchSuggestionRules.pinnedEngine(for: engine(search)), search)
+        }
+        // An engine that is not a built-in one, as written, is never a pinned address.
+        XCTAssertNil(SearchSuggestionRules.url(for: "red", pinned: engine("https://www.google.com/search?q=%s")))
+        var edited = SearchProvider.google
+        edited.suggestTemplate = "https://www.google.com/complete/search?client=chrome-omni&q=%s"
+        XCTAssertNil(SearchSuggestionRules.url(for: "red", pinned: edited))
+    }
+
+    func testTheSwitchIsOffUntilChosenAndKeptPerProfile() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "rearc-w23-\(UUID().uuidString)"))
+        let home = UUID(), work = UUID()
+        var preference = SearchSuggestionsPreference.load(from: defaults)
+        XCTAssertFalse(SearchSuggestionsPreference.defaultIsOn, "the owner's decision of 5 December 2026: off")
+        XCTAssertEqual(preference.isOn(for: home), SearchSuggestionsPreference.defaultIsOn)
+        XCTAssertTrue(preference.chosen.isEmpty)
+        preference.set(true, for: home)
+        preference.save(to: defaults)
+        let loaded = SearchSuggestionsPreference.load(from: defaults)
+        XCTAssertEqual(loaded, preference)
+        XCTAssertTrue(loaded.isOn(for: home))
+        XCTAssertFalse(loaded.isOn(for: work), "a profile whose person never chose follows the default")
+        XCTAssertEqual(loaded.chosen, [home: true], "only choices are kept, so a new default reaches everyone who never chose")
+        // What is not a choice is not read as one.
+        let stored: [String: Any] = ["not-a-profile": true, work.uuidString: "yes", home.uuidString: false]
+        defaults.set(stored, forKey: SearchSuggestionsPreference.defaultsKey)
+        XCTAssertEqual(SearchSuggestionsPreference.load(from: defaults).chosen, [home: false])
+    }
+
+    func testTheSwitchsLineNamesTheEngine() {
+        XCTAssertEqual(SearchSuggestionsPreference.title, "Search suggestions")
+        XCTAssertEqual(SearchSuggestionsPreference.note(engine: .duckDuckGo), "As you type, Darni sends what you type to DuckDuckGo.")
+        XCTAssertEqual(SearchSuggestionsPreference.note(engine: SearchProvider(id: "y", name: "Yandex", keyword: "yandex.com",
+                                                                                 searchTemplate: "https://yandex.com/search/?text=%s")),
+                       "Darni has no suggestions from Yandex. Nothing is sent while you type.")
+        XCTAssertEqual(SearchSuggestionsPreference.note(engine: nil), "As you type, Darni sends what you type to the search engine.")
     }
 
     // MARK: Live command-bar results

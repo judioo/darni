@@ -2297,9 +2297,12 @@ final class ChromiumSelfTest {
     }
 
     /// History rows from HistoryService with Remove from History, the
-    /// default search, classification and live suggestions (from a loopback
-    /// provider, so nothing reaches a real search engine), and a superseded
-    /// autocomplete query ending cancelled.
+    /// default search and classification, with a loopback default search so
+    /// that nothing reaches a real search engine. And the engine's own suggest
+    /// stays unused (security MS-01, MS-02, MS-06): with the profile's "Search
+    /// suggestions" switch on and a default search that has a suggest address,
+    /// typing sends that address nothing. The shell asks only a pinned
+    /// address, and the loopback search has none.
     @MainActor
     private func commandBarEngineChecks(model: BrowserViewModel, engine: ChromiumEngine, base: String) async throws {
         let capabilities = runtime.capabilities
@@ -2361,21 +2364,28 @@ final class ChromiumSelfTest {
         if capabilities.searchAutocomplete {
             let provider = model.searchProvider
 
+            // The switch on for this step, and back as it was after it.
+            let suggestionsBefore = model.searchSuggestionsPreference
+            defer { model.searchSuggestionsPreference = suggestionsBefore }
+            model.setAsksForSearchSuggestions(true, in: model.store.activeProfileID)
+            try check(model.commandBarSuggestionEngine?.searchTemplate == provider.searchTemplate,
+                      "the switch is on and the bar has no engine to ask")
             let suggestBefore = LoopbackFixtureServer.suggestQueries.count
             model.commandBarText = "panda selftest words"
-            try await wait("classification and suggestions", timeout: 15) {
+            try await wait("classification", timeout: 15) {
                 guard let live = model.commandBarLive, live.applies(to: "panda selftest words"),
                       case .search(let url) = live.classification else { return false }
-                // Remote suggestions arrive in a later partial result than the typed-text match.
-                return url.absoluteString.hasPrefix("\(base)/search") && model.commandBarResults.contains { $0.kind == .suggestion }
+                return url.absoluteString.hasPrefix("\(base)/search")
             }
-            let suggestion = try XUnwrap(model.commandBarResults.first { $0.kind == .suggestion })
-            let suggestionRows = model.commandBarResults.filter { $0.kind == .suggestion }.count
-            try check(suggestion.title == "panda selftest words suggestion one" && suggestion.destinationURL?.path == "/search",
-                      "suggestion row \(suggestion.title) \(suggestion.destinationURL?.absoluteString ?? "")")
             try check(model.commandBarResults.last?.destinationURL?.absoluteString.hasPrefix("\(base)/search") == true,
                       "the search fallback does not use the engine's provider")
-            try check(LoopbackFixtureServer.suggestQueries.count > suggestBefore, "no suggest request reached the provider")
+            // Longer than Chromium's own suggest delay and the shell's pause: a request would have left by now.
+            try await Task.sleep(nanoseconds: 2_000_000_000)
+            let suggestAfter = LoopbackFixtureServer.suggestQueries
+            try check(suggestAfter.count == suggestBefore,
+                      "the engine asked the default search's suggest address: \(suggestAfter.suffix(suggestAfter.count - suggestBefore))")
+            try check(!model.commandBarResults.contains { $0.kind == .suggestion },
+                      "suggestion rows with no pinned address to ask: \(model.commandBarResults.filter { $0.kind == .suggestion }.map(\.title))")
 
             let address = "127.0.0.1:\(URL(string: base)?.port ?? 0)/a"
             model.commandBarText = address
@@ -2385,19 +2395,11 @@ final class ChromiumSelfTest {
             }
             try check(model.commandBarResults.first?.kind == .openURL, "the typed address is not the first row")
 
-            var first: [ChromiumAutocompleteUpdate] = []
-            var second: [ChromiumAutocompleteUpdate] = []
-            let q1 = runtime.startAutocomplete(profile: profile, text: "rearc first") { first.append($0) }
-            let q2 = runtime.startAutocomplete(profile: profile, text: "rearc second") { second.append($0) }
-            try await wait("superseded autocomplete ends", timeout: 15) { first.last?.done == true && second.last?.done == true }
-            try check(q1 != nil && q2 != nil && q1 != q2, "autocomplete query IDs \(String(describing: q1)) \(String(describing: q2))")
-            try check(first.last?.status == ReArcStatus(REARC_CANCELLED) && second.last?.status == .rearcOK,
-                      "superseded query ended \(first.last?.status.rearcName ?? "-"), newer \(second.last?.status.rearcName ?? "-")")
-            notes.append("search: \(provider.searchTemplate); 'panda selftest words' -> search "
-                + "with \(suggestionRows) suggestion row(s) from the provider's suggest endpoint; "
-                + "'\(address)' -> URL; superseded query -> cancelled, newer -> OK; deliveries \(services.deliveries)")
+            notes.append("search: \(provider.searchTemplate); 'panda selftest words' -> search, "
+                + "no request to the default search's suggest address with Search suggestions on (the engine's suggest is unused); "
+                + "'\(address)' -> URL; deliveries \(services.deliveries)")
         } else {
-            notes.append("ABI-GAP search_autocomplete not advertised: the shell search preference and suggest fetch are used")
+            notes.append("ABI-GAP search_autocomplete not advertised: the shell search preference is used")
         }
         model.dismissCommandBar()
         try await wait("command-bar call contexts released", timeout: 10) { runtime.liveCommandBarContexts == 0 }
