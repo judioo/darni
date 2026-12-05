@@ -415,6 +415,9 @@ public enum SidebarSyncProjection {
             case .spaceIcon: pictures[id] = SpaceIconImage.picture(fromSync: payload.values["picture"])
             case .tabGroup: groups[id] = tabGroup(id: id, values: payload.values)
             case .contentBlocking: blocking[id] = payload.values
+            case .deviceTabs:
+                // Another device's open tabs: never part of the sidebar.
+                continue
             case .tabGroupSplit:
                 if let split = tabGroupSplit(id: id, values: payload.values) {
                     groupSplits[split.groupID, default: []].append((name, split.layout))
@@ -797,6 +800,10 @@ public enum SidebarSyncProjection {
             return tabGroup(id: id, values: values) != nil
         case .contentBlocking:
             return contentBlocking(values: values) != nil
+        case .deviceTabs:
+            // Never a sidebar row, so a capture never deletes one for being absent. Each device
+            // publishes and deletes only its own (`SidebarSyncCoordinator.publishDeviceTabs`).
+            return false
         case .tabGroupSplit:
             // Whether its values read. Whether it may be tombstoned once unshown is a
             // further question, which needs the other records (`isSpentTabGroupSplit`).

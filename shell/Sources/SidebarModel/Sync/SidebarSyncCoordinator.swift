@@ -721,6 +721,8 @@ public final class SidebarSyncCoordinator {
             case .boost, .tabGroup: return owned(body.values["profileID"]) ? name : nil
             case .tabGroupSplit:
                 return body.values["group"]?.stringValue.flatMap(UUID.init(uuidString:)).map(groups.contains) == true ? name : nil
+            case .deviceTabs:
+                return nil
             case .item:
                 if let space = body.values["space"]?.stringValue, spaces.contains(space.lowercased()) { return name }
                 switch body.values["parent"]?.stringValue.flatMap(SidebarSyncProjection.Parent.init(key:)) {
@@ -730,6 +732,68 @@ public final class SidebarSyncCoordinator {
                 }
             }
         })
+    }
+
+    // MARK: - Open tabs on other devices (DeviceTabs)
+
+    /// The same open tabs are published again, with a new `updatedAt`, once this old, so a
+    /// device in use never looks stale (`DeviceTabs.staleAfter`) to the others.
+    public static let deviceTabsRefresh: TimeInterval = 24 * 3600
+
+    /// This device's sync id: the device every `DeviceTabs` it publishes names.
+    public var deviceID: String { clock.device }
+
+    /// Replaces this device's open tabs in iCloud with `tabs`, one record per space. Each of
+    /// this device's records not in `tabs` is deleted: a space it no longer has, everything when
+    /// the person turns "Show this device's open tabs on other devices" off (pass none), and any
+    /// that went stale. Only this device's own records are touched, ever. Stamped now, uploaded
+    /// by the next cycle. Records naming another device are refused.
+    public func publishDeviceTabs(_ tabs: [DeviceTabs]) {
+        guard state.isActive else { return }
+        let at = now()
+        let own = tabs.filter { $0.device == deviceID }
+        let wanted = Dictionary(own.map { ($0.recordName, $0) }) { _, last in last }
+        for (name, tabs) in wanted {
+            var record = state.records[name] ?? SyncShadowRecord(payload: SyncRecordPayload(kind: .deviceTabs))
+            let alive = state.records[name]?.payload.isAlive ?? false
+            var changed = false
+            let values = tabs.values
+            let sameTabs = alive && values.allSatisfy { $0.key == "updatedAt" || record.payload.fields[$0.key]?.value == $0.value }
+            if sameTabs, case .number(let seconds)? = record.payload.fields["updatedAt"]?.value,
+               at.timeIntervalSince1970 - seconds < Self.deviceTabsRefresh {
+                // The same tabs, published again soon: nothing to upload.
+                continue
+            }
+            for (key, value) in values where !alive || record.payload.fields[key]?.value != value {
+                record.payload.fields[key] = SyncField(value: value, stamp: clock.tick(now: at))
+                changed = true
+            }
+            if changed {
+                record.pending = true
+                state.records[name] = record
+            }
+        }
+        for (name, record) in state.records where record.payload.kind == .deviceTabs && record.payload.isAlive && wanted[name] == nil {
+            guard record.payload.values["device"]?.stringValue == deviceID else { continue }
+            var deleted = record
+            deleted.payload.tombstone = clock.tick(now: at)
+            deleted.pending = true
+            state.records[name] = deleted
+        }
+        state.clock = clock.last
+        persist()
+        details.pendingCount = state.pendingCount
+    }
+
+    /// The open tabs other devices published, newest first: never this device's own, never a
+    /// stale one, never one of a version this build doesn't know.
+    public func otherDevicesTabs() -> [DeviceTabs] {
+        let at = now()
+        return state.records.compactMap { name, record -> DeviceTabs? in
+            guard record.payload.kind == .deviceTabs, let tabs = DeviceTabs(recordName: name, payload: record.payload),
+                  tabs.device != deviceID, !tabs.isStale(now: at) else { return nil }
+            return tabs
+        }.sorted { ($0.updatedAt, $0.recordName) > ($1.updatedAt, $1.recordName) }
     }
 
     // MARK: - Fetch
