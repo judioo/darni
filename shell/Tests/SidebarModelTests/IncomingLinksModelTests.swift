@@ -152,6 +152,16 @@ final class IncomingLinksModelTests: XCTestCase {
         XCTAssertEqual(flood.admit(links(1, from: 10)[0], at: start.addingTimeInterval(11)), .open, "the burst is over")
     }
 
+    func testTheBurstCountsWhatItDropped() {
+        var flood = ExternalLinkFlood()
+        for link in links(60) { _ = flood.admit(link, at: start) }
+        XCTAssertEqual(flood.held?.urls.count, 50)
+        XCTAssertEqual(flood.held?.dropped, 5)
+        XCTAssertEqual(flood.held?.notOpened, 55)
+        XCTAssertEqual(ExternalLinkFlood.Held.notOpenedNotice(55), "55 links weren't opened")
+        XCTAssertEqual(ExternalLinkFlood.Held.notOpenedNotice(1), "1 link wasn't opened")
+    }
+
     func testTheQuestionsWords() {
         XCTAssertEqual(ExternalLinkFlood.Held.message, "Another app is sending a lot of links. Darni held these back.")
         XCTAssertEqual(ExternalLinkFlood.Held.openTitle, "Open")

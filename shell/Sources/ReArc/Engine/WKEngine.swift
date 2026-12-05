@@ -463,6 +463,9 @@ final class WKEngine: NSObject, WebEngine {
     /// (the page's own loads too). While there is one, WebKit's URL is that load's.
     private var provisionalNavigation: WKNavigation?
     var hasPendingLoad: Bool { pendingLoad != nil }
+    /// A load that failed in a tab showing no page, for the line the shell draws there
+    /// (`PageLoadFailureView`); nil once another load starts or a page commits.
+    private(set) var loadFailure: PageLoadFailure?
 
     /// An address the person asked for (typed, a suggestion, a saved tab): it shows at once, and
     /// goes back to the page shown if the load ends with no page.
@@ -481,16 +484,23 @@ final class WKEngine: NSObject, WebEngine {
 
     /// A link from another app: the address stays the empty page's until the link's page commits
     /// (`WebEngine.loadIncomingLink`). WebKit shows no error page: a load that fails leaves the
-    /// tab with no page and no address.
+    /// tab with no page and no address, and the shell draws a line for it (`loadFailure`).
+    ///
+    /// A file another app hands over may read only itself, not its folder: a crafted page in
+    /// Downloads would otherwise load the folder's other files as its pictures and frames
+    /// (security, MERGE-5f7a44b76..6c061d7f5).
     func loadIncomingLink(_ url: URL) {
-        start(url)
+        start(url, readsItsFolder: false)
     }
 
-    private func start(_ url: URL) {
+    /// `readsItsFolder`: a local file may read the files beside it (the person's own drop on the
+    /// sidebar, a page with its pictures). A file from another app may not.
+    private func start(_ url: URL, readsItsFolder: Bool = true) {
         pendingLoad = url
+        loadFailure = nil
         if url.isFileURL {
             // A file dropped on the sidebar: WebKit reads local files only through loadFileURL.
-            pendingNavigation = webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
+            pendingNavigation = webView.loadFileURL(url, allowingReadAccessTo: Self.readAccess(for: url, readsItsFolder: readsItsFolder))
         } else {
             pendingNavigation = webView.load(URLRequest(url: url))
         }
@@ -569,7 +579,7 @@ final class WKEngine: NSObject, WebEngine {
     }
 
     func makeView() -> AnyView {
-        AnyView(WebViewRepresentable(webView: webView).pagePrompts(pagePrompts))
+        AnyView(WKEngineContent(engine: self).pagePrompts(pagePrompts))
     }
 
     func installBoosts(_ entries: [BoostRuntimeEntry]) {
@@ -837,6 +847,7 @@ extension WKEngine: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        loadFailure = nil
         pendingLoad = nil
         pendingNavigation = nil
         provisionalNavigation = nil
@@ -885,11 +896,32 @@ extension WKEngine: WKNavigationDelegate {
         // that a newer one replaced leaves the newer one pending.
         if navigation === provisionalNavigation { provisionalNavigation = nil }
         if pendingNavigation == nil || navigation === pendingNavigation {
+            let failed = pendingLoad ?? (error as NSError).userInfo[NSURLErrorFailingURLErrorKey] as? URL
+            if Self.isFailure(error), !PendingLoadTracker.showsAPage(committedURL), let failed {
+                loadFailure = PageLoadFailure(url: failed)
+            }
             pendingLoad = nil
             pendingNavigation = nil
             showCommittedAddress()
         }
         syncNavigationState(from: webView)
+    }
+
+    /// What a local file may read (`loadFileURL(_:allowingReadAccessTo:)`): its folder, or only
+    /// itself. WebKit enforces it through the page process's sandbox extension; in a host that is
+    /// not app-sandboxed (Darni, the test runner) a page still loaded a picture beside it in
+    /// testing (2026-12-05), so this narrows what WebKit is told, and is not a wall on its own.
+    static func readAccess(for file: URL, readsItsFolder: Bool) -> URL {
+        readsItsFolder ? file.deletingLastPathComponent() : file
+    }
+
+    /// A load that could not be opened, as opposed to one stopped (cancelled) or turned into a
+    /// download (WebKit's "frame load interrupted", 102).
+    static func isFailure(_ error: Error) -> Bool {
+        let error = error as NSError
+        if error.domain == NSURLErrorDomain, error.code == NSURLErrorCancelled { return false }
+        if error.domain == "WebKitErrorDomain", error.code == 102 { return false }
+        return true
     }
 
     // MARK: Downloads (WKDownload)
@@ -1122,5 +1154,18 @@ extension WKEngine: PageFocusing {
     @discardableResult
     func focusPage() -> Bool {
         webView.window?.makeFirstResponder(webView) ?? false
+    }
+}
+
+/// The page, with the shell's line over it when a load failed in a tab that shows no page.
+/// Its own view, so the line follows the engine (`WKEngine.loadFailure` is observed here).
+private struct WKEngineContent: View {
+    let engine: WKEngine
+
+    var body: some View {
+        WebViewRepresentable(webView: engine.webView)
+            .overlay {
+                if let failure = engine.loadFailure { PageLoadFailureView(failure: failure) }
+            }
     }
 }

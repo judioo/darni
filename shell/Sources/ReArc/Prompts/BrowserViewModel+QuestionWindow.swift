@@ -142,9 +142,15 @@ extension BrowserViewModel {
     /// A new browser window is here (`noteBrowserWindow`). A question that is no window's
     /// (asked with no browser window on record as the key one, and none has become key
     /// since) is not one for a window that opens later: it is withdrawn.
+    ///
+    /// Links held from a burst asked of no window (only Little Darni was open) are dropped so,
+    /// and the new window says how many in a Darni toast, with the count only: nothing another app
+    /// sent goes without a word (security, MERGE-5f7a44b76..6c061d7f5).
     func withdrawQuestionsOfNoWindow() {
+        let notOpened = questionWindows[.heldLinks] == nil ? heldExternalLinks?.notOpened ?? 0 : 0
         for question in BrowserQuestion.allCases where question.isAsked(in: self) && questionWindows[question] == nil {
             question.withdraw(in: self)
         }
+        if notOpened > 0 { showToast(ExternalLinkFlood.Held.notOpenedNotice(notOpened), systemImage: "link") }
     }
 }

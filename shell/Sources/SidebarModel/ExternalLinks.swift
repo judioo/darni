@@ -155,6 +155,11 @@ public struct ExternalLinkFlood: Equatable, Sendable {
     public struct Held: Equatable, Sendable {
         public let id: UUID
         public internal(set) var urls: [URL]
+        /// Links of the same burst past `mostHeld`, dropped while the question waited.
+        public internal(set) var dropped = 0
+
+        /// Every link of the burst that has not opened: the held and the dropped.
+        public var notOpened: Int { urls.count + dropped }
 
         /// The question's title.
         public var title: String {
@@ -165,6 +170,12 @@ public struct ExternalLinkFlood: Equatable, Sendable {
         public static let message = "Another app is sending a lot of links. Darni held these back."
         public static let openTitle = "Open"
         public static let dontOpenTitle = "Don't Open"
+
+        /// The notice when held links are dropped without the person seeing the question (a burst
+        /// with no browser window open, withdrawn when one opens): the count only, never the links.
+        public static func notOpenedNotice(_ count: Int) -> String {
+            count == 1 ? "1 link wasn't opened" : "\(count) links weren't opened"
+        }
     }
 
     /// The links that opened lately.
@@ -178,7 +189,11 @@ public struct ExternalLinkFlood: Equatable, Sendable {
     /// is held, with the question, and so is every link that arrives while it waits.
     public mutating func admit(_ url: URL, at now: Date) -> Admission {
         if var waiting = held {
-            guard waiting.urls.count < Self.mostHeld else { return .dropped }
+            guard waiting.urls.count < Self.mostHeld else {
+                waiting.dropped += 1
+                held = waiting
+                return .dropped
+            }
             waiting.urls.append(url)
             held = waiting
             return .held

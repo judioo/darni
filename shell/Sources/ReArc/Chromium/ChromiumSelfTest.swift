@@ -3853,6 +3853,7 @@ final class ChromiumSelfTest {
         log("PASS Air Traffic Control: a 'URL contains' rule sent a GetURL link to a Little ReArc (tab \(routedEngine.tabID)) "
             + "instead of the default (current space)")
         try await incomingLinkAddressChecks(model: model, store: store, base: base)
+        try await incomingLinkGuardChecks(model: model, store: store, base: base, window: window)
 
         // Site Control Center on tab A: the panel's zoom acts on this page; site data lives in Chromium's Site Settings.
         guard let site = SiteControlCenter.site(for: engine.currentURL) else { throw Failure(description: "tab A has no site") }
@@ -3892,21 +3893,8 @@ final class ChromiumSelfTest {
         let marker = "incoming-\(UUID().uuidString.prefix(8))"
         guard let link = URL(string: "\(base)/slow?\(marker)=1") else { throw Failure(description: "incoming link URL") }
         let before = Set(store.displayTabs().map(\.id))
-        let bundle = Bundle.main.bundleURL
         let started = Date()
-        var how = "open -g -a"
-        if bundle.pathExtension == "app" {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-            process.arguments = ["-g", "-a", bundle.path, link.absoluteString]
-            try process.run()
-            process.waitUntilExit()
-            try check(process.terminationStatus == 0, "open -g -a \(bundle.lastPathComponent) <link> exited \(process.terminationStatus)")
-        } else {
-            // `swift run`: no bundle for LaunchServices to send the link to.
-            how = "ExternalLinkRouter (no app bundle)"
-            ExternalLinkRouter.shared.receive(link)
-        }
+        let how = try handOverAsAnotherApp([link])
         try await wait("the incoming link's new tab", timeout: 10) {
             store.displayTabs().contains { !before.contains($0.id) && model.incomingLinkAddresses[$0.id] == link }
         }
@@ -3940,6 +3928,73 @@ final class ChromiumSelfTest {
         log("PASS incoming link address at commit (\(how)): before the slow page answered the tab saved and showed nothing "
             + "(saved about:blank, title New Tab, sidebar.json without it); after the commit at "
             + "\(String(format: "%.1f", Date().timeIntervalSince(started))) s the bar, the tab and sidebar.json had \(link.path)")
+    }
+
+    /// Hands `links` to this copy as another app would: `open -g -a <this bundle> <links…>`, one
+    /// GetURL Apple Event each, to this bundle's path (never the owner's Darni, which has the same
+    /// bundle id). Under `swift run` there is no bundle for LaunchServices: the router takes them.
+    @MainActor
+    private func handOverAsAnotherApp(_ links: [URL]) throws -> String {
+        let bundle = Bundle.main.bundleURL
+        guard bundle.pathExtension == "app" else {
+            links.forEach { ExternalLinkRouter.shared.receive($0) }
+            return "ExternalLinkRouter (no app bundle)"
+        }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        process.arguments = ["-g", "-a", bundle.path] + links.map(\.absoluteString)
+        try process.run()
+        process.waitUntilExit()
+        try check(process.terminationStatus == 0, "open -g -a \(bundle.lastPathComponent) <\(links.count) links> exited \(process.terminationStatus)")
+        return "open -g -a"
+    }
+
+    /// The other two on-screen checks security asked for before the RC that ships incoming links
+    /// (MERGE-5f7a44b76..6c061d7f5): a refused scheme gives Darni's notice, and a burst of 7 gives
+    /// 5 tabs and the "Open 2 more links?" card, whose default answer (Return) is Don't Open.
+    @MainActor
+    private func incomingLinkGuardChecks(model: BrowserViewModel, store: SidebarStore, base: String, window: NSWindow) async throws {
+        // A refused scheme: nothing opens, the notice shows.
+        model.toast = nil
+        let tabsBefore = store.displayTabs().count
+        guard let refused = URL(string: "ftp://127.0.0.1/darni-selftest-refused") else { throw Failure(description: "refused URL") }
+        let refusedHow = try handOverAsAnotherApp([refused])
+        try await wait("Darni's notice for a refused link", timeout: 10) { model.toast?.message == ExternalLinkRouting.refusedNotice }
+        try check(store.displayTabs().count == tabsBefore, "a refused link opened a tab")
+        log("PASS incoming link refused (\(refusedHow)): ftp:// opened nothing and the notice said '\(ExternalLinkRouting.refusedNotice)'")
+
+        // A burst of 7, counted from zero (earlier steps sent links too).
+        model.externalLinkFlood = ExternalLinkFlood()
+        let marker = "burst-\(UUID().uuidString.prefix(6))"
+        let burst = (1 ... 7).compactMap { URL(string: "\(base)/a?\(marker)=\($0)") }
+        let before = Set(store.displayTabs().map(\.id))
+        let burstHow = try handOverAsAnotherApp(burst)
+        try await wait("the burst's question", timeout: 15) { model.heldExternalLinks?.urls.count == 2 }
+        let opened = store.displayTabs().filter { !before.contains($0.id) }
+        defer { opened.forEach { model.deleteTab($0.id) } }
+        try check(opened.count == ExternalLinkFlood.limit, "the burst opened \(opened.count) tabs, not \(ExternalLinkFlood.limit)")
+        try check(model.heldExternalLinks?.title == "Open 2 more links?", "the question was '\(model.heldExternalLinks?.title ?? "none")'")
+        let key = NSApp.keyWindow ?? window
+        try await wait("the card in the key window", timeout: 5) { DarniQuestions.shared.isUp(in: key) }
+        var answered = "Don't Open by the model (input not deliverable)"
+        if inputDeliverable(key) {
+            // Past the card's confirm delay, Return is its default answer: Don't Open.
+            try await Task.sleep(for: .milliseconds(Int((DarniQuestions.confirmDelay + 0.2) * 1000)))
+            guard let returnKey = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                                   windowNumber: key.windowNumber, context: nil, characters: "\r",
+                                                   charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36) else {
+                throw Failure(description: "Return key event")
+            }
+            key.sendEvent(returnKey)
+            answered = "Return (the default) was Don't Open"
+        } else {
+            log("NOTE burst card: synthesized input is not deliverable (app active \(NSApp.isActive)); answered by the model")
+            model.answerHeldLinks(open: false)
+        }
+        try await wait("the card answered", timeout: 5) { model.heldExternalLinks == nil && !DarniQuestions.shared.isUp(in: key) }
+        try check(store.displayTabs().filter { !before.contains($0.id) }.count == ExternalLinkFlood.limit,
+                  "the held links opened after the default answer")
+        log("PASS incoming link burst (\(burstHow)): 7 links opened 5 tabs and asked 'Open 2 more links?' on a Darni card; \(answered)")
     }
 
     /// ⌥⌘-click on a link in tab A: Chromium makes a background tab, which the

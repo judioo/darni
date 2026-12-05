@@ -156,6 +156,82 @@ final class WebKitIncomingLinkTests: XCTestCase {
         XCTAssertEqual(failed.saved, IncomingLinkCommit.noPageYet, "no address saved")
         XCTAssertFalse(failed.onDisk.contains("/fails"), "sidebar.json names no part of the link")
         XCTAssertEqual(failed.title, "New Tab")
+
+        // WebKit draws no error page: the shell draws its line over the empty page, with the host,
+        // and it is the engine's state only (security, MERGE-5f7a44b76..6c061d7f5).
+        XCTAssertEqual(engine.loadFailure, PageLoadFailure(url: link))
+        XCTAssertEqual(engine.loadFailure?.place, "127.0.0.1")
+        let texts = Build1164TestSupport.accessibilityTexts(of: engine.makeView(), size: NSSize(width: 600, height: 400))
+        XCTAssertTrue(texts.contains { $0.contains("This page couldn't be opened") && $0.contains("127.0.0.1") },
+                      "the line is drawn in the tab: \(texts)")
+        browser.model.persistence.flush()
+        let disk = (try? String(contentsOf: browser.file, encoding: .utf8)) ?? ""
+        XCTAssertFalse(disk.contains("couldn't be opened"), "never saved as the tab's address or title")
+        XCTAssertEqual(browser.store.tab(withID: tab.id)?.url, IncomingLinkCommit.noPageYet)
+
+        // A load that works takes the line away.
+        server.route("/works", .page(title: "works"))
+        engine.load(server.url("/works"))
+        try await wait("the next page to commit") { engine.webView.title == "works" && !engine.isLoading }
+        XCTAssertNil(engine.loadFailure)
+    }
+
+    /// A load that fails in a tab that shows a page goes back to that page, with no line.
+    func testAFailedLoadOverAPageDrawsNoLine() async throws {
+        let browser = try makeBrowser(destination: .activeSpace)
+        server.route("/a", .page(title: "page A"))
+        let tab = browser.store.addTab(kind: .today, title: "A", url: server.url("/a"))
+        browser.store.selectTab(tab.id)
+        browser.model.loadSelectedIfNeeded()
+        let engine = try engine(of: tab.id, in: browser)
+        try await wait("page A") { engine.webView.title == "page A" && !engine.isLoading }
+        server.drop("/gone")
+        engine.load(server.url("/gone"))
+        try await wait("the load to fail") { !engine.hasPendingLoad && !engine.webView.isLoading }
+        XCTAssertNil(engine.loadFailure)
+        XCTAssertEqual(engine.currentURL, server.url("/a"))
+    }
+
+    func testTheFailureLineNamesTheHostOnly() throws {
+        XCTAssertEqual(PageLoadFailure(url: try XCTUnwrap(URL(string: "https://www.example.com/a/b?c=d"))).place, "example.com")
+        XCTAssertEqual(PageLoadFailure(url: URL(fileURLWithPath: "/tmp/folder/page.html")).place, "page.html")
+        XCTAssertTrue(WKEngine.isFailure(NSError(domain: NSURLErrorDomain, code: NSURLErrorCannotConnectToHost)))
+        XCTAssertFalse(WKEngine.isFailure(NSError(domain: NSURLErrorDomain, code: NSURLErrorCancelled)), "a stop is not a failure")
+        XCTAssertFalse(WKEngine.isFailure(NSError(domain: "WebKitErrorDomain", code: 102)), "a download is not a failure")
+    }
+
+    // MARK: - A file from another app
+
+    /// A file another app hands over is given read access to itself only; a file the person drops
+    /// keeps its folder (its pictures). Security, MERGE-5f7a44b76..6c061d7f5: a crafted page in
+    /// Downloads must not be granted the folder.
+    ///
+    /// What WebKit does with the grant is its own: in this test runner, which is not app-sandboxed
+    /// (nor is Darni), the page still loaded the picture beside it with the file-only grant
+    /// (2026-12-05). So the grant is checked here, and the real engine is checked to still open
+    /// the incoming file and save its committed address.
+    func testAFileFromAnotherAppIsGrantedOnlyItself() async throws {
+        let package = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let folder = package.appendingPathComponent(".build/darni-incoming-file-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let page = folder.appendingPathComponent("page.html")
+        try Data("<!doctype html><html><head><title>incoming file</title></head><body>file</body></html>".utf8).write(to: page)
+
+        XCTAssertEqual(WKEngine.readAccess(for: page, readsItsFolder: false), page, "another app's file: itself only")
+        XCTAssertEqual(WKEngine.readAccess(for: page, readsItsFolder: true).standardizedFileURL, folder.standardizedFileURL,
+                       "the person's own drop: its folder")
+
+        let browser = try makeBrowser(destination: .activeSpace)
+        browser.model.openExternalURL(page)
+        let tab = try XCTUnwrap(browser.store.selectedTab)
+        let engine = try engine(of: tab.id, in: browser)
+        try await wait("the incoming file to commit") {
+            engine.webView.title == "incoming file" && browser.store.tab(withID: tab.id)?.url.isFileURL == true
+        }
+        XCTAssertEqual(browser.store.tab(withID: tab.id)?.url.standardizedFileURL, page.standardizedFileURL, "its committed address")
+        XCTAssertNil(engine.loadFailure)
     }
 
     // parity: navigation.pending-address

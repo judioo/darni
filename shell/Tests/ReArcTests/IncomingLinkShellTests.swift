@@ -376,6 +376,44 @@ final class IncomingLinkShellTests: XCTestCase {
         XCTAssertEqual(browser.store.displayTabs().count, before + 5)
     }
 
+    /// A burst while no browser window is open (only Little Darni): the question belongs to no
+    /// window, so it is withdrawn when a window opens, and that window says how many links were not
+    /// opened, the count only (security, MERGE-5f7a44b76..6c061d7f5).
+    func testABurstWithNoWindowSaysHowManyLinksWerentOpened() throws {
+        let store = SidebarStore(spaces: [Space(name: "Main", sortRank: "a")])
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("darni-incoming-links-\(UUID().uuidString)")
+        folders.append(folder)
+        let model = BrowserViewModel(store: store, persistence: SidebarFilePersistence(fileURL: folder.appendingPathComponent("sidebar.json")),
+                                     syncEngine: LocalSyncEngine(), faviconStore: FaviconStore(directory: nil))
+        model.externalLinkDefaults = try XCTUnwrap(UserDefaults(suiteName: "darni-incoming-links-\(UUID().uuidString)"))
+        model.engineHost.makeEngineForTesting = { _, _, _, _ in LinkEngine() }
+        model.externalLinkDestination = .littleArc
+        XCTAssertNil(store.keyWindowID, "no browser window")
+        for url in links(62) { model.openExternalURL(url, at: Date()) }
+        XCTAssertEqual(store.littleArcLiveWindows.count, 5)
+        XCTAssertNil(model.questionWindows[.heldLinks], "asked of no window")
+        XCTAssertNil(model.toast)
+
+        let window = OffscreenWindow(contentRect: NSRect(x: -30000, y: -30000, width: 100, height: 100),
+                                     styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        model.noteBrowserWindow(window, id: SidebarWindowID())
+        XCTAssertNil(model.heldExternalLinks, "withdrawn as Don't Open")
+        XCTAssertEqual(store.littleArcLiveWindows.count, 5, "none of them opened")
+        XCTAssertEqual(model.toast?.message, "57 links weren't opened", "50 held and 7 past the cap; the count only")
+        XCTAssertFalse(model.toast?.message.contains("burst.example") ?? true)
+    }
+
+    /// A burst whose question the person saw and closed with its window says nothing more.
+    func testClosingTheWindowWithTheQuestionShowsNoCount() throws {
+        let browser = try makeBrowser(destination: .activeSpace)
+        for url in links(9) { browser.model.openExternalURL(url, at: Date()) }
+        browser.model.toast = nil
+        browser.model.withdrawQuestions(closing: browser.window)
+        XCTAssertNil(browser.model.toast)
+    }
+
     /// A burst handed over before the model or the engine was ready (`open` with many links at
     /// launch) goes through the same guard when it is let through.
     func testABurstQueuedAtLaunchGoesThroughTheGuard() throws {
