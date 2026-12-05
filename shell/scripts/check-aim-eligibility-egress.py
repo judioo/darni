@@ -17,8 +17,16 @@
 import argparse
 import ipaddress
 import json
+import os
 import re
 import sys
+
+import importlib.util as _importlib_util
+
+# The shell's feature lists, read once for every script (launch_features.py; loaded by path for python3 -I).
+_spec = _importlib_util.spec_from_file_location("launch_features", os.path.join(os.path.dirname(os.path.abspath(__file__)), "launch_features.py"))
+launch_features = _importlib_util.module_from_spec(_spec)
+_spec.loader.exec_module(launch_features)
 
 # Every AI Mode feature Darni turns off (security NA-01 added the server eligibility requests and the
 # third-party entry point): the control launch turns none of them off, so it shows the request.
@@ -38,20 +46,16 @@ def annotation_hash(name):
     return value
 
 
-def swift_list(source, name):
-    match = re.search(r"static let %s(?::\s*\[String\])?\s*=\s*\[(.*?)\]" % re.escape(name), source, re.S)
-    if not match:
-        sys.exit("check-aim-eligibility-egress: no %s in the launch arguments source" % name)
-    return re.findall(r'"([^"]+)"', match.group(1))
-
-
 def print_features(kind, path):
-    source = open(path, encoding="utf-8").read()
+    try:
+        enabled, disabled = launch_features.shell_feature_lists(launch_features.load(path))
+    except ValueError as error:
+        sys.exit("check-aim-eligibility-egress: %s" % error)
     if kind == "enabled":
-        names = swift_list(source, "persistedProfileFeatureNames") + swift_list(source, "enabledEngineFeatureNames")
+        names = enabled
     else:
         # The off list is its own names plus the engine's AI features (security NA-01).
-        names = swift_list(source, "disabledEngineFeatureNames") + swift_list(source, "noAIEngineFeatureNames")
+        names = disabled
         if kind == "disabled-control":
             names = [name for name in names if name not in AIM_FEATURES]
     print(",".join(names))

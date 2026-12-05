@@ -64,6 +64,13 @@ import time
 import urllib.parse
 import urllib.request
 
+import importlib.util as _importlib_util
+
+# The shell's feature lists, read once for every script (launch_features.py; loaded by path for python3 -I).
+_spec = _importlib_util.spec_from_file_location("launch_features", os.path.join(os.path.dirname(os.path.abspath(__file__)), "launch_features.py"))
+launch_features = _importlib_util.module_from_spec(_spec)
+_spec.loader.exec_module(launch_features)
+
 NAME = "check-no-apps-folder"
 SHELL_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PROBE_ADDRESS = "2001:4860:4860::8888"
@@ -82,19 +89,12 @@ def main_checkout():
     return os.path.dirname(common)
 
 
-def swift_list(source, name):
-    match = re.search(r"static let %s(?::\s*\[String\])?\s*=\s*\[(.*?)\]" % re.escape(name), source, re.S)
-    if not match:
-        sys.exit("%s: no %s in the launch arguments source" % (NAME, name))
-    return re.findall(r'"([^"]+)"', match.group(1))
-
-
 def feature_lists():
-    """(enabled, disabled) as the shell passes them; the engine's own launch adds two to the first."""
-    source = open(os.path.join(SHELL_DIR, "Sources/ReArc/Engine/ChromiumLaunchArguments.swift"), encoding="utf-8").read()
-    enabled = swift_list(source, "persistedProfileFeatureNames") + swift_list(source, "enabledEngineFeatureNames")
-    disabled = swift_list(source, "disabledEngineFeatureNames") + swift_list(source, "noAIEngineFeatureNames")
-    return enabled + ["WebContentsDiscard", "UseSCContentSharingPicker"], disabled
+    """(enabled, disabled) as a shipped Darni's engine starts: the shell's lists and the bridge's own."""
+    try:
+        return launch_features.shipped_feature_lists(launch_features.load())
+    except ValueError as error:
+        sys.exit("%s: %s" % (NAME, error))
 
 
 def extension_id(folder):

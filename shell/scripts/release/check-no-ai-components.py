@@ -50,21 +50,19 @@ ALLOWED_EXTENSIONS = {"mhjfbmdgcfjbbpaeojofohoefgiehjai": "Chromium PDF Viewer"}
 HEADER = "Chrome-Search-Capabilities-Version"
 QA_ID = "com.rearc.qa.noai"
 
+import importlib.util as _importlib_util
+
+# The shell's feature lists, read once for every script (launch_features.py; loaded by path for python3 -I).
+_spec = _importlib_util.spec_from_file_location("launch_features", HERE.parent / "launch_features.py")
+launch_features = _importlib_util.module_from_spec(_spec)
+_spec.loader.exec_module(launch_features)
+
 
 # ---- the shell's lists -------------------------------------------------------------------------
 
-def swift_list(text, name):
-    match = re.search(r"static let %s(?::\s*\[String\])?\s*=\s*\[(.*?)\]" % name, text, re.S)
-    if not match:
-        raise ValueError(f"{name} not found in the shell's launch arguments")
-    return re.findall(r'"([A-Za-z0-9_]+)"', match.group(1))
-
-
 def shell_feature_lists(text):
-    """(enable, disable) exactly as a shipped launch passes them."""
-    enable = swift_list(text, "persistedProfileFeatureNames") + swift_list(text, "enabledEngineFeatureNames")
-    disable = swift_list(text, "disabledEngineFeatureNames") + swift_list(text, "noAIEngineFeatureNames")
-    return enable, disable
+    """(enabled, disabled) as the shell passes them (`launch_features`)."""
+    return launch_features.shell_feature_lists(text)
 
 
 # ---- the verdict (pure, tested) ----------------------------------------------------------------
