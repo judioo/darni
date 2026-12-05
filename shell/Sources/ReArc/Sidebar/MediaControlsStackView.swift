@@ -69,7 +69,8 @@ enum MediaStripMenu {
 
 /// Arc's media strip tokens (MINI-PLAYER.md §2.1, §2.3).
 enum MediaStripMetrics {
-    static let height: CGFloat = 33
+    /// The model's, so the open list's height (`MediaStripPile.openHeight`) matches the cards.
+    static let height = CGFloat(MediaStripPile.controlsRowHeight)
     static let radius: CGFloat = 8
     static let inset: CGFloat = 8
     static let gap: CGFloat = 8
@@ -77,8 +78,8 @@ enum MediaStripMetrics {
     static let edgeSlot: CGFloat = 44
     /// The title's leading inset in the expanded row.
     static let titleInset: CGFloat = 14
-    /// The expanded title row with ReArc's location line under the title [RA]; Arc's has the title alone in 33 pt.
-    static let titleRowHeight: CGFloat = 42
+    /// The expanded title row with ReArc's location line under the title [RA] (`MediaStripPile.titleRowHeight`).
+    static let titleRowHeight = CGFloat(MediaStripPile.titleRowHeight)
     /// Room for a card's shadow (radius 3) where a scroll view would clip it.
     static let shadowRoom: CGFloat = 4
 
