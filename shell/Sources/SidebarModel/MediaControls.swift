@@ -2,13 +2,13 @@ import Foundation
 
 /// Arc's sidebar media strips (MINI-PLAYER.md §3.2, `MediaControlsData`):
 /// one entry per source tab with a media session. A tab gets an entry when it
-/// starts playing; the entry stays while the session lives, paused included,
-/// and a strip shows while its tab is not on screen. Ending the session,
-/// closing the tab or the strip's close button removes it.
+/// starts playing; the entry stays while the session lives, paused included.
+/// Ending the session, closing the tab or the strip's close button removes it.
+///
+/// Every entry has a strip: none is dropped for a count. Up to Darni 2103
+/// the list was cut to the three most recently started, so a tab still
+/// playing lost its strip to three newer ones that were paused.
 public struct MediaControlsModel: Equatable, Sendable {
-    /// Arc's `maxActiveMediaControls` is unknown; ReArc stacks at most 3 [RA].
-    public static let maxStrips = 3
-
     public struct Entry: Equatable, Sendable {
         public var tabID: UUID
         /// `userRequestedClose`: hidden until the tab starts playing again or
@@ -17,7 +17,8 @@ public struct MediaControlsModel: Equatable, Sendable {
         public var isDismissed = false
     }
 
-    /// Newest active first.
+    /// Most recently started first. A tie (two tabs first seen playing in the
+    /// same snapshot) goes by tab id, never by site or title.
     public private(set) var entries: [Entry] = []
     private var playing: Set<UUID> = []
     private var titles: [UUID: String] = [:]
@@ -49,13 +50,16 @@ public struct MediaControlsModel: Equatable, Sendable {
 
     /// The strips to show in a window, front first: entries whose tab is not
     /// on screen there, minus `suppressed` (a source whose video shows in a
-    /// floating PiP panel has no strip until the panel is minimized).
+    /// floating PiP panel has no strip until the panel is minimized). All of
+    /// them: how many a view draws at once is the view's (`MediaStripPile`).
     public func strips(visibleTabIDs: Set<UUID>, suppressed: Set<UUID> = []) -> [UUID] {
-        Array(entries.lazy
+        entries
             .filter { !$0.isDismissed && !visibleTabIDs.contains($0.tabID) && !suppressed.contains($0.tabID) }
             .map(\.tabID)
-            .prefix(Self.maxStrips))
     }
+
+    /// The tabs with an entry, most recently started first (the media keys' order).
+    public var order: [UUID] { entries.map(\.tabID) }
 
     public func contains(_ tabID: UUID) -> Bool {
         entries.contains { $0.tabID == tabID }
@@ -79,6 +83,34 @@ public struct MediaControlsModel: Equatable, Sendable {
             shown.insert(id)
         }
         return shown
+    }
+}
+
+/// How the full sidebar draws several strips (MINI-PLAYER.md §3.4). Closed,
+/// they are a pile: the front card whole and at most two edges behind it.
+/// That is a drawing, not a limit: the pointer over the pile opens every
+/// strip as a list. A list longer than `unscrolledCount` cards keeps that
+/// height and scrolls, with half of the next card showing so that it reads
+/// as a list that goes on, and the tab rows above keep their room.
+public enum MediaStripPile {
+    /// Cards behind the front one in the closed pile (Arc's "at most two peeking").
+    public static let peeking = 2
+    /// The open list grows to this many cards before it scrolls.
+    public static let unscrolledCount = 4
+    /// An open card: the title row over the controls row (`MediaStripMetrics`).
+    public static let openCardHeight: Double = 42 + 33
+    public static let openGap: Double = 6
+
+    /// The cards the closed pile draws, front first.
+    public static func drawnClosed(of count: Int) -> Int { min(max(0, count), peeking + 1) }
+
+    public static func scrolls(_ count: Int) -> Bool { count > unscrolledCount }
+
+    /// The open list's height: every card, or `unscrolledCount` and a half when it scrolls.
+    public static func openHeight(of count: Int) -> Double {
+        guard count > 0 else { return 0 }
+        guard scrolls(count) else { return Double(count) * openCardHeight + Double(count - 1) * openGap }
+        return Double(unscrolledCount) * (openCardHeight + openGap) + openCardHeight / 2
     }
 }
 

@@ -64,6 +64,8 @@ enum MediaStripMetrics {
     static let titleInset: CGFloat = 14
     /// The expanded title row with ReArc's location line under the title [RA]; Arc's has the title alone in 33 pt.
     static let titleRowHeight: CGFloat = 42
+    /// Room for a card's shadow (radius 3) where a scroll view would clip it.
+    static let shadowRoom: CGFloat = 4
 
     /// #FDFDFF in light mode; an opaque elevated grey in dark mode (Arc's is palette-driven, [RA]).
     static func fill(dark: Bool) -> Color {
@@ -160,7 +162,8 @@ enum MediaStackMotion {
 /// Several strips: collapsed, the front card with up to two peeking behind
 /// it; on hover they fan into a list with the newest on top, so a strip that
 /// arrives slides in above the others and they stay put, as in Arc
-/// (ARC-RECORDING-2026-11-06.md §2 rule 5).
+/// (ARC-RECORDING-2026-11-06.md §2 rule 5). The list has every strip, however
+/// many: past `MediaStripPile.unscrolledCount` it scrolls (`MediaStripPile`).
 struct MediaStripStack: View {
     let model: BrowserViewModel
     let infos: [MediaStripInfo]
@@ -168,18 +171,32 @@ struct MediaStripStack: View {
     @State private var collapseTask: Task<Void, Never>?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private var openList: some View {
+        VStack(spacing: CGFloat(MediaStripPile.openGap)) {
+            ForEach(infos) { info in
+                MediaStripCard(model: model, info: info, isExpanded: true, isAlone: infos.count == 1)
+                    .transition(MediaStackMotion.card(reduceMotion: reduceMotion))
+            }
+        }
+    }
+
     var body: some View {
         Group {
             if isExpanded {
-                VStack(spacing: 6) {
-                    ForEach(infos) { info in
-                        MediaStripCard(model: model, info: info, isExpanded: true, isAlone: infos.count == 1)
-                            .transition(MediaStackMotion.card(reduceMotion: reduceMotion))
+                if MediaStripPile.scrolls(infos.count) {
+                    // The cards' shadow needs room inside the scroll view's clip.
+                    ScrollView(.vertical) {
+                        openList.padding(MediaStripMetrics.shadowRoom)
                     }
+                    .frame(height: CGFloat(MediaStripPile.openHeight(of: infos.count)) + 2 * MediaStripMetrics.shadowRoom)
+                    .padding(-MediaStripMetrics.shadowRoom)
+                    .accessibilityIdentifier("mediaStripScrollingList")
+                } else {
+                    openList
                 }
             } else {
                 ZStack(alignment: .bottom) {
-                    ForEach(Array(infos.prefix(3).enumerated()).reversed(), id: \.element.id) { index, info in
+                    ForEach(Array(infos.prefix(MediaStripPile.drawnClosed(of: infos.count)).enumerated()).reversed(), id: \.element.id) { index, info in
                         MediaStripCard(model: model, info: info, isExpanded: false, isAlone: infos.count == 1)
                             .padding(.horizontal, CGFloat(index) * 8)
                             .offset(y: CGFloat(index) * -4)

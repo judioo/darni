@@ -1832,7 +1832,8 @@ final class BrowserViewModel {
     private func routeMediaKeyPlayPause() {
         guard let tabID = MediaSessionRouting.primaryMediaTab(
             mediaByTab: mediaStateByTab,
-            selectedTabID: store.selectedTabID
+            selectedTabID: store.selectedTabID,
+            order: mediaControls.order
         ),
               let pid = profileID(forTabID: tabID),
               let engine = engineHost.engine(forTabID: tabID, profileID: pid) else { return }
@@ -1843,7 +1844,8 @@ final class BrowserViewModel {
     private func routeMediaKeySkipNext() {
         guard let tabID = MediaSessionRouting.primaryMediaTab(
             mediaByTab: mediaStateByTab,
-            selectedTabID: store.selectedTabID
+            selectedTabID: store.selectedTabID,
+            order: mediaControls.order
         ),
               let pid = profileID(forTabID: tabID),
               let engine = engineHost.engine(forTabID: tabID, profileID: pid) else { return }
@@ -1853,7 +1855,8 @@ final class BrowserViewModel {
     private func routeMediaKeySkipPrevious() {
         guard let tabID = MediaSessionRouting.primaryMediaTab(
             mediaByTab: mediaStateByTab,
-            selectedTabID: store.selectedTabID
+            selectedTabID: store.selectedTabID,
+            order: mediaControls.order
         ),
               let pid = profileID(forTabID: tabID),
               let engine = engineHost.engine(forTabID: tabID, profileID: pid) else { return }
@@ -1863,7 +1866,8 @@ final class BrowserViewModel {
     private func refreshNowPlaying() {
         guard let tabID = MediaSessionRouting.primaryMediaTab(
             mediaByTab: mediaStateByTab,
-            selectedTabID: store.selectedTabID
+            selectedTabID: store.selectedTabID,
+            order: mediaControls.order
         ), let tab = store.tab(withID: tabID) else {
             nowPlaying.clearNowPlaying()
             return
