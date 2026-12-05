@@ -142,7 +142,13 @@ if [[ $DMG == 1 ]]; then
   # unknown name in --disable-features, so a renamed AI feature would quietly come back on
   # (security NA-01). The tree is the one the out dir was built from.
   python3 -I "$REPO/engine/scripts/check_disabled_features_exist.py" --src "$OUT/../.." \
-    || die "a feature the shell turns off is not defined in the engine's tree (security NA-01); fix the list in ChromiumLaunchArguments.swift"
+    || die "a feature the shell turns off is not defined in the engine's tree, or a Gemini/Glic/contextual-tasks/skills/AI Mode/actor feature is neither off nor reviewed (security NA-01); fix the list in ChromiumLaunchArguments.swift or ask security for a ruling"
+  # The engine itself, headless with the shell's lists on a scratch profile: no AI component
+  # extension, no "AI in Chrome" page or chrome://skills, no contextual-tasks capability header
+  # to Google (security NA-01 addendum, 2026-12-05). Off-screen and loopback only.
+  python3 -I "$SHELL_DIR/scripts/release/check-no-ai-components.py" --engine-app "$OUT/Chromium.app" \
+    --swift "$SHELL_DIR/Sources/ReArc/Engine/ChromiumLaunchArguments.swift" \
+    || die "the release engine runs an AI component extension, shows Chrome's AI settings or skills page, or sends the contextual-tasks capability header (security NA-01); see the output above"
   # Every feature named on a command line (the shell's, the test runner's, the bridge's) and its
   # parameters, on the same tree. The floor stops a reader that quietly reads fewer names
   # (engine/tests/test_check_feature_names.py keeps it honest).

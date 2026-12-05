@@ -433,7 +433,7 @@ final class ReleaseLaunchSecurityTests: XCTestCase {
     /// None is turned on anywhere, and `OptimizationHints` stays on.
     func testEveryLaunchTurnsOffTheEnginesAIFeatures() throws {
         let names = ChromiumLaunchArguments.noAIEngineFeatureNames
-        XCTAssertEqual(names.count, 47, "security's list has 47 names (45, and NA-04's two on-device Web Speech)")
+        XCTAssertEqual(names.count, 53, "security's list has 53 names (45, NA-04's two on-device Web Speech, and the 12-05 addendum's six)")
         XCTAssertEqual(Set(names).count, names.count, "a name is listed twice")
         let off = ChromiumLaunchArguments.disabledEngineFeatureNames
         XCTAssertEqual(Set(off).count, off.count, "a name is turned off twice")
@@ -456,6 +456,39 @@ final class ReleaseLaunchSecurityTests: XCTestCase {
                         let turnedOn = Set(enabled.dropFirst("--enable-features=".count).split(separator: ",").map { String($0.split(separator: "<")[0]) })
                         XCTAssertTrue(turnedOn.isDisjoint(with: names), "argv \(argv), release \(isRelease): \(enabled)")
                     }
+                }
+            }
+        }
+    }
+
+    /// Security NA-01 addendum (12-05): with `Glic` and `ContextualTasks` off, the engine still
+    /// loaded the "Gemini in Chrome" and "Contextual Tasks" component extensions into every
+    /// profile, because each is gated only by its private extension API's feature, and Settings
+    /// still had "AI in Chrome" (`SkillsEnabled`, `GoogleSearchAiModeWorkspace`), and Google
+    /// requests carried a contextual-tasks capability header (`ContextualTasksRearchitecture`).
+    /// All six are in the AI list and off in every launch, whatever argv carried, and no Gemini, Glic,
+    /// contextual-tasks, skills, AI Mode or actor name is turned on. New ones in the tree at a pin
+    /// fail the engine-side guard, `engine/scripts/check_disabled_features_exist.py` (release.sh).
+    func testEveryLaunchTurnsOffTheAIComponentExtensionsAndSettingsPage() throws {
+        let gates = ["ApiGlicPrivate", "ApiContextualTasksPrivate", "ApiContextualTasksPrivateAba",
+                     "SkillsEnabled", "GoogleSearchAiModeWorkspace", "ContextualTasksRearchitecture"]
+        XCTAssertTrue(Set(gates).isSubset(of: ChromiumLaunchArguments.noAIEngineFeatureNames))
+        let on = ChromiumLaunchArguments.persistedProfileFeatureNames + ChromiumLaunchArguments.enabledEngineFeatureNames
+        for name in on {
+            let isAI = ["Glic", "Gemini", "ContextualTasks", "Skills", "AiMode", "Actor"].contains { name.contains($0) }
+            XCTAssertFalse(isAI, "\(name) is turned on")
+        }
+        for argv in [["ReArc"], ["ReArc", "--enable-features=ApiGlicPrivate,ApiContextualTasksPrivate,SkillsEnabled"]] {
+            for (isRelease, isShipped) in [(false, false), (true, false), (true, true)] {
+                let launch = ChromiumLaunchArguments.engineArguments(argv, defaultUserDataDir: { "/data" },
+                                                                     keychain: .system, isRelease: isRelease, isShipped: isShipped)
+                for arguments in [launch, ChromiumLaunchArguments.benchArguments(launch), ChromiumLaunchArguments.selfTestArguments(launch)] {
+                    let last = try XCTUnwrap(arguments.last { $0.hasPrefix("--disable-features=") })
+                    let off = Set(last.dropFirst("--disable-features=".count).split(separator: ",").map { String($0.split(separator: "<")[0]) })
+                    XCTAssertEqual(gates.filter { !off.contains($0) }, [], "argv \(argv), release \(isRelease), shipped \(isShipped)")
+                    let enabled = arguments.last { $0.hasPrefix("--enable-features=") } ?? ""
+                    let turnedOn = Set(enabled.dropFirst("--enable-features=".count).split(separator: ",").map { String($0.split(separator: "<")[0]) })
+                    XCTAssertTrue(turnedOn.isDisjoint(with: gates), "argv \(argv): \(enabled)")
                 }
             }
         }
