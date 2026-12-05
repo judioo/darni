@@ -36,7 +36,8 @@ public enum AutoArchiveThreshold: String, Codable, CaseIterable, Sendable {
     case thirtyDays
     case never
 
-    /// Arc's default.
+    /// Arc's 12 hours: the Mac's default, and every store's unless the app sets
+    /// `defaultAutoArchiveThreshold` (the iPhone app sets 1 day).
     public static let `default`: AutoArchiveThreshold = .twelveHours
 
     /// A value this build does not know (a newer build's, or a damaged one)
