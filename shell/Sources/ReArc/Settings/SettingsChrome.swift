@@ -166,6 +166,24 @@ struct SettingsFootnote: View {
     }
 }
 
+/// "Also clear the Archive" under Clear Browsing Data: a tick, as the
+/// content-blocking lists have, for this profile's (or container's) Archive.
+struct ClearArchiveTick: View {
+    let model: BrowserViewModel
+    let profileID: Profile.ID
+
+    var body: some View {
+        Toggle(ClearBrowsingDataText.alsoClearArchive, isOn: Binding(
+            get: { model.clearPreferences.clearsArchive(for: profileID) },
+            set: { model.clearPreferences.setClearsArchive($0, for: profileID) }
+        ))
+        .toggleStyle(.checkbox)
+        .font(.system(size: 13))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, SettingsMetrics.rowInset)
+    }
+}
+
 /// Plain text between boxes (Links' and Profiles' introductions).
 struct SettingsIntro: View {
     let text: String

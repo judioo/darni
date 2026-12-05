@@ -149,6 +149,17 @@ extension SidebarStore {
         notifyMutation()
     }
 
+    /// Clearing browsing data with "Also clear the Archive": forgets the
+    /// archived tabs whose profile (that of the space they were archived
+    /// from; nil when it is gone) `shouldForget` names. Saved with the
+    /// sidebar; the Archive doesn't sync. Returns how many.
+    @discardableResult
+    public func forgetArchivedTabs(where shouldForget: (Profile.ID?) -> Bool) -> Int {
+        let forgotten = archivedTabs.forgetForClear(where: shouldForget) { space(withID: $0)?.profileID }
+        if forgotten > 0 { notifyMutation() }
+        return forgotten
+    }
+
     /// Clear Archive.
     public func clearArchive() {
         guard !archivedTabs.isEmpty else { return }
