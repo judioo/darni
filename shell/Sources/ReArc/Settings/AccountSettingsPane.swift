@@ -72,6 +72,7 @@ struct AccountSettingsPane: View {
         case .use: model.chooseCloudSidebarAfterLooking(.useCloud)
         case .replace: model.chooseCloudSidebarAfterLooking(.replaceCloud)
         case .delete: model.deleteCloudSidebar()
+        case .deleteCopy(let file): model.deleteCloudCopy(file)
         }
     }
 
@@ -290,6 +291,8 @@ struct AccountSettingsPane: View {
                 }
                 .controlSize(.small)
                 .disabled(found == nil || model.isCheckingCloud)
+                SettingsHairline()
+                CloudCopyRows(model: model) { confirming = .deleteCopy($0) }
             }
         }
     }
@@ -330,8 +333,10 @@ private struct AccountBox<Content: View>: View {
 }
 
 /// The iCloud box's destructive actions, each confirmed with what it affects.
-enum CloudAction: Identifiable {
+enum CloudAction: Identifiable, Hashable {
     case use, replace, delete
+    /// One saved copy of iCloud, deleted from this Mac: nothing in iCloud changes.
+    case deleteCopy(SidebarBackup.CloudCopyFile)
 
     var id: Self { self }
 
@@ -340,6 +345,7 @@ enum CloudAction: Identifiable {
         case .use: return "Use the iCloud sidebar on this Mac?"
         case .replace: return "Replace iCloud's sidebar with this Mac's?"
         case .delete: return "Delete Darni's sidebar from iCloud?"
+        case .deleteCopy: return CloudSidebarCopy.deleteTitle
         }
     }
 
@@ -348,6 +354,7 @@ enum CloudAction: Identifiable {
         case .use: return "Use iCloud's Sidebar"
         case .replace: return "Replace iCloud's Sidebar"
         case .delete: return "Delete from iCloud"
+        case .deleteCopy: return CloudSidebarCopy.deleteConfirm
         }
     }
 
@@ -361,6 +368,8 @@ enum CloudAction: Identifiable {
         case .delete:
             return holds + "It is deleted from iCloud. This Mac's sidebar stays as it is, and Sync Sidebar turns off here. "
                 + "Another Mac that still syncs uploads its own sidebar again."
+        case .deleteCopy(let file):
+            return CloudSidebarCopy.deleteMessage(saved: CloudCopyRows.savedText(file))
         }
     }
 }
