@@ -4,6 +4,10 @@ import Foundation
 /// one entry per source tab with a media session. A tab gets an entry when it
 /// starts playing; the entry stays while the session lives, paused included.
 /// Ending the session, closing the tab or the strip's close button removes it.
+/// The tab on screen has its strip like any other. Arc shows a strip only
+/// once its tab is off screen (MINI-PLAYER.md §3.2), and Darni did until
+/// 2103: the owner, looking at the one tab that played, read the players
+/// below as the list of what plays and found that tab missing from it.
 /// A tab that sounds with no session at all gets one after `soundOnlyAfter`.
 ///
 /// Every entry has a strip: none is dropped for a count. Up to Darni 2103
@@ -91,13 +95,14 @@ public struct MediaControlsModel: Equatable, Sendable {
         entries[index].isDismissed = true
     }
 
-    /// The strips to show in a window, front first: entries whose tab is not
-    /// on screen there, minus `suppressed` (a source whose video shows in a
-    /// floating PiP panel has no strip until the panel is minimized). All of
-    /// them: how many a view draws at once is the view's (`MediaStripPile`).
-    public func strips(visibleTabIDs: Set<UUID>, suppressed: Set<UUID> = []) -> [UUID] {
+    /// The strips to show, front first: every entry not closed by its
+    /// button, minus `suppressed` (a tab in a call has its call card; a
+    /// source whose video a Picture in Picture window really shows). All of
+    /// them, the tab on screen included: how many a view draws at once is
+    /// the view's (`MediaStripPile`).
+    public func strips(suppressed: Set<UUID> = []) -> [UUID] {
         entries
-            .filter { !$0.isDismissed && !visibleTabIDs.contains($0.tabID) && !suppressed.contains($0.tabID) }
+            .filter { !$0.isDismissed && !suppressed.contains($0.tabID) }
             .map(\.tabID)
     }
 

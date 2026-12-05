@@ -7579,7 +7579,8 @@ extension ChromiumSelfTest {
         try check(engine.pageTitle == "pip-playing", "live video fixture \(path): '\(engine.pageTitle ?? "")'")
         let decoding = ((try? await engine.evaluate("window.hw", in: .page)) as? String) ?? "software (VP8 blob)"
         try await wait("pip_available for the live video tab", timeout: 15) { model.mediaState(for: tab.id).canPictureInPicture }
-        try check(!model.mediaStrips(in: nil).contains(tab.id), "a strip showed while its tab is on screen")
+        // Since the owner's report on 2103 the tab on screen has its strip too.
+        try await wait("the strip of the playing tab while it is on screen", timeout: 15) { model.mediaStrips(in: nil).contains(tab.id) }
 
         // 1. Switch away: the strip and the live video in the sidebar. The fixture is silent and starts by
         // itself, so the test vouches for it and leaves as the person does (the rule itself: the PiP step).
@@ -12626,7 +12627,9 @@ extension ChromiumSelfTest {
         try await wait("the folder tab's media session reached the model (else: entry never made, no media snapshot)", timeout: 15) {
             model.mediaState(for: tab.id).isPlaying && model.mediaControls.contains(tab.id)
         }
-        try check(!model.mediaStrips(in: store.keyWindowID).contains(tab.id), "a strip showed while its tab is on screen")
+        // Since the owner's report on 2103 the tab on screen has its strip too.
+        try check(model.mediaStrips(in: store.keyWindowID).contains(tab.id),
+                  "no strip while the playing tab is on screen: " + stripDiagnosis(model: model, tab: tab))
         // The state the owner's run did not try: another tab of the space selected, the folder collapsed.
         let neighbour = store.addTab(kind: .today, title: "Strip neighbour", url: URL(string: "\(serverBase)/a")!, in: mediaSpace.id)
         model.selectTab(neighbour.id)
@@ -12695,8 +12698,10 @@ extension ChromiumSelfTest {
         } catch {
             throw Failure(description: "go to tab selected the tab but its row is not on screen (folder not drawn open, or not scrolled to)")
         }
-        try await wait("the strip leaves once its tab is on screen", timeout: 5) { stripElement() == nil }
-        results.append("(3) Go to opened '\(folder.title)', selected the tab in '\(mediaSpace.name)' and showed its row")
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        try check(model.mediaStrips(in: store.keyWindowID).contains(tab.id) && stripElement() != nil,
+                  "the strip left once its tab was on screen (it stays since 2103): " + stripDiagnosis(model: model, tab: tab))
+        results.append("(3) Go to opened '\(folder.title)', selected the tab in '\(mediaSpace.name)' and showed its row, the strip still there")
 
         // (4) The owner's settings: Picture in Picture on leaving a video. The strip or a panel on screen shows the video.
         model.videoLeaveMode = .pictureInPicture
@@ -12742,7 +12747,6 @@ extension ChromiumSelfTest {
         if model.mediaControls.entries.first(where: { $0.tabID == tab.id })?.isDismissed == true {
             return "strip suppressed: a dismissed entry that never reset"
         }
-        if model.visibleTabIDs(in: window).contains(tab.id) { return "the window counts the tab as on screen" }
         if model.captureStateByTab[tab.id] != nil { return "strip suppressed: call card" }
         if let placement = model.effectiveLivePlacement(for: tab.id) {
             return "live video placement \(placement), panel \(model.livePanel.isShowing ? "showing" : "not showing") "

@@ -15,12 +15,14 @@ extension BrowserViewModel {
         return [id]
     }
 
-    /// The strips for a window, front first: every source that is off screen
-    /// here has one, whatever space, folder or profile it is in, and also
+    /// The strips for a window, front first: every source has one, whatever
+    /// space, folder or profile it is in, the tab the window shows too
+    /// (since the owner's report on 2103: `MediaControlsModel`), and also
     /// while a Picture in Picture window shows it (Arc swaps the two). A
     /// floating window can be black (the shell's panel, build 677) or on
     /// another display, and a strip beside a working window costs little,
-    /// where no strip beside a lost one loses the tab.
+    /// where no strip beside a lost one loses the tab. Every window has the
+    /// same strips now; `window` stays for the callers that have one.
     func mediaStrips(in window: SidebarWindowID?) -> [Tab.ID] {
         var suppressed = MediaControlsModel.playersOnScreen(
             media: mediaStateByTab,
@@ -30,7 +32,7 @@ extension BrowserViewModel {
         )
         // A tab in a call shows its call card instead of a strip, as in Arc.
         suppressed.formUnion(captureStateByTab.keys)
-        return mediaControls.strips(visibleTabIDs: visibleTabIDs(in: window), suppressed: suppressed)
+        return mediaControls.strips(suppressed: suppressed)
     }
 
     /// The strips follow the media snapshots, and the clock where a tab

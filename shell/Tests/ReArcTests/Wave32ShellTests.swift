@@ -63,7 +63,7 @@ final class Wave32ShellTests: XCTestCase {
         XCTAssertTrue(legacy.canNextTrack && legacy.canPreviousTrack, "below ABI 1.43 the engine rejects an unsupported skip itself")
     }
 
-    func testTheStripShowsWhileThePlayingTabIsHiddenAndStaysWhenPaused() {
+    func testTheStripShowsWhileTheTabPlaysOnScreenOrHiddenAndStaysWhenPaused() {
         var a: Tab!
         var b: Tab!
         let model = makeModel { store in
@@ -72,7 +72,7 @@ final class Wave32ShellTests: XCTestCase {
             store.selectTab(a.id)
         }
         model.mediaStateByTab[a.id] = WebMediaState(isPlaying: true, isAudible: true)
-        XCTAssertEqual(model.mediaStrips(in: nil), [], "on screen")
+        XCTAssertEqual(model.mediaStrips(in: nil), [a.id], "on screen too (owner report on 2103)")
         model.selectTab(b.id)
         XCTAssertEqual(model.mediaStrips(in: nil), [a.id])
         model.mediaStateByTab[a.id] = WebMediaState(isPaused: true)
