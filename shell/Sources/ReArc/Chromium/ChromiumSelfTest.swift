@@ -197,6 +197,12 @@ final class ChromiumSelfTest {
             + ChromiumLaunchArguments.selfTestForegroundSwitches.joined(separator: " ")
             + "; app active \(NSApp.isActive)\(foreground.isEmpty ? "" : "; also on the command line")")
         log("features: " + features.map { "\($0)=\(ReArcEngineHasFeature($0) ? 1 : 0)" }.joined(separator: " "))
+        if SelfTestWindowPlacement.isRequested(CommandLine.arguments), let visible = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame {
+            let band = SelfTestWindowPlacement.notificationBand(in: visible)
+            let frames = NSApp.windows.filter(\.isVisible).map { "\(Int($0.frame.minX))–\(Int($0.frame.maxX))" }
+            log("window placement: clear of Notification Centre (band x ≥ \(Int(band.minX)) on the main screen); "
+                + "visible windows x \(frames.joined(separator: ", "))")
+        }
         try check(runtime.defaultProfileID != 0, "ready delivered a zero default profile")
         // 0. early_window (ABI 1.45): the application-exists stage ran inside Run, before ready.
         if capabilities.earlyWindow {

@@ -236,9 +236,9 @@ class ReleaseTests(Wiring):
     def test_a_self_test_start_without_its_mode_is_refused(self):
         script = self.scripts / "release.sh"
         text = script.read_text()
-        flag = '--rearc-selftest --user-data-dir="$PROFILE")'
+        flag = '--rearc-selftest --user-data-dir="$PROFILE" --rearc-selftest-clear-of-notifications)'
         self.assertEqual(text.count(flag), 1)
-        script.write_text(text.replace(flag, '--user-data-dir="$PROFILE")'))
+        script.write_text(text.replace(flag, '--user-data-dir="$PROFILE" --rearc-selftest-clear-of-notifications)'))
         result = self.release()
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("qa-start-guard: refused", result.stderr)

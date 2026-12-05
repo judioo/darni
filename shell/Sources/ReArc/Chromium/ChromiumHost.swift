@@ -672,7 +672,14 @@ final class ChromiumShell: NSObject, BrowserWindowPresenting, NSWindowDelegate {
             // Placed before the first order-in: the early window goes up where it was, with no jump.
             if let saved { window.applySavedPlacement(saved) }
         case .first:
-            window.center()
+            // A self-test run keeps it clear of Notification Centre's alerts (RC 2103).
+            if SelfTestWindowPlacement.isRequested(ProcessInfo.processInfo.arguments),
+               let visible = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame {
+                window.setFrame(SelfTestWindowPlacement.firstWindowFrame(size: window.frame.size, visible: visible,
+                                                                         minimum: BrowserView.minimumSize), display: false)
+            } else {
+                window.center()
+            }
         case .beside(let placement):
             NewWindowPlacement.apply(placement, to: window)
         case .cascade:
