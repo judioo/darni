@@ -1831,12 +1831,16 @@ final class BrowserViewModel {
         nowPlaying.onPrevious = { [weak self] in self?.routeMediaKeySkipPrevious() }
     }
 
+    /// The tab the media keys and Now Playing act on (`MediaSessionRouting.primaryMediaTab`):
+    /// the selected tab when it plays, else the strips' own order. One place, so the four
+    /// callers can't drift apart.
+    var primaryMediaTabID: Tab.ID? {
+        MediaSessionRouting.primaryMediaTab(mediaByTab: mediaStateByTab, selectedTabID: store.selectedTabID,
+                                            order: mediaControls.order)
+    }
+
     private func routeMediaKeyPlayPause() {
-        guard let tabID = MediaSessionRouting.primaryMediaTab(
-            mediaByTab: mediaStateByTab,
-            selectedTabID: store.selectedTabID,
-            order: mediaControls.order
-        ),
+        guard let tabID = primaryMediaTabID,
               let pid = profileID(forTabID: tabID),
               let engine = engineHost.engine(forTabID: tabID, profileID: pid) else { return }
         notePersonPressedPlay(tabID)
@@ -1844,33 +1848,21 @@ final class BrowserViewModel {
     }
 
     private func routeMediaKeySkipNext() {
-        guard let tabID = MediaSessionRouting.primaryMediaTab(
-            mediaByTab: mediaStateByTab,
-            selectedTabID: store.selectedTabID,
-            order: mediaControls.order
-        ),
+        guard let tabID = primaryMediaTabID,
               let pid = profileID(forTabID: tabID),
               let engine = engineHost.engine(forTabID: tabID, profileID: pid) else { return }
         engine.skipToNextTrack()
     }
 
     private func routeMediaKeySkipPrevious() {
-        guard let tabID = MediaSessionRouting.primaryMediaTab(
-            mediaByTab: mediaStateByTab,
-            selectedTabID: store.selectedTabID,
-            order: mediaControls.order
-        ),
+        guard let tabID = primaryMediaTabID,
               let pid = profileID(forTabID: tabID),
               let engine = engineHost.engine(forTabID: tabID, profileID: pid) else { return }
         engine.skipToPreviousTrack()
     }
 
     private func refreshNowPlaying() {
-        guard let tabID = MediaSessionRouting.primaryMediaTab(
-            mediaByTab: mediaStateByTab,
-            selectedTabID: store.selectedTabID,
-            order: mediaControls.order
-        ), let tab = store.tab(withID: tabID) else {
+        guard let tabID = primaryMediaTabID, let tab = store.tab(withID: tabID) else {
             nowPlaying.clearNowPlaying()
             return
         }
