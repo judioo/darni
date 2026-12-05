@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """First-navigation distribution and fresh-process shutdown stress, no retries."""
-import argparse, os, subprocess, tempfile, threading, time, statistics, math
-from pathlib import Path
+import argparse, os, subprocess, threading, time, statistics, math
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
-from run_c_abi import ENGINE, OUT, BRIDGE, build_gate
+from run_c_abi import ENGINE, OUT, BRIDGE, build_gate, qa_engine, host_command, host_environment
 class Fixture(BaseHTTPRequestHandler):
     def do_GET(self):
         print(f'REQUEST {self.path} monotonic={time.monotonic():.6f}',flush=True)
@@ -14,10 +13,14 @@ class Fixture(BaseHTTPRequestHandler):
         except (BrokenPipeError,ConnectionResetError):pass
     def log_message(self,*args):pass
 p=argparse.ArgumentParser();p.add_argument('--latency',action='store_true');p.add_argument('--switch',action='append',default=[]);p.add_argument('--profile-mode',choices=('default','named','otr'),default='default');p.add_argument('--label',default='before');p.add_argument('--shutdown',type=int,default=0);p.add_argument('--trace',action='store_true');p.add_argument('--diagnose',action='store_true');p.add_argument('--mock-keychain',action='store_true');p.add_argument('--host-prompts',action='store_true');p.add_argument('--block-tcc',action='store_true');p.add_argument('--block-keychain',action='store_true');p.add_argument('--shutdown-delay-ms',type=int);p.add_argument('--sample-after',type=float,default=5);p.add_argument('--watchdog',type=float,default=120);a=p.parse_args()
-build_gate();workspace=Path(tempfile.mkdtemp(prefix='rearc-stress-'));app=workspace/'Chromium.app'
-subprocess.run(['cp','-cR',str(OUT/'Chromium.app'),str(app)],check=True)
-for lib in OUT.glob('*.dylib'):(workspace/lib.name).symlink_to(lib)
-exe=app/'Contents/MacOS/Chromium'
+# The shared launcher (security 12-05) always passes the mock keychain: --mock-keychain is kept
+# for the gates that name it, and --block-keychain (the real Keychain behind a DYLD interposer)
+# is refused until security rules on it.
+if a.block_keychain:
+    raise SystemExit('run_abi_stress: --block-keychain reaches for the real Keychain; the engine launcher '
+                     '(shell/scripts/engine_probe.py) always uses the mock keychain. Not run.')
+a.mock_keychain=True
+build_gate();workspace,app,exe=qa_engine('rearc-stress')
 subprocess.run(['xcrun','clang++','-std=c++20','-fobjc-arc',f'-I{BRIDGE}',str(ENGINE/('tests/c_abi_latency_host.mm' if a.latency else 'tests/c_abi_stress_host.mm')),'-framework','AppKit',f'-F{OUT}','-framework','Chromium Framework',f'-Wl,-rpath,{OUT}','-o',str(exe)],check=True)
 if a.block_keychain or a.block_tcc:
     assert not a.block_keychain or not a.mock_keychain
@@ -27,7 +30,7 @@ server=ThreadingHTTPServer(('127.0.0.1',0),Fixture);threading.Thread(target=serv
 try:
     outputs=[]
     for i in range(a.shutdown or 1):
-        build_gate();env=dict(os.environ,REARC_TEST_PORT=str(server.server_port),REARC_STRESS_PROFILE=a.profile_mode)
+        build_gate();env=host_environment(workspace,REARC_TEST_PORT=str(server.server_port),REARC_STRESS_PROFILE=a.profile_mode)
         if a.block_keychain or a.block_tcc:env['DYLD_INSERT_LIBRARIES']=str(blocker)
         if a.block_tcc:
             assert a.block_keychain or a.mock_keychain
@@ -44,7 +47,7 @@ try:
         # Wave 18f: secure DNS off when the harness passes no-outside-network switches.
         if any('host-resolver-rules' in x for x in a.switch):
             from run_c_abi import quiet_local_state; quiet_local_state(f'{workspace}/profile-{i}')
-        command=[str(exe),f'--user-data-dir={workspace}/profile-{i}']+extra+(['--use-mock-keychain'] if a.mock_keychain else [])
+        command=host_command(app,workspace/f'profile-{i}',extra)
         if a.diagnose or a.block_keychain or a.block_tcc:
             child=subprocess.Popen(command,env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
             def sample():

@@ -3,6 +3,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <string>
 static bool stopped;
 static uint64_t tab;
@@ -18,7 +19,11 @@ static void event(void*,const ReArcTabEvent* e){
 }
 static void ready(void*,uint64_t p){
  assert(p&&ReArcEngineHasFeature("rearc_safe_storage_branding"));
- assert([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.rearc.browser"]);
+ // The harness runs a QA copy of the engine (shell/scripts/engine_probe.py, security 12-05): never
+ // Darni's own identifier, always the copy's. The out dir's com.rearc.browser is check_mac_branding.py's.
+ const char* expected=getenv("REARC_TEST_BUNDLE_ID");
+ assert(expected&&!strncmp(expected,"com.rearc.qa.",13));
+ assert([NSBundle.mainBundle.bundleIdentifier isEqualToString:@(expected)]);
  const std::string url="http://127.0.0.1:"+std::string(getenv("REARC_TEST_PORT"))+"/test";
  assert(ReArcTabCreate(p,1,url.c_str(),&tab)==0);
 }

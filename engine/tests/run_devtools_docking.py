@@ -6,12 +6,8 @@ network isolation. The host attaches views to a window it never orders on
 screen and drives the bundled frontend over loopback CDP. The second run
 reuses the profile: the dock side the frontend saved must come back.
 """
-import os
-from pathlib import Path
-import shutil
 import subprocess
 import sys
-import tempfile
 import threading
 from http.server import ThreadingHTTPServer
 import run_c_abi as common
@@ -19,13 +15,9 @@ import run_c_abi as common
 
 def main():
     common.build_gate()
-    workspace = Path(tempfile.mkdtemp(prefix='rearc-devtools-dock-'))
+    # A QA copy under ~/Library/Caches/rearc-qa/ (the shared launcher, security 12-05).
+    workspace, app, executable = common.qa_engine('rearc-devtools-dock')
     print(f'fixtures: {workspace}', flush=True)
-    app = workspace / 'Chromium.app'
-    subprocess.run(['cp', '-cR', str(common.OUT / 'Chromium.app'), str(app)], check=True)
-    for library in common.OUT.glob('*.dylib'):
-        (workspace / library.name).symlink_to(library)
-    executable = app / 'Contents/MacOS/Chromium'
     subprocess.run(['xcrun', 'clang++', '-std=c++20', '-fobjc-arc', f'-I{common.BRIDGE}',
                     str(common.ENGINE / 'tests/c_abi_devtools_dock_host.mm'), '-framework', 'AppKit',
                     f'-F{common.OUT}', '-framework', 'Chromium Framework', f'-Wl,-rpath,{common.OUT}',
@@ -37,11 +29,10 @@ def main():
         common.quiet_local_state(profile)
         log = common.ENGINE / f'runtime-abi-devtools-dock{"-reopen" if phase else ""}.log'
         netlog = workspace / f'netlog-{phase}.json'
-        env = dict(os.environ, REARC_TEST_PORT=str(server.server_port))
+        env = common.host_environment(workspace, REARC_TEST_PORT=str(server.server_port))
         if phase:
             env['REARC_DEVTOOLS_DOCK_SECOND'] = '1'
-        args = common.merge_disabled_features([
-            'timeout', '-k', '5', '120', str(executable), f'--user-data-dir={profile}', '--use-mock-keychain',
+        args = common.host_command(app, profile, timeout='120', switches=[
             f'--log-net-log={netlog}', *common.NO_OUTSIDE_NETWORK,
             '--remote-debugging-port=0', '--enable-logging=stderr', '--vmodule=devtools_ui_bindings=1',
             '--disable-backgrounding-occluded-windows',
@@ -54,7 +45,7 @@ def main():
         assert not common.outside_connects(netlog), common.outside_connects(netlog)
         print(f'devtools docking phase={phase} PASS ({log})', flush=True)
     server.shutdown()
-    shutil.rmtree(workspace)
+    common.engine_probe.cleanup(workspace)
 
 
 if __name__ == '__main__':
