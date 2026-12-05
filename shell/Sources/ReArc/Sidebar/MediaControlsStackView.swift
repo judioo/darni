@@ -12,6 +12,10 @@ struct MediaStripInfo: Identifiable {
     let favicon: NSImage?
     let faviconToken: String
     let isPlaying: Bool
+    /// The page has a media session (or a live video) to play and pause. A
+    /// tab that only sounds (Web Audio) has none: its strip mutes it and
+    /// goes back to it, and its play button is dimmed.
+    let canPlayPause: Bool
     let isMuted: Bool
     let canPreviousTrack: Bool
     let canNextTrack: Bool
@@ -21,6 +25,17 @@ struct MediaStripInfo: Identifiable {
 
     /// "Open Picture in Picture": the panel was minimized, or the video can enter PiP.
     var offersPictureInPicture: Bool { videoMoves.contains(.pictureInPicture) }
+
+    // The mini sidebar's icon: its badge, what a click does and the line that says so.
+    var miniBadge: String {
+        if canPlayPause, !isPlaying { return "pause.fill" }
+        return isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill"
+    }
+
+    var miniClickHelp: String {
+        guard canPlayPause else { return "Click to \(isMuted ? "unmute" : "mute")" }
+        return "Click to \(isPlaying ? "pause" : "play")"
+    }
 }
 
 /// A strip's menu (right-click, VoiceOver's Show Menu, ⌃Return): the tab, its
@@ -33,10 +48,10 @@ enum MediaStripMenu {
 
     static func items(for info: MediaStripInfo, model: BrowserViewModel) -> [DarniMenuItem] {
         let id = info.id
-        var items = [
-            DarniMenuItem("Back to Tab") { [weak model] in model?.goToMediaTab(id) },
-            DarniMenuItem(info.isPlaying ? "Pause" : "Play") { [weak model] in model?.mediaTogglePlayPause(id) },
-        ]
+        var items = [DarniMenuItem("Back to Tab") { [weak model] in model?.goToMediaTab(id) }]
+        if info.canPlayPause {
+            items.append(DarniMenuItem(info.isPlaying ? "Pause" : "Play") { [weak model] in model?.mediaTogglePlayPause(id) })
+        }
         if info.canPreviousTrack { items.append(DarniMenuItem("Previous Track") { [weak model] in model?.mediaPreviousTrack(id) }) }
         if info.canNextTrack { items.append(DarniMenuItem("Next Track") { [weak model] in model?.mediaNextTrack(id) }) }
         items.append(DarniMenuItem(info.isMuted ? "Unmute" : "Mute") { [weak model] in model?.toggleMute(id) })
@@ -54,7 +69,8 @@ enum MediaStripMenu {
 
 /// Arc's media strip tokens (MINI-PLAYER.md §2.1, §2.3).
 enum MediaStripMetrics {
-    static let height: CGFloat = 33
+    /// The model's, so the open list's height (`MediaStripPile.openHeight`) matches the cards.
+    static let height = CGFloat(MediaStripPile.controlsRowHeight)
     static let radius: CGFloat = 8
     static let inset: CGFloat = 8
     static let gap: CGFloat = 8
@@ -62,8 +78,10 @@ enum MediaStripMetrics {
     static let edgeSlot: CGFloat = 44
     /// The title's leading inset in the expanded row.
     static let titleInset: CGFloat = 14
-    /// The expanded title row with ReArc's location line under the title [RA]; Arc's has the title alone in 33 pt.
-    static let titleRowHeight: CGFloat = 42
+    /// The expanded title row with ReArc's location line under the title [RA] (`MediaStripPile.titleRowHeight`).
+    static let titleRowHeight = CGFloat(MediaStripPile.titleRowHeight)
+    /// Room for a card's shadow (radius 3) where a scroll view would clip it.
+    static let shadowRoom: CGFloat = 4
 
     /// #FDFDFF in light mode; an opaque elevated grey in dark mode (Arc's is palette-driven, [RA]).
     static func fill(dark: Bool) -> Color {
@@ -160,7 +178,8 @@ enum MediaStackMotion {
 /// Several strips: collapsed, the front card with up to two peeking behind
 /// it; on hover they fan into a list with the newest on top, so a strip that
 /// arrives slides in above the others and they stay put, as in Arc
-/// (ARC-RECORDING-2026-11-06.md §2 rule 5).
+/// (ARC-RECORDING-2026-11-06.md §2 rule 5). The list has every strip, however
+/// many: past `MediaStripPile.unscrolledCount` it scrolls (`MediaStripPile`).
 struct MediaStripStack: View {
     let model: BrowserViewModel
     let infos: [MediaStripInfo]
@@ -168,18 +187,32 @@ struct MediaStripStack: View {
     @State private var collapseTask: Task<Void, Never>?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private var openList: some View {
+        VStack(spacing: CGFloat(MediaStripPile.openGap)) {
+            ForEach(infos) { info in
+                MediaStripCard(model: model, info: info, isExpanded: true, isAlone: infos.count == 1)
+                    .transition(MediaStackMotion.card(reduceMotion: reduceMotion))
+            }
+        }
+    }
+
     var body: some View {
         Group {
             if isExpanded {
-                VStack(spacing: 6) {
-                    ForEach(infos) { info in
-                        MediaStripCard(model: model, info: info, isExpanded: true, isAlone: infos.count == 1)
-                            .transition(MediaStackMotion.card(reduceMotion: reduceMotion))
+                if MediaStripPile.scrolls(infos.count) {
+                    // The cards' shadow needs room inside the scroll view's clip.
+                    ScrollView(.vertical) {
+                        openList.padding(MediaStripMetrics.shadowRoom)
                     }
+                    .frame(height: CGFloat(MediaStripPile.openHeight(of: infos.count)) + 2 * MediaStripMetrics.shadowRoom)
+                    .padding(-MediaStripMetrics.shadowRoom)
+                    .accessibilityIdentifier("mediaStripScrollingList")
+                } else {
+                    openList
                 }
             } else {
                 ZStack(alignment: .bottom) {
-                    ForEach(Array(infos.prefix(3).enumerated()).reversed(), id: \.element.id) { index, info in
+                    ForEach(Array(infos.prefix(MediaStripPile.drawnClosed(of: infos.count)).enumerated()).reversed(), id: \.element.id) { index, info in
                         MediaStripCard(model: model, info: info, isExpanded: false, isAlone: infos.count == 1)
                             .padding(.horizontal, CGFloat(index) * 8)
                             .offset(y: CGFloat(index) * -4)
@@ -319,7 +352,7 @@ struct MediaStripRow: View {
                     }
                     .frame(width: pitch)
                     MediaStripButton(systemName: info.isPlaying ? "pause.fill" : "play.fill", size: 12,
-                                     help: info.isPlaying ? "Pause" : "Play") { model.mediaTogglePlayPause(info.id) }
+                                     help: info.isPlaying ? "Pause" : "Play", enabled: info.canPlayPause) { model.mediaTogglePlayPause(info.id) }
                         .accessibilityIdentifier(info.isPlaying ? "mediaControlsPauseButton" : "mediaControlsPlayButton")
                         .frame(width: pitch)
                     MediaStripButton(systemName: "forward.end.fill", size: 11, help: "Next", enabled: info.canNextTrack) {

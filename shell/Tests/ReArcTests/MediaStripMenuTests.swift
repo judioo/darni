@@ -13,9 +13,10 @@ import XCTest
 final class MediaStripMenuTests: XCTestCase {
 
     private func info(playing: Bool = true, muted: Bool = false, previous: Bool = false, next: Bool = false,
-                      moves: [VideoLeaveMode] = [], id: SidebarModel.Tab.ID = UUID()) -> MediaStripInfo {
+                      moves: [VideoLeaveMode] = [], id: SidebarModel.Tab.ID = UUID(), session: Bool = true) -> MediaStripInfo {
         MediaStripInfo(id: id, title: "Video", site: "video.test", location: "Main", favicon: nil, faviconToken: "",
-                       isPlaying: playing, isMuted: muted, canPreviousTrack: previous, canNextTrack: next, videoMoves: moves)
+                       isPlaying: playing, canPlayPause: session, isMuted: muted, canPreviousTrack: previous, canNextTrack: next,
+                       videoMoves: moves)
     }
 
     private func titles(_ info: MediaStripInfo) -> [String] {
@@ -29,6 +30,25 @@ final class MediaStripMenuTests: XCTestCase {
         XCTAssertEqual(titles(info(playing: false)), ["Back to Tab", "Play", "Mute", "—", "Close Mini Player"])
         XCTAssertEqual(titles(info(playing: true, muted: true)), ["Back to Tab", "Pause", "Unmute", "—", "Close Mini Player"])
         XCTAssertEqual(titles(info(playing: false, muted: true)), ["Back to Tab", "Play", "Unmute", "—", "Close Mini Player"])
+    }
+
+    /// Sound with no media session (Web Audio): nothing to play or pause, so no such row.
+    func testSoundWithNoSessionHasNoPlayOrPauseRow() {
+        XCTAssertEqual(titles(info(playing: false, session: false)), ["Back to Tab", "Mute", "—", "Close Mini Player"])
+        XCTAssertEqual(titles(info(playing: false, muted: true, session: false)), ["Back to Tab", "Unmute", "—", "Close Mini Player"])
+    }
+
+    func testTheMiniSidebarsIconSaysWhatAClickDoes() {
+        XCTAssertEqual(info(playing: true).miniBadge, "speaker.wave.2.fill")
+        XCTAssertEqual(info(playing: true).miniClickHelp, "Click to pause")
+        XCTAssertEqual(info(playing: true, muted: true).miniBadge, "speaker.slash.fill")
+        XCTAssertEqual(info(playing: false).miniBadge, "pause.fill")
+        XCTAssertEqual(info(playing: false).miniClickHelp, "Click to play")
+        // Sound alone: the click mutes, and the badge is never the pause that nothing can undo.
+        XCTAssertEqual(info(playing: false, session: false).miniBadge, "speaker.wave.2.fill")
+        XCTAssertEqual(info(playing: false, session: false).miniClickHelp, "Click to mute")
+        XCTAssertEqual(info(playing: false, muted: true, session: false).miniBadge, "speaker.slash.fill")
+        XCTAssertEqual(info(playing: false, muted: true, session: false).miniClickHelp, "Click to unmute")
     }
 
     func testTheTrackRowsAreThereOnlyWhenThePageOffersThem() {

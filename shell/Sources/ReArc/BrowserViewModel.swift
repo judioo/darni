@@ -90,13 +90,15 @@ final class BrowserViewModel {
 
     var mediaStateByTab: [Tab.ID: WebMediaState] = [:] {
         didSet {
-            mediaControls.update(media: mediaStateByTab)
+            followMediaControls()
             notePlaybackChanges(from: oldValue)
             reconcileLivePlacements()
         }
     }
-    /// Arc's sidebar media strips (wave 32), following `mediaStateByTab`.
+    /// Arc's sidebar media strips (wave 32), following `mediaStateByTab` (`followMediaControls`).
     var mediaControls = MediaControlsModel()
+    /// The next look at the strips that only the clock brings: sound with no media session.
+    @ObservationIgnored var mediaControlsRecheck: DispatchWorkItem?
     /// The floating PiP panel for a live video (Arc mode, or popped out).
     @ObservationIgnored lazy var livePanel = MainActor.assumeIsolated { LiveVideoPanelController(model: self) }
     /// Where each tab's live video shows (Chromium `pip_embedded`).
@@ -1833,11 +1835,16 @@ final class BrowserViewModel {
         nowPlaying.onPrevious = { [weak self] in self?.routeMediaKeySkipPrevious() }
     }
 
+    /// The tab the media keys and Now Playing act on (`MediaSessionRouting.primaryMediaTab`):
+    /// the selected tab when it plays, else the strips' own order. One place, so the four
+    /// callers can't drift apart.
+    var primaryMediaTabID: Tab.ID? {
+        MediaSessionRouting.primaryMediaTab(mediaByTab: mediaStateByTab, selectedTabID: store.selectedTabID,
+                                            order: mediaControls.order)
+    }
+
     private func routeMediaKeyPlayPause() {
-        guard let tabID = MediaSessionRouting.primaryMediaTab(
-            mediaByTab: mediaStateByTab,
-            selectedTabID: store.selectedTabID
-        ),
+        guard let tabID = primaryMediaTabID,
               let pid = profileID(forTabID: tabID),
               let engine = engineHost.engine(forTabID: tabID, profileID: pid) else { return }
         notePersonPressedPlay(tabID)
@@ -1845,30 +1852,21 @@ final class BrowserViewModel {
     }
 
     private func routeMediaKeySkipNext() {
-        guard let tabID = MediaSessionRouting.primaryMediaTab(
-            mediaByTab: mediaStateByTab,
-            selectedTabID: store.selectedTabID
-        ),
+        guard let tabID = primaryMediaTabID,
               let pid = profileID(forTabID: tabID),
               let engine = engineHost.engine(forTabID: tabID, profileID: pid) else { return }
         engine.skipToNextTrack()
     }
 
     private func routeMediaKeySkipPrevious() {
-        guard let tabID = MediaSessionRouting.primaryMediaTab(
-            mediaByTab: mediaStateByTab,
-            selectedTabID: store.selectedTabID
-        ),
+        guard let tabID = primaryMediaTabID,
               let pid = profileID(forTabID: tabID),
               let engine = engineHost.engine(forTabID: tabID, profileID: pid) else { return }
         engine.skipToPreviousTrack()
     }
 
     private func refreshNowPlaying() {
-        guard let tabID = MediaSessionRouting.primaryMediaTab(
-            mediaByTab: mediaStateByTab,
-            selectedTabID: store.selectedTabID
-        ), let tab = store.tab(withID: tabID) else {
+        guard let tabID = primaryMediaTabID, let tab = store.tab(withID: tabID) else {
             nowPlaying.clearNowPlaying()
             return
         }

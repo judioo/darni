@@ -227,6 +227,64 @@ final class LoopbackFixtureServer {
         });
         </script></body></html>
         """,
+        // Sidebar players (owner report on 2103): a plain <audio> element playing a tone
+        // made in the page, 8 s long (under 5 s the engine treats a sound as one-shot) and
+        // looped. It tells navigator.mediaSession nothing unless ?named=1, which names a
+        // track and an artist. The tone is quiet, -54 dBFS, since the self-test runs on the
+        // owner's Mac, and above the -72 dBFS the engine calls audible. Title: audio-loading,
+        // then <as>-playing or <as>-err:<why>, where ?as= names the page (default audio), so
+        // two tabs of it have different titles. ?post=1 also posts the title to the parent
+        // frame. window.audioStop() pauses it.
+        "/audio": """
+        <!doctype html><html><head><title>audio-loading</title></head><body><audio id="a" loop></audio><script>
+        var query = new URLSearchParams(location.search), name = query.get('as') || 'audio';
+        var rate = 8000, n = rate * 8, buf = new ArrayBuffer(44 + n * 2), d = new DataView(buf);
+        function str(o, s) { for (var i = 0; i < s.length; i++) d.setUint8(o + i, s.charCodeAt(i)); }
+        str(0, 'RIFF'); d.setUint32(4, 36 + n * 2, true); str(8, 'WAVEfmt '); d.setUint32(16, 16, true);
+        d.setUint16(20, 1, true); d.setUint16(22, 1, true); d.setUint32(24, rate, true); d.setUint32(28, rate * 2, true);
+        d.setUint16(32, 2, true); d.setUint16(34, 16, true); str(36, 'data'); d.setUint32(40, n * 2, true);
+        for (var i = 0; i < n; i++) d.setInt16(44 + i * 2, Math.round(65 * Math.sin(2 * Math.PI * 220 * i / rate)), true);
+        var a = document.getElementById('a');
+        a.src = URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }));
+        if (query.get('named') === '1') {
+          navigator.mediaSession.metadata = new MediaMetadata({ title: 'Fixture track', artist: 'Fixture artist' });
+        }
+        window.audioStop = function () { a.pause(); };
+        function report(state) {
+          document.title = name + '-' + state;
+          if (query.get('post') === '1') parent.postMessage(document.title, '*');
+        }
+        a.play().then(function () { report('playing'); }, function (e) { report('err:' + e.name); });
+        </script></body></html>
+        """,
+        // Sidebar players: /audio in a frame of another origin (localhost, where this page
+        // is 127.0.0.1), as a shop's embedded player is. Title: frame-loading, then
+        // frame-<the frame's own title>, which the frame posts.
+        "/audio-frame": """
+        <!doctype html><html><head><title>frame-loading</title></head><body><script>
+        window.addEventListener('message', function (e) {
+          if (typeof e.data === 'string' && e.data.indexOf('audio-') === 0) document.title = 'frame-' + e.data;
+        });
+        var f = document.createElement('iframe');
+        f.allow = 'autoplay';
+        f.src = location.protocol + '//localhost:' + location.port + '/audio?post=1';
+        document.body.appendChild(f);
+        </script></body></html>
+        """,
+        // Sidebar players: sound from Web Audio alone, so the page has no media session
+        // and nothing the engine can pause. As quiet as /audio. Title: webaudio-loading,
+        // then webaudio-playing or webaudio-err:<why>. window.audioStop() ends the sound.
+        "/audio-web": """
+        <!doctype html><html><head><title>webaudio-loading</title></head><body><script>
+        var ac = new AudioContext(), osc = ac.createOscillator(), gain = ac.createGain();
+        osc.frequency.value = 220; gain.gain.value = 0.002;
+        osc.connect(gain); gain.connect(ac.destination); osc.start();
+        window.audioStop = function () { gain.gain.value = 0; };
+        ac.resume().then(function () {
+          document.title = ac.state === 'running' ? 'webaudio-playing' : 'webaudio-err:' + ac.state;
+        }, function (e) { document.title = 'webaudio-err:' + e.name; });
+        </script></body></html>
+        """,
         // A playing video with an audio track. A MediaRecorder WebM of a canvas and a
         // silent oscillator is a normal player (Chromium offers browser-initiated PiP
         // for it, never for a MediaStream). Autoplay is allowed by a self-test switch.

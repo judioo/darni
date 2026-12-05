@@ -3,11 +3,24 @@ import Foundation
 /// Arc's sidebar media strips (MINI-PLAYER.md §3.2, `MediaControlsData`):
 /// one entry per source tab with a media session. A tab gets an entry when it
 /// starts playing; the entry stays while the session lives, paused included,
-/// and a strip shows while its tab is not on screen. Ending the session,
-/// closing the tab or the strip's close button removes it.
+/// and a strip shows while its tab is not on screen (Arc's rule, and the
+/// owner's on 2026-12-06: three tabs play, the one in front has no strip,
+/// two show). Ending the session, closing the tab or the strip's close
+/// button removes it.
+/// A tab that sounds with no session at all gets one after `soundOnlyAfter`.
+///
+/// Every entry has a strip: none is dropped for a count. Up to Darni 2103
+/// the list was cut to the three most recently started, so a tab still
+/// playing lost its strip to three newer ones that were paused.
 public struct MediaControlsModel: Equatable, Sendable {
-    /// Arc's `maxActiveMediaControls` is unknown; ReArc stacks at most 3 [RA].
-    public static let maxStrips = 3
+    /// Sound from a page with no media session (Web Audio, a stream's far
+    /// end: nothing the engine can pause) gets a strip too, to mute it and
+    /// find its tab. It must last this long first, so a notification's ping
+    /// makes none.
+    public static let soundOnlyAfter: TimeInterval = 2
+    /// Such a strip stays this long after the sound stops, so sound that
+    /// comes and goes (a game's effects) does not make it come and go.
+    public static let soundOnlyLinger: TimeInterval = 5
 
     public struct Entry: Equatable, Sendable {
         public var tabID: UUID
@@ -15,30 +28,64 @@ public struct MediaControlsModel: Equatable, Sendable {
         /// moves to another item (Arc keys it on the media content: the next
         /// video of a playlist brings the strip back).
         public var isDismissed = false
+        /// Made for sound alone: its tab has had no media session playing.
+        public var isSoundOnly = false
     }
 
-    /// Newest active first.
+    /// Most recently started first. A tie (two tabs first seen playing in the
+    /// same snapshot) goes by tab id, never by site or title.
     public private(set) var entries: [Entry] = []
     private var playing: Set<UUID> = []
     private var titles: [UUID: String] = [:]
+    /// Tabs that sound with nothing playing, since when.
+    private var heardSince: [UUID: Date] = [:]
+    /// Sound-only entries whose sound has stopped, since when.
+    private var quietSince: [UUID: Date] = [:]
 
     public init() {}
 
     /// Follows the engines' media snapshots. A tab missing from `media` was
-    /// closed or released, so its entry goes.
-    public mutating func update(media: [UUID: WebMediaState]) {
+    /// closed or released, so its entry goes. Returns when to call again
+    /// with the same snapshot, if only time will change the answer (sound
+    /// with no session: `soundOnlyAfter`, `soundOnlyLinger`).
+    @discardableResult
+    public mutating func update(media: [UUID: WebMediaState], now: Date = Date()) -> Date? {
         let startedNow = Set(media.filter { $0.value.isPlaying }.map(\.key))
         for id in startedNow.subtracting(playing).sorted(by: { $0.uuidString < $1.uuidString }) {
             entries.removeAll { $0.tabID == id }
             entries.insert(Entry(tabID: id), at: 0)
         }
         playing = startedNow
-        entries.removeAll { media[$0.tabID]?.hasSession != true }
+
+        let sounding = Set(media.filter { $0.value.isAudible && !$0.value.isPlaying }.map(\.key))
+        heardSince = heardSince.filter { sounding.contains($0.key) }
+        for id in sounding where heardSince[id] == nil { heardSince[id] = now }
+        for id in sounding.sorted(by: { $0.uuidString < $1.uuidString }) where !contains(id) {
+            if let since = heardSince[id], now.timeIntervalSince(since) >= Self.soundOnlyAfter {
+                entries.insert(Entry(tabID: id, isSoundOnly: true), at: 0)
+            }
+        }
+
+        // A session that ended takes its entry at once. Sound alone lingers, while its tab is open.
+        let quiet = Set(entries.filter { $0.isSoundOnly && media[$0.tabID] != nil && media[$0.tabID]?.hasSession != true }.map(\.tabID))
+        quietSince = quietSince.filter { quiet.contains($0.key) }
+        for id in quiet where quietSince[id] == nil { quietSince[id] = now }
+        entries.removeAll { entry in
+            guard media[entry.tabID]?.hasSession != true else { return false }
+            guard let since = quietSince[entry.tabID] else { return true }
+            return now.timeIntervalSince(since) >= Self.soundOnlyLinger
+        }
+        quietSince = quietSince.filter { contains($0.key) }
+
         for index in entries.indices where entries[index].isDismissed {
             let id = entries[index].tabID
             if let title = media[id]?.title, let before = titles[id], title != before { entries[index].isDismissed = false }
         }
         titles = media.compactMapValues(\.title)
+
+        let waiting = heardSince.filter { !contains($0.key) }.values.map { $0.addingTimeInterval(Self.soundOnlyAfter) }
+        let lingering = quietSince.values.map { $0.addingTimeInterval(Self.soundOnlyLinger) }
+        return (waiting + lingering).min()
     }
 
     /// The strip's close button (Arc "Close Mini Player").
@@ -49,13 +96,16 @@ public struct MediaControlsModel: Equatable, Sendable {
 
     /// The strips to show in a window, front first: entries whose tab is not
     /// on screen there, minus `suppressed` (a source whose video shows in a
-    /// floating PiP panel has no strip until the panel is minimized).
+    /// floating PiP panel has no strip until the panel is minimized). All of
+    /// them: how many a view draws at once is the view's (`MediaStripPile`).
     public func strips(visibleTabIDs: Set<UUID>, suppressed: Set<UUID> = []) -> [UUID] {
-        Array(entries.lazy
+        entries
             .filter { !$0.isDismissed && !visibleTabIDs.contains($0.tabID) && !suppressed.contains($0.tabID) }
             .map(\.tabID)
-            .prefix(Self.maxStrips))
     }
+
+    /// The tabs with an entry, most recently started first (the media keys' order).
+    public var order: [UUID] { entries.map(\.tabID) }
 
     public func contains(_ tabID: UUID) -> Bool {
         entries.contains { $0.tabID == tabID }
@@ -79,6 +129,39 @@ public struct MediaControlsModel: Equatable, Sendable {
             shown.insert(id)
         }
         return shown
+    }
+}
+
+/// How the full sidebar draws several strips (MINI-PLAYER.md §3.4). Closed,
+/// they are a pile: the front card whole and at most two edges behind it.
+/// That is a drawing, not a limit: the pointer over the pile opens every
+/// strip as a list. A list longer than `unscrolledCount` cards keeps that
+/// height and scrolls, with half of the next card showing so that it reads
+/// as a list that goes on, and the tab rows above keep their room.
+public enum MediaStripPile {
+    /// Cards behind the front one in the closed pile (Arc's "at most two peeking").
+    public static let peeking = 2
+    /// The open list grows to this many cards before it scrolls.
+    public static let unscrolledCount = 4
+    /// A strip's controls row: Arc's 33 pt row (MINI-PLAYER.md §2.1). `MediaStripMetrics.height`.
+    public static let controlsRowHeight: Double = 33
+    /// The open card's title row, with Darni's location line under the title [RA]; Arc's has the
+    /// title alone in 33 pt. `MediaStripMetrics.titleRowHeight`.
+    public static let titleRowHeight: Double = 42
+    /// An open card: the title row over the controls row.
+    public static let openCardHeight: Double = titleRowHeight + controlsRowHeight
+    public static let openGap: Double = 6
+
+    /// The cards the closed pile draws, front first.
+    public static func drawnClosed(of count: Int) -> Int { min(max(0, count), peeking + 1) }
+
+    public static func scrolls(_ count: Int) -> Bool { count > unscrolledCount }
+
+    /// The open list's height: every card, or `unscrolledCount` and a half when it scrolls.
+    public static func openHeight(of count: Int) -> Double {
+        guard count > 0 else { return 0 }
+        guard scrolls(count) else { return Double(count) * openCardHeight + Double(count - 1) * openGap }
+        return Double(unscrolledCount) * (openCardHeight + openGap) + openCardHeight / 2
     }
 }
 
