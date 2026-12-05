@@ -250,6 +250,9 @@ final class Wave23ShellTests: XCTestCase {
         let model = makeModel()
         let defaults = UserDefaults(suiteName: "rearc-w23-switch-\(UUID().uuidString)")!
         model.externalLinkDefaults = defaults
+        // A model reads its choices from the process's own defaults when it is made, and another
+        // test's choice may be there (seen 2026-12-06 in the whole suite): these tests start with none.
+        model.searchSuggestionsPreference = SearchSuggestionsPreference()
         let services = FakeCommandBarServices()
         model.commandBarServices = services
         return (model, services, defaults)
@@ -268,7 +271,7 @@ final class Wave23ShellTests: XCTestCase {
         model.commandBarAfterCommit.flush()
         XCTAssertEqual(services.queries.map(\.text), ["pan"])
         XCTAssertEqual(services.suggestionEngines, [.google], "the bar names the profile's engine to ask")
-        XCTAssertNil(defaults.object(forKey: SearchSuggestionsPreference.defaultsKey), "following the default writes nothing")
+        XCTAssertTrue(SearchSuggestionsPreference.load(from: defaults).chosen.isEmpty, "following the default stores no choice")
 
         model.setAsksForSearchSuggestions(false, in: profile)
         model.commandBarAfterCommit.flush()
@@ -282,6 +285,8 @@ final class Wave23ShellTests: XCTestCase {
         XCTAssertFalse(model.asksForSearchSuggestions(in: profile), "and the off stays off")
         // A later launch reads the same choices.
         let relaunched = makeModel()
+        // Its own defaults first: an assignment saves, and must not reach the process's own.
+        relaunched.externalLinkDefaults = defaults
         relaunched.searchSuggestionsPreference = .load(from: defaults)
         XCTAssertFalse(relaunched.searchSuggestionsPreference.isOn(for: profile))
         XCTAssertTrue(relaunched.searchSuggestionsPreference.isOn(for: other.id))
@@ -348,6 +353,7 @@ final class Wave23ShellTests: XCTestCase {
             store.selectTab(store.addTab(kind: .today, title: "Account", url: URL(string: "https://bank.example/account?id=42")!).id)
         }
         model.externalLinkDefaults = UserDefaults(suiteName: "rearc-w23-switch-\(UUID().uuidString)")!
+        model.searchSuggestionsPreference = SearchSuggestionsPreference()
         let fetcher = FakeSuggestFetcher()
         let services = WebKitCommandBarServices(defaults: UserDefaults(suiteName: "rearc-w23-\(UUID().uuidString)")!, fetcher: fetcher, debounce: 0)
         model.commandBarServices = services
