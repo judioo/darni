@@ -30,7 +30,7 @@ final class SidebarPersonalizationTests: XCTestCase {
         let before = model.store.makeSnapshot()
         model.beginProfileCreation()
         model.profileEditorRequest = nil
-        XCTAssertEqual(model.store.makeSnapshot(), before)
+        XCTAssertEqual(model.store.makeSnapshot().contentOnly, before.contentOnly)
     }
 
     func testEditingAnotherProfilesIdentityDoesNotSwitch() throws {

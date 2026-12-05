@@ -83,7 +83,8 @@ struct OnboardingSyncGatingTests {
         model.syncCloudChoice = nil // Cancel
         await scheduler.runCycle()
         #expect(!model.isSyncEnabled)
-        #expect(model.store.makeSnapshot() == mine)
+        // The content: the journal may flush the pinned tab's entry between the two snapshots.
+        #expect(model.store.makeSnapshot().contentOnly == mine.contentOnly)
         #expect(server.records(account: "fixture") == before)
         #expect(server.modifyCount == writes.0 && server.zoneCreations == writes.1, "only reads reached iCloud")
         #expect(server.readCount == 1)

@@ -23,6 +23,8 @@ struct Perf3Tests {
         try FileManager.default.removeItem(at: file)
         let persistence = SidebarFilePersistence(fileURL: file)
         let restored = persistence.restoreStore(from: prepared)
+        // Whole snapshots, the journal's position included: a restore must keep that too, and
+        // neither store has a pipeline to flush it.
         #expect(restored.makeSnapshot() == expected)
         #expect(persistence.loadOutcome == .loaded)
         #expect(persistence.autosaveEnabled)

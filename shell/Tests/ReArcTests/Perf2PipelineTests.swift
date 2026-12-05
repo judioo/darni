@@ -78,10 +78,10 @@ struct Perf2PipelineTests {
         model.newTab()
         #expect(model.isCommandBarPresented)
         #expect(model.commandBarCreatesNewTab)
-        #expect(model.store.makeSnapshot() == before)
+        #expect(model.store.makeSnapshot().contentOnly == before.contentOnly)
         #expect(model.store.selectedTabID == previous)
         model.dismissCommandBar()
-        #expect(model.store.makeSnapshot() == before)
+        #expect(model.store.makeSnapshot().contentOnly == before.contentOnly)
         model.newTab()
         model.commandBarText = "https://chosen.test/"
         model.submitCommandBar()
