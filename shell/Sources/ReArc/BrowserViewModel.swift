@@ -329,8 +329,8 @@ final class BrowserViewModel {
         didSet { externalLinkDestination.save(to: externalLinkDefaults) }
     }
     @ObservationIgnored var externalLinkDefaults: UserDefaults = .standard
-    /// "Search suggestions", per profile (Settings › Profiles): off until the person turns it
-    /// on. Only the choices people made are kept (`SearchSuggestionsPreference`).
+    /// "Search suggestions", per profile (Settings › Profiles): on until the person turns it
+    /// off (`SearchSuggestionsPreference.defaultIsOn`). Only the choices people made are kept.
     var searchSuggestionsPreference: SearchSuggestionsPreference = .load(from: .standard) {
         didSet { if searchSuggestionsPreference != oldValue { searchSuggestionsPreference.save(to: externalLinkDefaults) } }
     }

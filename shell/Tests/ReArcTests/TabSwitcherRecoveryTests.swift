@@ -20,6 +20,8 @@ final class TabSwitcherRecoveryTests: XCTestCase {
             syncEngine: LocalSyncEngine(), faviconStore: FaviconStore(directory: nil))
         let services = WebKitCommandBarServices(defaults: UserDefaults(suiteName: "rearc-switcher-\(UUID())")!)
         model.commandBarServices = services
+        // These tests are not about the search engine's suggestions: nobody is asked.
+        model.searchSuggestionsHeld = true
         return model
     }
 

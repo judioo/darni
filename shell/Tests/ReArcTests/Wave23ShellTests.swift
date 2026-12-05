@@ -255,31 +255,61 @@ final class Wave23ShellTests: XCTestCase {
         return (model, services, defaults)
     }
 
-    /// MS-03, MS-07: off until the person turns it on (the owner's decision of 5 December
-    /// 2026), per profile, and kept.
-    func testTheBarAsksNobodyUntilTheProfilesSwitchIsOn() {
-        XCTAssertFalse(SearchSuggestionsPreference.defaultIsOn, "the owner's default: off")
+    /// MS-03, MS-07: a switch per profile, on until the person turns it off (the owner's
+    /// decision of 6 December 2026). An explicit off is kept, and stays off.
+    func testTheBarAsksTheProfilesEngineUntilItsSwitchIsTurnedOff() {
+        XCTAssertTrue(SearchSuggestionsPreference.defaultIsOn, "the owner's default: on")
         let (model, services, defaults) = switchModel()
         let profile = model.store.activeProfileID
-        XCTAssertFalse(model.asksForSearchSuggestions(in: profile))
-        XCTAssertNil(model.commandBarSuggestionEngine)
+        XCTAssertTrue(model.asksForSearchSuggestions(in: profile), "a profile that never touched the switch follows the default")
+        XCTAssertEqual(model.commandBarSuggestionEngine, .google)
         model.newTab()
         model.commandBarText = "pan"
         model.commandBarAfterCommit.flush()
         XCTAssertEqual(services.queries.map(\.text), ["pan"])
-        XCTAssertEqual(services.suggestionEngines, [nil], "with the switch off the bar names no engine to ask")
+        XCTAssertEqual(services.suggestionEngines, [.google], "the bar names the profile's engine to ask")
+        XCTAssertNil(defaults.object(forKey: SearchSuggestionsPreference.defaultsKey), "following the default writes nothing")
 
-        model.setAsksForSearchSuggestions(true, in: profile)
-        model.commandBarAfterCommit.flush()
-        XCTAssertEqual(services.suggestionEngines.last, .some(.google), "an open bar follows the switch at once, with the profile's engine")
-        XCTAssertTrue(SearchSuggestionsPreference.load(from: defaults).isOn(for: profile), "the choice is kept")
-
-        let other = model.store.addProfile(name: "Work")
-        XCTAssertFalse(model.asksForSearchSuggestions(in: other.id), "another profile has its own switch")
         model.setAsksForSearchSuggestions(false, in: profile)
         model.commandBarAfterCommit.flush()
-        XCTAssertNil(services.suggestionEngines.last ?? nil)
-        XCTAssertEqual(SearchSuggestionsPreference.load(from: defaults).chosen, [profile: false], "only what the person chose is kept")
+        XCTAssertEqual(services.suggestionEngines.count, 2, "an open bar follows the switch at once")
+        XCTAssertNil(services.suggestionEngines.last ?? nil, "with the switch off the bar names no engine to ask")
+        XCTAssertNil(model.commandBarSuggestionEngine)
+        XCTAssertEqual(SearchSuggestionsPreference.load(from: defaults).chosen, [profile: false], "the explicit off is kept")
+
+        let other = model.store.addProfile(name: "Work")
+        XCTAssertTrue(model.asksForSearchSuggestions(in: other.id), "another profile has its own switch, still on")
+        XCTAssertFalse(model.asksForSearchSuggestions(in: profile), "and the off stays off")
+        // A later launch reads the same choices.
+        let relaunched = makeModel()
+        relaunched.searchSuggestionsPreference = .load(from: defaults)
+        XCTAssertFalse(relaunched.searchSuggestionsPreference.isOn(for: profile))
+        XCTAssertTrue(relaunched.searchSuggestionsPreference.isOn(for: other.id))
+
+        model.setAsksForSearchSuggestions(true, in: profile)
+        XCTAssertEqual(model.commandBarSuggestionEngine, .google)
+        XCTAssertEqual(SearchSuggestionsPreference.load(from: defaults).chosen, [profile: true], "only what the person chose is kept")
+    }
+
+    /// A private window never asks, whatever the switch says: with the default on and an
+    /// engine named, a private ask starts no request. (A private window has no command bar
+    /// either: `PrivateWindowKeyRoutingTests`.)
+    func testAPrivateWindowNeverAsksWhateverTheSwitchSays() throws {
+        XCTAssertTrue(SearchSuggestionsPreference.defaultIsOn)
+        let fetcher = FakeSuggestFetcher()
+        let suggestions = ShellSearchSuggestions(fetcher: fetcher, debounce: 0)
+        for engine in SearchProvider.builtIn {
+            suggestions.ask("red pandas", searchingWith: engine, isPrivate: true) { _ in XCTFail("\(engine.id) was asked for a private window") }
+        }
+        XCTAssertTrue(fetcher.urls.isEmpty, "a private window asked: \(fetcher.urls)")
+        XCTAssertEqual(suggestions.requestCount, 0)
+        // The same words outside a private window are asked: the refusal is the private flag's.
+        suggestions.ask("red pandas", searchingWith: .google, isPrivate: false) { _ in }
+        XCTAssertEqual(fetcher.urls.map(\.absoluteString), ["https://www.google.com/complete/search?output=toolbar&q=red%20pandas"])
+        // And through the services of both paths' shared fetcher.
+        let (services, servicesFetcher, _) = try suggestServices()
+        services.query("red pandas", profileID: UUID(), isPrivate: true, suggestionsFrom: .google) { _ in XCTFail("private text was sent") }
+        XCTAssertTrue(servicesFetcher.urls.isEmpty)
     }
 
     /// MS-13: nobody is asked while the profile's engine is not known for sure. The Chromium
@@ -332,9 +362,9 @@ final class Wave23ShellTests: XCTestCase {
         XCTAssertEqual(fetcher.urls.map(\.absoluteString), ["https://duckduckgo.com/ac/?q=bank%20holidays&type=list"], "typed words are asked")
     }
 
-    /// Settings › Profiles' row: off, with the engine named; an engine with no pinned
-    /// address says nothing is sent.
-    func testTheSettingsRowNamesTheEngineAndStartsOff() {
+    /// Settings › Profiles' row: on until turned off, with the engine named; an engine with
+    /// no pinned address says nothing is sent.
+    func testTheSettingsRowNamesTheEngineAndStartsOn() {
         let (model, _, _) = switchModel()
         let profile = model.store.activeProfileID
         final class Engines: SearchEngineSettings {
@@ -347,11 +377,11 @@ final class Wave23ShellTests: XCTestCase {
         let engines = Engines()
         model.searchEngineSettings = engines
         var row = ProfileSearchSuggestionsRow(model: model, profileID: profile)
-        XCTAssertFalse(row.isOn)
+        XCTAssertTrue(row.isOn, "on until the person turns it off")
         XCTAssertTrue(row.hasSuggestions)
-        XCTAssertEqual(row.note, "As you type, Darni sends what you type to Google.")
-        model.setAsksForSearchSuggestions(true, in: profile)
-        XCTAssertTrue(ProfileSearchSuggestionsRow(model: model, profileID: profile).isOn)
+        XCTAssertEqual(row.note, "As you type, Darni sends what you type to Google.", "the line says what an on switch does")
+        model.setAsksForSearchSuggestions(false, in: profile)
+        XCTAssertFalse(ProfileSearchSuggestionsRow(model: model, profileID: profile).isOn)
 
         engines.provider = SearchProvider(id: "yahoo", name: "Yahoo!", keyword: "yahoo.com", searchTemplate: "https://search.yahoo.com/search?p=%s")
         row = ProfileSearchSuggestionsRow(model: model, profileID: profile)
@@ -626,6 +656,19 @@ final class SuggestSessionTests: XCTestCase {
         XCTAssertNil(URLSessionSuggestFetcher.encoding(of: response("text/xml")))
         XCTAssertNil(URLSessionSuggestFetcher.encoding(of: response("text/xml; charset=no-such-charset")))
         XCTAssertNil(URLSessionSuggestFetcher.encoding(of: nil))
+    }
+
+    /// MS-15: with the switch on by default, a test that types in a command bar must not reach
+    /// a real search engine. The real fetcher starts no request in a test process.
+    func testTheRealFetcherStartsNoRequestInATestProcess() {
+        XCTAssertTrue(ShellFileLog.isTestProcess)
+        let done = expectation(description: "refused")
+        let fetch = URLSessionSuggestFetcher().fetch(URL(string: "https://duckduckgo.com/ac/?q=test&type=list")!) { answer in
+            XCTAssertNil(answer)
+            done.fulfill()
+        }
+        XCTAssertFalse(fetch is URLSessionDataTask, "a request was started")
+        wait(for: [done], timeout: 1)
     }
 
     func testPlainHTTPIsRefusedBeforeARequestStarts() {

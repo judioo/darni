@@ -128,7 +128,10 @@ struct URLSessionSuggestFetcher: SuggestFetching {
     }
 
     func fetch(_ url: URL, completion: @escaping (SuggestAnswer?) -> Void) -> SuggestFetch {
-        guard url.scheme?.lowercased() == "https" else {
+        // Never from a test process: the switch is on by default, and a test that types in a
+        // command bar must not reach a real search engine (security MS-15). A test stands in
+        // its own fetcher, or asks `session` for a loopback address itself.
+        guard url.scheme?.lowercased() == "https", !ShellFileLog.isTestProcess else {
             DispatchQueue.main.async { completion(nil) }
             return RejectedSuggestFetch()
         }
@@ -149,8 +152,8 @@ struct URLSessionSuggestFetcher: SuggestFetching {
 ///
 /// A request is made only:
 /// - with an engine to ask, which the model gives only while the profile's
-///   "Search suggestions" switch is on (`SearchSuggestionsPreference`, off
-///   until the person turns it on);
+///   "Search suggestions" switch is on (`SearchSuggestionsPreference`, on
+///   until the person turns it off);
 /// - never for a private window, whatever the switch says;
 /// - for text that is not an address, 2 to 100 characters
 ///   (`SearchSuggestionRules.isSendable`), after a pause in typing;

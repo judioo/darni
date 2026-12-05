@@ -519,7 +519,7 @@ context at once (the self-test checks that none is left).
   the shell's own request on both engines (`ShellSearchSuggestions`), to
   the engine's pinned address, through one session with no cookies, only
   for text that is not an address, and only while the profile's "Search
-  suggestions" switch is on (Settings › Profiles, off until turned on;
+  suggestions" switch is on (Settings › Profiles, on until turned off;
   never in a private window). They show after history, four at most,
   minus the typed text itself.
   WebKit uses the ReArc > Search Engine preference (DuckDuckGo by

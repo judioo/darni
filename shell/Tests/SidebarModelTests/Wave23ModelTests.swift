@@ -199,24 +199,33 @@ final class Wave23ModelTests: XCTestCase {
         XCTAssertNil(SearchSuggestionRules.url(for: "red", pinned: edited))
     }
 
-    func testTheSwitchIsOffUntilChosenAndKeptPerProfile() throws {
+    /// The owner's decision of 6 December 2026, and security's ruling the same day: on until
+    /// the person turns it off. A profile that never touched the switch follows the default;
+    /// an explicit off stays off.
+    func testTheSwitchIsOnUntilChosenAndAnExplicitOffIsKeptPerProfile() throws {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "rearc-w23-\(UUID().uuidString)"))
         let home = UUID(), work = UUID()
         var preference = SearchSuggestionsPreference.load(from: defaults)
-        XCTAssertFalse(SearchSuggestionsPreference.defaultIsOn, "the owner's decision of 5 December 2026: off")
-        XCTAssertEqual(preference.isOn(for: home), SearchSuggestionsPreference.defaultIsOn)
+        XCTAssertTrue(SearchSuggestionsPreference.defaultIsOn, "the owner's decision of 6 December 2026: on")
+        XCTAssertTrue(preference.isOn(for: home), "a profile whose person never chose follows the default")
         XCTAssertTrue(preference.chosen.isEmpty)
-        preference.set(true, for: home)
+        preference.set(false, for: home)
         preference.save(to: defaults)
         let loaded = SearchSuggestionsPreference.load(from: defaults)
         XCTAssertEqual(loaded, preference)
-        XCTAssertTrue(loaded.isOn(for: home))
-        XCTAssertFalse(loaded.isOn(for: work), "a profile whose person never chose follows the default")
-        XCTAssertEqual(loaded.chosen, [home: true], "only choices are kept, so a new default reaches everyone who never chose")
+        XCTAssertFalse(loaded.isOn(for: home), "an explicit off stays off")
+        XCTAssertTrue(loaded.isOn(for: work), "another profile, never touched, is on")
+        XCTAssertEqual(loaded.chosen, [home: false], "only choices are kept, so the default reaches everyone who never chose")
+        // An explicit on is a choice too, and both survive together.
+        var both = loaded
+        both.set(true, for: work)
+        both.save(to: defaults)
+        XCTAssertEqual(SearchSuggestionsPreference.load(from: defaults).chosen, [home: false, work: true])
         // What is not a choice is not read as one.
-        let stored: [String: Any] = ["not-a-profile": true, work.uuidString: "yes", home.uuidString: false]
+        let stored: [String: Any] = ["not-a-profile": false, work.uuidString: "no", home.uuidString: false]
         defaults.set(stored, forKey: SearchSuggestionsPreference.defaultsKey)
         XCTAssertEqual(SearchSuggestionsPreference.load(from: defaults).chosen, [home: false])
+        XCTAssertTrue(SearchSuggestionsPreference.load(from: defaults).isOn(for: work), "a value that is not a choice leaves the default")
     }
 
     func testTheSwitchsLineNamesTheEngine() {

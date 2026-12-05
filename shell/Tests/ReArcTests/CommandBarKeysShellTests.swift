@@ -27,6 +27,8 @@ final class CommandBarKeysShellTests: XCTestCase {
         model.externalLinkDefaults = UserDefaults(suiteName: "CommandBarKeysShellTests.\(UUID().uuidString)")!
         let services = WebKitCommandBarServices(defaults: UserDefaults(suiteName: "rearc-barkeys-\(UUID())")!)
         model.commandBarServices = services
+        // These tests are not about the search engine's suggestions: nobody is asked.
+        model.searchSuggestionsHeld = true
         model.commandBarCollapseHold = 0
         model.tabGroupsEnabled = true
         return model

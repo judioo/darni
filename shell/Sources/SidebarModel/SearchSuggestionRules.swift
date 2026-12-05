@@ -102,13 +102,16 @@ public enum SearchSuggestionRules {
 /// bar asks the profile's search engine for suggestions as the person types. Kept on this Mac,
 /// in user defaults. Private windows never ask, whatever it says.
 public struct SearchSuggestionsPreference: Equatable, Sendable {
-    /// What a profile does until its person chooses. The one place that says so: the owner's
-    /// decision of 5 December 2026 is off, as on iOS.
-    public static let defaultIsOn = false
+    /// What a profile does until its person chooses, and the one place that says so: on
+    /// (owner, 6 December 2026; security the same day). Every Mac profile had suggestions on
+    /// before the switch existed, through the browser engine and with its cookies, so a
+    /// profile that never touched the switch stays on, now without them. No notice and no
+    /// offer on the Mac. A profile whose person turned the switch off stays off.
+    public static let defaultIsOn = true
     public static let defaultsKey = "ReArcSearchSuggestionsByProfile"
 
-    /// Only the choices people made, so a change of `defaultIsOn` reaches every profile
-    /// whose person never chose.
+    /// Only the choices people made, so the default reaches every profile whose person
+    /// never chose.
     public private(set) var chosen: [Profile.ID: Bool]
 
     public init(chosen: [Profile.ID: Bool] = [:]) {

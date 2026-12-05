@@ -20,6 +20,8 @@ struct Perf2PipelineTests {
         let defaults = UserDefaults(suiteName: "rearc-perf2-\(UUID())")!
         let services = WebKitCommandBarServices(defaults: defaults)
         model.commandBarServices = services
+        // These tests are not about the search engine's suggestions: nobody is asked.
+        model.searchSuggestionsHeld = true
         model.visitHistory = Perf2HistoryTests.history()
         model.isCommandBarPresented = true
         return model
