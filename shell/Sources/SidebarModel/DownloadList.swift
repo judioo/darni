@@ -719,11 +719,41 @@ public enum DownloadFormat {
         return candidate
     }
 
+    /// The longest name a download is saved under, in characters.
+    public static let maxFileNameLength = 120
+    static let maxExtensionLength = 16
+
+    /// The name a download is saved under, on the Mac's WebKit path and on iOS (security,
+    /// iOS 7b item 7):
+    /// - the last path component only, whichever way the slashes lean, so no `/`, `\` or
+    ///   `..` reaches another folder; a `:` becomes `_` (Finder shows it as `/`);
+    /// - no control characters, and no invisible format characters, such as the one that
+    ///   turns text right to left and makes `fdp.exe` read as `exe.pdf`;
+    /// - no leading or trailing dots or spaces, so nothing is saved hidden and the name's
+    ///   real end shows;
+    /// - at most `maxFileNameLength` characters, keeping a short extension whole;
+    /// - "download" when nothing is left.
     public static func sanitizedFileName(_ name: String) -> String {
-        let cleaned = name
-            .replacingOccurrences(of: "/", with: "_")
+        let last = name.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? ""
+        let visible = String(String.UnicodeScalarView(last.unicodeScalars.filter { scalar in
+            switch scalar.properties.generalCategory {
+            case .control, .format, .lineSeparator, .paragraphSeparator, .surrogate, .privateUse, .unassigned: return false
+            default: return true
+            }
+        }))
+        let cleaned = visible
             .replacingOccurrences(of: ":", with: "_")
             .trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ".")))
-        return cleaned.isEmpty ? "download" : cleaned
+        guard !cleaned.isEmpty else { return "download" }
+        return cappedFileName(cleaned)
+    }
+
+    /// At most `maxFileNameLength` characters. A short extension is kept whole.
+    static func cappedFileName(_ name: String) -> String {
+        guard name.count > maxFileNameLength else { return name }
+        let ext = (name as NSString).pathExtension
+        guard !ext.isEmpty, ext.count <= maxExtensionLength else { return String(name.prefix(maxFileNameLength)) }
+        let stem = (name as NSString).deletingPathExtension
+        return String(stem.prefix(maxFileNameLength - ext.count - 1)) + "." + ext
     }
 }
