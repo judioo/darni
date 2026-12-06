@@ -354,7 +354,7 @@ public final class CloudKitSyncTransport: SidebarSyncTransport, SidebarCloudEdit
         return record
     }
 
-    private static func fill(_ record: CKRecord, with payload: SyncRecordPayload) {
+    static func fill(_ record: CKRecord, with payload: SyncRecordPayload) {
         record.encryptedValues["payload"] = try? payload.encoded()
         record["isDeleted"] = Int64(payload.isAlive ? 0 : 1)
         record["schemaVersion"] = Int64(SyncRecordPayload.schemaVersion)

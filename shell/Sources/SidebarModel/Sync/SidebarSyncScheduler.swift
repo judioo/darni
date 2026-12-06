@@ -25,6 +25,10 @@ public protocol SyncControlling: AnyObject {
     /// Reads everything in iCloud for a copy kept on this Mac, changing nothing
     /// (`SidebarSyncCoordinator.readCloudSidebarCopy`).
     func readCloudSidebarCopy(progress: @escaping @MainActor (CloudLookProgress) -> Void) async -> CloudSidebarCopyRead
+    /// Sync off, on both platforms: this device's open tabs deleted with a last cycle, then off
+    /// (`SidebarSyncCoordinator.finalPushThenOff`), after any cycle in flight. True when the
+    /// deletion reached iCloud; false: say `SyncCloudText.openTabsStay`.
+    func finalPushThenOff(timeout: TimeInterval) async -> Bool
 }
 
 /// Runs `SidebarSyncCoordinator` cycles: soon after local edits (debounced),
@@ -120,6 +124,31 @@ public final class SidebarSyncScheduler: SyncEngine, SyncControlling, @unchecked
             if rerun { schedule(after: 0) }
         }
         return await work()
+    }
+
+    /// Sync off: waits for a cycle in flight, as `deleteCloudProfile` does, then runs the
+    /// coordinator's final push in its place, so its last cycle never runs beside another. The
+    /// whole of it, the wait included, takes at most about `timeout`: a cycle in flight that
+    /// outlasts it isn't joined, and sync turns off with this device's deletions left queued.
+    @MainActor
+    @discardableResult
+    public func finalPushThenOff(timeout: TimeInterval = SidebarSyncCoordinator.finalPushTimeout) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while running, Date() < deadline { try? await Task.sleep(nanoseconds: 50_000_000) }
+        if running {
+            // The cycle in flight is still going: no last cycle beside it.
+            coordinator.publishDeviceTabs([])
+            coordinator.setEnabled(false)
+            resumeOrPause()
+            return false
+        }
+        running = true
+        defer {
+            running = false
+            rerun = false
+            resumeOrPause()
+        }
+        return await coordinator.finalPushThenOff(timeout: max(0, deadline.timeIntervalSinceNow))
     }
 
     @MainActor
@@ -331,6 +360,13 @@ public enum SyncCloudText {
     public static func cancelLine(for device: SyncDevice) -> String {
         device == .mac ? "Nothing changes here or in iCloud, and Sync Sidebar stays off."
             : "Nothing changes here or in iCloud, and sync stays off."
+    }
+
+    /// After sync was turned off while this device couldn't reach iCloud
+    /// (`SidebarSyncCoordinator.finalPushThenOff` false): security's words, fixed as given.
+    public static func openTabsStay(for device: SyncDevice) -> String {
+        device == .phone ? "This device's open tabs stay in iCloud until it's back online, or for up to 30 days."
+            : "This Mac's open tabs stay in iCloud until it's back online, or for up to 30 days."
     }
 
     /// The line under the sync switch: what syncs. The phone's is the owner's Settings design,
