@@ -24,6 +24,24 @@ that adds the entry, so write it as the last commit before the release, with
 Merged since the last release and not yet in a build. The next release's entry takes these
 lines and this section starts empty again.
 
+## Darni 2026.1207.2458 — 2026-12-07
+
+**Changed**
+- "Open N more links?" now shows where you're looking. When an app sends more than five links at
+  once and they open in Little Darni, the question is on the Little Darni window in front. Before, it
+  was on the browser window under them, where you could miss it. It follows you if you click the
+  browser window or another Little Darni window, and closing the window that shows it is the same as
+  Don't Open. A burst that arrives while only Little Darni windows are open asks there too. Don't
+  Open is still the default, and Return never opens the links.
+- Engine: Chromium 159.0.8154.59, as in the last release.
+
+**Fixed**
+- The address bar follows the page that arrived. When you asked for a new page while the one before
+  was still on its way, the earlier page's late arrival could count as the new page's. Darni then
+  sometimes went back to the earlier page a moment later, and a link opened from the reader could
+  show its address before its page had come. A page now counts as loaded only when it is the one
+  that was asked for.
+
 ## Darni 2026.1206.2326 — 2026-12-06
 
 **New**
