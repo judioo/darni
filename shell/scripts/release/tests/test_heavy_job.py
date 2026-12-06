@@ -9,6 +9,9 @@ import time
 import unittest
 
 HEAVY_JOB = Path(__file__).resolve().parents[2] / "heavy-job.sh"
+# The script as it was before the queue (main at 3ee574ea7): other checkouts run it until they
+# have this change, on the same lock.
+BEFORE_THE_QUEUE = "3ee574ea714f8c5fa88a1d8d610964249d8373d3"
 
 
 def started(pid):
@@ -17,12 +20,15 @@ def started(pid):
                           env={**os.environ, "LC_ALL": "C"}).stdout.strip()
 
 
-class HeavyJobTests(unittest.TestCase):
+class HeavyJobCase(unittest.TestCase):
+    script = HEAVY_JOB
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="darni-heavy-job-")
         self.addCleanup(self.temp.cleanup)
         self.dir = Path(self.temp.name)
         self.lock = self.dir / "heavy.lock"
+        self.queue = self.dir / "heavy.lock.queue"
         self.env = {**os.environ, "DARNI_HEAVY_JOB_LOCK": str(self.lock), "DARNI_HEAVY_JOB_POLL": "0.05"}
         self.env.pop("DARNI_HEAVY_JOB_HELD", None)
         self.processes = []
@@ -32,7 +38,11 @@ class HeavyJobTests(unittest.TestCase):
         # SIGTERM first: heavy-job.sh passes it on, so no command is left behind holding a pipe.
         for process in self.processes:
             if process.poll() is None:
-                process.terminate()
+                try:
+                    process.send_signal(signal.SIGCONT)   # a stopped one cannot take SIGTERM
+                    process.terminate()
+                except ProcessLookupError:
+                    pass
         for process in self.processes:
             try:
                 process.wait(timeout=5)
@@ -51,18 +61,48 @@ class HeavyJobTests(unittest.TestCase):
                     except (ProcessLookupError, ValueError):
                         pass
 
-    def heavy(self, *arguments, timeout=20, **env):
-        return subprocess.run([str(HEAVY_JOB), *arguments], capture_output=True, text=True, timeout=timeout,
+    def heavy(self, *arguments, timeout=20, script=None, **env):
+        return subprocess.run([str(script or self.script), *arguments], capture_output=True, text=True, timeout=timeout,
                               env={**self.env, **env})
 
-    def start(self, *arguments, **env):
-        process = subprocess.Popen([str(HEAVY_JOB), *arguments], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    def start(self, *arguments, script=None, **env):
+        process = subprocess.Popen([str(script or self.script), *arguments], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                    text=True, env={**self.env, **env})
         self.processes.append(process)
         return process
 
     def status(self):
         return self.heavy("--status").stdout.strip()
+
+    # The queue beside the lock
+
+    def tickets(self):
+        """The tickets as {field: value}, in the order of their turns."""
+        found = []
+        for path in sorted(self.queue.glob("q.*")):
+            try:
+                found.append(dict(line.split("=", 1) for line in path.read_text().splitlines()) | {"path": path})
+            except OSError:
+                pass   # given back since the list was made
+        return found
+
+    def waiting(self):
+        return [ticket["name"] for ticket in self.tickets()]
+
+    def queued(self, name, *arguments, **env):
+        """Starts a job that has to wait; returns once its ticket is in the queue."""
+        process = self.start(*(arguments or (name, "--", "sh", "-c", f'echo {name} >> "$0"', str(self.dir / "order.txt"))), **env)
+        self.wait_for(lambda: any(ticket["pid"] == str(process.pid) for ticket in self.tickets()), f"{name}'s ticket")
+        return process
+
+    def ticket(self, number, pid, name, pstart=None, kind="run"):
+        """A ticket written by hand, as the script writes one."""
+        self.queue.mkdir(exist_ok=True)
+        path = self.queue / f"q.{0 if kind == 'hold' else 1}.{number:010d}"
+        path.write_text(f"pid={pid}\npstart={started(pid) if pstart is None else pstart}\nname={name}\nkind={kind}\n"
+                        "since=2026-11-01 10:00:00\npoll=1\n")
+        (self.queue / f"beat.{path.name}").write_text("0\n")
+        return path
 
     def wait_for(self, condition, what, seconds=10):
         deadline = time.monotonic() + seconds
@@ -96,6 +136,8 @@ class HeavyJobTests(unittest.TestCase):
         process.wait()
         return process.pid
 
+
+class HeavyJobTests(HeavyJobCase):
     # Running a command
 
     def test_the_command_runs_with_the_lock_and_frees_it(self):
@@ -296,9 +338,10 @@ class HeavyJobTests(unittest.TestCase):
         self.assertEqual(self.heavy("--try", "build", "--", "true").returncode, 0)
 
     def test_hold_ends_when_its_time_runs_out(self):
-        self.assertEqual(self.heavy("--hold", "perf", "1").returncode, 0)
+        # Two seconds: at load 100 the status call after a hold of one came too late, once.
+        self.assertEqual(self.heavy("--hold", "perf", "2").returncode, 0)
         self.assertTrue(self.status().startswith("held by perf "))
-        self.wait_for(lambda: self.status() == "free", "the hold to run out", seconds=6)
+        self.wait_for(lambda: self.status() == "free", "the hold to run out", seconds=8)
 
     def test_hold_waits_for_a_running_job_and_try_does_not(self):
         first, go = self.hold_open("first")
@@ -356,16 +399,238 @@ class HeavyJobTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("took over a stale lock: perf", result.stderr)
 
+    # The queue: the jobs that wait get the lock in the order they came
+
+    def test_three_waiters_get_the_lock_in_the_order_they_came(self):
+        first, go = self.hold_open("first")
+        # The later a job comes, the faster it tries: without the queue the last would win.
+        waiters = [self.queued("second", DARNI_HEAVY_JOB_POLL="0.4"), self.queued("third", DARNI_HEAVY_JOB_POLL="0.2"),
+                   self.queued("fourth", DARNI_HEAVY_JOB_POLL="0.01")]
+        self.assertEqual(self.waiting(), ["second", "third", "fourth"])
+        time.sleep(0.5)
+        self.assertEqual(self.order(), ["first"])
+        go.touch()
+        for process in [first, *waiters]:
+            self.assertEqual(process.wait(timeout=20), 0)
+        self.assertEqual(self.order(), ["first", "first-end", "second", "third", "fourth"])
+        self.assertEqual(self.tickets(), [], "every ticket was given back")
+        self.assertEqual(self.status(), "free")
+
+    def test_a_job_that_frees_the_lock_and_asks_again_goes_to_the_back(self):
+        # A chain of three runs, each asking for the lock the moment the one before it ends, and
+        # trying forty times as often as the two jobs that came while its first run had the lock.
+        order, go = self.dir / "order.txt", self.dir / "go"
+        chain = self.dir / "chain.sh"
+        chain.write_text(f'#!/bin/bash\nfor run in 1 2 3; do\n  "{self.script}" chain -- sh -c \'echo chain >> "$0"; '
+                         f'while [ ! -e "$1" ]; do sleep 0.02; done\' "{order}" "{go}" || exit 1\ndone\n')
+        chain.chmod(0o755)
+        chained = subprocess.Popen([str(chain)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                   env={**self.env, "DARNI_HEAVY_JOB_POLL": "0.01"})
+        self.processes.append(chained)
+        self.wait_for(lambda: self.status().startswith("held by chain "), "the chain's first run")
+        others = [self.queued("mac-tests", DARNI_HEAVY_JOB_POLL="0.4"), self.queued("release", DARNI_HEAVY_JOB_POLL="0.4")]
+        go.touch()
+        self.assertEqual(chained.wait(timeout=30), 0, chained.stderr.read())
+        for process in others:
+            self.assertEqual(process.wait(timeout=20), 0)
+        self.assertEqual(self.order(), ["chain", "mac-tests", "release", "chain", "chain"])
+        self.assertEqual(self.tickets(), [])
+
+    def test_many_jobs_that_come_at_once_each_get_their_own_ticket_and_one_turn(self):
+        first, go = self.hold_open("first")
+        log = self.dir / "overlap.txt"
+        jobs = [self.start(f"job{number}", "--", "sh", "-c", 'echo start-$1 >> "$0"; sleep 0.1; echo end-$1 >> "$0"', str(log), str(number))
+                for number in range(10)]
+        self.wait_for(lambda: len(self.tickets()) == 10, "ten tickets")
+        self.assertEqual(sorted(ticket["pid"] for ticket in self.tickets()), sorted(str(job.pid) for job in jobs))
+        queued = [ticket["name"] for ticket in self.tickets()]
+        go.touch()
+        for job in jobs:
+            self.assertEqual(job.wait(timeout=60), 0)
+        ran = log.read_text().split()
+        self.assertEqual(ran, [f"{edge}-{name[3:]}" for name in queued for edge in ("start", "end")],
+                         "one at a time, in the order of the tickets")
+        self.assertEqual(list(self.queue.iterdir()), [])
+
+    def test_a_dead_waiters_ticket_is_skipped(self):
+        first, go = self.hold_open("first")
+        doomed = self.queued("doomed")
+        second = self.queued("second")
+        doomed.kill()   # no chance to give its ticket back
+        doomed.wait(timeout=10)
+        self.assertEqual(self.waiting(), ["doomed", "second"], "the ticket is left behind")
+        go.touch()
+        self.assertEqual(second.wait(timeout=20), 0)
+        self.assertEqual(self.order(), ["first", "first-end", "second"])
+        self.assertEqual(self.tickets(), [], "and removed by the job behind it")
+        self.assertEqual(list(self.queue.iterdir()), [])
+
+    def test_tickets_of_a_dead_pid_and_of_a_reused_pid_are_removed(self):
+        self.ticket(1, self.dead_pid(), "gone")
+        self.ticket(2, os.getpid(), "reused", pstart="Thu Jan  1 00:00:00 1970")
+        self.assertEqual(self.status(), "free", "neither is shown as waiting")
+        result = self.heavy("--try", "next", "--", "true")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.tickets(), [])
+
+    def test_a_waiter_that_is_stopped_gives_its_ticket_back(self):
+        first, go = self.hold_open("first")
+        second = self.queued("second")
+        second.send_signal(signal.SIGTERM)
+        self.assertNotEqual(second.wait(timeout=10), 0)
+        self.assertEqual(list(self.queue.iterdir()), [])
+        self.assertEqual(self.order(), ["first"], "its command never ran")
+        # At any moment of taking the ticket too: bash 3.2 can run the exit trap in the child
+        # it has just forked, before the ticket is named or the file it is made from is removed.
+        for delay in range(12):
+            early = self.start("early", "--", "true")
+            time.sleep(0.004 * delay)
+            early.send_signal(signal.SIGTERM)
+            early.wait(timeout=10)
+            self.assertEqual(list(self.queue.iterdir()), [], f"stopped {4 * delay} ms after its start")
+        go.touch()
+        first.wait(timeout=10)
+
+    def test_try_and_timeout_give_the_ticket_back(self):
+        first, go = self.hold_open("first")
+        self.assertEqual(self.heavy("--try", "second", "--", "true").returncode, 75)
+        self.assertEqual(self.heavy("--timeout", "0", "second", "--", "true").returncode, 75)
+        self.assertEqual(self.heavy("--try", "--hold", "perf", "60").returncode, 75)
+        self.assertEqual(self.tickets(), [])
+        go.touch()
+        first.wait(timeout=10)
+
+    def test_try_does_not_jump_the_queue_when_the_lock_is_free(self):
+        self.ticket(1, os.getpid(), "waiting")   # alive, and first: the lock is its to take
+        result = self.heavy("--try", "next", "--", "sh", "-c", 'echo next >> "$0"', str(self.dir / "order.txt"))
+        self.assertEqual(result.returncode, 75)
+        self.assertIn(f"the lock is kept for waiting (pid {os.getpid()}), waiting since 2026-11-01 10:00:00, first in the queue; "
+                      "not waiting (--try)", result.stderr)
+        self.assertEqual(self.order(), [])
+        self.assertEqual(self.waiting(), ["waiting"], "only its own ticket was given back")
+
+    def test_a_stopped_waiter_is_passed_over_and_keeps_its_place(self):
+        env = {"DARNI_HEAVY_JOB_ASLEEP": "2"}
+        first, go = self.hold_open("first")
+        sleepy = self.queued("sleepy", **env)
+        second_go = self.dir / "go-second"
+        second = self.queued("second", "second", "--", "sh", "-c", 'echo second >> "$0"; while [ ! -e "$1" ]; do sleep 0.05; done',
+                             str(self.dir / "order.txt"), str(second_go), **env)
+        sleepy.send_signal(signal.SIGSTOP)   # as a waiter was held back by hand on 12-06
+        go.touch()
+        self.wait_for(lambda: self.order() == ["first", "first-end", "second"], "second to pass the stopped job", seconds=20)
+        self.assertIsNone(sleepy.poll())
+        self.assertEqual(self.waiting(), ["sleepy"], "its ticket stays")
+        self.assertRegex(self.heavy("--status", **env).stdout, r"  1\. sleepy \(pid \d+\), waiting since .* \(no sign of life for \d+s: "
+                         r"passed over until it wakes\)\n")
+        third = self.queued("third", **env)
+        sleepy.send_signal(signal.SIGCONT)
+        self.wait_for(lambda: "no sign of life" not in self.heavy("--status", **env).stdout, "the woken job's sign of life")
+        second_go.touch()
+        for process in (second, sleepy, third):
+            self.assertEqual(process.wait(timeout=20), 0)
+        self.assertEqual(self.order(), ["first", "first-end", "second", "sleepy", "third"], "woken, it goes before the job behind it")
+
+    def test_a_job_that_tries_slowly_is_not_taken_for_asleep(self):
+        path = self.ticket(1, os.getpid(), "slow")
+        path.write_text(path.read_text().replace("poll=1\n", "poll=60\n"))
+        old = time.time() - 100   # past the 30 s, within what a 60 s poll is given
+        os.utime(self.queue / f"beat.{path.name}", (old, old))
+        self.assertEqual(self.heavy("--try", "next", "--", "true").returncode, 75)
+        old = time.time() - 200
+        os.utime(self.queue / f"beat.{path.name}", (old, old))
+        self.assertEqual(self.heavy("--try", "next", "--", "true").returncode, 0)
+        self.assertEqual(self.waiting(), ["slow"], "passed over, not removed")
+
+    def test_status_lists_the_queue_in_order(self):
+        first, go = self.hold_open("first")
+        second, third = self.queued("second"), self.queued("third")
+        hold = self.queued("perf", "--hold", "perf", "60")
+        lines = self.heavy("--status").stdout.splitlines()
+        self.assertRegex(lines[0], rf"^held by first \(pid {first.pid}\) since ")
+        self.assertEqual(lines[1], "waiting, in this order:")
+        self.assertRegex(lines[2], rf"^  1\. perf \(a hold, pid {hold.pid}\), waiting since \d{{4}}-\d\d-\d\d \d\d:\d\d:\d\d$")
+        self.assertRegex(lines[3], rf"^  2\. second \(pid {second.pid}\), waiting since \d{{4}}-\d\d-\d\d \d\d:\d\d:\d\d$")
+        self.assertRegex(lines[4], rf"^  3\. third \(pid {third.pid}\), waiting since ")
+        self.assertEqual(len(lines), 5)
+        go.touch()
+        self.assertEqual(hold.wait(timeout=20), 0)
+        self.heavy("--release", "perf")
+        for process in (second, third):
+            self.assertEqual(process.wait(timeout=20), 0)
+        self.assertEqual(self.heavy("--status").stdout, "free\n")
+
+    def test_a_waiter_says_who_holds_the_lock_and_who_is_next(self):
+        first, go = self.hold_open("first")
+        second = self.queued("second")
+        said = self.dir / "third.txt"
+        with open(said, "w") as stderr:
+            third = subprocess.Popen([str(self.script), "third", "--", "true"], stdout=subprocess.DEVNULL, stderr=stderr, env=self.env)
+        self.processes.append(third)
+        self.wait_for(lambda: "third is waiting" in said.read_text(), "third's first line")
+        go.touch()
+        for process in (second, third):
+            self.assertEqual(process.wait(timeout=20), 0)
+        self.assertRegex(said.read_text(), rf"third is waiting for first \(pid {first.pid}\) since .*; "
+                         rf"next in the queue is second \(pid {second.pid}\), waiting since ")
+        self.assertNotIn("next in the queue", second.stderr.read())
+
+    def test_a_job_runs_without_a_ticket_when_the_queue_cannot_be_made(self):
+        self.queue.write_text("in the way\n")
+        first, go = self.hold_open("first")
+        second = self.start("second", "--", "sh", "-c", 'echo second >> "$0"', str(self.dir / "order.txt"))
+        time.sleep(0.3)
+        go.touch()
+        self.assertEqual(second.wait(timeout=20), 0)
+        self.assertEqual(self.order(), ["first", "first-end", "second"])
+
+    # Holds and the queue: a hold has the next turn
+
+    def test_a_hold_takes_the_next_turn_before_the_commands_that_wait(self):
+        first, go = self.hold_open("first")
+        second = self.queued("second")
+        inside = self.queued("release")   # the job the window is for, already waiting
+        third = self.queued("third")
+        hold = self.queued("release", "--hold", "release", "60")
+        self.assertEqual([(ticket["name"], ticket["kind"]) for ticket in self.tickets()],
+                         [("release", "hold"), ("second", "run"), ("release", "run"), ("third", "run")])
+        go.touch()
+        self.assertEqual(hold.wait(timeout=20), 0, "the window opens as soon as the running job ends")
+        self.assertEqual(inside.wait(timeout=20), 0, "and the waiting job of its name runs inside it")
+        self.assertEqual(self.order(), ["first", "first-end", "release"])
+        self.assertTrue(self.status().startswith("held by release (a hold"))
+        self.assertEqual(self.waiting(), ["second", "third"])
+        later = self.heavy("release", "--", "sh", "-c", 'echo release-again >> "$0"', str(self.dir / "order.txt"))
+        self.assertEqual(later.returncode, 0, "a later job of its name runs inside it too, past the queue")
+        self.assertEqual(self.heavy("--release", "release").returncode, 0)
+        for process in (second, third):
+            self.assertEqual(process.wait(timeout=20), 0)
+        self.assertEqual(self.order(), ["first", "first-end", "release", "release-again", "second", "third"])
+        self.assertEqual(self.tickets(), [])
+
+    def test_holds_take_their_turns_in_the_order_they_were_asked_for(self):
+        first, go = self.hold_open("first")
+        perf = self.queued("perf", "--hold", "perf", "60", DARNI_HEAVY_JOB_POLL="0.4")
+        release = self.queued("release", "--hold", "release", "60", DARNI_HEAVY_JOB_POLL="0.01")
+        go.touch()
+        self.assertEqual(perf.wait(timeout=20), 0)
+        self.assertTrue(self.status().startswith("held by perf (a hold"))
+        self.assertIsNone(release.poll())
+        self.assertEqual(self.heavy("--release", "perf").returncode, 0)
+        self.assertEqual(release.wait(timeout=20), 0)
+        self.assertTrue(self.status().startswith("held by release (a hold"))
+        self.heavy("--release", "release")
+
     # From a script that sources it
 
-    def script(self, body, **env):
+    def caller(self, body, **env):
         path = self.dir / "caller.sh"
         path.write_text(f'#!/usr/bin/env bash\nset -euo pipefail\nsource "{HEAVY_JOB}"\n{body}\n')
         path.chmod(0o755)
         return subprocess.run([str(path)], capture_output=True, text=True, timeout=20, env={**self.env, **env})
 
     def test_a_sourcing_script_holds_the_lock_between_begin_and_end(self):
-        result = self.script(f'''echo "before: $("{HEAVY_JOB}" --status)"
+        result = self.caller(f'''echo "before: $("{HEAVY_JOB}" --status)"
 heavy_job_begin release
 echo "pid: $$ $(sed -n 's/^pid=//p' "$DARNI_HEAVY_JOB_LOCK/owner")"
 echo "inside: $("{HEAVY_JOB}" --status) held=$DARNI_HEAVY_JOB_HELD"
@@ -382,19 +647,19 @@ echo "after: $("{HEAVY_JOB}" --status) held=${{DARNI_HEAVY_JOB_HELD-unset}}"''')
         self.assertEqual(lines[4], "after: free held=unset")
 
     def test_a_sourcing_script_that_dies_frees_the_lock_at_exit(self):
-        result = self.script("heavy_job_begin release\nfalse\necho not reached")
+        result = self.caller("heavy_job_begin release\nfalse\necho not reached")
         self.assertEqual(result.returncode, 1)
         self.assertNotIn("not reached", result.stdout)
         self.assertFalse(self.lock.exists())
 
     def test_a_sourcing_scripts_own_exit_trap_is_kept(self):
-        result = self.script("trap 'echo mine' EXIT\nheavy_job_begin release\nheavy_job_end")
+        result = self.caller("trap 'echo mine' EXIT\nheavy_job_begin release\nheavy_job_end")
         self.assertEqual(result.stdout, "mine\n")
         self.assertFalse(self.lock.exists())
 
     def test_begin_inside_a_heavy_job_takes_nothing(self):
         self.stale_lock(os.getpid(), name="outer", pstart=started(os.getpid()))
-        result = self.script("heavy_job_begin release\necho ran\nheavy_job_end\necho held=$DARNI_HEAVY_JOB_HELD", DARNI_HEAVY_JOB_HELD="outer")
+        result = self.caller("heavy_job_begin release\necho ran\nheavy_job_end\necho held=$DARNI_HEAVY_JOB_HELD", DARNI_HEAVY_JOB_HELD="outer")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "ran\nheld=outer\n", "the outer job's mark stays")
         self.assertIn("name=outer\n", (self.lock / "owner").read_text())
@@ -412,6 +677,24 @@ echo "after: $("{HEAVY_JOB}" --status) held=${{DARNI_HEAVY_JOB_HELD-unset}}"''')
         self.assertEqual(waiter.wait(timeout=10), 0)
         self.assertEqual(self.order(), ["first", "first-end", "second"])
 
+    def test_begin_stands_in_the_queue_like_a_command(self):
+        first, go = self.hold_open("first")
+        second = self.queued("second", DARNI_HEAVY_JOB_POLL="0.4")
+        path = self.dir / "waiter.sh"
+        path.write_text(f'#!/usr/bin/env bash\nset -euo pipefail\nsource "{HEAVY_JOB}"\nheavy_job_begin third\n'
+                        f'echo third >> "{self.dir / "order.txt"}"\nheavy_job_end\n')
+        path.chmod(0o755)
+        third = subprocess.Popen([str(path)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                 env={**self.env, "DARNI_HEAVY_JOB_POLL": "0.01"})
+        self.processes.append(third)
+        self.wait_for(lambda: self.waiting() == ["second", "third"], "the script's ticket")
+        self.assertEqual(self.tickets()[1]["pid"], str(third.pid), "the ticket is the script's own pid's")
+        go.touch()
+        self.assertEqual(second.wait(timeout=20), 0)
+        self.assertEqual(third.wait(timeout=20), 0, third.stderr.read())
+        self.assertEqual(self.order(), ["first", "first-end", "second", "third"])
+        self.assertEqual(self.tickets(), [])
+
     # Usage
 
     def test_wrong_usage_is_64_and_runs_nothing(self):
@@ -426,11 +709,119 @@ echo "after: $("{HEAVY_JOB}" --status) held=${{DARNI_HEAVY_JOB_HELD-unset}}"''')
         self.assertEqual(result.returncode, 0)
         self.assertIn("Usage: scripts/heavy-job.sh", result.stdout)
         self.assertIn("Exit status:", result.stdout)
+        self.assertIn("DARNI_HEAVY_JOB_ASLEEP", result.stdout)
+        self.assertTrue(result.stdout.rstrip().endswith("1 --release refused."), "the whole comment, and no more")
         self.assertNotIn("_hj_lock", result.stdout)
 
     def test_the_default_lock_is_in_the_users_caches(self):
         text = HEAVY_JOB.read_text()
         self.assertIn('${DARNI_HEAVY_JOB_LOCK:-$HOME/Library/Caches/darni-heavy-job.lock}', text)
+
+    def test_the_queue_is_beside_the_lock_and_not_in_it(self):
+        # A job that frees the lock removes the lock directory, the older script's too.
+        first, go = self.hold_open("first")
+        second = self.queued("second")
+        self.assertEqual([ticket["path"].parent for ticket in self.tickets()], [self.queue])
+        self.assertEqual(sorted(path.name for path in self.lock.iterdir()), ["owner"])
+        go.touch()
+        self.assertEqual(second.wait(timeout=20), 0)
+
+
+class WithTheOlderScriptTests(HeavyJobCase):
+    """The switch: checkouts that still have the script without the queue take the same lock.
+    Nobody runs two jobs at once, nobody's lock or ticket is broken; an older job only does not
+    stand in line. The older script is read from this repository's history."""
+
+    @classmethod
+    def setUpClass(cls):
+        repo = Path(__file__).resolve().parents[4]
+        shown = subprocess.run(["git", "-C", str(repo), "show", f"{BEFORE_THE_QUEUE}:shell/scripts/heavy-job.sh"], capture_output=True)
+        if shown.returncode != 0:
+            raise unittest.SkipTest("the script before the queue is not in this checkout's history")
+        cls.old_home = tempfile.TemporaryDirectory(prefix="darni-heavy-job-old-")
+        cls.addClassCleanup(cls.old_home.cleanup)
+        cls.old = Path(cls.old_home.name) / "heavy-job.sh"
+        cls.old.write_bytes(shown.stdout)
+        cls.old.chmod(0o755)
+
+    def job(self, name):
+        return (name, "--", "sh", "-c", f'echo {name} >> "$0"; sleep 0.2; echo {name}-end >> "$0"', str(self.dir / "order.txt"))
+
+    def test_the_older_script_has_no_queue(self):
+        self.assertNotIn("_hj_queue", self.old.read_text())
+        self.assertIn("_hj_queue", HEAVY_JOB.read_text())
+
+    def test_new_waiters_queue_behind_a_holder_from_the_older_script(self):
+        go = self.dir / "go"
+        holder = self.start("old-holder", "--", "sh", "-c", 'while [ ! -e "$0" ]; do sleep 0.05; done', str(go), script=self.old)
+        self.wait_for(lambda: self.status().startswith("held by old-holder "), "the older script's job")
+        self.assertIn("taken without a ticket, by an older heavy-job.sh", self.status())
+        second = self.queued("second", *self.job("second"), DARNI_HEAVY_JOB_POLL="0.4")
+        third = self.queued("third", *self.job("third"), DARNI_HEAVY_JOB_POLL="0.01")
+        go.touch()
+        self.assertEqual(holder.wait(timeout=20), 0)   # it removes the lock directory: the queue is not in it
+        for process in (second, third):
+            self.assertEqual(process.wait(timeout=20), 0)
+        self.assertEqual(self.order(), ["second", "second-end", "third", "third-end"])
+        self.assertEqual(self.status(), "free")
+
+    def test_a_waiter_from_the_older_script_gets_the_lock_of_a_new_holder(self):
+        first, go = self.hold_open("first")
+        self.assertNotIn("without a ticket", self.status())
+        self.assertRegex(self.heavy("--status", script=self.old).stdout, rf"^held by first \(pid {first.pid}\) since ")
+        self.assertEqual(self.heavy("--try", *self.job("old"), script=self.old).returncode, 75)
+        old = self.start(*self.job("old"), script=self.old)
+        time.sleep(0.3)
+        self.assertEqual(self.order(), ["first"])
+        go.touch()
+        self.assertEqual(old.wait(timeout=20), 0)
+        self.assertEqual(self.order(), ["first", "first-end", "old", "old-end"])
+        self.assertEqual(self.heavy("--status", script=self.old).stdout, "free\n")
+
+    def test_old_and_new_jobs_together_never_run_two_at_once(self):
+        first, go = self.hold_open("first")
+        jobs = []
+        for number in range(3):
+            jobs.append(self.queued(f"new{number}", *self.job(f"new{number}")))
+            jobs.append(self.start(*self.job(f"old{number}"), script=self.old))
+        go.touch()
+        for process in jobs:
+            self.assertEqual(process.wait(timeout=40), 0)
+        ran = self.order()[2:]
+        self.assertEqual(len(ran), 12)
+        for start, end in zip(ran[0::2], ran[1::2]):
+            self.assertEqual(end, f"{start}-end", f"two ran at once: {ran}")
+        new = [name for name in ran if name.startswith("new") and not name.endswith("-end")]
+        self.assertEqual(new, ["new0", "new1", "new2"], "the jobs that queue keep their order among themselves")
+        self.assertEqual(self.tickets(), [])
+        self.assertEqual(self.status(), "free")
+
+    def test_a_stale_lock_is_taken_over_by_one_of_them_only(self):
+        self.stale_lock(self.dead_pid())
+        jobs = [self.start(*self.job(f"job{number}"), script=self.old if number % 2 else None) for number in range(4)]
+        for process in jobs:
+            self.assertEqual(process.wait(timeout=40), 0)
+        ran = self.order()
+        self.assertEqual(len(ran), 8)
+        for start, end in zip(ran[0::2], ran[1::2]):
+            self.assertEqual(end, f"{start}-end", f"two ran at once: {ran}")
+
+    def test_hold_windows_work_across_the_two_scripts(self):
+        # A window of the new script, a job of the older one inside it.
+        self.assertEqual(self.heavy("--hold", "release", "60").returncode, 0)
+        result = self.heavy("release", "--", "sh", "-c", "echo inside $DARNI_HEAVY_JOB_HELD", script=self.old)
+        self.assertEqual((result.returncode, result.stdout), (0, "inside release\n"), result.stderr)
+        self.assertEqual(self.heavy("--try", "other", "--", "true", script=self.old).returncode, 75)
+        self.assertEqual(self.heavy("--release", "release", script=self.old).stdout, "released release\n")
+        self.assertEqual(self.status(), "free")
+        # A window of the older script, a job of the new one inside it; another new job waits.
+        self.assertEqual(self.heavy("--hold", "perf", "60", script=self.old).returncode, 0)
+        result = self.heavy("perf", "--", "sh", "-c", "echo inside $DARNI_HEAVY_JOB_HELD")
+        self.assertEqual((result.returncode, result.stdout), (0, "inside perf\n"), result.stderr)
+        waiting = self.queued("other", *self.job("other"))
+        self.assertEqual(self.heavy("--release", "perf").stdout, "released perf\n")
+        self.assertEqual(waiting.wait(timeout=20), 0)
+        self.assertEqual(self.tickets(), [])
 
 
 if __name__ == "__main__":
