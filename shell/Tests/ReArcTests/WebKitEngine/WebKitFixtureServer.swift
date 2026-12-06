@@ -47,6 +47,10 @@ final class WebKitFixtureServer {
     private var heldConnections: [String: [(NWConnection, Request)]] = [:]
     /// Routes that close the connection with no answer (`drop`).
     private var droppedRoutes: Set<String> = []
+    /// Routes whose answer stops after its head (`holdBody`), and the connections waiting for
+    /// the rest with the body each is owed.
+    private var bodyHeldRoutes: Set<String> = []
+    private var bodyHeldConnections: [String: [(NWConnection, Data)]] = [:]
     private(set) var port: UInt16 = 0
 
     /// Every request received so far, in arrival order.
@@ -121,6 +125,27 @@ final class WebKitFixtureServer {
     /// How many requests wait on `path` now.
     func waiting(on path: String) -> Int { lock.withLock { heldConnections[path]?.count ?? 0 } }
 
+    /// A page that has answered and not arrived: a request for `path` gets the answer's head at
+    /// once and its body at `releaseBody(path)`. WebKit has the response then, and commits the
+    /// page only when the first of the body comes.
+    func holdBody(_ path: String) {
+        lock.withLock { _ = bodyHeldRoutes.insert(path) }
+    }
+
+    /// Sends the body the requests on `path` wait for, and answers later ones in one piece.
+    func releaseBody(_ path: String) {
+        let waiting = lock.withLock { () -> [(NWConnection, Data)] in
+            bodyHeldRoutes.remove(path)
+            return bodyHeldConnections.removeValue(forKey: path) ?? []
+        }
+        for (connection, body) in waiting {
+            connection.send(content: body, completion: .contentProcessed { _ in connection.cancel() })
+        }
+    }
+
+    /// How many requests on `path` have their answer's head and wait for its body.
+    func waitingForBody(on path: String) -> Int { lock.withLock { bodyHeldConnections[path]?.count ?? 0 } }
+
     private func accept(_ connection: NWConnection) {
         connection.start(queue: queue)
         receive(on: connection, buffer: Data())
@@ -181,6 +206,14 @@ final class WebKitFixtureServer {
         for (name, value) in response.headers.sorted(by: { $0.key < $1.key }) { text += "\(name): \(value)\r\n" }
         text += "\r\n"
         var payload = Data(text.utf8)
+        if request.method != "HEAD", lock.withLock({ bodyHeldRoutes.contains(request.path) }) {
+            let body = response.body
+            connection.send(content: payload, completion: .contentProcessed { [weak self] _ in
+                guard let self else { return connection.cancel() }
+                self.lock.withLock { self.bodyHeldConnections[request.path, default: []].append((connection, body)) }
+            })
+            return
+        }
         if request.method != "HEAD" { payload.append(response.body) }
         connection.send(content: payload, completion: .contentProcessed { _ in connection.cancel() })
     }

@@ -472,4 +472,160 @@ final class WebKitAddressSpoofTests: XCTestCase {
         XCTAssertEqual(stopped.onDisk, a)
         XCTAssertEqual(stopped.rowTitle, "page A")
     }
+
+    // MARK: - Two loads back to back (2026-12-07)
+
+    /// What the page shown says its own address is: the page's origin, asked of the page itself.
+    private func pageAddress(of page: Page, file: StaticString = #filePath, line: UInt = #line) async throws -> URL? {
+        let answer = try await TestWait.answer("the page's own address", file: file, line: line) {
+            try await page.engine.webView.evaluateJavaScript("location.href")
+        }
+        return (answer as? String).flatMap(URL.init(string:))
+    }
+
+    /// Page A shown, `earlier` answered by the server but its page not arrived (`holdBody`), then
+    /// the page arrives and `newer` runs before the shell hears of the earlier load's commit:
+    /// the order of the 12-06 nightly's reader step, where a tab's first load committed after the
+    /// step's own load had been asked for.
+    ///
+    /// WebKit's page process commits a load when the first of its body comes. The main thread
+    /// is held from the body's release until `newer` has run, so WebKit's notice of that commit
+    /// waits in the queue and is read after the newer load was asked for.
+    private func commitLate(earlier path: String, in page: Page, thenAtOnce newer: () -> Void,
+                            file: StaticString = #filePath, line: UInt = #line) async throws {
+        try await wait("the answer for \(path) to reach WebKit", file: file, line: line) { self.server.waitingForBody(on: path) > 0 }
+        // WebKit asks the shell whether to show the response: time for the answer to go back.
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        XCTAssertEqual(page.engine.webView.title, "page A", "the earlier load has not committed: its page has not arrived", file: file, line: line)
+        server.releaseBody(path)
+        Thread.sleep(forTimeInterval: 0.8)
+        XCTAssertEqual(page.engine.webView.title, "page A", "the shell has not heard of the earlier load's commit yet", file: file, line: line)
+        newer()
+    }
+
+    /// The nightly's race, on WebKit: two loads the shell asks for back to back, and the earlier
+    /// one's page commits after the newer one was asked for. The newer load stays the tab's
+    /// load (showing the tab again must not load the saved page over it), and the bar, the
+    /// saved tab and the page's own origin are the committed page's at every step.
+    // parity: navigation.pending-address
+    func testAnEarlierLoadThatCommitsLateDoesNotEndTheNewerLoad() async throws {
+        let b = server.url("/b")
+        let c = server.url("/c")
+        server.route("/a", .page(title: "page A", body: "<p>page A</p>"))
+        server.route("/b", .page(title: "page B", body: "<p>page B</p>"))
+        server.route("/c", .page(title: "page C", body: "<p>page C</p>"))
+        server.holdBody("/b")
+        server.hold("/c")
+        let page = try await openPage("/a", title: "page A")
+
+        page.engine.load(b)
+        try await commitLate(earlier: "/b", in: page) { page.engine.load(c) }
+        XCTAssertTrue(page.engine.hasPendingLoad)
+        try await wait("the earlier load's page to be the page shown") { page.engine.webView.title == "page B" }
+        try await waitForHeldLoad("/c")
+        let late = note("1 page B committed after the load of page C was asked for; C has not answered", page)
+        let shownAfterB = try await pageAddress(of: page)
+        XCTAssertEqual(shownAfterB, b, "the page shown is the earlier load's")
+        XCTAssertEqual(late.webKit, c, "WebKit's own URL names the newer load: the hazard is there")
+        XCTAssertEqual(late.bar, b, "the bar is the committed page's, not the newer request's")
+        XCTAssertEqual(late.saved, b, "the saved tab is the committed page's")
+        XCTAssertEqual(late.onDisk, b)
+        // The row's title waits for loading's end, as for any page: it is page A's still, never page C's.
+        XCTAssertNotEqual(late.rowTitle, "page C")
+        XCTAssertTrue(page.engine.hasPendingLoad, "the newer load is still the tab's load: the earlier one's commit did not end it")
+
+        // Anything that shows the tab again (a tab closing elsewhere, the window becoming key).
+        page.model.loadSelectedIfNeeded()
+        page.model.selectTab(page.tabID)
+        try await Task.sleep(nanoseconds: 500_000_000)
+        XCTAssertEqual(server.requests(for: "/b").count, 1, "the saved page was loaded over the newer load")
+        XCTAssertEqual(server.waiting(on: "/c"), 1, "the newer load is still on its way")
+
+        server.release("/c")
+        try await wait("page C to commit") {
+            page.engine.webView.title == "page C" && !page.engine.isLoading && page.store.tab(withID: page.tabID)?.title == "page C"
+        }
+        try await Task.sleep(nanoseconds: 500_000_000)
+        let after = note("2 page C answered: the newer load won", page)
+        let shownAfterC = try await pageAddress(of: page)
+        XCTAssertEqual(shownAfterC, c)
+        XCTAssertEqual(after.bar, c)
+        XCTAssertEqual(after.saved, c)
+        XCTAssertEqual(after.onDisk, c)
+        XCTAssertFalse(page.engine.hasPendingLoad)
+        XCTAssertEqual(server.requests(for: "/b").count, 1, "page B was loaded again")
+        XCTAssertEqual(server.requests(for: "/c").count, 1)
+    }
+
+    /// The same order, and the newer load then ends with no page: the bar and the saved tab are
+    /// the committed page's (the earlier load's), not the address that never arrived.
+    // parity: navigation.pending-address
+    func testANewerLoadThatFailsAfterALateCommitLeavesTheCommittedPagesAddress() async throws {
+        let b = server.url("/b")
+        server.route("/a", .page(title: "page A", body: "<p>page A</p>"))
+        server.route("/b", .page(title: "page B", body: "<p>page B</p>"))
+        server.holdBody("/b")
+        server.hold("/slow")
+        let page = try await openPage("/a", title: "page A")
+
+        page.engine.load(b)
+        try await commitLate(earlier: "/b", in: page) { page.model.navigateCommandBar(to: self.otherSiteSlow) }
+        try await wait("the earlier load's page to be the page shown") { page.engine.webView.title == "page B" }
+        try await waitForHeldLoad("/slow")
+        let late = note("1 page B committed after the other site's address was typed; no answer yet", page)
+        XCTAssertEqual(late.webKit?.host(), "localhost", "WebKit's own URL names the other site: the hazard is there")
+        XCTAssertEqual(late.bar, b)
+        XCTAssertEqual(late.saved, b)
+        XCTAssertTrue(page.engine.hasPendingLoad)
+
+        server.drop("/slow")
+        try await wait("the load to fail") { !page.engine.webView.isLoading && !page.engine.isLoading && !page.engine.hasPendingLoad }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        let failed = note("2 the other site closed the connection: the newer load failed", page)
+        let shown = try await pageAddress(of: page)
+        XCTAssertEqual(shown, b)
+        XCTAssertEqual(failed.bar, b, "the bar is the page shown's")
+        XCTAssertEqual(failed.saved, b)
+        XCTAssertEqual(failed.onDisk, b)
+        XCTAssertEqual(failed.rowTitle, "page B", "the row kept the title of the page before the one shown")
+    }
+
+    /// The spoof this order could give: the page starts a navigation of its own, then the shell
+    /// loads a link the page gave (a link clicked in the reader) to a slow address of another
+    /// site, and the page's own navigation commits after it. The link's address must not show
+    /// over the page's content: the bar follows the page that committed until the link's does.
+    // parity: navigation.pending-address
+    func testAPagesOwnLateCommitDoesNotShowAPageLinksAddress() async throws {
+        let own = server.url("/own")
+        server.route("/a", .page(title: "page A", body: "<p>page A</p>"))
+        server.route("/own", .page(title: "page A again", body: "<p>log in to your bank</p>"))
+        server.route("/slow", .page(title: "page B"))
+        server.holdBody("/own")
+        server.hold("/slow")
+        let page = try await openPage("/a", title: "page A")
+
+        try await evaluate("location.href = '/own'; true", in: page.engine)
+        try await commitLate(earlier: "/own", in: page) { page.engine.loadPageLink(self.otherSiteSlow) }
+        try await wait("the page's own navigation to commit") { page.engine.webView.title == "page A again" }
+        try await waitForHeldLoad("/slow")
+        let late = note("1 the page's own navigation committed after its link was loaded; the link has not answered", page)
+        let shownMeanwhile = try await pageAddress(of: page)
+        XCTAssertEqual(shownMeanwhile, own)
+        XCTAssertEqual(late.webKit?.host(), "localhost", "WebKit's own URL names the other site: the hazard is there")
+        XCTAssertEqual(late.bar, own, "the bar names the link's site over the page's own content")
+        XCTAssertEqual(late.saved, own)
+        XCTAssertEqual(late.onDisk, own)
+        XCTAssertEqual(late.lock, .insecure, "the lock is the page shown's")
+        XCTAssertTrue(page.engine.hasPendingLoad)
+
+        server.release("/slow")
+        try await wait("page B to commit") {
+            page.engine.webView.title == "page B" && !page.engine.isLoading && page.store.tab(withID: page.tabID)?.title == "page B"
+        }
+        let after = note("2 the other site answered: page B committed", page)
+        let shownAfter = try await pageAddress(of: page)
+        XCTAssertEqual(shownAfter, otherSiteSlow)
+        XCTAssertEqual(after.bar, otherSiteSlow)
+        XCTAssertEqual(after.saved, otherSiteSlow)
+    }
 }

@@ -202,4 +202,153 @@ final class PendingLoadTrackerTests: XCTestCase {
         XCTAssertFalse(tracker.keepsShownAddress, "an address the person typed shows at once")
         XCTAssertEqual(tracker.handedOver(generation, accepted: true), .none)
     }
+
+    // MARK: A commit that is not the pending load's (2026-12-07: the 12-06 nightly's reader step)
+
+    private let plain = URL(string: "http://127.0.0.1:59154/reader/plain")!
+    private let lazy = URL(string: "http://127.0.0.1:59154/reader/lazy-article?other=localhost:59154")!
+    private let blank = URL(string: "about:blank")!
+
+    /// The failed run's events for tab 78, in its log's order (shell/dist/qa2321w, 2026-12-06
+    /// 06:08): the tab's first load of /reader/plain goes to the engine, the fixture's second
+    /// load of it and the step's load of the lazy article are asked for in the same turn, and
+    /// the first load commits before those two reach the engine. That commit ended the lazy
+    /// article's load; the tab then looked at rest on another page than its saved one, and the
+    /// shell loaded /reader/plain over the lazy article.
+    func testTheNightlysOrderAnEarlierLoadCommitsBeforeTheNewerIsHandedOver() {
+        var tracker = PendingLoadTracker()
+        let first = tracker.asked(plain)
+        XCTAssertEqual(tracker.handedOver(first, accepted: true), .none)
+        let second = tracker.asked(plain)
+        let third = tracker.asked(lazy)
+        XCTAssertEqual(tracker.committed(at: blank), .none, "the new tab's empty first document")
+        XCTAssertEqual(tracker.loading(true), .none)
+        XCTAssertEqual(tracker.committed(at: plain), .none, "the first load's commit ended the load of the lazy article")
+        XCTAssertTrue(tracker.isPending)
+        XCTAssertEqual(tracker.url, lazy)
+        XCTAssertEqual(tracker.handedOver(second, accepted: true), .none)
+        XCTAssertEqual(tracker.handedOver(third, accepted: true), .none)
+        XCTAssertEqual(tracker.failed(at: plain), .none, "the second load, cancelled as the third started")
+        XCTAssertTrue(tracker.isPending, "nothing pending while the lazy article is on its way: showing the tab loads its saved page")
+        XCTAssertEqual(tracker.committed(at: lazy), .committed)
+        XCTAssertFalse(tracker.isPending)
+    }
+
+    /// The passing runs' order (shell/dist/qa2321v and rc2326): the first load commits after
+    /// the newer one went to the engine. The same commit, the same answer.
+    func testAnEarlierLoadsCommitAfterTheNewerWasHandedOverDoesNotEndIt() {
+        var tracker = PendingLoadTracker()
+        let first = tracker.asked(plain)
+        XCTAssertEqual(tracker.handedOver(first, accepted: true), .none)
+        let second = tracker.asked(plain)
+        let third = tracker.asked(lazy)
+        XCTAssertEqual(tracker.committed(at: blank), .none)
+        XCTAssertEqual(tracker.handedOver(second, accepted: true), .none)
+        XCTAssertEqual(tracker.handedOver(third, accepted: true), .none)
+        XCTAssertEqual(tracker.committed(at: plain), .none, "the first load's late commit ended the load of the lazy article")
+        XCTAssertEqual(tracker.failed(at: plain), .none)
+        XCTAssertTrue(tracker.isPending)
+        XCTAssertEqual(tracker.loading(true), .none)
+        XCTAssertEqual(tracker.committed(at: lazy), .committed)
+    }
+
+    /// A new tab's first load: the empty first document commits under it and ends nothing.
+    func testTheEmptyFirstDocumentDoesNotEndATabsFirstLoad() {
+        var tracker = handedOver(asked)
+        XCTAssertEqual(tracker.committed(at: blank), .none)
+        XCTAssertTrue(tracker.isPending)
+        XCTAssertEqual(tracker.committed(at: asked), .committed)
+        // The empty page asked for is a load like any other.
+        var toBlank = handedOver(blank)
+        XCTAssertEqual(toBlank.committed(at: blank), .committed)
+    }
+
+    /// A load the person asked for that commits at another address was redirected: it ends, as before.
+    func testATypedLoadsRedirectStillEndsIt() {
+        var tracker = handedOver(asked)
+        XCTAssertEqual(tracker.loading(true), .none)
+        XCTAssertEqual(tracker.committed(at: redirected), .committed)
+        XCTAssertFalse(tracker.isPending)
+    }
+
+    /// The engine writes an address its own way ("/" for no path, a host in lower case): the
+    /// load's own commit all the same.
+    func testTheEnginesSpellingOfTheAddressIsTheLoadsOwn() {
+        var tracker = PendingLoadTracker()
+        let generation = tracker.asked(URL(string: "https://Bank.test")!, keepingShownAddress: true)
+        XCTAssertEqual(tracker.handedOver(generation, accepted: true), .none)
+        XCTAssertEqual(tracker.committed(at: URL(string: "https://bank.test/")!), .committed)
+        XCTAssertTrue(PendingLoadTracker.isSameAddress(URL(string: "HTTPS://bank.test")!, URL(string: "https://bank.test/")!))
+        XCTAssertFalse(PendingLoadTracker.isSameAddress(URL(string: "https://bank.test/a")!, URL(string: "https://bank.test/A")!))
+        XCTAssertFalse(PendingLoadTracker.isSameAddress(blank, URL(string: "https://bank.test/")!))
+    }
+
+    /// Once a load has ended, the loads it replaced are forgotten: a later typed load that is
+    /// redirected to one of their addresses ends at that commit.
+    func testReplacedLoadsAreForgottenWhenTheLoadEnds() {
+        var tracker = handedOver(redirected)
+        let newer = tracker.asked(asked)
+        XCTAssertEqual(tracker.handedOver(newer, accepted: true), .none)
+        XCTAssertEqual(tracker.committed(at: asked), .committed)
+        let later = tracker.asked(other)
+        XCTAssertEqual(tracker.handedOver(later, accepted: true), .none)
+        XCTAssertEqual(tracker.committed(at: redirected), .committed, "a redirect to an address loaded long before")
+    }
+
+    /// Security's question (2026-12-07): the page's own navigation, already on its way, commits
+    /// after the shell was asked to load a link the page gave. That commit is not the link's.
+    /// The hold stays, so the engine's "updated" address, which names the link from the start,
+    /// is still not taken: the bar is the committed page's until the link's own page commits.
+    func testAPagesOwnLateCommitDoesNotEndAPageLinksHold() {
+        let own = URL(string: "https://attacker.test/login")!
+        var tracker = PendingLoadTracker()
+        let generation = tracker.asked(link, keepingShownAddress: true)
+        XCTAssertEqual(tracker.handedOver(generation, accepted: true), .none)
+        XCTAssertEqual(tracker.committed(at: own), .none, "the page's own commit ended the link's hold")
+        XCTAssertTrue(tracker.isPending)
+        XCTAssertTrue(tracker.keepsShownAddress)
+        XCTAssertFalse(tracker.takesEngineAddress(committed: own), "the link's address would show over the page's own content")
+        XCTAssertEqual(tracker.committed(at: link), .committed)
+        XCTAssertTrue(tracker.takesEngineAddress(committed: link))
+    }
+
+    /// The same for a link from another app, and before the load reached the engine.
+    func testAPagesOwnCommitBeforeTheHandOverDoesNotEndAPageLinksHold() {
+        let own = URL(string: "https://attacker.test/login")!
+        var tracker = PendingLoadTracker()
+        let generation = tracker.asked(link, keepingShownAddress: true)
+        XCTAssertEqual(tracker.committed(at: own), .none)
+        XCTAssertEqual(tracker.handedOver(generation, accepted: true), .none)
+        XCTAssertTrue(tracker.keepsShownAddress)
+        XCTAssertFalse(tracker.takesEngineAddress(committed: own))
+    }
+
+    /// A page's link that is redirected commits at another address too, and the two cannot be
+    /// told apart: the hold then lasts until loading ends. The address is the committed page's
+    /// meanwhile (the engine takes it from the commit), and nothing stays pending for good,
+    /// also in a tab that was already loading when the link was handed over.
+    func testARedirectedPageLinksHoldEndsWithLoading() {
+        var tracker = PendingLoadTracker()
+        let generation = tracker.asked(link, keepingShownAddress: true)
+        XCTAssertEqual(tracker.handedOver(generation, accepted: true), .none)
+        XCTAssertEqual(tracker.committed(at: redirected), .none)
+        XCTAssertTrue(tracker.keepsShownAddress)
+        XCTAssertEqual(tracker.loading(false), .withoutPage, "the hold of a redirected link never ended")
+        XCTAssertFalse(tracker.isPending)
+        XCTAssertFalse(tracker.keepsShownAddress)
+    }
+
+    /// The 12-01 should-fix after a late commit: a load the person asked for goes to a trusted
+    /// address that sends it on to a download, and an earlier load commits under it. The load
+    /// still ends with no page when loading ends, so the address goes back to the page shown.
+    /// Before, the late commit had ended it, and the trusted address stayed in the bar.
+    func testALoadThatEndsWithNoPageAfterALateCommitStillGoesBack() {
+        var tracker = handedOver(other)
+        let newer = tracker.asked(asked)
+        XCTAssertEqual(tracker.handedOver(newer, accepted: true), .none)
+        XCTAssertEqual(tracker.committed(at: other), .none, "the earlier load's late commit")
+        XCTAssertEqual(tracker.loading(true), .none)
+        XCTAssertEqual(tracker.failed(at: redirected), .none, "the download, at the redirect's address")
+        XCTAssertEqual(tracker.loading(false), .withoutPage, "the trusted address stays in the bar over the earlier page")
+    }
 }
