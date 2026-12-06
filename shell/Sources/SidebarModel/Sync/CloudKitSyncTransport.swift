@@ -1,4 +1,6 @@
-#if canImport(CloudKit)
+// DARNI_NO_CLOUDKIT: an iOS build with sync compiled out (ios/scripts/build-helpers.sh,
+// sync_build_settings). Without this file it neither imports nor links CloudKit.
+#if canImport(CloudKit) && !DARNI_NO_CLOUDKIT
 import CloudKit
 import Foundation
 

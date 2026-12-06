@@ -14,7 +14,13 @@ import Security
 /// person's sidebar zone. The rule is asked first, before the signature is read, and
 /// `CloudKitSyncTransport` holds it again for itself.
 public enum CloudKitSyncAvailability {
+    #if DARNI_NO_CLOUDKIT
+    /// An iOS build with sync compiled out names no container at all, so its binary doesn't
+    /// carry the name (ios/scripts/build-helpers.sh, sync_build_settings).
+    public static let defaultContainerIdentifier = ""
+    #else
     public static let defaultContainerIdentifier = "iCloud.com.rearc.browser"
+    #endif
     /// Info.plist key the bundle scripts write when REARC_ICLOUD_CONTAINER is set.
     public static let infoPlistKey = "ReArcICloudContainer"
     public static let unavailableMessage = "iCloud sync unavailable in this build"
@@ -90,7 +96,7 @@ public enum CloudKitSyncAvailability {
             if let makeTransport {
                 transport = makeTransport(container)
             } else {
-                #if canImport(CloudKit)
+                #if canImport(CloudKit) && !DARNI_NO_CLOUDKIT
                 transport = CloudKitSyncTransport(containerIdentifier: container)
                 #else
                 return UnavailableSyncEngine(reason: "\(unavailableMessage) (CloudKit missing).")
