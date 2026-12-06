@@ -67,4 +67,29 @@ final class ProfileKeyedDefaultsTests: XCTestCase {
         XCTAssertEqual(memory[one], "m")
         XCTAssertNil(defaults.object(forKey: "strings"))
     }
+
+    /// The generic setter with a false on a list of ids must not write the id: it would read
+    /// back as true (consistency's review of the branch).
+    func testAFalseOrNilOnAListOfIDsIsAbsentAlsoAfterAReload() {
+        let one = UUID()
+        let two = UUID()
+        var store = ProfileKeyedDefaults<Bool>.ids(key: "ids", defaults: defaults)
+        store.set(Optional(false), for: one)
+        XCTAssertNil(store[one])
+        XCTAssertEqual(store.trueProfiles, [])
+        XCTAssertNil(defaults.object(forKey: "ids"), "nothing changed, nothing written")
+        store.set(Optional(true), for: one)
+        store.set(Optional(true), for: two)
+        store.set(Optional(false), for: one)
+        XCTAssertNil(store[one])
+        XCTAssertEqual(defaults.stringArray(forKey: "ids"), [two.uuidString])
+        store.set(Bool?.none, for: two)
+        XCTAssertEqual(defaults.stringArray(forKey: "ids"), [])
+        store.set(Optional(true), for: two)
+        store.set(Optional(false), for: two)
+        let reloaded = ProfileKeyedDefaults<Bool>.ids(key: "ids", defaults: defaults)
+        XCTAssertEqual(reloaded.trueProfiles, [], "false or absent after a reload")
+        XCTAssertNil(reloaded[one])
+        XCTAssertNil(reloaded[two])
+    }
 }

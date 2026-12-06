@@ -43,6 +43,10 @@ public struct ProfileKeyedDefaults<Value: Equatable> {
     /// Sets or removes a profile's value, and writes the whole key at once. Nothing is written
     /// when the value is the one already there.
     public mutating func set(_ value: Value?, for profile: Profile.ID) {
+        // A list of ids holds only what is true. A false there would be written as an id
+        // and read back as true, so it is kept as absent.
+        var value = value
+        if case .ids = shape, (value as? Bool) == false { value = nil }
         guard values[profile] != value else { return }
         values[profile] = value
         save()
@@ -53,7 +57,9 @@ public struct ProfileKeyedDefaults<Value: Equatable> {
         case .dictionary(let encode):
             defaults?.set(values.reduce(into: [String: Any]()) { $0[$1.key.uuidString] = encode($1.value) }, forKey: key)
         case .ids:
-            defaults?.set(values.keys.map(\.uuidString).sorted(), forKey: key)
+            // Only the true ones, whatever is held.
+            let ids = values.filter { ($0.value as? Bool) == true }.keys
+            defaults?.set(ids.map(\.uuidString).sorted(), forKey: key)
         }
     }
 
@@ -74,7 +80,7 @@ extension ProfileKeyedDefaults where Value == Bool {
     }
 
     /// The profiles that are true.
-    public var trueProfiles: Set<Profile.ID> { Set(values.keys) }
+    public var trueProfiles: Set<Profile.ID> { Set(values.filter(\.value).keys) }
 
     /// True puts the profile in the list, false takes it out.
     public mutating func set(_ isOn: Bool, for profile: Profile.ID) {
