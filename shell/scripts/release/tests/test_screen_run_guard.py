@@ -273,7 +273,8 @@ class ReleaseScreenCheckTests(unittest.TestCase):
         self.assertLess(retry, text.rindex("launch_check || launch_status=$?"))
         self.assertGreater(retry, text.index("RETRYING once"))
         selftest = text.index('screen_check "self-test"\n')
-        self.assertLess(selftest, text.index('"$APP/Contents/MacOS/ReArc" --rearc-selftest'))
+        # The start is an array; the private-Return loop's flag sits between the program and the mode.
+        self.assertLess(selftest, text.index('--rearc-selftest --user-data-dir="$PROFILE"'))
         self.assertGreater(selftest, text.index("selftest-openai-host.sh"))
         self.assertIn("exit 76", text)
 

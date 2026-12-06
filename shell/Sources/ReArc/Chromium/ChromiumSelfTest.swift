@@ -468,7 +468,7 @@ final class ChromiumSelfTest {
         engine.load(URL(string: "\(base)/a")!)
         try await wait("page A after the wave 24 page checks") { engine.pageTitle == Self.titleA && !engine.isLoading }
 
-        // 12f. Wave 25: this bundle's iCloud sync gate (never creates a CKContainer unentitled).
+        // 12f. Wave 25 and security QD-03: iCloud sync is gated off in this run (never a CKContainer).
         try syncGateChecks()
 
         // 13. Two windows: the tab's one lease moves to a second window and back.
@@ -3892,8 +3892,8 @@ final class ChromiumSelfTest {
     }
 
     /// A link from another app shows and saves its address only at commit (security ruling
-    /// 2026-12-05, `IncomingLinkCommit`). `open -g -a <this bundle> <slow loopback URL>` hands this
-    /// copy the link as another app would (the GetURL Apple Event); the fixture answers `/slow`
+    /// 2026-12-05, `IncomingLinkCommit`). A GetURL Apple Event to this process (`handOverAsAnotherApp`)
+    /// hands this copy a slow loopback link as another app would; the fixture answers `/slow`
     /// after 6 s. Before the commit the new tab's saved address, its title, the bar and
     /// sidebar.json (the run's throwaway data folder) name nothing of the link, while Chromium's
     /// load is on its way; after it they are the committed page's. Run inside the Air Traffic
@@ -3942,23 +3942,19 @@ final class ChromiumSelfTest {
             + "\(String(format: "%.1f", Date().timeIntervalSince(started))) s the bar, the tab and sidebar.json had \(link.path)")
     }
 
-    /// Hands `links` to this copy as another app would: `open -g -a <this bundle> <links…>`, one
-    /// GetURL Apple Event each, to this bundle's path (never the owner's Darni, which has the same
-    /// bundle id). Under `swift run` there is no bundle for LaunchServices: the router takes them.
+    /// Hands `links` to this copy as another app would: one GetURL Apple Event each, addressed to
+    /// this process's number (`SelfTestLinkHandOver`, security QD-02). Never `open -g -a <this
+    /// bundle>`: LaunchServices picks that link's receiver, and with no copy running at the path
+    /// it is the person's own Darni, which has the same bundle id. An event to a process number
+    /// reaches that process or nobody. The process is checked running from this bundle before
+    /// each event, and the log line names it.
     @MainActor
     private func handOverAsAnotherApp(_ links: [URL]) throws -> String {
-        let bundle = Bundle.main.bundleURL
-        guard bundle.pathExtension == "app" else {
-            links.forEach { ExternalLinkRouter.shared.receive($0) }
-            return "ExternalLinkRouter (no app bundle)"
+        do {
+            return try SelfTestLinkHandOver.send(links, toProcess: ProcessInfo.processInfo.processIdentifier, runningFrom: Bundle.main.bundleURL)
+        } catch let refusal as SelfTestLinkHandOver.Refusal {
+            throw Failure(description: "\(links.count) incoming links: \(refusal)")
         }
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-        process.arguments = ["-g", "-a", bundle.path] + links.map(\.absoluteString)
-        try process.run()
-        process.waitUntilExit()
-        try check(process.terminationStatus == 0, "open -g -a \(bundle.lastPathComponent) <\(links.count) links> exited \(process.terminationStatus)")
-        return "open -g -a"
     }
 
     /// The other two on-screen checks security asked for before the RC that ships incoming links
@@ -5173,23 +5169,93 @@ extension ChromiumSelfTest {
 // MARK: - Wave 25: iCloud sync gate
 
 extension ChromiumSelfTest {
-    /// The running bundle's signature decides sync. Unentitled (ad-hoc or
-    /// Apple Development without REARC_ICLOUD_CONTAINER) it must be the inert
-    /// engine and say so; entitled, the container must be the one configured.
+    /// The self-test is never the person's own run, so sync is off whatever the bundle's
+    /// signature says (security QD-03): the inert engine, the test copy's reason, and no
+    /// CloudKit call so far. Until 2026-12-06 an entitled bundle passed here as "available",
+    /// and its Settings › Profiles read the iCloud the Mac was signed in to.
     @MainActor
     fileprivate func syncGateChecks() throws {
+        try check(ShellDataLocation.isOverridden, "the self-test runs on the person's own data root (\(ShellDataLocation.place))")
         switch CloudKitSyncAvailability.current {
         case .unavailable(let reason):
             let engine = CloudKitSyncAvailability.makeEngine(stateFileURL: FileManager.default.temporaryDirectory
                 .appendingPathComponent("rearc-selftest-sync-\(UUID().uuidString).json"))
-            try check(engine is UnavailableSyncEngine, "an unentitled bundle built a live sync engine")
-            try check(reason.hasPrefix(CloudKitSyncAvailability.unavailableMessage), "unexpected sync gate reason: \(reason)")
-            log("PASS iCloud sync gated off in this bundle: \(reason)")
+            try check(engine is UnavailableSyncEngine, "a run that is not the person's own built a live sync engine")
+            try check(reason == CloudKitSyncAvailability.testCopyReason, "unexpected sync gate reason: \(reason)")
+            try check(CloudKitActivity.count == 0, "\(CloudKitActivity.count) CloudKit calls in a run that is not the person's own")
+            log("PASS iCloud sync gated off in this run: \(reason) 0 CloudKit calls so far")
         case .available(let container):
-            let configured = Bundle.main.object(forInfoDictionaryKey: CloudKitSyncAvailability.infoPlistKey) as? String
-            try check(configured == container, "entitled container \(container) is not the configured \(configured ?? "none")")
-            log("PASS iCloud sync available for \(container) (not exercised against iCloud by the self-test)")
+            throw Failure(description: "a run that is not the person's own may use CloudKit (\(container))")
         }
+    }
+
+    /// Settings › Profiles and › Account in a run that is not the person's own make no CloudKit
+    /// call (security QD-03: on 2026-12-06 a QA copy's Profiles pane read the person's sidebar
+    /// zone, an account status and 14 batches). Each pane is shown and given a second (its look
+    /// used to start in the turn it appeared); it must say it is a test copy, show nothing of
+    /// iCloud's, have started no look, and leave this process's CloudKit count at 0. The words
+    /// are read through accessibility; where that gives no text at all the model's words stand
+    /// and a NOTE says so. A transport made here, as a caller that never asked the gate would
+    /// make one, reaches nothing either. Called with the Settings window open, inside the
+    /// Settings step's scratch defaults.
+    @MainActor
+    fileprivate func settingsCloudKitChecks(model: BrowserViewModel, settings: NSWindow) async throws {
+        try check(ShellDataLocation.isOverridden, "the self-test runs on the person's own data root (\(ShellDataLocation.place))")
+        try check(model.syncControl == nil, "this run has a live sync engine")
+        let words = CloudKitSyncAvailability.testCopyMessage
+        try check(model.syncUnavailableText?.headline == words, "Settings would say '\(model.syncUnavailableText?.headline ?? "sync is available")'")
+        // The pane the Settings step left on show is the one it checks was remembered.
+        let shown = model.settingsPane
+        (NSApp as NSObject).accessibilitySetValue(true, forAttribute: NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface"))
+        defer {
+            (NSApp as NSObject).accessibilitySetValue(false, forAttribute: NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface"))
+            model.settingsPane = shown
+        }
+        func shownTexts() -> [String] {
+            guard let root = settings.contentView else { return [] }
+            return accessibilityElements(under: root).flatMap { element in
+                ["accessibilityLabel", "accessibilityValue", "accessibilityTitle"].compactMap { element.read($0) as? String }
+            }
+        }
+        var read: [String] = []
+        for pane in [SettingsPane.profiles, .account] {
+            model.settingsPane = pane
+            let title = pane.title(accountName: model.accountName)
+            try await wait("Settings pane \(title) for the CloudKit check") {
+                settings.title == title && settings.toolbar?.selectedItemIdentifier?.rawValue == pane.rawValue
+            }
+            settings.contentView?.layoutSubtreeIfNeeded()
+            // A pane's look began in the turn it appeared.
+            try await Task.sleep(for: .seconds(1))
+            // SwiftUI builds its accessibility tree when first asked: give the words a few seconds.
+            var texts = shownTexts()
+            let deadline = Date().addingTimeInterval(5)
+            while !texts.contains(where: { $0.contains(words) }), Date() < deadline {
+                try await Task.sleep(for: .milliseconds(200))
+                texts = shownTexts()
+            }
+            if texts.isEmpty {
+                log("NOTE no CloudKit in a test copy: accessibility gave no text for the \(title) pane; its words were not read off the window")
+                read.append("\(title) not read")
+            } else {
+                try check(texts.contains { $0.contains(words) }, "the \(title) pane does not say '\(words)' (\(texts.count) texts read)")
+                read.append("\(title) says it")
+            }
+            let ofICloud = [ProfileCloudText.cloudOnlySection, "Looking at iCloud", "Sidebar in iCloud"].filter { word in texts.contains { $0.contains(word) } }
+            try check(ofICloud.isEmpty, "the \(title) pane shows \(ofICloud) in a run that is not the person's own")
+            try check(model.cloudLook == .idle && model.cloudDetection == nil && !model.syncSwitchIsOn,
+                      "the \(title) pane started a look at iCloud (look \(model.cloudLook), detection \(model.cloudDetection == nil ? "none" : "some"))")
+            try check(CloudKitActivity.count == 0, "\(CloudKitActivity.count) CloudKit calls after Settings › \(title)")
+        }
+        #if canImport(CloudKit)
+        let transport = CloudKitSyncTransport(containerIdentifier: CloudKitSyncAvailability.defaultContainerIdentifier)
+        try check(!transport.reachesCloudKit, "a CloudKit transport made in this run has a container")
+        let account = await transport.accountStatus()
+        try check(account == .couldNotDetermine, "a CloudKit transport made in this run answered for the account: \(account)")
+        #endif
+        try check(CloudKitActivity.count == 0, "\(CloudKitActivity.count) CloudKit calls in a run that is not the person's own")
+        log("PASS no CloudKit in a test copy (QD-03): Settings › Profiles and › Account say '\(words)' (\(read.joined(separator: ", "))), "
+            + "show nothing of iCloud's and started no look; a transport made here has no container; 0 CloudKit calls in this run")
     }
 }
 
@@ -11454,6 +11520,8 @@ extension ChromiumSelfTest {
             try check(settings.frame.size == SettingsMetrics.windowSize, "the \(title) pane made the window \(settings.frame.size)")
             heights.append("\(title) \(Int(settings.frame.width))×\(Int(settings.frame.height))")
         }
+        // Security QD-03: the panes that looked at iCloud make no CloudKit call in this run.
+        try await settingsCloudKitChecks(model: model, settings: settings)
         // A switch and a shortcut, set as the panes set them.
         model.warnBeforeQuitting.toggle()
         let chord = ShortcutChord(.character("y"), [.control, .option, .command])

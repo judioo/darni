@@ -61,10 +61,10 @@ func describe(_ plan: ScenarioCatalog.Plan, indent: String = "    ") -> [String]
 func dryRun(_ options: Options) -> Int32 {
     print("arc-vs-rearc --dry-run: no input is posted, nothing is captured, no app is started")
     print("host process: \(hostChain())")
-    let screen = CGPreflightScreenCaptureAccess()
+    let screen = ScreenCaptureGate.currentSkipReason()
     let accessibility = AX.trusted
     print("permissions (for the host process above):")
-    print("  Screen Recording: \(screen ? "granted" : "NOT granted — System Settings › Privacy & Security › Screen & System Audio Recording")")
+    print("  Screen reading:   \(screen.map { "not checked: \($0) (a real run refuses)" } ?? "opted in, Screen Recording granted")")
     print("  Accessibility:    \(accessibility ? "granted" : "NOT granted — System Settings › Privacy & Security › Accessibility")")
     print("input gate \(InputGuard.gate.path): \(InputGuard.gateOpen ? "present" : "absent (a real run refuses)")")
     print("input lock \(InputGuard.lock.path): \(InputGuard.lockHeld ? "held by another run" : "free")")
@@ -125,8 +125,8 @@ func dryRun(_ options: Options) -> Int32 {
         + "content region x ≥ \(options.sidebarFraction)")
     print("frames: \(options.keepFrames.map { "kept in \($0) (target windows only)" } ?? "not saved (numbers only)")")
     print("output: \(options.out ?? "shell/bench/results/arc-vs-rearc-<timestamp>/") results.json, results.md (not created by a dry run)")
-    let ready = screen && accessibility
-    print(ready ? "dry run: permissions OK" : "dry run: missing permissions (exit 77)")
+    let ready = screen == nil && accessibility
+    print(ready ? "dry run: permissions OK" : "dry run: screen not opted in or permissions missing (exit 77)")
     return ready ? 0 : 77
 }
 
@@ -140,8 +140,13 @@ func realRun(_ options: Options) async -> Int32 {
         stderr("arc-vs-rearc: refusing to run: the screen is locked, so input would not reach the apps")
         return 75
     }
-    guard CGPreflightScreenCaptureAccess(), AX.trusted else {
-        stderr("arc-vs-rearc: Screen Recording and Accessibility are needed for \(hostChain()) (see --dry-run)")
+    // The bench measures by reading the screen: only when this run opted in (ScreenCaptureGate).
+    if let why = ScreenCaptureGate.currentSkipReason() {
+        stderr("arc-vs-rearc: refusing to run: screen not checked: \(why) (this bench reads the screen; see --dry-run)")
+        return 77
+    }
+    guard AX.trusted else {
+        stderr("arc-vs-rearc: Accessibility is needed for \(hostChain()) (see --dry-run)")
         return 77
     }
     Cleanup.installSignalHandlers()

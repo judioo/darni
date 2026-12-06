@@ -36,9 +36,9 @@ struct ProfileCloudStatusGroup: View {
 
     var body: some View {
         SettingsGroup {
-            if model.syncControl == nil {
-                SettingsLabeledRow(label: "iCloud", detail: "Sidebar changes stay on this Mac.") {
-                    Text(CloudKitSyncAvailability.unavailableMessage)
+            if let unavailable = model.syncUnavailableText {
+                SettingsLabeledRow(label: "iCloud", detail: unavailable.place) {
+                    Text(unavailable.headline)
                         .font(.system(size: 12)).foregroundStyle(.secondary)
                 }
             } else {

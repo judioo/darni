@@ -25,7 +25,8 @@ final class Wave25ShellTests: XCTestCase {
         XCTAssertTrue(model.syncEngine is UnavailableSyncEngine)
         XCTAssertNil(model.syncControl)
         XCTAssertNil(model.syncDetails)
-        XCTAssertEqual(model.syncUnavailableReason?.hasPrefix("iCloud sync unavailable in this build"), true)
+        // A test is not the person's own run, which is asked before the signature (security QD-03).
+        XCTAssertEqual(model.syncUnavailableReason, CloudKitSyncAvailability.testCopyReason)
         XCTAssertFalse(model.isSyncEnabled)
         model.setSyncEnabled(true)
         model.syncNow()

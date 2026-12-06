@@ -39,6 +39,7 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     func start(refreshHz: Int, scale: Double) async throws {
+        try ScreenCaptureGate.require()
         let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
         guard let window = content.windows.first(where: { $0.windowID == windowID }) else {
             throw Failure("window \(windowID) is not shareable (off screen?)")

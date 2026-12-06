@@ -2,6 +2,7 @@
 # One heavy job at a time on this Mac. A full `swift test`, an engine build, the WebKit pass,
 # a release build and a performance measurement each take this lock, so they queue instead of
 # running on top of each other (timing flakes at load ~50; one spoiled performance baseline).
+# The jobs that wait get the lock in the order they came (a queue of tickets, below).
 #
 # Usage: scripts/heavy-job.sh [--try] [--timeout S] <name> -- <command…>
 #        scripts/heavy-job.sh --status
@@ -10,19 +11,39 @@
 #
 #   <name> -- <command…>   run the command holding the lock; the lock is freed when the command
 #                          ends or this script is signalled (the signal is passed on to it)
-#   --try                  if the lock is taken, exit 75 instead of waiting
+#   --try                  if the lock is taken, or another job is first in the queue, exit 75
+#                          instead of waiting
 #   --timeout S            wait S seconds, then exit 75
-#   --status               print "free", or who holds the lock, since when and with what command
-#   --hold <name> <s>      take the lock for a window of <s> seconds (a performance slot) and
-#                          return; it is kept until the time runs out or --release <name>. A
-#                          command run as the same <name> runs inside the window, and the window
-#                          does not end while such a command is still running.
+#   --status               print "free", or who holds the lock, since when and with what command;
+#                          then the jobs that wait, in the order they get the lock
+#   --hold <name> <s>      take the lock for a window of <s> seconds (a performance slot, a
+#                          release) and return; it is kept until the time runs out or
+#                          --release <name>. The <s> seconds count from the moment the hold
+#                          gets the lock, not from when it was asked for. A hold has the next
+#                          turn: it waits only for the job that is running and for holds asked
+#                          for before it. A command run as the same <name> runs inside the
+#                          window, wherever it stood in the queue, and the window does not end
+#                          while such a command is still running.
+#                          Ask for the hold before its command gets the lock. A command of the
+#                          same <name> that already has the lock is not a window: the hold waits
+#                          for it to end and then opens a window with nothing in it. End that
+#                          one with --release <name>, or stop the --hold while it still waits.
 #   --release <name>       end a --hold early; only the name that holds it can
 #
 # Waiting is the default; who holds the lock is printed at once and then once a minute.
 # The lock is a directory (mkdir is atomic): ~/Library/Caches/darni-heavy-job.lock, with a file
 # `owner` (pid, name, start time, command). A lock whose pid is gone is stale: the next job
 # takes it over and says so.
+#
+# The queue is the directory beside it, darni-heavy-job.lock.queue. A job that waits takes a
+# ticket there, a file `q.<class>.<number>` (class 0 a hold, 1 a command) with its pid, name and
+# time; the number is one more than the highest there, so a job that frees the lock and asks
+# again stands behind everybody who waited meanwhile. Only the first ticket tries for the lock.
+# A ticket whose pid is gone is removed by whoever stands behind it. A ticket whose job gives no
+# sign of life (it is stopped, or hung) is passed over after DARNI_HEAVY_JOB_ASLEEP seconds and
+# keeps its place for when it wakes. The queue only decides who tries: the lock itself is the
+# same mkdir as before, so a checkout with the older script (no queue) still shares the lock
+# safely; its jobs just do not stand in line (--status says so of a holder).
 #
 # Nesting: the command runs with DARNI_HEAVY_JOB_HELD=<name>. With that variable set, this
 # script runs its command directly, so a script that holds the lock can call another script
@@ -35,12 +56,17 @@
 #   heavy_job_end              # also run at exit, when the script has no EXIT trap of its own
 #
 # Environment: DARNI_HEAVY_JOB_LOCK    another lock path (tests never touch the real one)
-#              DARNI_HEAVY_JOB_POLL    seconds between tries while waiting (default 1)
+#              DARNI_HEAVY_JOB_POLL    seconds between tries while waiting (default 1); with
+#                                      the queue a shorter one wins nothing over other jobs
 #              DARNI_HEAVY_JOB_REPORT  seconds between "waiting for" lines (default 60)
+#              DARNI_HEAVY_JOB_ASLEEP  seconds without a sign of life after which a waiting
+#                                      job is passed over (default 30)
 # Exit status: the command's own; 75 the lock was not obtained (--try, --timeout);
 #              64 wrong usage; 1 --release refused.
 
 _hj_lock() { printf '%s' "${DARNI_HEAVY_JOB_LOCK:-$HOME/Library/Caches/darni-heavy-job.lock}"; }
+# Beside the lock, not in it: a job that frees the lock removes the whole lock directory.
+_hj_queue() { printf '%s.queue' "$(_hj_lock)"; }
 _hj_say() { echo "heavy-job: $*" >&2; }
 
 # _hj_field KEY FILE: the value of KEY in an owner file (read as text, never run).
@@ -96,6 +122,7 @@ _hj_write_owner() {
     printf 'until=%s\n' "$4"
     printf 'token=%s\n' "$5"
     printf 'command=%s\n' "$command"
+    printf 'queue=1\n'   # written by a script that stands in the queue
   } >"$new" 2>/dev/null && mv -f "$new" "$lock/owner" 2>/dev/null
 }
 
@@ -125,26 +152,152 @@ _hj_joined() {
   return 1
 }
 
-# _hj_take NAME KIND UNTIL COMMAND: one try. 0 the lock is ours (_HJ_TOKEN names it); 3 we run
-# inside a hold of the same name; 1 somebody else has it.
+# The queue. _HJ_TICKET is this job's ticket while it waits; beat.<ticket> beside it is
+# rewritten at every try, and its age says whether the job is still trying.
+_hj_beat() { printf '%s/beat.%s' "${1%/*}" "${1##*/}"; }
+
+_hj_ticket_describe() {
+  local what="pid"
+  [[ "$(_hj_field kind "$1")" != hold ]] || what="a hold, pid"
+  echo "$(_hj_field name "$1") ($what $(_hj_field pid "$1")), waiting since $(_hj_field since "$1")"
+}
+
+# _hj_asleep TICKET: its job has given no sign of life for too long (a job that polls slowly is
+# given that much longer).
+_hj_asleep() {
+  local age limit="${DARNI_HEAVY_JOB_ASLEEP:-30}" poll
+  [[ $limit =~ ^[0-9]+$ ]] || limit=30
+  age="$(_hj_age "$(_hj_beat "$1")")"
+  (( age > limit )) || return 1
+  poll="$(_hj_field poll "$1")"
+  poll="${poll%%.*}"
+  [[ $poll =~ ^[0-9]+$ ]] || poll=0
+  (( age > limit + 2 * poll ))
+}
+
+# _hj_enqueue NAME KIND: a ticket at the back of its class. The ticket is written beside the
+# queue's tickets and linked into place: ln fails if the number is taken, and a ticket is whole
+# from the moment it is there.
+_hj_enqueue() {
+  local name="$1" class=1 queue new file last ticket tries=0
+  [[ $2 != hold ]] || class=0
+  queue="$(_hj_queue)"
+  mkdir -p "$queue" 2>/dev/null || return 1
+  new="$queue/new.$$"
+  {
+    printf 'pid=%s\n' "$$"
+    printf 'pstart=%s\n' "$(_hj_pstart "$$")"
+    printf 'name=%s\n' "$name"
+    printf 'kind=%s\n' "$2"
+    printf 'since=%s\n' "$(date '+%Y-%m-%d %H:%M:%S')"
+    printf 'poll=%s\n' "${DARNI_HEAVY_JOB_POLL:-1}"
+  } >"$new" 2>/dev/null || return 1
+  while (( tries++ < 200 )); do
+    last=""
+    for file in "$queue/q.$class".*; do [[ ! -e $file ]] || last="$file"; done
+    last="${last##*.}"
+    [[ $last =~ ^[0-9]+$ ]] || last=0
+    ticket="$(printf '%s/q.%s.%010d' "$queue" "$class" $(( 10#$last + 1 )))"
+    # Named before it is there: a signal in between would leave a ticket nobody gives back.
+    _HJ_TICKET="$ticket"
+    echo "$SECONDS" >"$(_hj_beat "$ticket")" 2>/dev/null || true
+    if ln "$new" "$ticket" 2>/dev/null; then
+      rm -f "$new"
+      return 0
+    fi
+  done
+  _HJ_TICKET=""
+  rm -f "$new"
+  return 1
+}
+
+# Gives the ticket back, and what a signal in the middle of _hj_enqueue left behind. Never
+# another job's ticket: _hj_enqueue names a number before it has it, and a number can have been
+# given out again.
+_hj_dequeue() {
+  local ticket="${_HJ_TICKET:-}" queue pid
+  _HJ_TICKET=""
+  queue="$(_hj_queue)"
+  [[ ! -e "$queue/new.$$" ]] || rm -f "$queue/new.$$" 2>/dev/null || true
+  [[ -n $ticket ]] || return 0
+  pid="$(_hj_field pid "$ticket")"
+  [[ -z $pid || $pid == "$$" ]] || return 0
+  rm -f "$ticket" "$(_hj_beat "$ticket")" 2>/dev/null || true
+}
+
+# _hj_turn NAME KIND: 0 it is this job's turn to try for the lock; 1 _HJ_AHEAD is the ticket
+# that goes first. Tickets sort in the order of their turns: holds, then commands, each by
+# number. A job that could get no ticket tries for the lock as the older script did.
+_hj_turn() {
+  local file
+  _HJ_AHEAD=""
+  if [[ -z ${_HJ_TICKET:-} || ! -e $_HJ_TICKET ]]; then
+    _hj_enqueue "$1" "$2" || { _HJ_TICKET=""; return 0; }
+  fi
+  echo "$SECONDS" >"$(_hj_beat "$_HJ_TICKET")" 2>/dev/null || true
+  for file in "$(_hj_queue)"/q.*; do
+    [[ $file != "$_HJ_TICKET" ]] || return 0
+    [[ -n "$(_hj_field pid "$file")" ]] || continue   # gone since the list was made
+    if ! _hj_alive "$file"; then
+      rm -f "$file" "$(_hj_beat "$file")" 2>/dev/null || true
+      continue
+    fi
+    ! _hj_asleep "$file" || continue
+    _HJ_AHEAD="$file"
+    return 1
+  done
+  return 0
+}
+
+# What stands between this job and the lock, for the lines it prints.
+_hj_blocked_by() {
+  local lock ahead="${_HJ_AHEAD:-}"
+  lock="$(_hj_lock)"
+  if [[ -d $lock || -z $ahead ]]; then
+    echo "taken by $(_hj_describe "$lock/owner")"
+  else
+    echo "kept for $(_hj_ticket_describe "$ahead"), first in the queue"
+  fi
+}
+
+# _hj_join NAME: mark this job as running inside the hold that has the lock (the caller has seen
+# that the holder is alive). 0 joined; 1 the lock is not a hold of that name, or it just ended.
+_hj_join() {
+  local lock owner token
+  lock="$(_hj_lock)"
+  owner="$lock/owner"
+  [[ "$(_hj_field kind "$owner")" == hold && "$(_hj_field name "$owner")" == "$1" ]] || return 1
+  token="$(_hj_field token "$owner")"
+  _hj_pstart "$$" >"$lock/join.$$" 2>/dev/null || return 1
+  # The hold may have ended between the look and the mark.
+  if [[ "$(_hj_field token "$owner")" != "$token" ]]; then rm -f "$lock/join.$$"; return 1; fi
+  return 0
+}
+
+# _hj_own NAME KIND SECONDS TOKEN COMMAND: the owner file of a lock just taken. A hold's window
+# of SECONDS starts here, when it has the lock: _HJ_UNTIL is its end.
+_hj_own() {
+  _HJ_UNTIL=""
+  [[ -z $3 ]] || _HJ_UNTIL=$(( $(date +%s) + $3 ))
+  _hj_write_owner "$$" "$1" "$2" "$_HJ_UNTIL" "$4" "$5"
+}
+
+# _hj_take NAME KIND SECONDS COMMAND: one try. 0 the lock is ours (_HJ_TOKEN names it); 3 we run
+# inside a hold of the same name; 1 somebody else has it. SECONDS is a hold's length, else empty.
 _hj_take() {
-  local name="$1" kind="$2" until="$3" command="$4" lock owner token
+  local name="$1" kind="$2" seconds="$3" command="$4" lock owner token
   lock="$(_hj_lock)"
   owner="$lock/owner"
   token="$$.$RANDOM.$(date +%s)"
   mkdir -p "$(dirname "$lock")" 2>/dev/null || true
   if mkdir "$lock" 2>/dev/null; then
-    _hj_write_owner "$$" "$name" "$kind" "$until" "$token" "$command" || return 1
+    _hj_own "$name" "$kind" "$seconds" "$token" "$command" || return 1
     _HJ_TOKEN="$token"
     return 0
   fi
   if [[ -f $owner ]]; then
     if _hj_alive "$owner"; then
-      [[ $kind == run && "$(_hj_field kind "$owner")" == hold && "$(_hj_field name "$owner")" == "$name" ]] || return 1
-      token="$(_hj_field token "$owner")"
-      _hj_pstart "$$" >"$lock/join.$$" 2>/dev/null || return 1
-      # The hold may have ended between the look and the mark.
-      if [[ "$(_hj_field token "$owner")" != "$token" ]]; then rm -f "$lock/join.$$"; return 1; fi
+      [[ $kind == run ]] && _hj_join "$name" || return 1
       return 3
     fi
   elif [[ "$(_hj_age "$lock")" -lt 10 ]]; then
@@ -163,30 +316,49 @@ _hj_take() {
     _hj_say "took over a stale lock that named no owner"
   fi
   rm -f "$lock"/join.* 2>/dev/null || true
-  _hj_write_owner "$$" "$name" "$kind" "$until" "$token" "$command" || { rmdir "$lock/takeover" 2>/dev/null || true; return 1; }
+  _hj_own "$name" "$kind" "$seconds" "$token" "$command" || { rmdir "$lock/takeover" 2>/dev/null || true; return 1; }
   rmdir "$lock/takeover" 2>/dev/null || true
   _HJ_TOKEN="$token"
   return 0
 }
 
-# _hj_wait NAME KIND UNTIL COMMAND: _hj_take until it is 0 or 3; 75 on --try or --timeout.
+# _hj_wait NAME KIND SECONDS COMMAND: waits in the queue and tries for the lock at its turn, until
+# _hj_take is 0 or 3; 75 on --try or --timeout. A command also looks at every try whether a
+# hold of its own name has the lock: it runs inside that window from any place in the queue.
 _hj_wait() {
-  local began=$SECONDS report=0 status lock
+  local began=$SECONDS report=0 status lock name="$1" kind="$2" queued
   lock="$(_hj_lock)"
   while :; do
-    if _hj_take "$@"; then status=0; else status=$?; fi
-    [[ $status == 1 ]] || return "$status"
+    status=1
+    if _hj_turn "$name" "$kind"; then
+      if _hj_take "$@"; then status=0; else status=$?; fi
+    elif [[ $kind == run && "$(_hj_field kind "$lock/owner")" == hold && "$(_hj_field name "$lock/owner")" == "$name" ]] \
+      && _hj_alive "$lock/owner" && _hj_join "$name"; then
+      status=3
+    fi
+    if [[ $status != 1 ]]; then
+      _hj_dequeue
+      return "$status"
+    fi
     if [[ ${_HJ_TRY:-0} == 1 ]]; then
-      _hj_say "the lock is taken by $(_hj_describe "$lock/owner"); not waiting (--try)"
+      _hj_say "the lock is $(_hj_blocked_by); not waiting (--try)"
+      _hj_dequeue
       return 75
     fi
     # SECONDS counts whole seconds, so "more than" is what makes the wait at least that long.
     if [[ -n ${_HJ_TIMEOUT:-} ]] && (( _HJ_TIMEOUT == 0 || SECONDS - began > _HJ_TIMEOUT )); then
-      _hj_say "still taken by $(_hj_describe "$lock/owner") after ${_HJ_TIMEOUT}s; giving up (--timeout)"
+      _hj_say "still $(_hj_blocked_by) after ${_HJ_TIMEOUT}s; giving up (--timeout)"
+      _hj_dequeue
       return 75
     fi
     if (( SECONDS >= report )); then
-      _hj_say "$1 is waiting for $(_hj_describe "$lock/owner")"
+      queued=""
+      [[ ! -d $lock || -z ${_HJ_AHEAD:-} ]] || queued="; next in the queue is $(_hj_ticket_describe "$_HJ_AHEAD")"
+      if [[ -d $lock || -z ${_HJ_AHEAD:-} ]]; then
+        _hj_say "$name is waiting for $(_hj_describe "$lock/owner")$queued"
+      else
+        _hj_say "$name is waiting for $(_hj_ticket_describe "$_HJ_AHEAD"), first in the queue"
+      fi
       report=$(( SECONDS + ${DARNI_HEAVY_JOB_REPORT:-60} ))
     fi
     sleep "${DARNI_HEAVY_JOB_POLL:-1}"
@@ -229,12 +401,14 @@ heavy_job_end() {
   unset DARNI_HEAVY_JOB_HELD
 }
 
-_hj_usage() { sed -n '2,41p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+# The comment at the top of this file, to its last line.
+_hj_usage() { awk 'NR > 1 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "${BASH_SOURCE[0]}"; }
 
 _hj_run() {
   local name="$1" status child signalled=0
   shift
   if [[ -n ${DARNI_HEAVY_JOB_HELD:-} ]]; then exec "$@"; fi
+  trap _hj_dequeue EXIT   # a waiter that is stopped gives its ticket back
   if _hj_wait "$name" run "" "$*"; then status=0; else status=$?; fi
   case "$status" in
     0) _HJ_STATE=lock ;;
@@ -263,9 +437,10 @@ _hj_run() {
 _hj_hold() {
   local name="$1" seconds="$2" until status keeper lock
   lock="$(_hj_lock)"
-  until=$(( $(date +%s) + seconds ))
-  if _hj_wait "$name" hold "$until" "a hold of ${seconds}s"; then status=0; else status=$?; fi
+  trap _hj_dequeue EXIT
+  if _hj_wait "$name" hold "$seconds" "a hold of ${seconds}s"; then status=0; else status=$?; fi
   [[ $status == 0 ]] || exit "$status"
+  until="$_HJ_UNTIL"   # counted from the moment the lock was taken
   # A keeper process owns the lock from here: it frees it when the time is up or on --release.
   "$_HJ_SELF" --keeper "$_HJ_TOKEN" "$until" </dev/null >/dev/null 2>&1 &
   keeper=$!
@@ -290,7 +465,7 @@ _hj_keeper() {
 }
 
 _hj_status() {
-  local lock owner
+  local lock owner file place=0 note
   lock="$(_hj_lock)"
   owner="$lock/owner"
   if [[ ! -d $lock ]]; then
@@ -299,7 +474,16 @@ _hj_status() {
     echo "free (a stale lock is left: $(_hj_field name "$owner"), pid $(_hj_field pid "$owner"), is gone; the next job takes it over)"
   else
     echo "held by $(_hj_describe "$owner")"
+    [[ ! -f $owner || -n "$(_hj_field queue "$owner")" ]] \
+      || echo "  (taken without a ticket, by an older heavy-job.sh: that checkout's jobs do not stand in the queue)"
   fi
+  for file in "$(_hj_queue)"/q.*; do
+    [[ -e $file ]] && _hj_alive "$file" || continue
+    (( place++ > 0 )) || echo "waiting, in this order:"
+    note=""
+    ! _hj_asleep "$file" || note=" (no sign of life for $(_hj_age "$(_hj_beat "$file")")s: passed over until it wakes)"
+    echo "  $place. $(_hj_ticket_describe "$file")$note"
+  done
 }
 
 _hj_end_hold() {

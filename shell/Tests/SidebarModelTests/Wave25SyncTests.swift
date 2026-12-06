@@ -749,7 +749,8 @@ final class Wave25SyncGatingTests: XCTestCase {
         let engine = await CloudKitSyncAvailability.makeEngine(stateFileURL: FileManager.default.temporaryDirectory.appendingPathComponent("rearc-w25-unused.json"))
         XCTAssertTrue(engine is UnavailableSyncEngine)
         guard case .unavailable(let reason) = engine.status else { return XCTFail("\(engine.status)") }
-        XCTAssertTrue(reason.hasPrefix(CloudKitSyncAvailability.unavailableMessage))
+        // A test is not the person's own run: that is asked before the signature (security QD-03).
+        XCTAssertEqual(reason, CloudKitSyncAvailability.testCopyReason)
         XCTAssertFalse(FileManager.default.fileExists(atPath: FileManager.default.temporaryDirectory.appendingPathComponent("rearc-w25-unused.json").path))
     }
 
@@ -759,12 +760,12 @@ final class Wave25SyncGatingTests: XCTestCase {
             "com.apple.developer.icloud-container-identifiers": [container],
             "com.apple.developer.icloud-services": ["CloudKit"],
         ]
-        XCTAssertEqual(CloudKitSyncAvailability.check(configuredContainer: container) { full[$0] }, .available(containerIdentifier: container))
-        guard case .unavailable = CloudKitSyncAvailability.check(configuredContainer: nil, entitlement: { full[$0] }) else { return XCTFail() }
-        guard case .unavailable = CloudKitSyncAvailability.check(configuredContainer: "iCloud.other", entitlement: { full[$0] }) else { return XCTFail() }
+        XCTAssertEqual(CloudKitSyncAvailability.check(configuredContainer: container, personsOwnRun: true) { full[$0] }, .available(containerIdentifier: container))
+        guard case .unavailable = CloudKitSyncAvailability.check(configuredContainer: nil, personsOwnRun: true, entitlement: { full[$0] }) else { return XCTFail() }
+        guard case .unavailable = CloudKitSyncAvailability.check(configuredContainer: "iCloud.other", personsOwnRun: true, entitlement: { full[$0] }) else { return XCTFail() }
         let noService: [String: Any] = ["com.apple.developer.icloud-container-identifiers": [container]]
-        guard case .unavailable = CloudKitSyncAvailability.check(configuredContainer: container, entitlement: { noService[$0] }) else { return XCTFail() }
-        guard case .unavailable = CloudKitSyncAvailability.check(configuredContainer: container, entitlement: { _ in nil }) else { return XCTFail() }
+        guard case .unavailable = CloudKitSyncAvailability.check(configuredContainer: container, personsOwnRun: true, entitlement: { noService[$0] }) else { return XCTFail() }
+        guard case .unavailable = CloudKitSyncAvailability.check(configuredContainer: container, personsOwnRun: true, entitlement: { _ in nil }) else { return XCTFail() }
     }
 
     func testSettingsTextForEachPhase() {
