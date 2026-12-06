@@ -239,6 +239,9 @@ final class BrowserViewModel {
     /// Counts, for each window, the times its shown page was asked to take a keyboard nobody
     /// has: only the latest ask of a window still hands it over (`shownPageTakesKeyboardNobodyHas`).
     @ObservationIgnored var pageKeyboardAsks: [SidebarWindowID?: Int] = [:]
+    /// The page's claim on the keyboard after Return in a private window's address field, by
+    /// the window's id, for as long as it stands (`pageKeepsKeyboardAfterSubmit`).
+    @ObservationIgnored var submittedPageKeyboards: [UUID: SubmittedPageKeyboard] = [:]
     /// What each browser window showed when its page was last asked (`shownPageFollowsSelection`);
     /// nil inside for a window that showed nothing.
     @ObservationIgnored var keyboardShownItems: [SidebarWindowID?: UUID?] = [:]
@@ -854,9 +857,6 @@ final class BrowserViewModel {
     /// The app's key window, for commands that go to a private window when
     /// one is key (`keyPrivateWindow`). A test gives its own.
     @ObservationIgnored var keyWindowProvider: () -> NSWindow? = { NSApp?.keyWindow }
-    /// The last event the app took from its queue: what the person did last, where a rule
-    /// stands back once they have done something (`pageKeepsKeyboardAfterSubmit`).
-    @ObservationIgnored var lastEventProvider: () -> NSEvent? = { NSApp?.currentEvent }
     private var didRestoreLittleArcWindows = false
 
     var boostEditorDraftByTab: [Tab.ID: BoostEditorDraft] = [:]

@@ -185,42 +185,157 @@ final class PrivateReturnFocusTests: XCTestCase {
         settle(Double(BrowserViewModel.pageKeyboardAttempts) * BrowserViewModel.pageKeyboardInterval + 0.5)
     }
 
-    private func inputEvent(_ type: NSEvent.EventType, at timestamp: TimeInterval) throws -> NSEvent {
+    /// An event as the app gets it from its queue, in no window: the app's local monitors
+    /// see it, and nothing of the test's takes it.
+    private func event(_ type: NSEvent.EventType) throws -> NSEvent {
+        let now = ProcessInfo.processInfo.systemUptime
         if type == .keyDown || type == .keyUp {
-            return try XCTUnwrap(NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: timestamp, windowNumber: 0,
+            return try XCTUnwrap(NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: now, windowNumber: 0,
                                                   context: nil, characters: "a", charactersIgnoringModifiers: "a", isARepeat: false, keyCode: 0))
         }
-        return try XCTUnwrap(NSEvent.mouseEvent(with: type, location: .zero, modifierFlags: [], timestamp: timestamp, windowNumber: 0,
+        return try XCTUnwrap(NSEvent.mouseEvent(with: type, location: .zero, modifierFlags: [], timestamp: now, windowNumber: 0,
                                                 context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
     }
 
-    /// The field gets the keyboard back by nobody's doing while the address loads (the engine
-    /// hid the page view that had it, and AppKit took the next key view): the page has it again.
-    func testTheFieldTakingTheKeyboardByItselfAfterReturnGivesItBackToThePage() throws {
-        let opened = try openedAfterReturn()
-        let taken = opened.takenBack
-        XCTAssertTrue(opened.host.makeFirstResponder(try field(in: opened)))
-        XCTAssertTrue(PrivateAddressFieldProbe.hasKeyboard(in: opened.host))
-
-        XCTAssertTrue(TestWait.until("the page has the keyboard again", timeout: 5) { opened.pageHasKeyboard },
-                      "the keyboard stayed with \(opened.holder)")
-        XCTAssertEqual(opened.privateWindow.keyboardReturnsToPage, taken + 1, "counted, for the self-test's record")
-        waitOutTheClaim()
-        XCTAssertTrue(opened.pageHasKeyboard, "and it stays there: the keyboard ended with \(opened.holder)")
+    /// What the person does, through the app's own dispatch, as fast as a tap: every event
+    /// of `types` in one turn, with no look of the claim between them.
+    private func send(_ types: [NSEvent.EventType]) throws {
+        for type in types { NSApp.sendEvent(try event(type)) }
     }
 
-    /// What AppKit does when the view that has the keyboard is hidden, which is what the
-    /// engine does to the old page's view when a load commits: it gives the keyboard to the
-    /// next key view, here the address field. The page has it again once its view is back.
+    /// The engine hides the page view that has the keyboard, as it does to the old page's
+    /// view when a load commits. AppKit then gives the keyboard to the next key view, which
+    /// is the address field.
+    private func hidePageView(_ opened: Opened, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(opened.pageHasKeyboard, "the page has the keyboard", file: file, line: line)
+        opened.page.isHidden = true
+        XCTAssertTrue(PrivateAddressFieldProbe.hasKeyboard(in: opened.host),
+                      "AppKit gave the hidden view's keyboard to \(opened.holder)", file: file, line: line)
+    }
+
+    /// The claim took the keyboard from the address field for the page, once, and the page
+    /// has it when its view is back.
+    private func expectThePageGotTheKeyboardBack(_ opened: Opened, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(TestWait.until("the keyboard is taken from the address field", timeout: 5, file: file, line: line) {
+            opened.privateWindow.keyboardReturnsToPage == opened.takenBack + 1
+        }, "the keyboard stayed with \(opened.holder)", file: file, line: line)
+        opened.page.isHidden = false
+        XCTAssertTrue(TestWait.until("the page has the keyboard again", timeout: 5, file: file, line: line) { opened.pageHasKeyboard },
+                      "the keyboard is with \(opened.holder)", file: file, line: line)
+        XCTAssertEqual(opened.privateWindow.keyboardReturnsToPage, opened.takenBack + 1, file: file, line: line)
+    }
+
+    /// The claim is over and watches nothing; the address field kept the keyboard.
+    private func expectTheFieldKeptTheKeyboard(_ opened: Opened, _ why: String, file: StaticString = #filePath, line: UInt = #line) {
+        waitOutTheClaim()
+        XCTAssertTrue(PrivateAddressFieldProbe.hasKeyboard(in: opened.host), "\(why): the keyboard is with \(opened.holder)", file: file, line: line)
+        XCTAssertEqual(opened.privateWindow.keyboardReturnsToPage, opened.takenBack, "\(why): the keyboard was taken from the field", file: file, line: line)
+        XCTAssertNil(opened.model.submittedPageKeyboards[opened.privateWindow.id], "\(why): the claim is over", file: file, line: line)
+    }
+
+    /// The claim stands from Return and watches the person's keys and buttons for all of
+    /// its life; when its time is up it watches nothing.
+    func testTheClaimWatchesFromReturnUntilItEnds() throws {
+        let opened = try openedAfterReturn()
+        let claim = try XCTUnwrap(opened.model.submittedPageKeyboards[opened.privateWindow.id], "a claim stands after Return")
+        XCTAssertTrue(claim.isWatching)
+        XCTAssertFalse(claim.personActed)
+        waitOutTheClaim()
+        XCTAssertFalse(opened.privateWindow.engine.isLoading, "about:blank is loaded")
+        XCTAssertNil(opened.model.submittedPageKeyboards[opened.privateWindow.id], "its time is up")
+        XCTAssertFalse(claim.isWatching, "and its monitor is gone")
+        XCTAssertFalse(claim.personActed)
+    }
+
+    /// The keyboard of a page view the engine hid goes to the address field by AppKit's
+    /// doing, with no act of the person's: the page has it again.
     func testAPageViewHiddenWhileItHasTheKeyboardGetsItBack() throws {
         let opened = try openedAfterReturn()
-        opened.page.isHidden = true
-        XCTAssertFalse(opened.pageHasKeyboard, "AppKit took the keyboard from the hidden view")
-        let after = opened.holder
-        opened.page.isHidden = false
+        hidePageView(opened)
+        expectThePageGotTheKeyboardBack(opened)
+    }
 
-        XCTAssertTrue(TestWait.until("the page has the keyboard again", timeout: 5) { opened.pageHasKeyboard },
-                      "AppKit gave the keyboard to \(after), and it stayed with \(opened.holder)")
+    /// Security PRF-01. A tap in the address field while the address loads: the button goes
+    /// down and up between two looks of the claim, and the pointer may move after. The claim
+    /// is over for good at the button down. Whatever then puts the keyboard in the field,
+    /// even the engine hiding the page's view, it stays there, and what is typed is the field's.
+    func testATapOrAQuickKeyAfterReturnEndsTheClaimForGood() throws {
+        let acts: [(String, [NSEvent.EventType])] = [
+            ("a button down and up", [.leftMouseDown, .leftMouseUp]),
+            ("a button down and up, then the pointer moves", [.leftMouseDown, .leftMouseUp, .mouseMoved]),
+            ("a key down and up", [.keyDown, .keyUp]),
+            ("the other button", [.rightMouseDown, .rightMouseUp]),
+            ("a third button", [.otherMouseDown, .otherMouseUp, .mouseMoved]),
+        ]
+        for (what, types) in acts {
+            let opened = try openedAfterReturn()
+            let claim = try XCTUnwrap(opened.model.submittedPageKeyboards[opened.privateWindow.id], what)
+            try send(types)
+            XCTAssertTrue(claim.personActed, "\(what) is the person's act")
+            XCTAssertFalse(claim.isWatching, "\(what): the claim watches nothing more")
+            hidePageView(opened)
+            expectTheFieldKeptTheKeyboard(opened, what)
+        }
+    }
+
+    /// The same with the keyboard put in the field by the click itself, the page's view still there.
+    func testAClickInTheFieldAfterReturnKeepsTheKeyboardThere() throws {
+        let opened = try openedAfterReturn()
+        try send([.leftMouseDown, .leftMouseUp, .mouseMoved])
+        XCTAssertTrue(opened.host.makeFirstResponder(try field(in: opened)))
+        expectTheFieldKeptTheKeyboard(opened, "a click in the field")
+    }
+
+    /// What is no act of the person's leaves the claim standing: a pointer that moves, a key
+    /// or a button that goes up with no press after Return.
+    func testWhatIsNoActOfThePersonsLeavesTheClaimStanding() throws {
+        let opened = try openedAfterReturn()
+        let claim = try XCTUnwrap(opened.model.submittedPageKeyboards[opened.privateWindow.id])
+        try send([.mouseMoved, .leftMouseUp, .keyUp, .mouseMoved])
+        XCTAssertFalse(claim.personActed)
+        XCTAssertTrue(claim.isWatching)
+        hidePageView(opened)
+        expectThePageGotTheKeyboardBack(opened)
+    }
+
+    func testOnlyAKeyOrAButtonGoingDownIsThePersonsAct() {
+        let acts = SubmittedPageKeyboard.acts
+        for type in [NSEvent.EventType.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown] {
+            XCTAssertTrue(acts.contains(NSEvent.EventTypeMask(type: type)), "\(type.rawValue)")
+        }
+        for type in [NSEvent.EventType.keyUp, .leftMouseUp, .rightMouseUp, .otherMouseUp, .mouseMoved, .leftMouseDragged, .scrollWheel, .flagsChanged] {
+            XCTAssertFalse(acts.contains(NSEvent.EventTypeMask(type: type)), "\(type.rawValue) puts the keyboard nowhere")
+        }
+    }
+
+    /// A claim that ended takes no note of anything, and one act ends a claim for good.
+    func testAnEndedClaimWatchesNothing() throws {
+        let claim = SubmittedPageKeyboard(ask: 1, focusRequest: 0)
+        XCTAssertFalse(claim.isWatching, "not before Return")
+        claim.watch()
+        XCTAssertTrue(claim.isWatching)
+        claim.end()
+        XCTAssertFalse(claim.isWatching)
+        try send([.keyDown, .leftMouseDown])
+        XCTAssertFalse(claim.personActed, "its monitor is removed")
+        claim.watch()
+        try send([.keyDown])
+        XCTAssertTrue(claim.personActed)
+        XCTAssertFalse(claim.isWatching, "one act ends it")
+        claim.watch()
+        XCTAssertFalse(claim.isWatching, "for good")
+    }
+
+    /// A field that gets the keyboard after the Return's own aftermath, with the page's view
+    /// still there and no key or button pressed, was given it by the person some other way
+    /// (VoiceOver): it keeps it.
+    func testAFieldThatTakesTheKeyboardWhileThePageViewStaysKeepsIt() throws {
+        let opened = try openedAfterReturn()
+        settle(Double(BrowserViewModel.submittedFieldLooks) * BrowserViewModel.pageKeyboardInterval + 0.2)
+        XCTAssertTrue(opened.pageHasKeyboard)
+        XCTAssertNotNil(opened.model.submittedPageKeyboards[opened.privateWindow.id], "the claim still stands")
+        XCTAssertTrue(opened.host.makeFirstResponder(try field(in: opened)))
+        expectTheFieldKeptTheKeyboard(opened, "the page's view is still there")
     }
 
     /// Nobody has the keyboard after the page had it (its view left the window for a moment):
@@ -234,55 +349,15 @@ final class PrivateReturnFocusTests: XCTestCase {
                       "the keyboard stayed with \(opened.holder)")
     }
 
-    /// A click or a key after Return is the person's: the field they clicked keeps the keyboard.
-    func testAClickInTheFieldAfterReturnKeepsTheKeyboardThere() throws {
-        for type in [NSEvent.EventType.leftMouseDown, .keyDown] {
-            let opened = try openedAfterReturn()
-            let event = try inputEvent(type, at: ProcessInfo.processInfo.systemUptime + 1)
-            opened.model.lastEventProvider = { event }
-            XCTAssertTrue(opened.host.makeFirstResponder(try field(in: opened)))
-
-            waitOutTheClaim()
-            XCTAssertTrue(PrivateAddressFieldProbe.hasKeyboard(in: opened.host), "after \(type.rawValue) the keyboard is with \(opened.holder)")
-            XCTAssertEqual(opened.privateWindow.keyboardReturnsToPage, opened.takenBack)
-        }
-    }
-
-    /// The Return itself, its key going up and a pointer that moves are not the person
-    /// putting the keyboard somewhere: the page still gets it back.
-    func testWhatIsNoActOfThePersonsLeavesTheClaimStanding() throws {
-        let opened = try openedAfterReturn()
-        let moved = try inputEvent(.mouseMoved, at: ProcessInfo.processInfo.systemUptime + 1)
-        opened.model.lastEventProvider = { moved }
-        XCTAssertTrue(opened.host.makeFirstResponder(try field(in: opened)))
-
-        XCTAssertTrue(TestWait.until("the page has the keyboard again", timeout: 5) { opened.pageHasKeyboard },
-                      "the keyboard stayed with \(opened.holder)")
-    }
-
-    func testOnlyAKeyOrAButtonPressedAfterReturnIsThePersonsAct() throws {
-        let since = 100.0
-        XCTAssertFalse(BrowserViewModel.personActed(nil, since: since), "no event at all")
-        for type in [NSEvent.EventType.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown] {
-            XCTAssertTrue(BrowserViewModel.personActed(try inputEvent(type, at: since + 0.01), since: since), "\(type.rawValue) after Return")
-            XCTAssertFalse(BrowserViewModel.personActed(try inputEvent(type, at: since), since: since), "\(type.rawValue) at Return: the Return itself")
-            XCTAssertFalse(BrowserViewModel.personActed(try inputEvent(type, at: since - 1), since: since), "\(type.rawValue) before Return")
-        }
-        for type in [NSEvent.EventType.keyUp, .leftMouseUp, .mouseMoved, .leftMouseDragged] {
-            XCTAssertFalse(BrowserViewModel.personActed(try inputEvent(type, at: since + 0.01), since: since), "\(type.rawValue) moves no keyboard")
-        }
-    }
-
-    /// ⌘L after Return: the field has the keyboard and keeps it.
+    /// ⌘L after Return: the field has the keyboard and keeps it, whatever the page's view does.
     func testCommandLAfterReturnKeepsTheKeyboardInTheField() throws {
         let opened = try openedAfterReturn()
         opened.model.focusPrivateAddress(in: opened.privateWindow)
 
         XCTAssertTrue(TestWait.until("⌘L put the keyboard in the address field", timeout: 5) { PrivateAddressFieldProbe.hasKeyboard(in: opened.host) },
                       "after ⌘L the keyboard is with \(opened.holder)")
-        waitOutTheClaim()
-        XCTAssertTrue(PrivateAddressFieldProbe.hasKeyboard(in: opened.host), "the keyboard ended with \(opened.holder)")
-        XCTAssertEqual(opened.privateWindow.keyboardReturnsToPage, opened.takenBack)
+        opened.page.isHidden = true
+        expectTheFieldKeptTheKeyboard(opened, "⌘L")
     }
 
     /// Whoever else has the keyboard keeps it, as before: a field that is not the address field.
@@ -296,29 +371,40 @@ final class PrivateReturnFocusTests: XCTestCase {
         waitOutTheClaim()
         XCTAssertTrue(other.currentEditor() != nil && opened.host.firstResponder === other.currentEditor(),
                       "the keyboard ended with \(opened.holder)")
+        XCTAssertNil(opened.model.submittedPageKeyboards[opened.privateWindow.id])
     }
 
-    /// The claim ends with its ask when the address is no longer loading: the keyboard is
-    /// taken from nobody later on.
+    /// The claim ends when its time is up and the address is no longer loading: the keyboard
+    /// is taken from the field no more, even when the page's view goes.
     func testTheClaimEndsWhenItsTimeIsUp() throws {
         let opened = try openedAfterReturn()
         waitOutTheClaim()
         XCTAssertFalse(opened.privateWindow.engine.isLoading, "about:blank is loaded")
-        XCTAssertTrue(opened.host.makeFirstResponder(try field(in: opened)))
-
-        waitOutTheClaim()
-        XCTAssertTrue(PrivateAddressFieldProbe.hasKeyboard(in: opened.host), "the keyboard is with \(opened.holder)")
-        XCTAssertEqual(opened.privateWindow.keyboardReturnsToPage, opened.takenBack)
+        hidePageView(opened)
+        expectTheFieldKeptTheKeyboard(opened, "the claim's time is up")
     }
 
-    /// A closed window asks for nothing more.
+    /// A closed window's claim ends with it, at once, and watches nothing more.
     func testAClosedWindowsClaimEnds() throws {
         let opened = try openedAfterReturn()
+        let claim = try XCTUnwrap(opened.model.submittedPageKeyboards[opened.privateWindow.id])
         opened.model.privateWindowClosed(opened.privateWindow.id)
-        XCTAssertTrue(opened.host.makeFirstResponder(try field(in: opened)))
+        XCTAssertNil(opened.model.submittedPageKeyboards[opened.privateWindow.id])
+        XCTAssertFalse(claim.isWatching)
+        hidePageView(opened)
+        expectTheFieldKeptTheKeyboard(opened, "the window closed")
+    }
 
-        waitOutTheClaim()
-        XCTAssertEqual(opened.privateWindow.keyboardReturnsToPage, opened.takenBack, "the keyboard is with \(opened.holder)")
+    /// A second Return in the window starts a claim of its own, and the first watches nothing more.
+    func testASecondReturnStartsItsOwnClaim() throws {
+        let opened = try openedAfterReturn()
+        let first = try XCTUnwrap(opened.model.submittedPageKeyboards[opened.privateWindow.id])
+        opened.privateWindow.addressText = "about:blank"
+        opened.model.submitPrivateAddress(in: opened.privateWindow)
+        let second = try XCTUnwrap(opened.model.submittedPageKeyboards[opened.privateWindow.id])
+        XCTAssertFalse(first === second)
+        XCTAssertFalse(first.isWatching)
+        XCTAssertTrue(second.isWatching)
     }
 
     func testTheAddressFieldIsKnownByItsPlaceholder() throws {

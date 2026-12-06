@@ -8,13 +8,71 @@ import SidebarModel
 /// does, and Esc gives the keyboard back to the page (`SidebarKeyboardStops`).
 /// The page's claim on the keyboard after one Return in a private window's address field
 /// (`BrowserViewModel.pageKeepsKeyboardAfterSubmit`).
-struct SubmittedPageKeyboard {
+///
+/// It watches what the person does for as long as it stands: every key and every mouse
+/// button pressed in the app, from Return on, through a local event monitor of its own. Any
+/// one of them ends it for good. Looking at the app's last event each time the page is asked
+/// was not enough (security PRF-01): a tap is a button down and up within a few milliseconds,
+/// a quick key is shorter than the time between two asks, and a pointer that moves after a
+/// click is the last event too. The claim then stood, the keyboard was taken from the address
+/// field the person had just clicked, and what they typed next went to the page.
+/// Used on the main thread only, as the model is.
+final class SubmittedPageKeyboard {
     /// The window's ask this claim is (`pageKeyboardAsks`): a later ask ends it.
     let ask: Int
-    /// When Return was pressed, in the system's uptime.
-    let since: TimeInterval
-    /// The window's `addressFocusRequest` then: ⌘L or ⌘T after it ends the claim.
+    /// The window's `addressFocusRequest` at Return: ⌘L or ⌘T after it ends the claim.
     let focusRequest: Int
+    /// The person pressed a key or a mouse button after Return.
+    private(set) var personActed = false
+    /// The page view that had the keyboard when the claim last looked.
+    private weak var pageView: NSView?
+    private var sawPageView = false
+    private var monitor: Any?
+
+    /// What counts as the person's act: a key or any mouse button going down. A key or a
+    /// button going up, a pointer that moves and a scroll put the keyboard nowhere.
+    static let acts: NSEvent.EventTypeMask = [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]
+
+    init(ask: Int, focusRequest: Int) {
+        self.ask = ask
+        self.focusRequest = focusRequest
+    }
+
+    deinit { end() }
+
+    /// Watching the person's keys and buttons; false once the claim has ended.
+    var isWatching: Bool { monitor != nil }
+
+    /// From Return on. The Return itself is past the monitors when its action runs.
+    func watch() {
+        guard monitor == nil, !personActed else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: Self.acts) { [weak self] event in
+            self?.personActed = true
+            self?.end()
+            return event
+        }
+    }
+
+    /// The claim is over: nothing is watched any more.
+    func end() {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+    }
+
+    /// The page's view has the keyboard at this look.
+    func sees(pageView view: NSView) {
+        pageView = view
+        sawPageView = true
+    }
+
+    /// The page view that had the keyboard is hidden or out of `host`: the engine took it
+    /// away (a load that commits hides the old page's view), and AppKit gave the keyboard
+    /// of a hidden view to the next key view by itself.
+    func pageViewIsGone(from host: NSWindow) -> Bool {
+        guard sawPageView else { return false }
+        guard let pageView else { return true }
+        return pageView.window !== host || pageView.isHiddenOrHasHiddenAncestor
+    }
 }
 
 extension BrowserViewModel {
@@ -161,9 +219,13 @@ extension BrowserViewModel {
     }
 
     /// How long the page's claim on the keyboard stands after Return while the address is
-    /// still loading: this many asks, `pageKeyboardInterval` apart (10 s). A load that is
+    /// still loading: this many looks, `pageKeyboardInterval` apart (10 s). A load that is
     /// over ends it after `pageKeyboardAttempts`, as any other ask.
     static let submittedPageKeyboardAttempts = 200
+    /// The looks that are the Return's own aftermath (0.15 s): AppKit has selected the field's
+    /// text again in the Return's turn, and SwiftUI writes a field's focus some milliseconds
+    /// late. In these the address field holds the keyboard by nobody's doing.
+    static let submittedFieldLooks = 4
 
     /// After Return in a private window's address field the page has the keyboard, and
     /// keeps it while the address loads.
@@ -185,47 +247,76 @@ extension BrowserViewModel {
     /// next key view (the address field, or nothing), and the engine gives it to the new
     /// view only if it saw the old one focused in a key window.
     ///
-    /// So for as long as an ask lasts, and past that while the address loads, the page is
-    /// given the keyboard whenever nobody has it or this window's address field has. That
-    /// ends at once when the person does anything: a key, a click, ⌘L or ⌘T, another tab.
-    /// Whoever else has the keyboard keeps it, as in `shownPageTakesKeyboardNobodyHas`.
+    /// So the page's claim stands for as long as an ask lasts, and past that while the
+    /// address loads. While it stands the page is given the keyboard:
+    /// - whenever nobody has it;
+    /// - from this window's address field, in the two cases in which the field has it by
+    ///   nobody's doing: in the Return's own aftermath (`submittedFieldLooks`), and when the
+    ///   page view that had the keyboard has been hidden or taken out of the window.
+    ///
+    /// The claim ends for good, with the keyboard left where it is, the moment the person
+    /// presses a key or a mouse button anywhere in the app (`SubmittedPageKeyboard`, which
+    /// watches every one of them from Return on), and on ⌘L or ⌘T, another tab, a closed
+    /// window. A field the person put the keyboard in by any other way (VoiceOver) keeps it:
+    /// the page's view is still there. Whoever else has the keyboard keeps it, as in
+    /// `shownPageTakesKeyboardNobodyHas`.
     func pageKeepsKeyboardAfterSubmit(in window: PrivateWindowModel) {
         guard let host = window.hostWindow else { return }
         let sidebar = window.sidebarID
         let ask = (pageKeyboardAsks[sidebar] ?? 0) + 1
         pageKeyboardAsks[sidebar] = ask
-        let claim = SubmittedPageKeyboard(ask: ask, since: ProcessInfo.processInfo.systemUptime, focusRequest: window.addressFocusRequest)
-        pageKeepsKeyboard(claim, in: window, host: host, asked: 0)
+        // One claim a window: a second Return starts its own.
+        submittedPageKeyboards[window.id]?.end()
+        let claim = SubmittedPageKeyboard(ask: ask, focusRequest: window.addressFocusRequest)
+        submittedPageKeyboards[window.id] = claim
+        claim.watch()
+        pageKeepsKeyboard(claim, in: window.id, host: host, looked: 0)
     }
 
-    private func pageKeepsKeyboard(_ claim: SubmittedPageKeyboard, in window: PrivateWindowModel, host: NSWindow, asked: Int) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + (asked == 0 ? 0 : Self.pageKeyboardInterval)) { [weak self, weak window, weak host] in
-            // A later change in the same window asks for itself; a closed window asks for nothing.
-            guard let self, let window, let host, self.privateWindows[window.id] === window,
-                  claim.ask == self.pageKeyboardAsks[window.sidebarID],
-                  !self.isCommandBarPresented, !self.sidebarFieldKeepsFocus else { return }
-            if DarniQuestions.shared.keepKeyboard(in: host) { return }
-            // What the person did since Return stands, wherever it left the keyboard.
-            guard window.addressFocusRequest == claim.focusRequest,
-                  !Self.personActed(self.lastEventProvider(), since: claim.since) else { return }
-            let engine = window.selectedTab.engine
-            let inAddressField = Self.addressFieldHasKeyboard(in: host)
-            if inAddressField || Self.keyboardIsNobodys(in: host) {
-                // Its dialog took the keyboard from the page so that Return and Esc reach its buttons.
-                if engine.pagePrompts.permissionCovered { return }
-                if inAddressField {
-                    window.keyboardReturnsToPage += 1
-                    window.addressBlurRequest += 1
-                    host.makeFirstResponder(nil)
-                }
-                _ = (engine as? PageFocusing)?.focusPage()
-            } else if !ShortcutRouter.isWebContent(host.firstResponder) {
-                return
+    private func pageKeepsKeyboard(_ claim: SubmittedPageKeyboard, in windowID: UUID, host: NSWindow, looked: Int) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + (looked == 0 ? 0 : Self.pageKeyboardInterval)) { [weak self, weak host] in
+            guard let self else { return claim.end() }
+            guard let host, let window = self.privateWindows[windowID],
+                  self.submittedPageKeyboardLooks(claim, in: window, host: host, looked: looked) else {
+                return self.endSubmittedPageKeyboard(claim, in: windowID)
             }
-            let next = asked + 1
-            guard next < Self.pageKeyboardAttempts || (engine.isLoading && next < Self.submittedPageKeyboardAttempts) else { return }
-            self.pageKeepsKeyboard(claim, in: window, host: host, asked: next)
+            self.pageKeepsKeyboard(claim, in: windowID, host: host, looked: looked + 1)
         }
+    }
+
+    /// One look of a claim: the page is given the keyboard where it may be. False when the
+    /// claim is over.
+    private func submittedPageKeyboardLooks(_ claim: SubmittedPageKeyboard, in window: PrivateWindowModel, host: NSWindow, looked: Int) -> Bool {
+        // A later change in the same window asks for itself.
+        guard claim.ask == pageKeyboardAsks[window.sidebarID], !isCommandBarPresented, !sidebarFieldKeepsFocus else { return false }
+        if DarniQuestions.shared.keepKeyboard(in: host) { return false }
+        // What the person did since Return stands, wherever it left the keyboard.
+        guard !claim.personActed, window.addressFocusRequest == claim.focusRequest else { return false }
+        let engine = window.selectedTab.engine
+        if Self.addressFieldHasKeyboard(in: host) {
+            // By nobody's doing only in the Return's aftermath, and when the page's view went.
+            guard looked < Self.submittedFieldLooks || claim.pageViewIsGone(from: host) else { return false }
+            // Its dialog took the keyboard from the page so that Return and Esc reach its buttons.
+            if engine.pagePrompts.permissionCovered { return false }
+            window.keyboardReturnsToPage += 1
+            window.addressBlurRequest += 1
+            host.makeFirstResponder(nil)
+            _ = (engine as? PageFocusing)?.focusPage()
+        } else if Self.keyboardIsNobodys(in: host) {
+            if engine.pagePrompts.permissionCovered { return false }
+            _ = (engine as? PageFocusing)?.focusPage()
+        } else if !ShortcutRouter.isWebContent(host.firstResponder) {
+            return false
+        }
+        if let view = host.firstResponder as? NSView, ShortcutRouter.isWebContent(view) { claim.sees(pageView: view) }
+        let next = looked + 1
+        return next < Self.pageKeyboardAttempts || (engine.isLoading && next < Self.submittedPageKeyboardAttempts)
+    }
+
+    /// A claim is over: it watches nothing more, and its window has none.
+    func endSubmittedPageKeyboard(_ claim: SubmittedPageKeyboard, in windowID: UUID) {
+        claim.end()
+        if submittedPageKeyboards[windowID] === claim { submittedPageKeyboards[windowID] = nil }
     }
 
     /// A private window's address field is being edited in `host`: its field editor is first responder.
@@ -234,16 +325,6 @@ extension BrowserViewModel {
               let field = editor.delegate as? NSTextField else { return false }
         let placeholder = field.placeholderString ?? field.placeholderAttributedString?.string
         return placeholder == AddressFieldCopy.privateSidebarPlaceholder || placeholder == AddressFieldCopy.privateWindowPlaceholder
-    }
-
-    /// The person pressed a key or a mouse button after `since` (the system's uptime, which
-    /// is what an event's time is): `event` is the last one the app took from its queue.
-    static func personActed(_ event: NSEvent?, since: TimeInterval) -> Bool {
-        guard let event, event.timestamp > since else { return false }
-        switch event.type {
-        case .keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown: return true
-        default: return false
-        }
     }
 
     /// A Peek is open over the browser window `sidebar` names; never over a private window.

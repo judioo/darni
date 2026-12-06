@@ -358,6 +358,8 @@ extension BrowserViewModel {
     func privateWindowClosed(_ id: UUID) {
         guard let window = privateWindows.removeValue(forKey: id) else { return }
         if keyPrivateWindowID == id { keyPrivateWindowID = nil }
+        // A page's claim on the keyboard after Return ends with its window, and watches nothing more.
+        submittedPageKeyboards.removeValue(forKey: id)?.end()
         forgetSidebarVisibility(for: window.sidebarID)
         window.tabs.forEach(forgetPrivatePage)
         if !privateWindows.values.contains(where: { $0.session == window.session }) {
