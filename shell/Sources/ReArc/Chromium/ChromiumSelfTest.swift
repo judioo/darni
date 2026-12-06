@@ -3891,8 +3891,8 @@ final class ChromiumSelfTest {
     }
 
     /// A link from another app shows and saves its address only at commit (security ruling
-    /// 2026-12-05, `IncomingLinkCommit`). `open -g -a <this bundle> <slow loopback URL>` hands this
-    /// copy the link as another app would (the GetURL Apple Event); the fixture answers `/slow`
+    /// 2026-12-05, `IncomingLinkCommit`). A GetURL Apple Event to this process (`handOverAsAnotherApp`)
+    /// hands this copy a slow loopback link as another app would; the fixture answers `/slow`
     /// after 6 s. Before the commit the new tab's saved address, its title, the bar and
     /// sidebar.json (the run's throwaway data folder) name nothing of the link, while Chromium's
     /// load is on its way; after it they are the committed page's. Run inside the Air Traffic
@@ -3941,23 +3941,19 @@ final class ChromiumSelfTest {
             + "\(String(format: "%.1f", Date().timeIntervalSince(started))) s the bar, the tab and sidebar.json had \(link.path)")
     }
 
-    /// Hands `links` to this copy as another app would: `open -g -a <this bundle> <links…>`, one
-    /// GetURL Apple Event each, to this bundle's path (never the owner's Darni, which has the same
-    /// bundle id). Under `swift run` there is no bundle for LaunchServices: the router takes them.
+    /// Hands `links` to this copy as another app would: one GetURL Apple Event each, addressed to
+    /// this process's number (`SelfTestLinkHandOver`, security QD-02). Never `open -g -a <this
+    /// bundle>`: LaunchServices picks that link's receiver, and with no copy running at the path
+    /// it is the person's own Darni, which has the same bundle id. An event to a process number
+    /// reaches that process or nobody. The process is checked running from this bundle before
+    /// each event, and the log line names it.
     @MainActor
     private func handOverAsAnotherApp(_ links: [URL]) throws -> String {
-        let bundle = Bundle.main.bundleURL
-        guard bundle.pathExtension == "app" else {
-            links.forEach { ExternalLinkRouter.shared.receive($0) }
-            return "ExternalLinkRouter (no app bundle)"
+        do {
+            return try SelfTestLinkHandOver.send(links, toProcess: ProcessInfo.processInfo.processIdentifier, runningFrom: Bundle.main.bundleURL)
+        } catch let refusal as SelfTestLinkHandOver.Refusal {
+            throw Failure(description: "\(links.count) incoming links: \(refusal)")
         }
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-        process.arguments = ["-g", "-a", bundle.path] + links.map(\.absoluteString)
-        try process.run()
-        process.waitUntilExit()
-        try check(process.terminationStatus == 0, "open -g -a \(bundle.lastPathComponent) <\(links.count) links> exited \(process.terminationStatus)")
-        return "open -g -a"
     }
 
     /// The other two on-screen checks security asked for before the RC that ships incoming links
