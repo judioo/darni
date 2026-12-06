@@ -24,7 +24,7 @@ that adds the entry, so write it as the last commit before the release, with
 Merged since the last release and not yet in a build. The next release's entry takes these
 lines and this section starts empty again.
 
-## Darni 2026.1206.2299 — 2026-12-06
+## Darni 2026.1206.2321 — 2026-12-06
 
 **New**
 - Every tab that plays in the background has its player in the sidebar. The limit of three is gone:
@@ -66,6 +66,8 @@ lines and this section starts empty again.
 - A click that answers a Darni question no longer also acts on what's under it. Cancel on the
   question you get when dragging a group's only tab out left the keyboard in the wrong pane of a
   split view.
+- Return in a private window's address field gives the page the keyboard every time. Sometimes it
+  stayed in the field, or with nothing at all, and typing went nowhere until you clicked the page.
 
 ## Darni 2026.1205.2103 — 2026-12-05
 
