@@ -12873,9 +12873,10 @@ extension ChromiumSelfTest {
     /// recently started first;
     /// (2) with one stopped and then two closed, the plain one's player is
     /// still there, drawn, named by its tab, and its pause and play reach
-    /// the page; (3) sound from Web Audio alone (no media session) gets a
-    /// player once it has lasted, with no play button, and loses it after
-    /// the sound stops. The pages play a tone at -54 dBFS: quiet, and
+    /// the page; (3) sound from Web Audio alone has a player: as any tab's
+    /// when the engine makes it a media session (Chromium 159 does), and
+    /// otherwise once it has lasted, with no play button, gone after the
+    /// sound stops. The pages play a tone at -54 dBFS: quiet, and
     /// audible to the engine. No synthesized input.
     @MainActor
     func sidebarPlayersAllAudioChecks(model: BrowserViewModel, store: SidebarStore, home: Tab, homeEngine: ChromiumEngine,
@@ -12894,7 +12895,8 @@ extension ChromiumSelfTest {
         let key = store.keyWindowID
         var results: [String] = []
 
-        @MainActor func open(_ title: String, _ path: String, pageTitle: String, plays: Bool = true) async throws -> (tab: Tab, engine: ChromiumEngine) {
+        /// `plays`: what the model must say of the tab's session; nil when the engine decides (Web Audio).
+        @MainActor func open(_ title: String, _ path: String, pageTitle: String, plays: Bool? = true) async throws -> (tab: Tab, engine: ChromiumEngine) {
             let opened = try openFixtureTab(model, store, title: title, path: path)
             try await wait("\(path) playing", timeout: 25) {
                 opened.engine.pageTitle == pageTitle || opened.engine.pageTitle?.contains("-err") == true
@@ -12903,11 +12905,11 @@ extension ChromiumSelfTest {
             do {
                 try await wait("\(path) audible in the model", timeout: 15) {
                     let media = model.mediaState(for: opened.tab.id)
-                    return media.isAudible && media.isPlaying == plays
+                    return media.isAudible && (plays == nil || media.isPlaying == plays)
                 }
             } catch {
                 throw Failure(description: "\(path): the page plays and the model has \(model.mediaState(for: opened.tab.id)) "
-                              + "(wanted audible, playing \(plays)): \(error)")
+                              + "(wanted audible, playing \(plays.map { "\($0)" } ?? "either")): \(error)")
             }
             return opened
         }
@@ -12977,26 +12979,46 @@ extension ChromiumSelfTest {
         try await wait("the player's play reached the page", timeout: 10) { model.mediaState(for: plain.tab.id).isPlaying }
         results.append("(2) one stopped (its player stays), two closed: the plain page's player '\(info.title)' is the only one, and pauses and plays its page")
 
-        // (3) Sound with no media session: a player once it has lasted, gone after it stops.
-        let web = try await open("Players web audio", "/audio-web", pageTitle: "webaudio-playing", plays: false)
-        try check(!model.mediaState(for: web.tab.id).isPaused, "Web Audio alone has a media session: \(model.mediaState(for: web.tab.id))")
+        // (3) Sound from Web Audio alone. Whether that is a media session is the engine's to say.
+        // On Chromium 159 it is one (first on-screen run, 2026-12-06: playing, audible, the page's
+        // title), so the tab has a player like any other and the rule for sound with no session
+        // (`soundOnlyAfter`, `soundOnlyLinger`) is not what gives it one. Without a session, that rule is.
+        let web = try await open("Players web audio", "/audio-web", pageTitle: "webaudio-playing", plays: nil)
+        let webMedia = model.mediaState(for: web.tab.id)
         model.selectTab(home.id)
-        do {
-            try await wait("a player for sound with no session", timeout: MediaControlsModel.soundOnlyAfter + 8) {
-                model.mediaStrips(in: key).contains(web.tab.id)
+        if webMedia.isPlaying || webMedia.isPaused {
+            do {
+                try await wait("a player for Web Audio's session, in front", timeout: 10) {
+                    players(among: [web.tab.id, plain.tab.id]) == [web.tab.id, plain.tab.id]
+                }
+            } catch {
+                throw Failure(description: "Web Audio has a media session and no player in front: \(model.mediaState(for: web.tab.id)), "
+                              + "entries \(model.mediaControls.entries)")
             }
-        } catch {
-            throw Failure(description: "no player for a tab that sounds with no media session: \(model.mediaState(for: web.tab.id)), "
-                          + "entries \(model.mediaControls.entries)")
-        }
-        try check(model.mediaStripInfo(for: web.tab.id, in: key)?.canPlayPause == false, "a play button for a page with nothing to pause")
-        try check(players(among: [web.tab.id, plain.tab.id]) == [web.tab.id, plain.tab.id], "the newest sound is not in front")
-        _ = try? await web.engine.evaluate("window.audioStop()", in: .page)
-        try await wait("the sound-only player leaves after the sound stops", timeout: MediaControlsModel.soundOnlyLinger + 20) {
-            !model.mediaStrips(in: key).contains(web.tab.id)
+            try check(model.mediaControls.entries.first { $0.tabID == web.tab.id }?.isSoundOnly == false,
+                      "Web Audio's session got a sound-only player: \(model.mediaControls.entries)")
+            log("NOTE a sidebar player for every tab that plays: Web Audio alone is a media session on this engine (\(webMedia)), "
+                + "so sound with no session was not there to try; Wave32MediaControlsTests hold that rule")
+            results.append("(3) Web Audio alone: a media session on this engine, with a player in front like any other tab's")
+        } else {
+            try check(!webMedia.isPaused, "Web Audio alone has a media session: \(webMedia)")
+            do {
+                try await wait("a player for sound with no session", timeout: MediaControlsModel.soundOnlyAfter + 8) {
+                    model.mediaStrips(in: key).contains(web.tab.id)
+                }
+            } catch {
+                throw Failure(description: "no player for a tab that sounds with no media session: \(model.mediaState(for: web.tab.id)), "
+                              + "entries \(model.mediaControls.entries)")
+            }
+            try check(model.mediaStripInfo(for: web.tab.id, in: key)?.canPlayPause == false, "a play button for a page with nothing to pause")
+            try check(players(among: [web.tab.id, plain.tab.id]) == [web.tab.id, plain.tab.id], "the newest sound is not in front")
+            _ = try? await web.engine.evaluate("window.audioStop()", in: .page)
+            try await wait("the sound-only player leaves after the sound stops", timeout: MediaControlsModel.soundOnlyLinger + 20) {
+                !model.mediaStrips(in: key).contains(web.tab.id)
+            }
+            results.append("(3) Web Audio alone: audible, no session, a player after the sound lasted, no play button, gone once it stopped")
         }
         try check(players(among: three) == [plain.tab.id], "the plain page's player went with the other one")
-        results.append("(3) Web Audio alone: audible, no session, a player after the sound lasted, no play button, gone once it stopped")
 
         model.deleteTab(web.tab.id)
         model.deleteTab(plain.tab.id)

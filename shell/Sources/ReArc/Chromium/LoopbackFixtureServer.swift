@@ -271,8 +271,8 @@ final class LoopbackFixtureServer {
         document.body.appendChild(f);
         </script></body></html>
         """,
-        // Sidebar players: sound from Web Audio alone, so the page has no media session
-        // and nothing the engine can pause. As quiet as /audio. Title: webaudio-loading,
+        // Sidebar players: sound from Web Audio alone, with no media element. Chromium 159
+        // makes it a media session all the same. As quiet as /audio. Title: webaudio-loading,
         // then webaudio-playing or webaudio-err:<why>. window.audioStop() ends the sound.
         "/audio-web": """
         <!doctype html><html><head><title>webaudio-loading</title></head><body><script>
