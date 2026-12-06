@@ -335,4 +335,28 @@ final class HeldLinksCardFrontTests: XCTestCase {
         XCTAssertTrue(little.contains(".modifier(LittleArcHeldLinksPrompt(model: model, windowID: windowID))"))
         XCTAssertTrue(little.contains("model.withdrawQuestions(closingLittleArc: windowID)"), "a closing window withdraws the card it draws")
     }
+
+    /// The self-test's step for this hands its burst over as the other link steps do: Apple
+    /// Events to the copy's own process number (`SelfTestLinkHandOver`, security QD-02), never
+    /// a command LaunchServices routes. It runs right after the burst into the current space.
+    func testTheSelfTestStepSendsItsBurstByProcessNumber() throws {
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/ReArc")
+        let selfTest = try String(contentsOf: sources.appendingPathComponent("Chromium/ChromiumSelfTest.swift"), encoding: .utf8)
+        let start = try XCTUnwrap(selfTest.range(of: "private func incomingLinkLittleDarniBurstChecks("))
+        let end = try XCTUnwrap(selfTest.range(of: "\n    }\n", range: start.upperBound ..< selfTest.endIndex))
+        let step = String(selfTest[start.lowerBound ..< end.upperBound])
+        XCTAssertTrue(step.contains("model.externalLinkDestination = .littleArc"), "links open in Little Darni for the step")
+        XCTAssertTrue(step.contains("let how = try handOverAsAnotherApp(burst)"), "the burst goes through the one hand-over")
+        XCTAssertFalse(step.contains("Process("), "the step starts no command of its own")
+        XCTAssertFalse(step.contains("ExternalLinkRouter.shared.receive"), "and does not skip the Apple Event")
+        let handOver = try XCTUnwrap(selfTest.range(of: "private func handOverAsAnotherApp("))
+        let handOverEnd = try XCTUnwrap(selfTest.range(of: "\n    }\n", range: handOver.upperBound ..< selfTest.endIndex))
+        XCTAssertTrue(selfTest[handOver.lowerBound ..< handOverEnd.upperBound]
+            .contains("SelfTestLinkHandOver.send(links, toProcess: ProcessInfo.processInfo.processIdentifier, runningFrom: Bundle.main.bundleURL)"))
+        XCTAssertTrue(selfTest.contains("""
+                try await incomingLinkGuardChecks(model: model, store: store, base: base, window: window)
+                try await incomingLinkLittleDarniBurstChecks(model: model, store: store, base: base, window: window)
+        """), "the step runs, after the burst into the current space")
+    }
 }
