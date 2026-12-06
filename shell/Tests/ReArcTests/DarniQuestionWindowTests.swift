@@ -27,8 +27,8 @@ private final class QuestionWindowTestClock {
 /// A browser window as far as a question goes, wired to the model the way `BrowserView`
 /// wires it: its questions over it (`BrowserWindowQuestions`: Move to Profile, Change
 /// Profile and "Delete tab group?"), shown by the key window, and the window's own reports
-/// of becoming key and of closing.
-private struct QuestionWindowContent: View {
+/// of becoming key and of closing. (`HeldLinksCardFrontTests` uses it too.)
+struct QuestionWindowContent: View {
     let model: BrowserViewModel
     let id: SidebarWindowID
 

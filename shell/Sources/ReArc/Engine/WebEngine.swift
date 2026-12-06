@@ -186,9 +186,25 @@ protocol BrowserWindowPresenting: AnyObject {
     func closeBrowserWindow(_ id: SidebarWindowID?)
     /// A page asks "Leave site?": windows a quit hid come back to show it.
     func revealForPagePrompt()
+    /// The app's window in front of its others, as the presenter orders them. Nil: this
+    /// presenter cannot say (SwiftUI's scenes).
+    func frontWindow() -> FrontWindow?
+    /// The NSWindow of Little Darni window `id`, while it is open.
+    func window(forLittleArc id: LittleArcWindow.ID) -> NSWindow?
+}
+
+/// The app's frontmost ordinary window (`BrowserWindowPresenting.frontWindow`): what a
+/// question another app asked goes by (`BrowserViewModel.heldLinksAsked`).
+enum FrontWindow: Equatable {
+    case browser(SidebarWindowID)
+    case littleArc(LittleArcWindow.ID)
+    /// Another window (Settings, a private window, the Task Manager), or none on screen.
+    case other
 }
 
 extension BrowserWindowPresenting {
+    func frontWindow() -> FrontWindow? { nil }
+    func window(forLittleArc id: LittleArcWindow.ID) -> NSWindow? { nil }
     func presentDevToolsWindow(for tabID: Tab.ID) {}
     func dismissDevToolsWindow(for tabID: Tab.ID) {}
     func focusBrowserWindow(_ id: SidebarWindowID) {}

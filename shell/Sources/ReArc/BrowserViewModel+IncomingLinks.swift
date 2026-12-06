@@ -8,7 +8,10 @@ import SidebarModel
 ///   notice of Darni's own ("Darni only opens web links") instead of nothing.
 /// - The flood guard (`ExternalLinkFlood`): the first 5 links in 10 s open, the rest wait while
 ///   Darni asks on its own card, "Open N more links?", with Don't Open always shown (at most 50
-///   wait). Another app can hand the Mac a burst at once (`open` with many arguments).
+///   wait). Another app can hand the Mac a burst at once (`open` with many arguments). The card
+///   is drawn where the person will see it: the Little Darni window in front, else the key
+///   browser window, which comes forward if it is behind another window
+///   (`BrowserViewModel+QuestionWindow`, "A question another app asked").
 /// - A link's address is shown and saved only at commit (`IncomingLinkCommit`). Its tab or
 ///   Little Darni window is made with no page and a neutral title, the engine loads the link
 ///   without putting it in the bar (`WebEngine.loadIncomingLink`), and the address waits in
@@ -30,8 +33,9 @@ extension BrowserViewModel {
         case .open:
             routeExternalURL(url)
         case .held:
-            // The question is asked of the key browser window (`externalLinkFlood`'s didSet); Darni comes
-            // forward once for it, not once for every link that joins it.
+            // The question is asked of the key browser window and drawn by the window in front
+            // (`externalLinkFlood`'s didSet, `heldLinksAsked`); Darni comes forward once for it, not
+            // once for every link that joins it.
             if !wasAsking { NSApp?.activate(ignoringOtherApps: true) }
         case .dropped:
             break

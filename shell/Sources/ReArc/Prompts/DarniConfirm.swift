@@ -223,12 +223,9 @@ final class DarniQuestions {
 
     private func question(over window: NSWindow?) -> Question? {
         let asking = asked.filter { $0.view != nil && $0.window != nil }
-        guard var window, !asking.isEmpty else { return nil }
-        // At most a popover on a sheet on a window: a few steps.
-        for _ in 0 ..< 8 {
-            if let question = asking.first(where: { $0.window === window }) { return question }
-            guard let owner = window.sheetParent ?? window.parent else { return nil }
-            window = owner
+        guard let window, !asking.isEmpty else { return nil }
+        for owner in window.ownerChain {
+            if let question = asking.first(where: { $0.window === owner }) { return question }
         }
         return nil
     }

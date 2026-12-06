@@ -967,6 +967,24 @@ final class ChromiumShell: NSObject, BrowserWindowPresenting, NSWindowDelegate {
         windows.values.first { if case .littleArc(id) = $0.role { return true } else { return false } }?.window
     }
 
+    /// The frontmost ordinary window by AppKit's order, which does not wait for the app to
+    /// be active or for a new window's view to report in. A sheet or a child window counts
+    /// as the window it hangs off (`NSWindow.ownerChain`). Nil while the onboarding is up or
+    /// the app is quitting.
+    func frontWindow() -> FrontWindow? {
+        // The onboarding hides the browser windows and has the screen: none of them is brought forward.
+        guard onboarding == nil, !terminating else { return nil }
+        return MainActor.assumeIsolated {
+            guard let front = LittleArcWindowOrdering.frontWindow(among: NSApp.orderedWindows) else { return .other }
+            // The nearest window of the shell's own that the front one is or hangs off.
+            switch front.ownerChain.lazy.compactMap({ self.windows[ObjectIdentifier($0)]?.role }).first {
+            case .browser(let id): return .browser(id)
+            case .littleArc(let id): return .littleArc(id)
+            case .privateBrowsing, .devTools, nil: return .other
+            }
+        }
+    }
+
     /// Programmatic close: detach first, then close (no shouldClose round trip).
     func closeWindow(_ window: NSWindow) {
         ChromiumHostView.dismantleAll(in: window)
