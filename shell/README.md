@@ -67,7 +67,8 @@ Three tools keep the work around a release candidate in order
 - `scripts/heavy-job.sh` is a lock for heavy jobs. Only one full `swift test`, engine build,
   `check-webkit.sh --full`, release build or performance measurement runs on this Mac at a
   time. Those scripts take the lock by themselves and wait for each other. Run any other
-  heavy command as `scripts/heavy-job.sh <name> -- <command…>`. `--status` says who holds it.
+  heavy command as `scripts/heavy-job.sh <name> -- <command…>`. The jobs that wait get the
+  lock in the order they came. `--status` says who holds it and who waits.
 - `scripts/release/rc-tests.sh <commit> <build>` runs the whole `swift test` suite once for a
   release candidate, in a throwaway worktree. It keeps the log in `dist/rc-<build>/` and
   writes `docs/releases/<build>/tests/SUMMARY.md`. Reviews read that summary and do not run
