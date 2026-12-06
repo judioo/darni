@@ -5957,8 +5957,17 @@ extension ChromiumSelfTest {
         @MainActor func showLazyArticle(_ tab: Tab, _ engine: ChromiumEngine, other: String) async throws {
             let url = URL(string: "\(serverBase)\(Fixture.lazyArticlePath)?other=\(other):\(port)")!
             loadShellTab(model, tab, engine, url)
-            try await wait("the lazy article (other host \(other))") {
-                engine.currentURL == url && engine.pageTitle?.contains(Fixture.articleTitle) == true && !engine.isLoading
+            do {
+                try await wait("the lazy article (other host \(other))") {
+                    engine.currentURL == url && engine.pageTitle?.contains(Fixture.articleTitle) == true && !engine.isLoading
+                }
+            } catch let failure as Failure {
+                // `wait` describes the run's first tab. This load is the fixture tab's, asked for
+                // while the tab's own first load is still on its way: in one run of the 12-06
+                // nightly the shell loaded the tab's saved page over it (PendingLoadTracker.committed).
+                throw Failure(description: "\(failure.description); the fixture tab shows \(engine.currentURL?.absoluteString ?? "nil") "
+                    + "'\(engine.pageTitle ?? "nil")', loading \(engine.isLoading), load pending \(engine.pendingLoad?.absoluteString ?? "none"), "
+                    + "saved \(store.tab(withID: tab.id)?.url.absoluteString ?? "nil")")
             }
             try await settled()
         }
