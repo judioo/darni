@@ -2,8 +2,9 @@ import AppKit
 import SidebarModel
 
 /// iCloud sidebar sync (docs/SYNC-DESIGN.md, docs/ICLOUD-SETUP.md). Builds
-/// without the iCloud entitlement get `UnavailableSyncEngine`, and nothing
-/// here touches CloudKit.
+/// without the iCloud entitlement, and every run that is not the person's own
+/// (QA on `REARC_DATA_DIR`, the self-test: security QD-03), get
+/// `UnavailableSyncEngine`, and nothing here touches CloudKit.
 extension BrowserViewModel {
     static let syncActivationThrottle: TimeInterval = 60
 
@@ -16,6 +17,12 @@ extension BrowserViewModel {
         guard syncControl == nil else { return nil }
         if case .unavailable(let reason) = syncStatus { return reason }
         return CloudKitSyncAvailability.unavailableMessage
+    }
+
+    /// The words Settings shows where sync cannot run, the same in Account and Profiles:
+    /// a test copy says it is one. Nil when sync is available.
+    var syncUnavailableText: SyncUnavailableText? {
+        syncUnavailableReason.map(SyncUnavailableText.init)
     }
 
     var isSyncEnabled: Bool {

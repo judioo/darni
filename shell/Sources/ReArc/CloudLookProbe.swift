@@ -8,6 +8,11 @@ import SidebarModel
 /// `REARC_RELEASE_VERIFICATION=1`). Prints counts and timings, never a
 /// title or an address.
 ///
+/// It looks at the iCloud this Mac is signed in to, so it is for the person's own run
+/// only: on `REARC_DATA_DIR`, or with any mode that gives the launch a folder of its own,
+/// `CloudKitSyncAvailability.current` says unavailable and the probe ends with status 2
+/// and nothing asked (security QD-03).
+///
 /// `--rearc-icloud-look-qos=utility|default|userInitiated`,
 /// `--rearc-icloud-look-limit=N` (0: the server's default) and `--rearc-icloud-look-keys=payload`
 /// try other read settings.

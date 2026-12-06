@@ -15,17 +15,25 @@ import Foundation
 ///
 /// Only construct after `CloudKitSyncAvailability` said `.available`:
 /// `CKContainer` traps without the entitlement.
+///
+/// In a run that is not the person's own (`ShellDataLocation.isOverridden`: QA, the
+/// self-test, a probe, a test) it makes no container and every call is refused before
+/// CloudKit is asked anything (security QD-03). `CloudKitSyncAvailability` already says
+/// unavailable for such a run. This is the same rule held at the only code that can
+/// reach CloudKit, for a caller that did not ask. Every call takes its database from
+/// `reach` (the account's look takes the container the same way), which counts it first
+/// (`CloudKitActivity`).
 public final class CloudKitSyncTransport: SidebarSyncTransport, SidebarCloudEditing, CKSyncEngineDelegate, @unchecked Sendable {
     public static let zoneName = CloudKitSyncZone.zoneName
 
-    /// Every call that reaches iCloud, one line each ("read …" or "write …").
-    /// Set for a `REARC_DATA_DIR` launch, so a test run can show what it touched.
+    /// Every call that reaches iCloud, one line each ("read …" or "write …"), for
+    /// the iCloud look probe's timings.
     public var accessLog: ((String) -> Void)?
     /// `SidebarSyncCoordinator.maxRecords`: a look reads no further.
     static let readLimit = 50_000
 
-    private let container: CKContainer
-    private let database: CKDatabase
+    /// Nil in a run that is not the person's own: nothing was made, and nothing is asked.
+    private let cloud: (container: CKContainer, database: CKDatabase)?
     private let zoneID: CKRecordZone.ID
     private let lock = NSLock()
     private var engine: CKSyncEngine?
@@ -37,15 +45,37 @@ public final class CloudKitSyncTransport: SidebarSyncTransport, SidebarCloudEdit
     private var zoneDeletion: SyncTransportError?
     private var sent = SyncModifyResult()
 
-    public init(containerIdentifier: String) {
-        container = CKContainer(identifier: containerIdentifier)
-        database = container.privateCloudDatabase
+    public init(containerIdentifier: String, personsOwnRun: Bool = !ShellDataLocation.isOverridden) {
+        if personsOwnRun {
+            CloudKitActivity.note()
+            let container = CKContainer(identifier: containerIdentifier)
+            cloud = (container, container.privateCloudDatabase)
+        } else {
+            cloud = nil
+        }
         zoneID = CKRecordZone.ID(zoneName: Self.zoneName, ownerName: CKCurrentUserDefaultName)
+    }
+
+    /// Whether this transport can reach CloudKit at all: false in a run that is not the person's own.
+    public var reachesCloudKit: Bool { cloud != nil }
+
+    /// What a call throws in a run that is not the person's own.
+    static let refusedError = SyncTransportError.permissionFailure
+
+    /// The database, for a call about to reach iCloud: counted and logged first. Throws,
+    /// with nothing asked, in a run that is not the person's own.
+    private func reach(_ line: String) throws -> CKDatabase {
+        guard let cloud else { throw Self.refusedError }
+        CloudKitActivity.note()
+        accessLog?(line)
+        return cloud.database
     }
 
     // MARK: SidebarSyncTransport
 
     public func accountStatus() async -> SyncAccountStatus {
+        guard let container = cloud?.container else { return .couldNotDetermine }
+        CloudKitActivity.note()
         let started = Date()
         defer { accessLog?(String(format: "read account status (%.2f s)", Date().timeIntervalSince(started))) }
         do {
@@ -65,7 +95,7 @@ public final class CloudKitSyncTransport: SidebarSyncTransport, SidebarCloudEdit
     }
 
     public func prepareZone() async throws {
-        accessLog?("write: create the sidebar zone")
+        let database = try reach("write: create the sidebar zone")
         do {
             _ = try await database.modifyRecordZones(saving: [CKRecordZone(zoneID: zoneID)], deleting: [])
         } catch {
@@ -74,8 +104,7 @@ public final class CloudKitSyncTransport: SidebarSyncTransport, SidebarCloudEdit
     }
 
     public func fetchChanges(since token: Data?) async throws -> SyncFetchResult {
-        accessLog?("read changes (sync engine)")
-        let engine = syncEngine(token: token)
+        let engine = syncEngine(token: token, in: try reach("read changes (sync engine)"))
         withLock {
             fetched = []
             fetchedDeletions = []
@@ -93,8 +122,7 @@ public final class CloudKitSyncTransport: SidebarSyncTransport, SidebarCloudEdit
     }
 
     public func modify(saving records: [SyncWireRecord], deleting names: [String]) async throws -> SyncModifyResult {
-        accessLog?("write: save \(records.count) records, delete \(names.count)")
-        let engine = syncEngine(token: nil)
+        let engine = syncEngine(token: nil, in: try reach("write: save \(records.count) records, delete \(names.count)"))
         let ckRecords = records.map(makeRecord)
         let deleteIDs = names.map { CKRecord.ID(recordName: $0, zoneID: zoneID) }
         withLock {
@@ -151,6 +179,7 @@ public final class CloudKitSyncTransport: SidebarSyncTransport, SidebarCloudEdit
     /// subscription): nothing in iCloud changes. Each batch is logged with
     /// how long it took to fetch and to decode.
     public func readAllRecords(progress: @escaping @Sendable (Int) -> Void) async throws -> [SyncWireRecord]? {
+        let database = try reach("read the sidebar zone: started")
         let tuning = readTuning
         let configuration = CKOperation.Configuration()
         configuration.qualityOfService = tuning.qualityOfService
@@ -164,6 +193,7 @@ public final class CloudKitSyncTransport: SidebarSyncTransport, SidebarCloudEdit
                 var pages = 0
                 while true {
                     let asked = Date()
+                    CloudKitActivity.note()
                     let page = try await database.recordZoneChanges(inZoneWith: zoneID, since: token, desiredKeys: tuning.desiredKeys,
                                                                     resultsLimit: tuning.resultsLimit)
                     let fetched = Date()
@@ -194,7 +224,7 @@ public final class CloudKitSyncTransport: SidebarSyncTransport, SidebarCloudEdit
     }
 
     public func deleteZone() async throws {
-        accessLog?("write: delete the sidebar zone")
+        let database = try reach("write: delete the sidebar zone")
         do {
             _ = try await database.modifyRecordZones(saving: [], deleting: [zoneID])
         } catch {
@@ -213,7 +243,7 @@ public final class CloudKitSyncTransport: SidebarSyncTransport, SidebarCloudEdit
     /// that is gone fails the save; nothing creates it.
     public func saveExisting(_ records: [SyncWireRecord]) async throws -> SyncModifyResult {
         let marked = records.filter { !$0.payload.isAlive }.count
-        accessLog?("write: save \(records.count) existing records, \(marked) of them marked deleted (all or none)")
+        let database = try reach("write: save \(records.count) existing records, \(marked) of them marked deleted (all or none)")
         var result = SyncModifyResult()
         var ckRecords: [CKRecord] = []
         for wire in records {
@@ -299,7 +329,7 @@ public final class CloudKitSyncTransport: SidebarSyncTransport, SidebarCloudEdit
 
     // MARK: Records
 
-    private func syncEngine(token: Data?) -> CKSyncEngine {
+    private func syncEngine(token: Data?, in database: CKDatabase) -> CKSyncEngine {
         withLock {
             if let engine { return engine }
             if let token { serialization = try? JSONDecoder().decode(CKSyncEngine.State.Serialization.self, from: token) }
