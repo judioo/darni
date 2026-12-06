@@ -161,7 +161,7 @@ class HeavyJobTests(HeavyJobCase):
     def test_two_contenders_run_one_after_the_other(self):
         first, go = self.hold_open("first")
         second = self.start("second", "--", "sh", "-c", 'echo second >> "$0"', str(self.dir / "order.txt"), DARNI_HEAVY_JOB_REPORT="1")
-        time.sleep(1.3)
+        time.sleep(2.5)   # two report lines; 1.3 s was too short for the second at load 100
         self.assertIsNone(second.poll(), "the second job waits")
         self.assertEqual(self.order(), ["first"])
         go.touch()
@@ -343,6 +343,36 @@ class HeavyJobTests(HeavyJobCase):
         self.assertTrue(self.status().startswith("held by perf "))
         self.wait_for(lambda: self.status() == "free", "the hold to run out", seconds=8)
 
+    def test_a_holds_time_counts_from_when_it_gets_the_lock(self):
+        # On 12-06 the release holds waited 10 to 40 minutes for the lock, which the window lost.
+        first, go = self.hold_open("first")
+        asked = int(time.time())
+        hold = self.queued("release", "--hold", "release", "3")
+        time.sleep(3.5)   # longer than the whole window
+        self.assertIsNone(hold.poll())
+        freed = int(time.time())
+        go.touch()
+        self.assertEqual(hold.wait(timeout=20), 0)
+        until = int([line for line in (self.lock / "owner").read_text().splitlines() if line.startswith("until=")][0][6:])
+        self.assertGreaterEqual(until, freed + 3, "three seconds from the moment it had the lock")
+        self.assertGreaterEqual(until, asked + 6, "not three seconds from when it was asked for")
+        self.assertIn(time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(until)), hold.stdout.read(), "the end it prints is that one")
+        time.sleep(1)
+        self.assertTrue(self.status().startswith("held by release (a hold"), "a second later the window is still open")
+        result = self.heavy("release", "--", "sh", "-c", "echo inside $DARNI_HEAVY_JOB_HELD", timeout=10)
+        self.assertEqual((result.returncode, result.stdout), (0, "inside release\n"), result.stderr)
+        self.wait_for(lambda: self.status() == "free", "the hold to run out by itself", seconds=10)
+
+    def test_a_hold_that_takes_over_a_stale_lock_counts_from_then_too(self):
+        self.stale_lock(self.dead_pid())
+        before = int(time.time())
+        result = self.heavy("--hold", "perf", "60")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        until = int([line for line in (self.lock / "owner").read_text().splitlines() if line.startswith("until=")][0][6:])
+        self.assertGreaterEqual(until, before + 60)
+        self.assertLessEqual(until, int(time.time()) + 60)
+        self.heavy("--release", "perf")
+
     def test_hold_waits_for_a_running_job_and_try_does_not(self):
         first, go = self.hold_open("first")
         self.assertEqual(self.heavy("--try", "--hold", "perf", "60").returncode, 75)
@@ -371,9 +401,11 @@ class HeavyJobTests(HeavyJobCase):
         self.heavy("--release", "perf")
 
     def test_a_hold_does_not_end_while_a_command_inside_it_runs(self):
-        self.heavy("--hold", "perf", "1")
-        inside = self.start("perf", "--", "sleep", "3")
-        time.sleep(2.2)
+        # At load 100 a hold of one second ended before the command had started.
+        self.heavy("--hold", "perf", "3")
+        inside = self.start("perf", "--", "sleep", "6")
+        self.wait_for(lambda: list(self.lock.glob("join.*")), "the command to join the hold", seconds=3)
+        time.sleep(4.2)
         self.assertIsNone(inside.poll())
         self.assertTrue(self.status().startswith("held by perf (a hold"), "past its time, kept for the running command")
         self.assertEqual(self.heavy("--try", "build", "--", "true").returncode, 75)
@@ -478,16 +510,19 @@ class HeavyJobTests(HeavyJobCase):
         second = self.queued("second")
         second.send_signal(signal.SIGTERM)
         self.assertNotEqual(second.wait(timeout=10), 0)
-        self.assertEqual(list(self.queue.iterdir()), [])
+        # bash 3.2 can run the exit trap in a child it has just forked and not in the script's
+        # own process, so the ticket can go a moment after the script has (seen at load 160).
+        self.wait_for(lambda: list(self.queue.iterdir()) == [], "the stopped waiter's ticket to go", seconds=5)
         self.assertEqual(self.order(), ["first"], "its command never ran")
-        # At any moment of taking the ticket too: bash 3.2 can run the exit trap in the child
-        # it has just forked, before the ticket is named or the file it is made from is removed.
+        # At any moment of taking the ticket too, before it is named or the file it is made
+        # from is removed.
         for delay in range(12):
             early = self.start("early", "--", "true")
             time.sleep(0.004 * delay)
             early.send_signal(signal.SIGTERM)
             early.wait(timeout=10)
-            self.assertEqual(list(self.queue.iterdir()), [], f"stopped {4 * delay} ms after its start")
+            self.wait_for(lambda: list(self.queue.iterdir()) == [], f"the ticket of a waiter stopped {4 * delay} ms after its start",
+                          seconds=5)
         go.touch()
         first.wait(timeout=10)
 
@@ -710,6 +745,8 @@ echo "after: $("{HEAVY_JOB}" --status) held=${{DARNI_HEAVY_JOB_HELD-unset}}"''')
         self.assertIn("Usage: scripts/heavy-job.sh", result.stdout)
         self.assertIn("Exit status:", result.stdout)
         self.assertIn("DARNI_HEAVY_JOB_ASLEEP", result.stdout)
+        self.assertIn("count from the moment the hold", result.stdout)
+        self.assertIn("opens a window with nothing in it", result.stdout)
         self.assertTrue(result.stdout.rstrip().endswith("1 --release refused."), "the whole comment, and no more")
         self.assertNotIn("_hj_lock", result.stdout)
 

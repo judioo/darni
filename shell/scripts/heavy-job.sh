@@ -18,10 +18,16 @@
 #                          then the jobs that wait, in the order they get the lock
 #   --hold <name> <s>      take the lock for a window of <s> seconds (a performance slot, a
 #                          release) and return; it is kept until the time runs out or
-#                          --release <name>. A hold has the next turn: it waits only for the job
-#                          that is running and for holds asked for before it. A command run as
-#                          the same <name> runs inside the window, wherever it stood in the queue,
-#                          and the window does not end while such a command is still running.
+#                          --release <name>. The <s> seconds count from the moment the hold
+#                          gets the lock, not from when it was asked for. A hold has the next
+#                          turn: it waits only for the job that is running and for holds asked
+#                          for before it. A command run as the same <name> runs inside the
+#                          window, wherever it stood in the queue, and the window does not end
+#                          while such a command is still running.
+#                          Ask for the hold before its command gets the lock. A command of the
+#                          same <name> that already has the lock is not a window: the hold waits
+#                          for it to end and then opens a window with nothing in it. End that
+#                          one with --release <name>, or stop the --hold while it still waits.
 #   --release <name>       end a --hold early; only the name that holds it can
 #
 # Waiting is the default; who holds the lock is printed at once and then once a minute.
@@ -268,16 +274,24 @@ _hj_join() {
   return 0
 }
 
-# _hj_take NAME KIND UNTIL COMMAND: one try. 0 the lock is ours (_HJ_TOKEN names it); 3 we run
-# inside a hold of the same name; 1 somebody else has it.
+# _hj_own NAME KIND SECONDS TOKEN COMMAND: the owner file of a lock just taken. A hold's window
+# of SECONDS starts here, when it has the lock: _HJ_UNTIL is its end.
+_hj_own() {
+  _HJ_UNTIL=""
+  [[ -z $3 ]] || _HJ_UNTIL=$(( $(date +%s) + $3 ))
+  _hj_write_owner "$$" "$1" "$2" "$_HJ_UNTIL" "$4" "$5"
+}
+
+# _hj_take NAME KIND SECONDS COMMAND: one try. 0 the lock is ours (_HJ_TOKEN names it); 3 we run
+# inside a hold of the same name; 1 somebody else has it. SECONDS is a hold's length, else empty.
 _hj_take() {
-  local name="$1" kind="$2" until="$3" command="$4" lock owner token
+  local name="$1" kind="$2" seconds="$3" command="$4" lock owner token
   lock="$(_hj_lock)"
   owner="$lock/owner"
   token="$$.$RANDOM.$(date +%s)"
   mkdir -p "$(dirname "$lock")" 2>/dev/null || true
   if mkdir "$lock" 2>/dev/null; then
-    _hj_write_owner "$$" "$name" "$kind" "$until" "$token" "$command" || return 1
+    _hj_own "$name" "$kind" "$seconds" "$token" "$command" || return 1
     _HJ_TOKEN="$token"
     return 0
   fi
@@ -302,13 +316,13 @@ _hj_take() {
     _hj_say "took over a stale lock that named no owner"
   fi
   rm -f "$lock"/join.* 2>/dev/null || true
-  _hj_write_owner "$$" "$name" "$kind" "$until" "$token" "$command" || { rmdir "$lock/takeover" 2>/dev/null || true; return 1; }
+  _hj_own "$name" "$kind" "$seconds" "$token" "$command" || { rmdir "$lock/takeover" 2>/dev/null || true; return 1; }
   rmdir "$lock/takeover" 2>/dev/null || true
   _HJ_TOKEN="$token"
   return 0
 }
 
-# _hj_wait NAME KIND UNTIL COMMAND: waits in the queue and tries for the lock at its turn, until
+# _hj_wait NAME KIND SECONDS COMMAND: waits in the queue and tries for the lock at its turn, until
 # _hj_take is 0 or 3; 75 on --try or --timeout. A command also looks at every try whether a
 # hold of its own name has the lock: it runs inside that window from any place in the queue.
 _hj_wait() {
@@ -423,10 +437,10 @@ _hj_run() {
 _hj_hold() {
   local name="$1" seconds="$2" until status keeper lock
   lock="$(_hj_lock)"
-  until=$(( $(date +%s) + seconds ))
   trap _hj_dequeue EXIT
-  if _hj_wait "$name" hold "$until" "a hold of ${seconds}s"; then status=0; else status=$?; fi
+  if _hj_wait "$name" hold "$seconds" "a hold of ${seconds}s"; then status=0; else status=$?; fi
   [[ $status == 0 ]] || exit "$status"
+  until="$_HJ_UNTIL"   # counted from the moment the lock was taken
   # A keeper process owns the lock from here: it frees it when the time is up or on --release.
   "$_HJ_SELF" --keeper "$_HJ_TOKEN" "$until" </dev/null >/dev/null 2>&1 &
   keeper=$!
