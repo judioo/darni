@@ -3865,6 +3865,7 @@ final class ChromiumSelfTest {
             + "instead of the default (current space)")
         try await incomingLinkAddressChecks(model: model, store: store, base: base)
         try await incomingLinkGuardChecks(model: model, store: store, base: base, window: window)
+        try await incomingLinkLittleDarniBurstChecks(model: model, store: store, base: base, window: window)
 
         // Site Control Center on tab A: the panel's zoom acts on this page; site data lives in Chromium's Site Settings.
         guard let site = SiteControlCenter.site(for: engine.currentURL) else { throw Failure(description: "tab A has no site") }
@@ -4006,6 +4007,95 @@ final class ChromiumSelfTest {
         try check(store.displayTabs().filter { !before.contains($0.id) }.count == ExternalLinkFlood.limit,
                   "the held links opened after the default answer")
         log("PASS incoming link burst (\(burstHow)): 7 links opened 5 tabs and asked 'Open 2 more links?' on a Darni card; \(answered)")
+    }
+
+    /// The same burst with links set to open in Little Darni, which is what a new install does
+    /// (the steps above send links to the current space, so they never saw this). On screen,
+    /// 2026-12-06, shipped 2326: seven links opened five Little Darni windows over the browser
+    /// window and "Open 2 more links?" showed on the browser window under them. Now the Little
+    /// Darni window in front draws the card, the browser window under it draws none, and the
+    /// default answer is still Don't Open. Run inside the Air Traffic Control step's scratch
+    /// link defaults; the destination goes back to the one it found.
+    @MainActor
+    private func incomingLinkLittleDarniBurstChecks(model: BrowserViewModel, store: SidebarStore, base: String, window: NSWindow) async throws {
+        let destination = model.externalLinkDestination
+        model.externalLinkDestination = .littleArc
+        defer { model.externalLinkDestination = destination }
+        // Counted from zero (earlier steps sent links too).
+        model.externalLinkFlood = ExternalLinkFlood()
+        let marker = "little-burst-\(UUID().uuidString.prefix(6))"
+        let burst = (1 ... 7).compactMap { URL(string: "\(base)/a?\(marker)=\($0)") }
+        let before = Set(store.littleArcLiveWindows.map(\.id))
+        let tabsBefore = store.displayTabs().count
+        let how = try handOverAsAnotherApp(burst)
+        try await wait("the Little Darni burst's question", timeout: 15) { model.heldExternalLinks?.urls.count == 2 }
+        let opened = store.littleArcLiveWindows.filter { !before.contains($0.id) }.map(\.id)
+        defer {
+            // Whatever happened: the question is not left up, and the burst's windows go.
+            model.answerHeldLinks(open: false)
+            opened.forEach { model.windowPresenter?.dismissLittleArcWindow($0) }
+        }
+        try check(opened.count == ExternalLinkFlood.limit, "the burst opened \(opened.count) Little Darni windows, not \(ExternalLinkFlood.limit)")
+        try check(store.displayTabs().count == tabsBefore, "the burst also opened \(store.displayTabs().count - tabsBefore) tabs")
+        try check(model.heldExternalLinks?.title == "Open 2 more links?", "the question was '\(model.heldExternalLinks?.title ?? "none")'")
+
+        // The card is in the Little Darni window in front of the others, one of the burst's.
+        try await wait("the card's Little Darni window", timeout: 5) {
+            model.heldLinksLittleArcID.flatMap { model.windowPresenter?.window(forLittleArc: $0) } != nil
+        }
+        guard let cardID = model.heldLinksLittleArcID, let host = model.windowPresenter?.window(forLittleArc: cardID) else {
+            throw Failure(description: "no Little Darni window draws the burst's card")
+        }
+        try check(opened.contains(cardID), "the card is in a Little Darni window the burst did not open")
+        try await wait("the card drawn in the Little Darni window", timeout: 5) { self.questionCard(in: host) != nil }
+        let front = model.windowPresenter?.frontWindow()
+        try check(front == .littleArc(cardID), "the card's window is not the app's front window (front: \(String(describing: front)))")
+        try check(host.isVisible && !host.isMiniaturized, "the card's window is not on screen")
+        try check(questionCard(in: window) == nil && !DarniQuestions.shared.isUp(in: window),
+                  "the browser window under the Little Darni windows shows the card too")
+        for id in opened where id != cardID {
+            try check(model.windowPresenter?.window(forLittleArc: id).flatMap { questionCard(in: $0) } == nil,
+                      "a second Little Darni window draws the card")
+        }
+
+        var answered = "Don't Open by the model (input not deliverable)"
+        if inputDeliverable(host) {
+            // Past the card's confirm delay, Return is its default answer: Don't Open.
+            try await Task.sleep(for: .milliseconds(Int((DarniQuestions.confirmDelay + 0.2) * 1000)))
+            guard let returnKey = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                                   windowNumber: host.windowNumber, context: nil, characters: "\r",
+                                                   charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36) else {
+                throw Failure(description: "Return key event")
+            }
+            host.sendEvent(returnKey)
+            answered = "Return (the default) was Don't Open"
+        } else {
+            log("NOTE Little Darni burst card: synthesized input is not deliverable (app active \(NSApp.isActive)); answered by the model")
+            model.answerHeldLinks(open: false)
+        }
+        try await wait("the Little Darni card answered", timeout: 5) {
+            model.heldExternalLinks == nil && model.heldLinksLittleArcID == nil && !DarniQuestions.shared.isUp(in: host)
+        }
+        try check(store.littleArcLiveWindows.filter { !before.contains($0.id) }.count == ExternalLinkFlood.limit,
+                  "the held links opened after the default answer")
+        opened.forEach { model.windowPresenter?.dismissLittleArcWindow($0) }
+        try await wait("the burst's Little Darni windows closed", timeout: 10) {
+            opened.allSatisfy { store.littleArcWindow(withID: $0) == nil }
+        }
+        focus(window)
+        log("PASS incoming link burst into Little Darni (\(how)): 7 links opened 5 Little Darni windows and asked 'Open 2 more links?' "
+            + "on a Darni card in the front one, none on the browser window under them; \(answered)")
+    }
+
+    /// A question's card in `window`: its key view, in the window and still asked (a hold is not a card).
+    @MainActor
+    private func questionCard(in window: NSWindow) -> DarniConfirmKeyView? {
+        func find(_ view: NSView) -> DarniConfirmKeyView? {
+            if let card = view as? DarniConfirmKeyView, !card.isHold, card.isAsked { return card }
+            for child in view.subviews { if let card = find(child) { return card } }
+            return nil
+        }
+        return window.contentView.flatMap(find)
     }
 
     /// ⌥⌘-click on a link in tab A: Chromium makes a background tab, which the

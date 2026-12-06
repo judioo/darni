@@ -386,7 +386,8 @@ final class BrowserViewModel {
     @ObservationIgnored var extensionTabRate = ExtensionTabRate()
     /// Links from other apps lately, and those held behind "Open N more links?"
     /// (`BrowserViewModel+IncomingLinks`). Observed: the card shows while links are held.
-    /// Holding links asks the question of the key browser window; the answer ends it.
+    /// Holding links asks the question of the key browser window, and shows it in the window
+    /// in front (`heldLinksAsked`); the answer ends it.
     var externalLinkFlood = ExternalLinkFlood() {
         didSet {
             guard (oldValue.held == nil) != (externalLinkFlood.held == nil) else { return }
@@ -530,6 +531,11 @@ final class BrowserViewModel {
     /// closes (`BrowserViewModel+QuestionWindow`). None for a question not asked, and for
     /// one asked while no browser window was on record as the key one.
     @ObservationIgnored var questionWindows: [BrowserQuestion: SidebarWindowID] = [:]
+    /// The Little Darni window that shows "Open N more links?": the one in front when it was
+    /// asked, or one that took the keyboard since. Nil: a browser window shows it
+    /// (`BrowserViewModel+QuestionWindow`, "A question another app asked"). Observed: the
+    /// card is drawn by what it says.
+    var heldLinksLittleArcID: LittleArcWindow.ID?
     /// The latest watch on those rows (`watchProfileMoveRows`); an older one does nothing.
     @ObservationIgnored var profileMoveWatch = 0
     @ObservationIgnored var autoArchiveTimer: Timer?
@@ -563,6 +569,8 @@ final class BrowserViewModel {
             if let keyLittleArcID { extensionWindowCameForward(keyLittleArcID) }
             // The keyboard left the private window that had it.
             if keyLittleArcID != nil, keyPrivateWindowID != nil { keyPrivateWindowID = nil }
+            // "Open N more links?" shows where the keyboard is.
+            if let keyLittleArcID { heldLinksFollow(littleArc: keyLittleArcID) }
         }
     }
     /// The private window that last took the keyboard, until a browser window
@@ -2175,6 +2183,7 @@ final class BrowserViewModel {
         engineHost.removeLittleArc(id, profileID: profileID)
         if focusedLittleArcID == id { focusedLittleArcID = nil }
         cancelLittleArcOpenIn(for: id)
+        withdrawQuestions(closingLittleArc: id)
     }
 
     /// The live Little Darni window whose page `engine` is, if any (an

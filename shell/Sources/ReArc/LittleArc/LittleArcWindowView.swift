@@ -95,10 +95,16 @@ struct LittleArcWindowView: View {
             cancel: { model.cancelLittleArcOpenIn(for: windowID) },
             confirm: { if model.confirmLittleArcOpenIn(for: windowID) { dismiss() } }
         ))
+        // "Open N more links?" when this window is the one in front of the browser window.
+        .modifier(LittleArcHeldLinksPrompt(model: model, windowID: windowID))
         .background(
             WindowKeyObserver(
                 onBecameKey: { model.keyLittleArcID = windowID },
-                onClose: { if model.keyLittleArcID == windowID { model.keyLittleArcID = nil } },
+                onClose: {
+                    // Before the window stops being the one that draws it.
+                    model.withdrawQuestions(closingLittleArc: windowID)
+                    if model.keyLittleArcID == windowID { model.keyLittleArcID = nil }
+                },
                 onResignKey: {
                     if model.keyLittleArcID == windowID { model.keyLittleArcID = nil }
                     // A dropdown does not outlive its window's focus.
@@ -116,6 +122,7 @@ struct LittleArcWindowView: View {
         .onChange(of: model.littleArcFocusRequest) { _, _ in consumeFocusRequest() }
         // ⌘O while the picker is up puts its question: the picker gives way to it.
         .onChange(of: openInQuestion != nil) { _, asking in if asking { showsSpacePicker = false } }
+        .onChange(of: model.showsHeldLinks(inLittleArc: windowID)) { _, asking in if asking { showsSpacePicker = false } }
         // Archived elsewhere (Settings › Links › Archive Little Arcs after): the window goes too.
         .onChange(of: record == nil) { _, gone in if gone { dismiss() } }
         .onDisappear {
@@ -123,6 +130,7 @@ struct LittleArcWindowView: View {
                 model.focusedLittleArcID = nil
             }
             model.cancelLittleArcOpenIn(for: windowID)
+            model.withdrawQuestions(closingLittleArc: windowID)
             if model.store.littleArcWindow(withID: windowID) != nil {
                 model.closeLittleArcWindow(windowID)
             }

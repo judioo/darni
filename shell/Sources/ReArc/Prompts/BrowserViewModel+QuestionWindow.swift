@@ -16,6 +16,11 @@ import SidebarModel
 /// the window that shows its card closes. A window that opens later can show it only while
 /// the window that asked is still open.
 ///
+/// "Open N more links?" is the one question another app asks. Its rules above are the
+/// same, and it is also put where the person will see it ("A question another app asked",
+/// below): a Little Darni window in front draws its card, and a browser window that
+/// draws it behind another window comes forward.
+///
 /// Every rule below loops over `BrowserQuestion.allCases`: a question added to the enum
 /// must say how it is pending, asked and withdrawn, or the switches do not compile. The
 /// third question, "Delete tab group?", came from another branch and was missed by rules
@@ -57,21 +62,55 @@ enum BrowserQuestion: CaseIterable {
         case .heldLinks: model.answerHeldLinks(open: false)
         }
     }
+
+    /// A browser window draws its card. Not "Open N more links?" while a Little Darni
+    /// window draws it (`heldLinksLittleArcID`).
+    func showsInBrowserWindow(in model: BrowserViewModel) -> Bool {
+        switch self {
+        case .profileMove, .spaceProfileChange, .tabGroupDeletion: true
+        case .heldLinks: model.heldLinksLittleArcID == nil
+        }
+    }
+
+    /// Asked just now. The person asked the others in the window they were in; another
+    /// app asked "Open N more links?", so it finds the window the person is looking at.
+    func wasAsked(in model: BrowserViewModel) {
+        switch self {
+        case .profileMove, .spaceProfileChange, .tabGroupDeletion: break
+        case .heldLinks: model.heldLinksAsked()
+        }
+    }
+
+    /// No Little Darni window draws it from here: it was answered or withdrawn, or a
+    /// browser window took the keyboard and draws it.
+    func leaveLittleDarni(in model: BrowserViewModel) {
+        switch self {
+        case .profileMove, .spaceProfileChange, .tabGroupDeletion: break
+        case .heldLinks: model.heldLinksLittleArcID = nil
+        }
+    }
 }
 
 extension BrowserViewModel {
     /// One of the questions is waiting for its answer.
     var browserQuestionIsPending: Bool { BrowserQuestion.allCases.contains { $0.isPending(in: self) } }
 
+    /// One of the questions waits for its answer on a card a browser window draws.
+    var browserWindowQuestionIsDue: Bool {
+        BrowserQuestion.allCases.contains { $0.isPending(in: self) && $0.showsInBrowserWindow(in: self) }
+    }
+
     /// `question` was asked just now, of the browser window that has the keyboard.
     func questionAsked(_ question: BrowserQuestion) {
         questionWindows[question] = store.keyWindowID
+        question.wasAsked(in: self)
         expectBrowserQuestion()
     }
 
     /// `question` was answered or withdrawn.
     func questionGone(_ question: BrowserQuestion) {
         questionWindows[question] = nil
+        question.leaveLittleDarni(in: self)
         DarniQuestions.shared.reviewHolds()
     }
 
@@ -87,18 +126,20 @@ extension BrowserViewModel {
     /// the card has the keyboard: not the repeats of a Return held on the menu row that
     /// asked, and not a key pressed as the window comes forward.
     func expectBrowserQuestion() {
-        guard browserQuestionIsPending, let key = store.keyWindowID, let host = openBrowserWindow(key) else { return }
+        guard browserWindowQuestionIsDue, let key = store.keyWindowID, let host = openBrowserWindow(key) else { return }
         DarniQuestions.shared.expect(in: host) { [weak self] in
             guard let self else { return false }
-            return self.browserQuestionIsPending && self.store.keyWindowID == key
+            return self.browserWindowQuestionIsDue && self.store.keyWindowID == key
         }
     }
 
     /// A browser window became the key one (`windowBecameKey`): a question shows there
     /// now. One asked while no window was on record as the key one is this window's from here.
     func questionWindowBecameKey(_ window: SidebarWindowID) {
-        for question in BrowserQuestion.allCases where question.isPending(in: self) && questionWindows[question] == nil {
-            questionWindows[question] = window
+        for question in BrowserQuestion.allCases where question.isPending(in: self) {
+            if questionWindows[question] == nil { questionWindows[question] = window }
+            // The keyboard is in a browser window: its card is drawn here, not in a Little Darni window.
+            question.leaveLittleDarni(in: self)
         }
         // The window the question was in before holds nothing for it now.
         DarniQuestions.shared.reviewHolds()
@@ -118,7 +159,8 @@ extension BrowserViewModel {
     /// Whether browser window `window` may draw `question` (when it is the key one): it
     /// waits, and was asked in a window that is still open or in one that was already open.
     func showsQuestion(_ question: BrowserQuestion, in window: SidebarWindowID?) -> Bool {
-        question.isPending(in: self) && showsQuestion(askedIn: questionWindows[question], in: window)
+        question.isPending(in: self) && question.showsInBrowserWindow(in: self)
+            && showsQuestion(askedIn: questionWindows[question], in: window)
     }
 
     /// Whether browser window `window` may draw a question asked in `askedIn` (when it is
@@ -152,5 +194,76 @@ extension BrowserViewModel {
             question.withdraw(in: self)
         }
         if notOpened > 0 { showToast(ExternalLinkFlood.Held.notOpenedNotice(notOpened), systemImage: "link") }
+    }
+}
+
+// MARK: - A question another app asked
+
+/// "Open N more links?" is asked by another app's burst of links, not by the person in a
+/// window, so its card goes where the person is looking. On screen, 2026-12-06 (shipped
+/// 2326): seven links with Little Darni as their destination opened five Little Darni
+/// windows over the browser window, and the card showed on the browser window under them.
+///
+/// - A Little Darni window in front when it is asked draws the card (`heldLinksLittleArcID`,
+///   `LittleArcHeldLinksPrompt`): the same `DarniConfirm`, with Don't Open the default.
+/// - Otherwise a browser window draws it by the rules above. When that window is not the
+///   one in front (Settings or a private window is, or it is minimised) it comes forward,
+///   once, as the question is asked.
+/// - The card follows the keyboard: a Little Darni window that takes it draws the card, and
+///   so does a browser window that takes it back. It stays where it is while another kind
+///   of window or another app has the keyboard.
+/// - It is withdrawn as Don't Open when the Little Darni window that draws it closes, as
+///   when a browser window that draws it does.
+///
+/// The window that asked is still the key browser window (`questionWindows`), so every rule
+/// above holds wherever the card is drawn: the question goes when that window closes, and
+/// one asked of no browser window is withdrawn, with its count, when one opens.
+extension BrowserViewModel {
+    /// "Open N more links?" was asked just now. The window in front is the presenter's to
+    /// say (AppKit's order, which does not wait for the app to be active). Without one
+    /// (SwiftUI's scenes) it is the Little Darni window on record as having the keyboard,
+    /// and one that reports it later takes the card then (`heldLinksFollow`).
+    func heldLinksAsked() {
+        switch windowPresenter?.frontWindow() {
+        case .littleArc(let id):
+            showHeldLinks(inLittleArc: id)
+        case .browser(let id) where id == store.keyWindowID:
+            break
+        case .browser, .other:
+            // The browser window that draws the card is behind another window, or minimised.
+            if let key = store.keyWindowID { windowPresenter?.focusBrowserWindow(key) }
+        case nil:
+            if let keyLittleArcID { showHeldLinks(inLittleArc: keyLittleArcID) }
+        }
+    }
+
+    /// Little Darni window `id` took the keyboard (`keyLittleArcID`) while the question
+    /// waits: it draws the card from here.
+    func heldLinksFollow(littleArc id: LittleArcWindow.ID) {
+        guard heldExternalLinks != nil else { return }
+        showHeldLinks(inLittleArc: id)
+    }
+
+    /// Whether Little Darni window `id` draws "Open N more links?".
+    func showsHeldLinks(inLittleArc id: LittleArcWindow.ID) -> Bool {
+        heldExternalLinks != nil && heldLinksLittleArcID == id
+    }
+
+    /// Little Darni window `id` is closing: the question goes with the window that draws
+    /// its card, as Don't Open.
+    func withdrawQuestions(closingLittleArc id: LittleArcWindow.ID) {
+        guard showsHeldLinks(inLittleArc: id) else { return }
+        BrowserQuestion.heldLinks.withdraw(in: self)
+    }
+
+    /// The card is Little Darni window `id`'s from here. The window is held for it in this
+    /// call, as a browser window is (`expectBrowserQuestion`), and a browser window held
+    /// for the card is let go.
+    private func showHeldLinks(inLittleArc id: LittleArcWindow.ID) {
+        guard store.littleArcWindow(withID: id) != nil, heldLinksLittleArcID != id else { return }
+        heldLinksLittleArcID = id
+        DarniQuestions.shared.reviewHolds()
+        guard let host = windowPresenter?.window(forLittleArc: id) else { return }
+        DarniQuestions.shared.expect(in: host) { [weak self] in self?.showsHeldLinks(inLittleArc: id) ?? false }
     }
 }
