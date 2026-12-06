@@ -24,14 +24,13 @@ that adds the entry, so write it as the last commit before the release, with
 Merged since the last release and not yet in a build. The next release's entry takes these
 lines and this section starts empty again.
 
-## Darni 2026.1206.2321 — 2026-12-06
+## Darni 2026.1206.2326 — 2026-12-06
 
 **New**
 - Every tab that plays in the background has its player in the sidebar. The limit of three is gone:
-  the newest is in front, and hovering opens the whole list, which scrolls when it's long. A page
-  that makes sound without a player of its own, such as a game, gets one after two seconds, with
-  Mute and a way back to its tab. As before, the tab you're looking at has no player. The media keys
-  go to the tab you're on when it's playing, and otherwise to the one that started most recently.
+  the newest is in front, and hovering opens the whole list, which scrolls when it's long. As before,
+  the tab you're looking at has no player. The media keys go to the tab you're on when it's playing,
+  and otherwise to the one that started most recently.
 - Search suggestions have a switch for each profile, in Settings › Profiles under the search engine.
   Its line names the search engine that gets what you type. Suggestions stay on until you turn them
   off, and a private window never asks for any.
