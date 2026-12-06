@@ -150,6 +150,12 @@ public struct SearchSuggestionsPreference: Equatable, Sendable {
         guard SearchSuggestionRules.pinnedEngine(for: engine) != nil else {
             return "Darni has no suggestions from \(engine.name). Nothing is sent while you type."
         }
-        return "As you type, Darni sends what you type to \(engine.name)."
+        return note(engineName: engine.name)
+    }
+
+    /// The same sentence for an engine named by a caller that has only its name (iOS), so both
+    /// apps say it one way.
+    public static func note(engineName: String) -> String {
+        "As you type, Darni sends what you type to \(engineName)."
     }
 }

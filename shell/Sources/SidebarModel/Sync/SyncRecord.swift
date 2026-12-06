@@ -198,6 +198,11 @@ public enum SyncRecordKind: String, Codable, CaseIterable, Sendable {
     /// deletes it (security S-1, S-2). Its name starts `tabgroupsplit_`, which the
     /// `tabgroup_` prefix does not match.
     case tabGroupSplit = "SidebarTabGroupSplitRecord"
+    /// One device's open tabs in one space (`DeviceTabs`, security's iOS 5b PRE), for "From
+    /// your Mac" on the phone. Written only by its own device, read by the others, never part
+    /// of the sidebar: the projection doesn't show it and a capture never deletes it. A build
+    /// from before it can't decode the kind and drops the record.
+    case deviceTabs = "SidebarDeviceTabsRecord"
 
     var namePrefix: String {
         switch self {
@@ -211,6 +216,7 @@ public enum SyncRecordKind: String, Codable, CaseIterable, Sendable {
         case .tabGroup: return "tabgroup_"
         case .contentBlocking: return "contentblocking_"
         case .tabGroupSplit: return "tabgroupsplit_"
+        case .deviceTabs: return "devicetabs_"
         }
     }
 

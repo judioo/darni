@@ -1,4 +1,6 @@
-#if canImport(CloudKit)
+// DARNI_NO_CLOUDKIT: an iOS build with sync compiled out (ios/scripts/build-helpers.sh,
+// sync_build_settings). Without this file it neither imports nor links CloudKit.
+#if canImport(CloudKit) && !DARNI_NO_CLOUDKIT
 import CloudKit
 import Foundation
 
@@ -352,7 +354,7 @@ public final class CloudKitSyncTransport: SidebarSyncTransport, SidebarCloudEdit
         return record
     }
 
-    private static func fill(_ record: CKRecord, with payload: SyncRecordPayload) {
+    static func fill(_ record: CKRecord, with payload: SyncRecordPayload) {
         record.encryptedValues["payload"] = try? payload.encoded()
         record["isDeleted"] = Int64(payload.isAlive ? 0 : 1)
         record["schemaVersion"] = Int64(SyncRecordPayload.schemaVersion)

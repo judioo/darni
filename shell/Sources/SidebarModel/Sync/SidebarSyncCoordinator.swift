@@ -141,6 +141,26 @@ public final class SidebarSyncCoordinator {
             lastSyncedAt: state.lastSyncedAt,
             pendingCount: state.pendingCount
         )
+        // A launch after sync-off was cut short (the app was quit or crashed in its wait).
+        if self.state.turningOff == true { finishTurningOff() }
+    }
+
+    /// The end of sync-off, from a launch: this device's open tabs deleted, the deletions left
+    /// queued for the next time sync is on, and sync off. No cycle runs.
+    private func finishTurningOff() {
+        let at = now()
+        for (name, record) in state.records where record.payload.kind == .deviceTabs && record.payload.isAlive
+            && record.payload.values["device"]?.stringValue == deviceID {
+            state.records[name] = deletedDeviceTabs(record, at: at)
+        }
+        state.clock = clock.last
+        state.turningOff = nil
+        state.enabled = false
+        state.decision = .user
+        state.putInICloud = nil
+        persist()
+        details.phase = .off
+        details.pendingCount = state.pendingCount
     }
 
     /// On, and chosen (or a new install's default): cycles run.
@@ -721,6 +741,8 @@ public final class SidebarSyncCoordinator {
             case .boost, .tabGroup: return owned(body.values["profileID"]) ? name : nil
             case .tabGroupSplit:
                 return body.values["group"]?.stringValue.flatMap(UUID.init(uuidString:)).map(groups.contains) == true ? name : nil
+            case .deviceTabs:
+                return nil
             case .item:
                 if let space = body.values["space"]?.stringValue, spaces.contains(space.lowercased()) { return name }
                 switch body.values["parent"]?.stringValue.flatMap(SidebarSyncProjection.Parent.init(key:)) {
@@ -730,6 +752,178 @@ public final class SidebarSyncCoordinator {
                 }
             }
         })
+    }
+
+    // MARK: - Open tabs on other devices (DeviceTabs)
+
+    /// The same open tabs are published again, with a new `updatedAt`, once this old, so a
+    /// device in use never looks stale (`DeviceTabs.staleAfter`) to the others.
+    public static let deviceTabsRefresh: TimeInterval = 24 * 3600
+
+    /// This device's sync id: the device every `DeviceTabs` it publishes names.
+    public var deviceID: String { clock.device }
+
+    /// Replaces this device's open tabs in iCloud with `tabs`, one record per space, at most 500
+    /// tabs in all (`DeviceTabs.cappedPerDevice`): every tab ranked in keep order, each space's
+    /// Today tabs in space order, then each space's pinned tabs in space order, and the first 500
+    /// kept, so the last space's pinned tabs are cut first. Each of
+    /// this device's records not in `tabs` is deleted: a space it no longer has, everything when
+    /// the person turns "Show this device's open tabs on other devices" off (pass none), and any
+    /// that went stale. Only this device's own records are touched, ever. Stamped now, uploaded
+    /// by the next cycle. Records naming another device are refused.
+    public func publishDeviceTabs(_ tabs: [DeviceTabs]) {
+        guard state.isActive, DeviceTabs.isSyncDeviceID(deviceID) else { return }
+        let at = now()
+        let own = DeviceTabs.cappedPerDevice(tabs.filter { $0.device == deviceID }).filter { !$0.tabs.isEmpty }
+        let wanted = Dictionary(own.map { ($0.recordName, $0) }) { _, last in last }
+        for (name, tabs) in wanted {
+            var record = state.records[name] ?? SyncShadowRecord(payload: SyncRecordPayload(kind: .deviceTabs))
+            let alive = state.records[name]?.payload.isAlive ?? false
+            var changed = false
+            let values = tabs.values
+            let sameTabs = alive && values.allSatisfy { $0.key == "updatedAt" || record.payload.fields[$0.key]?.value == $0.value }
+            if sameTabs, case .number(let seconds)? = record.payload.fields["updatedAt"]?.value,
+               at.timeIntervalSince1970 - seconds < Self.deviceTabsRefresh {
+                // The same tabs, published again soon: nothing to upload.
+                continue
+            }
+            for (key, value) in values where !alive || record.payload.fields[key]?.value != value {
+                record.payload.fields[key] = SyncField(value: value, stamp: clock.tick(now: at))
+                changed = true
+            }
+            if changed {
+                record.pending = true
+                state.records[name] = record
+            }
+        }
+        for (name, record) in state.records where record.payload.kind == .deviceTabs && record.payload.isAlive && wanted[name] == nil {
+            guard record.payload.values["device"]?.stringValue == deviceID else { continue }
+            state.records[name] = deletedDeviceTabs(record, at: at)
+        }
+        state.clock = clock.last
+        persist()
+        details.pendingCount = state.pendingCount
+    }
+
+    /// A device tabs record deleted: its tabs are blanked first, then the tombstone, so a
+    /// deleted record carries no address or title, in iCloud or in any sync-state.json.
+    private func deletedDeviceTabs(_ record: SyncShadowRecord, at: Date) -> SyncShadowRecord {
+        var deleted = record
+        deleted.payload.fields["tabs"] = SyncField(value: .array([]), stamp: clock.tick(now: at))
+        deleted.payload.tombstone = clock.tick(now: at)
+        deleted.pending = true
+        return deleted
+    }
+
+    /// How long `finalPushThenOff` waits for its last cycle.
+    public static let finalPushTimeout: TimeInterval = 10
+
+    /// Sync off, on either platform: the switch's only way off while this device may have open
+    /// tabs in iCloud (security's 5b PRE, C2 item 4). Push only: one save of this device's
+    /// deleted open tabs, with no fetch, nothing applied from iCloud and no other kind sent. At
+    /// `timeout` the save is cancelled, and whatever it returns afterwards is dropped, so nothing
+    /// changes in the sync state after the time. Call it through the scheduler
+    /// (`SidebarSyncScheduler.finalPushThenOff`), which waits for a cycle in flight, so the last
+    /// cycle never runs beside another. Sync is off afterwards whatever happened.
+    /// True when the deletion reached iCloud. False (offline, signed out, too slow): the person
+    /// is told `SyncCloudText.openTabsStay`, the tombstones wait in the queue for the next time
+    /// sync is on, and the records go stale after 30 days. The Mac's sync-off must call this too.
+    @discardableResult
+    public func finalPushThenOff(timeout: TimeInterval = SidebarSyncCoordinator.finalPushTimeout) async -> Bool {
+        guard state.isActive else { return true }
+        // Recorded before the wait: a launch that finds it finishes turning off.
+        state.turningOff = true
+        persist()
+        publishDeviceTabs([])
+        // Push only, and only this device's deleted open tabs: no fetch, no other kind, no
+        // capture. The save works on a copy, and its result is applied only if it comes back
+        // within the time.
+        let names = state.records.filter { _, record in
+            record.pending && record.payload.kind == .deviceTabs && !record.payload.isAlive
+                && record.payload.values["device"]?.stringValue == deviceID
+        }.keys.sorted()
+        var reached = names.isEmpty
+        if !reached {
+            let wires = names.compactMap { name in
+                state.records[name].map { SyncWireRecord(recordName: name, payload: $0.payload, serverTag: $0.serverTag) }
+            }
+            let transport = self.transport
+            let push = Task { () -> SyncModifyResult? in try? await transport.modify(saving: wires, deleting: []) }
+            // Whichever comes first: the save's answer, or the time. At the time the save is
+            // cancelled, and anything it returns later is dropped: it is never applied.
+            let first = FirstAnswer()
+            let answer: SyncModifyResult? = await withCheckedContinuation { (resume: CheckedContinuation<SyncModifyResult?, Never>) in
+                Task {
+                    let value = await push.value
+                    if first.claim() { resume.resume(returning: value) }
+                }
+                Task {
+                    try? await Task.sleep(nanoseconds: UInt64(max(0, timeout) * 1_000_000_000))
+                    if first.claim() {
+                        push.cancel()
+                        resume.resume(returning: nil)
+                    }
+                }
+            }
+            if let answer {
+                let sent = Dictionary(uniqueKeysWithValues: wires.map { ($0.recordName, $0.payload) })
+                for saved in answer.saved where sent[saved.recordName] != nil {
+                    guard var record = state.records[saved.recordName] else { continue }
+                    record.serverTag = saved.serverTag
+                    if record.payload == sent[saved.recordName] { record.pending = false }
+                    state.records[saved.recordName] = record
+                }
+                reached = names.allSatisfy { state.records[$0]?.pending == false }
+            }
+        }
+        state.turningOff = nil
+        setEnabled(false)
+        return reached
+    }
+
+    /// "Remove" in Settings, started by the person, for a device they no longer use: deletes
+    /// that device's open tabs, and only if every one of its records is stale (older than
+    /// `DeviceTabs.staleAfter`). The one time a device writes another device's records. False,
+    /// and nothing changes, for this device itself, a device with any fresh record, or a device
+    /// with no records.
+    @discardableResult
+    public func removeStaleDevice(_ device: String) -> Bool {
+        guard state.isActive, device != deviceID else { return false }
+        let at = now()
+        let records = state.records.filter { name, record in
+            record.payload.kind == .deviceTabs && record.payload.isAlive && record.payload.values["device"]?.stringValue == device
+        }
+        guard !records.isEmpty else { return false }
+        for (name, record) in records {
+            // A record that doesn't read can't show its age: it is not removed by another device.
+            guard let tabs = DeviceTabs(recordName: name, payload: record.payload), tabs.isStale(now: at) else { return false }
+        }
+        for (name, record) in records {
+            state.records[name] = deletedDeviceTabs(record, at: at)
+        }
+        state.clock = clock.last
+        persist()
+        details.pendingCount = state.pendingCount
+        return true
+    }
+
+    /// The open tabs other devices published, newest first: never this device's own, never a
+    /// stale one, never one of a version this build doesn't know.
+    public func otherDevicesTabs() -> [DeviceTabs] {
+        let at = now()
+        return state.records.compactMap { name, record -> DeviceTabs? in
+            guard record.payload.kind == .deviceTabs, let tabs = DeviceTabs(recordName: name, payload: record.payload),
+                  tabs.device != deviceID, !tabs.isStale(now: at) else { return nil }
+            return tabs
+        }.sorted { ($0.updatedAt, $0.recordName) > ($1.updatedAt, $1.recordName) }
+    }
+
+    /// Blanks the tabs of a deleted device tabs record, keeping their stamp. True when it did.
+    @discardableResult
+    static func dropDeletedDeviceTabs(_ payload: inout SyncRecordPayload) -> Bool {
+        guard payload.kind == .deviceTabs, !payload.isAlive, let tabs = payload.fields["tabs"], tabs.value != .array([]) else { return false }
+        payload.fields["tabs"] = SyncField(value: .array([]), stamp: tabs.stamp)
+        return true
     }
 
     // MARK: - Fetch
@@ -785,14 +979,21 @@ public final class SidebarSyncCoordinator {
         }
         if let latest = wire.payload.latestStamp { clock.observe(latest) }
         guard var record = state.records[wire.recordName] else {
-            state.records[wire.recordName] = SyncShadowRecord(payload: wire.payload, serverTag: wire.serverTag)
+            var payload = wire.payload
+            Self.dropDeletedDeviceTabs(&payload)
+            state.records[wire.recordName] = SyncShadowRecord(payload: payload, serverTag: wire.serverTag)
             return true
         }
-        let merged = SyncRecordPayload.merge(record.payload, wire.payload)
+        var merged = SyncRecordPayload.merge(record.payload, wire.payload)
+        // A deleted device tabs record keeps no address or title here, from the moment its
+        // tombstone is read. Kept locally only: it never makes the record pending, so a reader
+        // never writes another device's record.
+        let dropped = Self.dropDeletedDeviceTabs(&merged)
         let changed = merged != record.payload
         record.payload = merged
         record.serverTag = wire.serverTag
-        record.pending = merged != wire.payload
+        record.pending = dropped ? record.pending && merged != wire.payload && record.payload.values["device"]?.stringValue == deviceID
+            : merged != wire.payload
         state.records[wire.recordName] = record
         return changed
     }
@@ -900,6 +1101,9 @@ public final class SidebarSyncCoordinator {
         let cutoff = Int64((now().timeIntervalSince1970 - Self.tombstoneLifetime) * 1000)
         return state.records.filter { _, record in
             guard !record.pending, !record.payload.isAlive, let tombstone = record.payload.tombstone else { return false }
+            // Another device's open tabs are never written here, not even to remove an old
+            // tombstone: their own device does that.
+            if record.payload.kind == .deviceTabs, record.payload.values["device"]?.stringValue != deviceID { return false }
             return tombstone.millis < cutoff
         }.map(\.key).sorted()
     }
@@ -948,6 +1152,19 @@ public final class SidebarSyncCoordinator {
 
     private func persist() {
         stateStore.save(state)
+    }
+}
+
+/// The first of two answers wins; the other is dropped.
+private final class FirstAnswer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var answered = false
+
+    func claim() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        if answered { return false }
+        answered = true
+        return true
     }
 }
 
