@@ -376,12 +376,9 @@ extension BrowserViewModel {
     /// With a popover of a private window key, the key window alone said "no
     /// private window", and every command went to the browser window.
     var keyPrivateWindow: PrivateWindowModel? {
-        guard !privateWindows.isEmpty, var key = keyWindowProvider() else { return nil }
-        // At most a popover on a sheet on a window: a few steps.
-        for _ in 0 ..< 8 {
-            if let window = privateWindows.values.first(where: { $0.hostWindow === key }) { return window }
-            guard let owner = key.sheetParent ?? key.parent else { return nil }
-            key = owner
+        guard !privateWindows.isEmpty, let key = keyWindowProvider() else { return nil }
+        for owner in key.ownerChain {
+            if let window = privateWindows.values.first(where: { $0.hostWindow === owner }) { return window }
         }
         return nil
     }
