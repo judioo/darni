@@ -12924,7 +12924,11 @@ extension ChromiumSelfTest {
         let framed = try await open("Players framed", "/audio-frame", pageTitle: "frame-audio-playing")
         let three = [framed.tab.id, plain.tab.id, named.tab.id]
         let plainMedia = model.mediaState(for: plain.tab.id)
-        try check(plainMedia.title == nil && plainMedia.artist == nil && plainMedia.album == nil,
+        // A page that tells `navigator.mediaSession` nothing has no artist and no album, and
+        // the engine gives its session the page's own title for a track title (seen on the
+        // first on-screen run, RC 2321: "plain-playing"). Any other title is a track's name.
+        try check(plainMedia.artist == nil && plainMedia.album == nil
+                  && (plainMedia.title == nil || plainMedia.title == plain.engine.pageTitle),
                   "the plain <audio> page has track metadata, so this run does not try a page without it: \(plainMedia)")
         try await wait("the named page's track in the model", timeout: 10) { model.mediaState(for: named.tab.id).title == "Fixture track" }
         // The owner's report: three play and two show, because the third is the tab on screen.
