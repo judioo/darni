@@ -9,7 +9,7 @@ extension BrowserViewModel {
     /// Where the profile is: by the session's look, and once sync is on and
     /// up to date, in iCloud, whatever an older look said.
     func cloudPresence(of id: Profile.ID) -> ProfileCloudPresence {
-        guard syncControl != nil else { return .unknown(CloudKitSyncAvailability.unavailableMessage) }
+        if let unavailable = syncUnavailableText { return .unknown(unavailable.headline) }
         var itemsRead: Int?
         if case .looking(let count) = cloudLook { itemsRead = count }
         if !isCheckingCloud, isSyncEnabled, syncDetails?.phase == .upToDate { return .inICloud }

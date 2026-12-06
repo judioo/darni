@@ -9,6 +9,9 @@ import SwiftUI
 /// Sidebar, and Share ReArc with a Friend.
 struct AccountSettingsPane: View {
     @Bindable var model: BrowserViewModel
+    /// Where Arc's files are looked for ("Import Your Card from Arc"). A test gives a folder
+    /// of its own, so drawing the pane never reads the person's Arc.
+    var arcApplicationSupport: URL = BrowserImportDiscovery.applicationSupport
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var renaming = false
     @State private var nameDraft = ""
@@ -43,11 +46,11 @@ struct AccountSettingsPane: View {
             // In the background, once a session: the pane and the switch stay usable meanwhile.
             if model.syncControl != nil, model.cloudDetection == nil, !model.isCheckingCloud { model.checkCloudSidebar() }
             model.membershipCard.ensureLoaded()
-            canImportArc = model.canImportArcMembershipCard()
+            canImportArc = model.canImportArcMembershipCard(applicationSupport: arcApplicationSupport)
             model.membershipCard.accountTabAppeared(reduceMotion: reduceMotion)
         }
         .onChange(of: model.membershipCard.card) {
-            canImportArc = model.canImportArcMembershipCard()
+            canImportArc = model.canImportArcMembershipCard(applicationSupport: arcApplicationSupport)
         }
         .alert("Change Name", isPresented: $renaming) {
             TextField("Name", text: $nameDraft)
@@ -131,8 +134,8 @@ struct AccountSettingsPane: View {
     }
 
     private func importFromArc() {
-        guard model.importArcMembershipCardFromArc() else { return NSSound.beep() }
-        canImportArc = model.canImportArcMembershipCard()
+        guard model.importArcMembershipCardFromArc(applicationSupport: arcApplicationSupport) else { return NSSound.beep() }
+        canImportArc = model.canImportArcMembershipCard(applicationSupport: arcApplicationSupport)
         model.membershipCard.playTransition(reduceMotion: reduceMotion)
     }
 
@@ -179,7 +182,7 @@ struct AccountSettingsPane: View {
 
     @ViewBuilder
     private var syncBox: some View {
-        if let reason = model.syncUnavailableReason {
+        if let unavailable = model.syncUnavailableText {
             AccountBox {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
@@ -188,13 +191,13 @@ struct AccountSettingsPane: View {
                         Toggle("Sync Sidebar", isOn: .constant(false))
                             .toggleStyle(.switch).controlSize(.large).labelsHidden().disabled(true)
                     }
-                    Label(CloudKitSyncAvailability.unavailableMessage, systemImage: "icloud.slash")
+                    Label(unavailable.headline, systemImage: "icloud.slash")
                         .font(.system(size: 12)).foregroundStyle(.secondary)
-                    if reason != CloudKitSyncAvailability.unavailableMessage {
-                        Text(reason).font(.system(size: 11)).foregroundStyle(SettingsColors.tertiary)
+                    if let detail = unavailable.detail {
+                        Text(detail).font(.system(size: 11)).foregroundStyle(SettingsColors.tertiary)
                     }
                     SettingsHairline()
-                    Text("Sidebar changes stay on this Mac. Signing Darni with an iCloud container is described in docs/ICLOUD-SETUP.md.")
+                    Text(unavailable.note)
                         .font(.system(size: 12)).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
