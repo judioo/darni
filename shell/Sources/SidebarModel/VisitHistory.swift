@@ -160,6 +160,29 @@ public struct VisitHistory: Codable, Equatable, Sendable {
         return removed
     }
 
+    /// Keeps at most `capacity` pages, and none last visited before `earliest`: the oldest go
+    /// first. The Mac keeps `VisitHistory.capacity` and no age limit. The iPhone keeps 1,000
+    /// pages for 90 days per profile (security's iOS 7g2 PRE). Returns how many pages went.
+    @discardableResult
+    public mutating func trim(toAtMost capacity: Int, since earliest: Date) -> Int {
+        let before = records.count
+        for (key, record) in records where record.lastVisit < earliest {
+            records[key] = nil
+            searchIndex.update(nil, for: key)
+        }
+        let limit = max(0, capacity)
+        if records.count > limit {
+            let oldest = records.sorted { lhs, rhs in
+                lhs.value.lastVisit != rhs.value.lastVisit ? lhs.value.lastVisit < rhs.value.lastVisit : lhs.key < rhs.key
+            }.prefix(records.count - limit).map(\.key)
+            for key in oldest {
+                records[key] = nil
+                searchIndex.update(nil, for: key)
+            }
+        }
+        return before - records.count
+    }
+
     private mutating func evictIfNeeded() {
         guard records.count > Self.capacity else { return }
         let overflow = records.count - Self.capacity
