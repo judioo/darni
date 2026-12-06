@@ -59,8 +59,10 @@ final class ChromiumSelfTest {
 
     func start() {
         ChromiumLog.traceEnabled = true
-        DispatchQueue.global().asyncAfter(deadline: .now() + Self.watchdogSeconds) {
-            print("SELFTEST FAIL: watchdog fired after \(Int(Self.watchdogSeconds)) s")
+        // A loop of the private-window Return step (`SelfTestPrivateReturnLoop`) adds its own time.
+        let watchdogSeconds = Self.watchdogSeconds + SelfTestPrivateReturnLoop.extraSeconds(CommandLine.arguments)
+        DispatchQueue.global().asyncAfter(deadline: .now() + watchdogSeconds) {
+            print("SELFTEST FAIL: watchdog fired after \(Int(watchdogSeconds)) s")
             fflush(stdout)
             _exit(124)
         }
@@ -11947,15 +11949,46 @@ extension ChromiumSelfTest {
         try await wait("Esc's way back to the page") { hasKeyboard(made[2].page, in: window) }
 
         // A private window: Return in its address field, for the first tab and a ⌘T tab, then ⌥⌘↑.
-        let privateWindow = model.openPrivateWindow()
-        try await wait("the private window on screen", timeout: 20) { privateWindow.hostWindow?.isVisible == true }
-        guard let host = privateWindow.hostWindow else { throw Failure(description: "the shown tab's keyboard: the private window has no NSWindow") }
+        //
+        // Return in a NEW private window's address field is the case that failed in RC 2024's
+        // run and in RC 2299's (the keyboard with the window itself, then with the field's
+        // editor; `docs/releases/next/private-return-focus.md`). It runs once in every run, and
+        // as often as `--rearc-selftest-private-return-loop=N` says, each time in a window of
+        // its own; a loop counts every time and fails at its end. Each time reports where the
+        // keyboard went between Return and the page, and how often the shell took it back from
+        // the address field (`pageKeepsKeyboardAfterSubmit`): that is the cause seen on screen.
         let placeholder = AddressFieldCopy.privateSidebarPlaceholder
-        func submitAddress(_ address: String, what: String) async throws {
+        /// Who has the keyboard in a private window, in a few words, for the trail.
+        func holder(in host: NSWindow, page: ChromiumEngine?) -> String {
+            if let page, hasKeyboard(page, in: host) { return "the page" }
+            if BrowserViewModel.addressFieldHasKeyboard(in: host) { return "the address field" }
+            if ShortcutRouter.isWebContent(host.firstResponder) { return "a page view that is not the shown one's" }
+            return owner(of: host)
+        }
+        /// Return in the address field of `privateWindow`'s shown tab; gives back the keyboard's trail.
+        func submitAddress(_ address: String, in privateWindow: PrivateWindowModel, host: NSWindow,
+                           what: String) async throws -> (report: String, takenBack: Int) {
             try await wait("\(what): the address field") { AddressFieldAutoFill.field(in: host, placeholder: placeholder) != nil }
             let field = AddressFieldAutoFill.field(in: host, placeholder: placeholder)
             let typing = delivery == .appKit
                 ? await eventually(timeout: 5, { field?.currentEditor() != nil && host.firstResponder === field?.currentEditor() }) : false
+            guard let page = privateWindow.engine as? ChromiumEngine else { throw Failure(description: "\(what): no Chromium page") }
+            let takenBack = privateWindow.keyboardReturnsToPage
+            let pressed = Date()
+            var trail: [String] = []
+            var last = ""
+            func follow() {
+                let now = holder(in: host, page: page)
+                guard now != last else { return }
+                last = now
+                trail.append(String(format: "+%.2f s ", Date().timeIntervalSince(pressed)) + now)
+            }
+            func report() -> String {
+                "the keyboard went: " + trail.joined(separator: ", ") + "; taken back from the address field "
+                    + "\(privateWindow.keyboardReturnsToPage - takenBack) time(s); Return was \(typing ? "typed in the field" : "called, with no key window")"
+                    + "; window key \(host.isKeyWindow), app active \(NSApp.isActive)"
+            }
+            follow()
             if typing, let editor = field?.currentEditor() as? NSTextView {
                 editor.selectAll(nil)
                 editor.insertText(address, replacementRange: editor.selectedRange())
@@ -11966,33 +11999,103 @@ extension ChromiumSelfTest {
                 privateWindow.addressText = address
                 model.submitPrivateAddress(in: privateWindow)
             }
-            guard let page = privateWindow.engine as? ChromiumEngine else { throw Failure(description: "\(what): no Chromium page") }
-            try await wait("\(what): \(address) loaded", timeout: 20) {
-                page.currentURL?.absoluteString == address && page.pageTitle == "keys" && !page.isLoading && page.leaseHolder?.window === host
+            do {
+                try await wait("\(what): \(address) loaded", timeout: 20) {
+                    follow()
+                    return page.currentURL?.absoluteString == address && page.pageTitle == "keys" && !page.isLoading && page.leaseHolder?.window === host
+                }
+                // The keyboard is watched for as long as the page is waited for.
+                guard await eventually(timeout: 6, { follow(); return hasKeyboard(page, in: host) }) else {
+                    throw Failure(description: "\(what): the keyboard is with \(owner(of: host)), not with the page of tab \(page.tabID) "
+                        + "(\(page.currentURL?.absoluteString ?? "-"), in the window \(page.leaseHolder?.window === host))")
+                }
+                try await expectKeyboard(on: page, in: host, after: what)
+            } catch let failure as Failure {
+                follow()
+                throw Failure(description: failure.description + "; " + report())
             }
-            try await expectKeyboard(on: page, in: host, after: what)
+            return (report(), privateWindow.keyboardReturnsToPage - takenBack)
         }
-        try await submitAddress("\(base)/keys?private=1", what: "Return in a new private window's address field")
-        let firstPrivate = privateWindow.selectedTabID
-        model.newPrivateTab(in: privateWindow)
-        try await wait("⌘T's private tab") { privateWindow.tabs.count == 2 && privateWindow.selectedTabID != firstPrivate }
-        try await submitAddress("\(base)/keys?private=2", what: "Return in the address field of a private window's new tab")
-        if delivery == .appKit {
-            press("\u{F700}", keyCode: 126, arrowFlags, in: host)
-        } else {
-            // No key window names the private window: what Previous Tab calls in it.
-            privateWindow.selectTab(offset: -1)
+        /// One new private window: Return in its address field, and with `extras` the ⌘T tab
+        /// and ⌥⌘↑ after it. The window is closed whatever happens, so a loop can go on.
+        func returnInNewPrivateWindow(extras: Bool) async throws -> (report: String, takenBack: Int) {
+            let privateWindow = model.openPrivateWindow()
+            try await wait("the private window on screen", timeout: 20) { privateWindow.hostWindow?.isVisible == true }
+            guard let host = privateWindow.hostWindow else { throw Failure(description: "the shown tab's keyboard: the private window has no NSWindow") }
+            let key = (privateWindow.engine as? ChromiumEngine)?.profileKey
+            func close() async throws {
+                shell.closeWindow(host)
+                try await wait("the private window closed", timeout: 20) {
+                    model.privateWindows.isEmpty && key.map { self.runtime.engineProfileID(for: $0) == nil } != false
+                }
+                window.makeKeyAndOrderFront(nil)
+            }
+            let result: (report: String, takenBack: Int)
+            do {
+                result = try await submitAddress("\(base)/keys?private=1", in: privateWindow, host: host,
+                                                 what: "Return in a new private window's address field")
+                if extras {
+                    let firstPrivate = privateWindow.selectedTabID
+                    model.newPrivateTab(in: privateWindow)
+                    try await wait("⌘T's private tab") { privateWindow.tabs.count == 2 && privateWindow.selectedTabID != firstPrivate }
+                    _ = try await submitAddress("\(base)/keys?private=2", in: privateWindow, host: host,
+                                                what: "Return in the address field of a private window's new tab")
+                    if delivery == .appKit {
+                        press("\u{F700}", keyCode: 126, arrowFlags, in: host)
+                    } else {
+                        // No key window names the private window: what Previous Tab calls in it.
+                        privateWindow.selectTab(offset: -1)
+                    }
+                    try await wait("⌥⌘↑ showed the private window's first tab") { privateWindow.selectedTabID == firstPrivate }
+                    if let page = privateWindow.engine as? ChromiumEngine {
+                        try await expectKeyboard(on: page, in: host, after: "⌥⌘↑ in a private window")
+                    }
+                }
+            } catch {
+                try? await close()
+                throw error
+            }
+            try await close()
+            return result
         }
-        try await wait("⌥⌘↑ showed the private window's first tab") { privateWindow.selectedTabID == firstPrivate }
-        if let page = privateWindow.engine as? ChromiumEngine {
-            try await expectKeyboard(on: page, in: host, after: "⌥⌘↑ in a private window")
+        let times: Int
+        switch SelfTestPrivateReturnLoop.request(CommandLine.arguments) {
+        case .times(let count): times = count
+        case .unreadable(let value):
+            throw Failure(description: "\(SelfTestPrivateReturnLoop.flagPrefix)\(value): not a number from 1 to \(SelfTestPrivateReturnLoop.limit)")
+        }
+        var failed: [(run: Int, why: String)] = []
+        var takenBack = 0
+        for run in 1 ... times {
+            let began = Date()
+            do {
+                // The last time goes on to the ⌘T tab and ⌥⌘↑, as the step always did.
+                let result = try await returnInNewPrivateWindow(extras: run == times)
+                if result.takenBack > 0 { takenBack += 1 }
+                if times > 1 {
+                    log(String(format: "private Return loop \(run)/\(times): passed in %.2f s; ", Date().timeIntervalSince(began)) + result.report)
+                } else {
+                    log("NOTE Return in a new private window's address field: " + result.report)
+                }
+            } catch let failure as Failure {
+                // One run of the step stops at its failure, as every step does; a loop counts it and goes on.
+                guard times > 1 else { throw failure }
+                failed.append((run, failure.description))
+                log("private Return loop \(run)/\(times): failed: \(failure.description)")
+            }
+        }
+        // The count of a loop, in the words release.sh reads back (`--private-return-loop`).
+        if times > 1 { log("private Return loop: \(times - failed.count)/\(times) passed") }
+        if let first = failed.first {
+            throw Failure(description: "Return in a new private window's address field: \(failed.count) of \(times) times failed "
+                + "(times \(failed.map { String($0.run) }.joined(separator: ", "))); the first: \(first.why)")
+        }
+        if times > 1 {
+            log("PASS Return in a new private window's address field, \(times) times in \(times) new windows (real key events, \(mode)): "
+                + "0 failed; each time the page was first responder by itself and took a plain key; "
+                + "in \(takenBack) of them the shell took the keyboard back from the address field for the page")
         }
         results.append("a private window: Return in the address field (first tab and a new tab), then ⌥⌘↑")
-        let key = (privateWindow.engine as? ChromiumEngine)?.profileKey
-        shell.closeWindow(host)
-        try await wait("the private window closed", timeout: 20) {
-            model.privateWindows.isEmpty && key.map { self.runtime.engineProfileID(for: $0) == nil } != false
-        }
         window.makeKeyAndOrderFront(nil)
 
         // The step's tabs go, and tab A is shown again for the steps after.

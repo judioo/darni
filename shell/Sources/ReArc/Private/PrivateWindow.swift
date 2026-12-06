@@ -65,6 +65,15 @@ final class PrivateWindowModel: Identifiable {
     var addressFocusRequest = 0
     /// The last request the address field answered. A hidden sidebar has no field: it answers when ⌘L brings it back.
     @ObservationIgnored var addressFocusHandled = 0
+    /// Counts the addresses Return sent to a page from this window (`submitAddress`). A focus of
+    /// the field that was asked for before a Return and comes after it is not given
+    /// (`focusAddressAsItAppears`).
+    @ObservationIgnored private(set) var addressSubmits = 0
+    /// Each change takes the keyboard out of the address field: after Return the page has it,
+    /// and the field got it back by nobody's doing (`BrowserViewModel.pageKeepsKeyboardAfterSubmit`).
+    var addressBlurRequest = 0
+    /// How often that happened in this window, for the self-test's record of a run.
+    @ObservationIgnored var keyboardReturnsToPage = 0
     /// The window shows another of its tabs, by a click, a key or a close (`BrowserViewModel.privateWindows`).
     @ObservationIgnored var onShownTabChange: (() -> Void)?
 
@@ -154,7 +163,30 @@ final class PrivateWindowModel: Identifiable {
             return
         }
         addressError = nil
+        addressSubmits += 1
         engine.load(url)
+    }
+
+    /// The address field takes the keyboard as its sidebar appears: a new window with nothing
+    /// loaded is for typing an address, and so is a sidebar that ⌘L or ⌘T brought back (the
+    /// request came before the field existed).
+    ///
+    /// The field is not in its window in the turn it appears, so it is asked a turn of the
+    /// main queue later (`later`; a test gives its own). A Return can come before that turn
+    /// when the field has the keyboard already (a window that becomes the key one gives it
+    /// to a key view of its own choosing) and the address is typed at once, as the self-test
+    /// types it. That Return sent the keyboard to the page
+    /// (`BrowserViewModel.submitPrivateAddress`), and the late turn then set the field's
+    /// focus again: its editor kept the keyboard, which is RC 2299's failure line. A turn
+    /// that comes after a Return asks for nothing.
+    func focusAddressAsItAppears(later: (@escaping () -> Void) -> Void = { DispatchQueue.main.async(execute: $0) },
+                                 focus: @escaping () -> Void) {
+        guard selectedTab.isBlank || addressFocusHandled != addressFocusRequest else { return }
+        let submits = addressSubmits
+        later { [weak self] in
+            guard let self, self.addressSubmits == submits else { return }
+            focus()
+        }
     }
 }
 
@@ -491,6 +523,8 @@ struct PrivateWindowView: View {
         }
         // ⌘L.
         .onChange(of: window.addressFocusRequest) { _, _ in addressFocused = true }
+        // After Return the page has the keyboard (`pageKeepsKeyboardAfterSubmit`).
+        .onChange(of: window.addressBlurRequest) { _, _ in addressFocused = false }
     }
 
     private var header: some View {

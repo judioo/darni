@@ -37,6 +37,10 @@
 #                     skip the live list-download check (Safe Browsing may not work; warns
 #                     loudly). See RELEASE.md.
 #   --selftest-timeout SECONDS  watchdog for the self-test (default 480)
+#   --private-return-loop N  the self-test repeats its step "Return in a new private window's
+#                     address field" N times (1 to 100), each in a new private window, counts
+#                     every time and fails if one did; 8 s a time is added to both watchdogs
+#                     (security RC-2026.1206.2299; docs/releases/next/private-return-focus.md)
 #   --screen-check CMD  run CMD just before the launch check and again just before the self-test,
 #                     the two steps that start Darni; when it fails, stop with status 76 before
 #                     that step starts anything (scripts/release/screen-run-guard.sh: the owner is
@@ -69,6 +73,7 @@ NOTARIZE=0
 # The full self-test took 290 s at 1741 and about 310 s with the 12-03 steps (PK-01, live video);
 # 480 leaves room for the steps that post input, and still catches a Keychain prompt that waits.
 SELFTEST_TIMEOUT=480
+PRIVATE_RETURN_LOOP=1
 SCREEN_CHECK=""
 LAUNCH_RETRIED=0
 QA=0
@@ -100,13 +105,19 @@ while [[ $# -gt 0 ]]; do
     --notarize) NOTARIZE=1 ;;
     --blocklists) mkdir -p "$2"; BLOCKLISTS_COPY="$(cd "$2" && pwd)"; shift ;;
     --selftest-timeout) SELFTEST_TIMEOUT="$2"; shift ;;
+    --private-return-loop) PRIVATE_RETURN_LOOP="$2"
+      [[ $PRIVATE_RETURN_LOOP =~ ^[1-9][0-9]{0,2}$ ]] && (( PRIVATE_RETURN_LOOP <= 100 )) || die "--private-return-loop needs a number from 1 to 100"
+      shift ;;
     --screen-check) SCREEN_CHECK="$2"; shift ;;
     --qa) QA=1 ;;
-    -h|--help) sed -n '2,48p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,52p' "$0"; exit 0 ;;
     *) die "unknown option: $1" ;;
   esac
   shift
 done
+# --private-return-loop: each time more than one adds 8 s to the watchdog; the self-test adds the
+# same to its own limit (SelfTestPrivateReturnLoop.secondsPerRun), which so stays below this one.
+SELFTEST_TIMEOUT=$(( SELFTEST_TIMEOUT + (PRIVATE_RETURN_LOOP - 1) * 8 ))
 [[ -z $CHANNEL || -n $APPCAST ]] || die "--channel requires --appcast DIR"
 [[ $CRITICAL == 0 && -z $REQUIRED_BELOW || -n $APPCAST ]] || die "--critical and --required-below require --appcast DIR"
 [[ $QA == 0 || ( $DMG == 0 && $NOTARIZE == 0 ) ]] || die "--qa makes a test bundle that is never distributed: no --dmg, --appcast or --notarize"
@@ -409,8 +420,15 @@ if [[ $VERIFY == 1 ]]; then
     || die "the self-test's OpenAI host fixture did not build (scripts/release/selftest-openai-host.sh)"
   echo "==> self-test fixture host: cdhash $FIXTURE_CDHASH"
   screen_check "self-test"
+  # --private-return-loop N: the step N times, said to the self-test by its own flag; no flag for one time.
+  loop_times=""
+  if (( PRIVATE_RETURN_LOOP > 1 )); then
+    loop_times=$PRIVATE_RETURN_LOOP
+    echo "==> self-test: the private-window Return step $loop_times times"
+  fi
   start=(env REARC_SELFTEST_OPENAI_HOST_HOME="$FIXTURE_HOME" REARC_RELEASE_VERIFICATION=1 MallocNanoZone=0
-         "$APP/Contents/MacOS/ReArc" --rearc-selftest --user-data-dir="$PROFILE" --rearc-selftest-clear-of-notifications)
+         "$APP/Contents/MacOS/ReArc" ${loop_times:+"--rearc-selftest-private-return-loop=$loop_times"}
+         --rearc-selftest --user-data-dir="$PROFILE" --rearc-selftest-clear-of-notifications)
   qa_start_guard "${start[@]}" || die "the self-test was not started"
   owner_watch_begin "self-test"
   t0=$SECONDS
@@ -432,6 +450,15 @@ if [[ $VERIFY == 1 ]]; then
   owner_watch_end "self-test" || owner_status=$?
   rm -rf "$RUN_DIR/fixture"
   grep -E "^\[selftest|SELFTEST|ABI-GAP" "$LOG" | tail -n 20 || true
+  # --private-return-loop: the count the self-test printed, said whatever the run's result. A run
+  # that printed none did not reach the step, and a run that passed without the whole count did
+  # not run the loop it was asked for (a bundle that does not know the flag).
+  if (( PRIVATE_RETURN_LOOP > 1 )); then
+    loop_line="$(grep -Eo "private Return loop: [0-9]+/[0-9]+ passed" "$LOG" | tail -n 1 || true)"
+    echo "==> ${loop_line:-private Return loop: 0/$PRIVATE_RETURN_LOOP passed (the step was not reached)}"
+    [[ $status != 0 || $loop_line == "private Return loop: $PRIVATE_RETURN_LOOP/$PRIVATE_RETURN_LOOP passed" ]] \
+      || die "the self-test passed without the private Return loop's count of $PRIVATE_RETURN_LOOP/$PRIVATE_RETURN_LOOP (log $LOG)"
+  fi
   # 75: the self-test refused to start on a locked screen (SelfTestScreenGate); nothing ran.
   [[ $status != 75 ]] || die "self-test not run: the screen is locked; unlock it and run release.sh again (log $LOG)"
   [[ $status == 0 ]] || die "self-test failed with status $status (log $LOG)"

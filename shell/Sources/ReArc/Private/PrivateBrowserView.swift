@@ -201,11 +201,11 @@ struct PrivateSidebarView: View {
                 .padding(.vertical, 10)
         }
         .onChange(of: window.addressFocusRequest) { _, _ in focusAddress() }
-        .onAppear {
-            // A new window with nothing loaded is for typing an address. So is a sidebar
-            // that ⌘L or ⌘T brought back: the request came before this field existed.
-            if tab.isBlank || window.addressFocusHandled != window.addressFocusRequest { DispatchQueue.main.async { focusAddress() } }
-        }
+        // After Return the page has the keyboard (`pageKeepsKeyboardAfterSubmit`).
+        .onChange(of: window.addressBlurRequest) { _, _ in addressFocused = false }
+        // A new window with nothing loaded is for typing an address. So is a sidebar that
+        // ⌘L or ⌘T brought back. Asked a turn later, and not at all once Return was pressed.
+        .onAppear { window.focusAddressAsItAppears { focusAddress() } }
     }
 
     private func focusAddress() {

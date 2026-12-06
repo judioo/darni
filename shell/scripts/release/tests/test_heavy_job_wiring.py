@@ -151,7 +151,10 @@ plutil -create xml1 "$app/Info.plist"
 cat > "$app/MacOS/ReArc" <<'APP'
 #!/bin/bash
 ''' + NOTE.format(what="selftest") + '''[[ -z ${STUB_SELFTEST_WRITES:-} ]] || echo "a line" >> "$STUB_SELFTEST_WRITES"
+echo "selftest-arguments $*" >> "$STUB_CALLS"
+[[ -z ${STUB_SELFTEST_SAYS:-} ]] || echo "[selftest  1.00s] $STUB_SELFTEST_SAYS"
 echo "[selftest] passed"
+exit "${STUB_SELFTEST_STATUS:-0}"
 APP
 chmod +x "$app/MacOS/ReArc"
 '''
@@ -194,9 +197,9 @@ class ReleaseTests(Wiring):
         (self.engine / "Chromium.app" / "Contents" / "Info.plist").write_bytes(plistlib.dumps({"CFBundleShortVersionString": "156.0.1.2"}))
         self.dist = self.root / "dist"
 
-    def release(self, **env):
-        return subprocess.run([str(self.scripts / "release.sh"), "--worktree", "--engine-out", str(self.engine), "--dist", str(self.dist)],
-                              capture_output=True, text=True, env={**self.env, **env}, timeout=120)
+    def release(self, *arguments, **env):
+        return subprocess.run([str(self.scripts / "release.sh"), "--worktree", "--engine-out", str(self.engine), "--dist", str(self.dist),
+                               *arguments], capture_output=True, text=True, env={**self.env, **env}, timeout=120)
 
     def test_the_build_and_the_checks_hold_the_lock_and_the_shipped_signing_does_not(self):
         result = self.release()
@@ -245,6 +248,53 @@ class ReleaseTests(Wiring):
         self.assertIn("the self-test was not started", result.stderr)
         self.assertEqual(self.seen_by("selftest"), [], "the copy never ran on the person's data")
         self.assertFalse(self.lock.exists())
+
+    # --private-return-loop N (security RC-2026.1206.2299; docs/releases/next/private-return-focus.md)
+
+    LOOP_FLAG = "--rearc-selftest-private-return-loop="
+
+    def test_one_time_of_the_private_return_step_passes_no_flag(self):
+        result = self.release()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn(self.LOOP_FLAG, self.seen_by("selftest-arguments")[0])
+        self.assertNotIn("private Return loop", result.stdout)
+        self.assertIn("watchdog 480s", result.stdout)
+
+    def test_the_private_return_loop_is_passed_on_and_its_count_said(self):
+        result = self.release("--private-return-loop", "20", STUB_SELFTEST_SAYS="private Return loop: 20/20 passed")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        arguments = self.seen_by("selftest-arguments")[0].split()
+        self.assertIn(self.LOOP_FLAG + "20", arguments)
+        self.assertIn("--rearc-selftest", arguments, "in the one start the guard checked")
+        self.assertIn("==> private Return loop: 20/20 passed", result.stdout)
+        self.assertIn("watchdog 632s", result.stdout, "8 s more for each of the 19 times after the first")
+
+    def test_a_private_return_loop_that_failed_says_its_count(self):
+        result = self.release("--private-return-loop", "20", STUB_SELFTEST_SAYS="private Return loop: 18/20 passed", STUB_SELFTEST_STATUS="1")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("==> private Return loop: 18/20 passed", result.stdout)
+        self.assertIn("self-test failed with status 1", result.stderr)
+        self.assertFalse(self.lock.exists())
+
+    def test_a_pass_without_the_loops_whole_count_stops_the_release(self):
+        # A bundle that does not know the flag runs the step once and passes.
+        result = self.release("--private-return-loop", "20")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("==> private Return loop: 0/20 passed (the step was not reached)", result.stdout)
+        self.assertIn("the self-test passed without the private Return loop's count of 20/20", result.stderr)
+        # A self-test that passed with some of them failed cannot be: said all the same.
+        self.calls.write_text("")
+        result = self.release("--private-return-loop", "20", STUB_SELFTEST_SAYS="private Return loop: 19/20 passed")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("==> private Return loop: 19/20 passed", result.stdout)
+        self.assertFalse(self.lock.exists())
+
+    def test_the_private_return_loop_takes_a_count_from_1_to_100(self):
+        for bad in ["0", "101", "twenty", "-1", "2.5", ""]:
+            result = self.release("--private-return-loop", bad)
+            self.assertEqual(result.returncode, 1, bad)
+            self.assertIn("--private-return-loop needs a number from 1 to 100", result.stderr, bad)
+        self.assertEqual(self.seen_by("bundle"), [], "nothing was built")
 
     def test_a_failed_check_frees_the_lock(self):
         result = self.release(STUB_LAUNCH_FAILS="1")

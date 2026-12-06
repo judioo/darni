@@ -854,6 +854,9 @@ final class BrowserViewModel {
     /// The app's key window, for commands that go to a private window when
     /// one is key (`keyPrivateWindow`). A test gives its own.
     @ObservationIgnored var keyWindowProvider: () -> NSWindow? = { NSApp?.keyWindow }
+    /// The last event the app took from its queue: what the person did last, where a rule
+    /// stands back once they have done something (`pageKeepsKeyboardAfterSubmit`).
+    @ObservationIgnored var lastEventProvider: () -> NSEvent? = { NSApp?.currentEvent }
     private var didRestoreLittleArcWindows = false
 
     var boostEditorDraftByTab: [Tab.ID: BoostEditorDraft] = [:]
