@@ -1652,7 +1652,7 @@ final class ChromiumSelfTest {
         let model = BrowserViewModel(
             store: store,
             persistence: SidebarFilePersistence(fileURL: sidebarFile),
-            syncEngine: LocalSyncEngine(),
+            syncEngine: selfTestSyncEngine(),
             faviconStore: FaviconStore(directory: nil)
         )
         // Tab freezing has its own step (tabFreezeChecks). For the rest of the run it is off, in
@@ -5189,6 +5189,19 @@ extension ChromiumSelfTest {
         }
     }
 
+    /// The sync engine of the self-test's models: what the app's own start gets in a run that is
+    /// not the person's own, `UnavailableSyncEngine` with the gate's reason, so that Settings here
+    /// says what a test copy's Settings says (`settingsCloudKitChecks`). With a plain
+    /// `LocalSyncEngine` the model had no reason, and Settings said "unavailable in this build"
+    /// (the step's first run on screen, 2026-12-07). It is decided from the gate's answer alone
+    /// and never asks the factory, which makes a CloudKit transport when the gate says available:
+    /// such a run gets the local engine, and `syncGateChecks` fails it.
+    @MainActor
+    fileprivate func selfTestSyncEngine() -> SyncEngine {
+        if case .unavailable(let reason) = CloudKitSyncAvailability.current { return UnavailableSyncEngine(reason: reason) }
+        return LocalSyncEngine()
+    }
+
     /// Settings › Profiles and › Account in a run that is not the person's own make no CloudKit
     /// call (security QD-03: on 2026-12-06 a QA copy's Profiles pane read the person's sidebar
     /// zone, an account status and 14 batches). Each pane is shown and given a second (its look
@@ -7062,7 +7075,7 @@ extension ChromiumSelfTest {
         let model = BrowserViewModel(
             store: store,
             persistence: SidebarFilePersistence(fileURL: scratch.appendingPathComponent("sidebar.json")),
-            syncEngine: LocalSyncEngine(),
+            syncEngine: selfTestSyncEngine(),
             faviconStore: FaviconStore(directory: nil)
         )
         // Settings to a scratch domain for this run too (SelfTestDefaultsWatch).
