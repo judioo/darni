@@ -63,9 +63,9 @@ lines and this section starts empty again.
 - Capture Full Page could quit Darni on a very long page. A capture that fails now shows a notice
   and Darni keeps running. A page over 16,384 points tall can't be captured whole yet.
 - A Little Darni window gives its page the keyboard, so typing reaches the page without a click
-  first. When a link from another app opens the window, the page takes the keyboard once you've
-  stopped typing for half a second, so that what you were typing in the other app doesn't go to
-  the page.
+  first. When a link from another app opens the window, Darni waits until you've stopped typing
+  for half a second before the page takes the keyboard, and if you were still typing, the page
+  waits for your click, so that what you were typing in the other app doesn't go to the page.
 - In a capture's Send To…, Return sends to the row you highlighted with the arrow keys, not to the
   first match.
 
