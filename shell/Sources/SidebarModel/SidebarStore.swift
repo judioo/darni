@@ -1034,23 +1034,18 @@ public final class SidebarStore {
     }
 
     /// A title or address that is the tab's already changes nothing: no journal entry, no
-    /// save, nothing for sync. A page says its address and title again whenever a load of
-    /// its ends (a frame of it loads, or it reloads itself), and each of those was an
-    /// `upsertItem` and a save of the sidebar every few minutes on an idle Mac.
+    /// save, nothing for sync (`updateTabInStore` says so). A page says its address and
+    /// title again whenever a load of its ends (a frame of it loads, or it reloads itself),
+    /// and each of those was an `upsertItem` and a save of the sidebar every few minutes on
+    /// an idle Mac.
     public func updateTab(_ id: Tab.ID, title: String? = nil, url: URL? = nil) {
-        let change: (inout Tab) -> Void = { tab in
+        guard updateTabInStore(id, { tab in
             if let title { tab.title = title }
             if let url {
                 tab.url = url
                 tab.faviconToken = Tab.makeFaviconToken(for: url)
             }
-        }
-        if let current = tab(withID: id) {
-            var changed = current
-            change(&changed)
-            guard changed != current else { return }
-        }
-        guard updateTabInStore(id, change) else { return }
+        }) else { return }
         notifyMutation(.upsertItem(id: id))
     }
 
@@ -1060,17 +1055,21 @@ public final class SidebarStore {
     public func renameTab(_ id: Tab.ID, to title: String?, automatic: Bool = false) -> Bool {
         let trimmed = title?.trimmingCharacters(in: .whitespacesAndNewlines)
         let custom = (trimmed?.isEmpty ?? true) ? nil : trimmed
-        guard updateTabInStore(id, { tab in
+        let isThere = tab(withID: id) != nil
+        let changed = updateTabInStore(id) { tab in
             tab.customTitle = custom
             tab.customTitleIsAutomatic = automatic && custom != nil
-        }) else { return false }
-        notifyMutation(.upsertItem(id: id))
-        return true
+        }
+        // The name it has already (a rename confirmed as it was, a tidy that gives the same
+        // title again) is no change to journal.
+        if changed { notifyMutation(.upsertItem(id: id)) }
+        return isThere || changed
     }
 
+    /// This Mac's state: saved, not journaled for sync. A tab that is read or unread already
+    /// is left as it is, and nothing is saved.
     public func setUnread(_ isUnread: Bool, for id: Tab.ID) {
-        guard let tab = tab(withID: id) else { return }
-        if tab.isUnread != isUnread { updateTabInStore(id) { $0.isUnread = isUnread } }
+        guard updateTabInStore(id, { $0.isUnread = isUnread }) else { return }
         notifyMutation()
     }
 
@@ -2322,9 +2321,26 @@ public final class SidebarStore {
         notifyMutation()
     }
 
-    /// Applies `change` to a tab wherever it lives (favorites, folders, split panes).
+    /// Applies `change` to a tab wherever it lives (favorites, folders, split panes, tab
+    /// groups). True when the tab is there and `change` made it another tab than it was.
+    ///
+    /// A change that changes nothing changes nothing here: the store is not written, and the
+    /// caller, told so, journals nothing and asks for no save. That is the store's rule for
+    /// every edit of a tab, not one function's: an `upsertItem` of a tab that is as it was
+    /// would still be saved and handed to sync. `change` is first tried on a copy, so it must
+    /// do nothing but set the tab's fields.
     @discardableResult
     func updateTabInStore(_ id: Tab.ID, _ change: (inout Tab) -> Void) -> Bool {
+        if let current = tab(withID: id) {
+            var changed = current
+            change(&changed)
+            guard changed != current else { return false }
+        }
+        return writeTab(id, change)
+    }
+
+    /// `change` applied to the tab where it is kept. True when the tab is there.
+    private func writeTab(_ id: Tab.ID, _ change: (inout Tab) -> Void) -> Bool {
         if let owner = favoriteOwner(of: id),
            let index = favoritesByProfile[owner]?.firstIndex(where: { $0.id == id }) {
             change(&favoritesByProfile[owner]![index])

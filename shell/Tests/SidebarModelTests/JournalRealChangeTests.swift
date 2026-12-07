@@ -109,6 +109,176 @@ final class JournalRealChangeTests: XCTestCase {
         XCTAssertEqual(result.mutations, 0)
     }
 
+    // MARK: Every other edit of a tab
+
+    // `updateTabInStore` says whether a tab changed, and each function that edits a tab through
+    // it journals and saves only then. One test for each of them: what the tab has already
+    // writes nothing; anything else is journalled (or, for this Mac's own state, saved) as before.
+
+    private func assertNothing(_ result: (journalled: [SidebarJournalMutation], mutations: Int), _ what: String,
+                               file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(result.journalled, [], "\(what): journalled", file: file, line: line)
+        XCTAssertEqual(result.mutations, 0, "\(what): the store said it changed, which saves the sidebar", file: file, line: line)
+    }
+
+    func testAnIconTheTabHasJournalsNothingAndAnotherIsJournalled() throws {
+        let fixture = try Fixture()
+        let store = fixture.store
+        for (what, tab) in fixture.tabs {
+            // A pane's icon is part of its split's record.
+            let record = store.splitContaining(tabID: tab.id)?.split.id ?? tab.id
+            assertNothing(changes(store) { XCTAssertTrue(store.setCustomIcon(nil, for: tab.id)) }, "\(what): no icon, and none set")
+            let set = changes(store) { XCTAssertTrue(store.setCustomIcon(.emoji("😀"), for: tab.id)) }
+            XCTAssertEqual(set.journalled, [.upsertItem(id: record)], what)
+            XCTAssertEqual(set.mutations, 1, what)
+            XCTAssertEqual(saved(tab.id, in: store)?.customIcon, .emoji("😀"), what)
+            assertNothing(changes(store) { XCTAssertTrue(store.setCustomIcon(.emoji("😀"), for: tab.id)) }, "\(what): the icon it has")
+            XCTAssertEqual(changes(store) { store.setCustomIcon(.emoji("🚀"), for: tab.id) }.journalled, [.upsertItem(id: record)], "\(what): another icon")
+            XCTAssertEqual(changes(store) { store.setCustomIcon(nil, for: tab.id) }.journalled, [.upsertItem(id: record)], "\(what): the icon taken off")
+            XCTAssertNil(saved(tab.id, in: store)?.customIcon, what)
+            assertNothing(changes(store) { store.setCustomIcon(nil, for: tab.id) }, "\(what): taken off again")
+        }
+    }
+
+    func testANameTheTabHasJournalsNothingAndAnotherIsJournalled() throws {
+        let fixture = try Fixture()
+        let store = fixture.store
+        for (what, tab) in fixture.tabs {
+            assertNothing(changes(store) { XCTAssertTrue(store.renameTab(tab.id, to: nil)) }, "\(what): no name of its own, and none given")
+            assertNothing(changes(store) { XCTAssertTrue(store.renameTab(tab.id, to: "  ")) }, "\(what): a blank name is none")
+            let named = changes(store) { XCTAssertTrue(store.renameTab(tab.id, to: "Mine")) }
+            XCTAssertEqual(named.journalled, [.upsertItem(id: tab.id)], what)
+            XCTAssertEqual(named.mutations, 1, what)
+            XCTAssertEqual(saved(tab.id, in: store)?.customTitle, "Mine", what)
+            assertNothing(changes(store) { XCTAssertTrue(store.renameTab(tab.id, to: "Mine")) }, "\(what): the name it has")
+            assertNothing(changes(store) { XCTAssertTrue(store.renameTab(tab.id, to: " Mine\n")) }, "\(what): the name it has, with spaces around it")
+            // Tidy Tab Titles giving the same title is a change once (the name is now its own to replace), and then none.
+            XCTAssertEqual(changes(store) { store.renameTab(tab.id, to: "Mine", automatic: true) }.journalled, [.upsertItem(id: tab.id)], what)
+            XCTAssertEqual(saved(tab.id, in: store)?.customTitleIsAutomatic, true, what)
+            assertNothing(changes(store) { store.renameTab(tab.id, to: "Mine", automatic: true) }, "\(what): the same tidy title again")
+            XCTAssertEqual(changes(store) { store.renameTab(tab.id, to: "Other") }.journalled, [.upsertItem(id: tab.id)], "\(what): another name")
+            XCTAssertEqual(changes(store) { store.renameTab(tab.id, to: nil) }.journalled, [.upsertItem(id: tab.id)], "\(what): the name taken off")
+            XCTAssertNil(saved(tab.id, in: store)?.customTitle, what)
+            assertNothing(changes(store) { store.renameTab(tab.id, to: nil) }, "\(what): taken off again")
+        }
+        assertNothing(changes(store) { XCTAssertFalse(store.renameTab(UUID(), to: "Nobody")) }, "a tab that is not there")
+    }
+
+    /// Read and unread are this Mac's own: saved, never journalled. A state the tab has saves nothing.
+    func testAReadStateTheTabHasSavesNothingAndAnotherIsSaved() throws {
+        let fixture = try Fixture()
+        let store = fixture.store
+        for (what, tab) in fixture.tabs {
+            XCTAssertEqual(saved(tab.id, in: store)?.isUnread, false, what)
+            assertNothing(changes(store) { store.setUnread(false, for: tab.id) }, "\(what): read, and marked read")
+            let marked = changes(store) { store.setUnread(true, for: tab.id) }
+            XCTAssertEqual(marked.journalled, [], "\(what): this Mac's state is not for sync")
+            XCTAssertEqual(marked.mutations, 1, "\(what): and it is saved")
+            XCTAssertEqual(saved(tab.id, in: store)?.isUnread, true, what)
+            assertNothing(changes(store) { store.setUnread(true, for: tab.id) }, "\(what): unread, and marked unread")
+            XCTAssertEqual(changes(store) { store.setUnread(false, for: tab.id) }.mutations, 1, what)
+        }
+        assertNothing(changes(store) { store.setUnread(true, for: UUID()) }, "a tab that is not there")
+    }
+
+    /// Keep from Auto-Archive, also this Mac's own: saved, never journalled.
+    func testAKeepMarkTheTabHasSavesNothingAndAnotherIsSaved() throws {
+        let fixture = try Fixture()
+        let store = fixture.store
+        let today = fixture.tabs[2].1
+        assertNothing(changes(store) { XCTAssertEqual(store.setKeptFromAutoArchive(false, for: [today.id]), []) }, "not kept, and let go")
+        let kept = changes(store) { XCTAssertEqual(store.setKeptFromAutoArchive(true, for: [today.id]), [today.id]) }
+        XCTAssertEqual(kept.journalled, [])
+        XCTAssertEqual(kept.mutations, 1)
+        XCTAssertEqual(saved(today.id, in: store)?.isKeptFromAutoArchive, true)
+        assertNothing(changes(store) { XCTAssertEqual(store.setKeptFromAutoArchive(true, for: [today.id]), []) }, "kept, and kept again")
+        XCTAssertEqual(changes(store) { XCTAssertEqual(store.setKeptFromAutoArchive(false, for: [today.id]), [today.id]) }.mutations, 1)
+        // A pinned tab has no such mark.
+        assertNothing(changes(store) { XCTAssertEqual(store.setKeptFromAutoArchive(true, for: [fixture.tabs[1].1.id]), []) }, "a pinned tab")
+    }
+
+    func testAPinnedTabOnItsOwnAddressResetsNothingAndOneThatLeftIsJournalled() throws {
+        let fixture = try Fixture()
+        let store = fixture.store
+        for index in [1, 3] {      // the pinned tab, and the one in a folder
+            let (what, tab) = fixture.tabs[index]
+            let home = try XCTUnwrap(saved(tab.id, in: store)?.savedURL, "\(what) was pinned with its address")
+            assertNothing(changes(store) { XCTAssertFalse(store.resetTabToSavedURL(tab.id)) }, "\(what): on its pinned address, and reset")
+            assertNothing(changes(store) { XCTAssertFalse(store.updateSavedURLToCurrent(tab.id)) }, "\(what): on its pinned address, and that made the pinned one")
+            store.updateTab(tab.id, title: "Elsewhere", url: URL(string: "https://elsewhere.example/\(index)")!)
+
+            let reset = changes(store) { XCTAssertTrue(store.resetTabToSavedURL(tab.id)) }
+            XCTAssertEqual(reset.journalled, [.upsertItem(id: tab.id)], what)
+            XCTAssertEqual(reset.mutations, 1, what)
+            XCTAssertEqual(saved(tab.id, in: store)?.url, home, what)
+            assertNothing(changes(store) { XCTAssertFalse(store.resetTabToSavedURL(tab.id)) }, "\(what): reset again")
+
+            let away = URL(string: "https://elsewhere.example/again/\(index)")!
+            store.updateTab(tab.id, url: away)
+            let made = changes(store) { XCTAssertTrue(store.updateSavedURLToCurrent(tab.id)) }
+            XCTAssertEqual(made.journalled, [.upsertItem(id: tab.id)], what)
+            XCTAssertEqual(made.mutations, 1, what)
+            XCTAssertEqual(saved(tab.id, in: store)?.savedURL, away, what)
+            assertNothing(changes(store) { XCTAssertFalse(store.updateSavedURLToCurrent(tab.id)) }, "\(what): made the pinned one again")
+        }
+        // A Today tab has no pinned address.
+        assertNothing(changes(store) { XCTAssertFalse(store.resetTabToSavedURL(fixture.tabs[2].1.id)) }, "a Today tab")
+    }
+
+    func testAPaneMovedToItsOwnPlaceJournalsNothingAndAMoveIsJournalled() throws {
+        let fixture = try Fixture()
+        let store = fixture.store
+        let left = fixture.tabs[4].1
+        let split = try XCTUnwrap(store.splitContaining(tabID: left.id)?.split)
+        let right = try XCTUnwrap(split.tabs.first { $0.id != left.id })
+        XCTAssertEqual(split.tabs.map(\.id), [left.id, right.id])
+        assertNothing(changes(store) { XCTAssertFalse(store.moveSplitPane(splitID: split.id, tabID: left.id, to: 0)) }, "a pane moved to where it is")
+        assertNothing(changes(store) { XCTAssertFalse(store.moveSplitPane(splitID: split.id, tabID: UUID(), to: 1)) }, "a tab that is no pane of it")
+
+        // The split is on screen and its right pane unread: moving that pane shows it, which reads it.
+        store.selectSplit(split.id, focusTabID: left.id)
+        store.setUnread(true, for: right.id)
+        let moved = changes(store) { XCTAssertTrue(store.moveSplitPane(splitID: split.id, tabID: right.id, to: 0)) }
+        XCTAssertEqual(moved.journalled, [.upsertItem(id: split.id)])
+        XCTAssertGreaterThanOrEqual(moved.mutations, 1)
+        XCTAssertEqual(store.splitContaining(tabID: left.id)?.split.tabs.map(\.id), [right.id, left.id])
+        XCTAssertEqual(saved(right.id, in: store)?.isUnread, false)
+        assertNothing(changes(store) { XCTAssertFalse(store.moveSplitPane(splitID: split.id, tabID: right.id, to: 0)) }, "moved there again")
+    }
+
+    /// Selecting stamps the tab's last-active time (the auto-archive clock) through the same
+    /// function. A time is always another: this was never journalled, and is not now.
+    func testSelectingStampsTheClockAndJournalsNothing() throws {
+        let fixture = try Fixture()
+        let store = fixture.store
+        let today = fixture.tabs[2].1
+        let first = Date(timeIntervalSince1970: 1_796_000_000)
+        store.now = { first }
+        let selected = changes(store) { store.selectTab(today.id) }
+        XCTAssertEqual(selected.journalled, [])
+        XCTAssertGreaterThanOrEqual(selected.mutations, 1, "the selection is saved")
+        XCTAssertEqual(saved(today.id, in: store)?.lastActiveAt, first)
+        store.now = { first.addingTimeInterval(600) }
+        XCTAssertEqual(changes(store) { store.selectTab(today.id) }.journalled, [])
+        XCTAssertEqual(saved(today.id, in: store)?.lastActiveAt, first.addingTimeInterval(600))
+    }
+
+    /// The rule itself: told of no change, nothing is written, wherever the tab is.
+    func testTheStoresEditSaysWhetherTheTabChanged() throws {
+        let fixture = try Fixture()
+        let store = fixture.store
+        for (what, tab) in fixture.tabs {
+            let snapshot = store.makeSnapshot()
+            XCTAssertFalse(store.updateTabInStore(tab.id) { $0.title = tab.title }, "\(what): the title it has")
+            XCTAssertFalse(store.updateTabInStore(tab.id) { _ in }, "\(what): nothing asked")
+            XCTAssertEqual(store.makeSnapshot(), snapshot, what)
+            XCTAssertTrue(store.updateTabInStore(tab.id) { $0.title = "Another" }, what)
+            XCTAssertEqual(saved(tab.id, in: store)?.title, "Another", what)
+            XCTAssertFalse(store.updateTabInStore(tab.id) { $0.title = "Another" }, what)
+        }
+        XCTAssertFalse(store.updateTabInStore(UUID()) { $0.title = "Nobody" }, "a tab that is not there")
+    }
+
     /// The history's half: a title that is the visit's already is not a change to save.
     func testAHistoryTitleThatIsTheSameIsNoChange() {
         var history = VisitHistory()
