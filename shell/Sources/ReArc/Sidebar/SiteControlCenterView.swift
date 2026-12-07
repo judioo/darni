@@ -316,6 +316,14 @@ struct SiteControlsConnectionView: View {
                 }
                 .padding(.top, 2)
             }
+            if let warning = info.certificateWarning {
+                Text(warning)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Color.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 2)
+                    .accessibilityIdentifier("site-controls-certificate-warning")
+            }
             if info.hasCertificate {
                 Button(action: showCertificate) {
                     Text(SiteControlCenter.showCertificateTitle)
