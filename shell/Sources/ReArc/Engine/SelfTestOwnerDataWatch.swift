@@ -22,6 +22,21 @@ import SidebarModel
 /// is reported in the log and does not fail. Every other change fails, and so does a change to
 /// either file when no such process ran throughout.
 ///
+/// **The journal save** (security ruling 2026-12-07, RC-2026.1207-nightly.md). The person's
+/// Darni also saves `sidebar.json` and `History.json` by itself, every few minutes, when it
+/// journals a change that changed nothing. That save is reported and does not fail, only when
+/// all of this holds:
+///
+/// - `sidebar.json`'s data differs in `lastFlushedSequence` and `journalPersistedTail`'s
+///   `sequence` and `timestamp` and in nothing else, no sequence fell, and each new timestamp
+///   lies within the run (`OwnerJournalSave` has the compare);
+/// - `History.json` has the same bytes (it may have been written again);
+/// - the process that holds the person's engine profile ran from before the run to after it,
+///   is not this copy, and is the person's own app (`personsApp`, `personsBundleIdentifier`).
+///
+/// The report names the fields and their numbers before and after, and no contents. Anything
+/// else in either file fails as before.
+///
 /// **Read-only.** Only the plain files directly in the folder are opened, for reading, through a
 /// descriptor that follows no link. Folders are listed by name and never looked into: nothing
 /// under `Chromium/`, the engine profile, is ever opened. The one thing read there is where the
@@ -53,12 +68,34 @@ final class SelfTestOwnerDataWatch {
         var pid: pid_t
         /// When it started, in microseconds since 1970: the same number later is the same process.
         var started: Int64
+        /// The path of the file it runs; nil when the system does not say.
+        var executable: String?
     }
 
     /// One difference between two looks. `name` is nil for the folder itself.
     struct Change: Equatable {
+        enum Kind: Equatable {
+            /// A plain file before and after, with other bytes.
+            case otherContents
+            /// A plain file before and after, with the same bytes and another time or file number.
+            case writtenAgain
+            case other
+        }
+
         var name: String?
         var text: String
+        var kind: Kind = .other
+    }
+
+    /// What the journal save's rule needs beside the two looks at the folder.
+    struct JournalLooks: Equatable {
+        /// `sidebar.json` as read at each look; nil when there was no such plain file.
+        var before: OwnerJournalSave.Reading?
+        var after: OwnerJournalSave.Reading?
+        /// The run, in seconds since 1970.
+        var window: ClosedRange<TimeInterval>
+        /// Why the process that holds the profile is not the person's own app; nil when it is.
+        var notThePersonsApp: String?
     }
 
     /// What the two looks say of the run.
@@ -77,20 +114,39 @@ final class SelfTestOwnerDataWatch {
     static let profileLockName = "SingletonLock"
     /// The files a running Darni saves by itself while another app's windows come and go.
     static let filesOfARunningDarni: Set<String> = ["window-session.json", "sync-state.json"]
+    /// Written beside the sidebar by the person's Darni at each save; with the same bytes it is
+    /// reported, not failed.
+    static let historyFileName = "History.json"
+    /// Where the person's own Darni is installed, and what it calls itself (the bundle kept its
+    /// first name and identifier through the rename).
+    static let personsApp = "/Applications/ReArc.app"
+    static let personsBundleIdentifier = "com.rearc.browser"
 
     let folder: URL
     private let before: Snapshot
     private let ownerBefore: OwnerProcess?
     private let owner: (URL) -> OwnerProcess?
+    private let personsAppProblem: (OwnerProcess?) -> String?
+    private let clock: () -> Date
+    /// Just before the first look.
+    private let began: Date
+    private let sidebarBefore: OwnerJournalSave.Reading?
     private(set) var verdict = Verdict()
     private(set) var ownerAfter: OwnerProcess?
 
     /// Takes the folder as it is now, and which process holds the person's engine profile
-    /// (`owner`; tests give their own).
-    init(folder: URL = ShellDataLocation.defaultRoot, owner: @escaping (URL) -> OwnerProcess? = { SelfTestOwnerDataWatch.ownerProcess(of: $0) }) {
+    /// (`owner`), whether that is the person's own app (`personsApp`: why not, or nil) and the
+    /// time (`clock`); tests give their own.
+    init(folder: URL = ShellDataLocation.defaultRoot, owner: @escaping (URL) -> OwnerProcess? = { SelfTestOwnerDataWatch.ownerProcess(of: $0) },
+         personsApp: @escaping (OwnerProcess?) -> String? = { SelfTestOwnerDataWatch.whyNotThePersonsApp($0) },
+         clock: @escaping () -> Date = { Date() }) {
         self.folder = folder
         self.owner = owner
+        personsAppProblem = personsApp
+        self.clock = clock
+        began = clock()
         before = Self.snapshot(of: folder)
+        sidebarBefore = Self.journalReading(in: folder, of: before)
         ownerBefore = owner(folder)
         ownerAfter = ownerBefore
     }
@@ -183,9 +239,11 @@ final class SelfTestOwnerDataWatch {
                 if old.isFile != new.isFile {
                     found.append(Change(name: name, text: "\(label) is no longer the kind of thing it was"))
                 } else if old.size != new.size || old.digest != new.digest {
-                    found.append(Change(name: name, text: "\(label) has other contents (\(old.size) → \(new.size) bytes, written at \(clock(new.modified)))"))
+                    found.append(Change(name: name, text: "\(label) has other contents (\(old.size) → \(new.size) bytes, written at \(clock(new.modified)))",
+                                        kind: old.digest != nil && new.digest != nil ? .otherContents : .other))
                 } else if old.modified != new.modified || old.fileNumber != new.fileNumber {
-                    found.append(Change(name: name, text: "\(label) was written again with the same contents (\(new.size) bytes, at \(clock(new.modified)))"))
+                    found.append(Change(name: name, text: "\(label) was written again with the same contents (\(new.size) bytes, at \(clock(new.modified)))",
+                                        kind: new.digest != nil ? .writtenAgain : .other))
                 }
             }
             return found
@@ -198,9 +256,12 @@ final class SelfTestOwnerDataWatch {
         before != nil && before == after
     }
 
-    /// Sorts the changes. One of `filesOfARunningDarni` that is still a plain file (or is none
-    /// yet, or no more), changed while the person's Darni ran throughout, is reported; all else fails.
-    static func judge(before: Snapshot, after: Snapshot, ownerBefore: OwnerProcess?, ownerAfter: OwnerProcess?) -> Verdict {
+    /// Sorts the changes. Reported, while the person's Darni ran throughout: one of
+    /// `filesOfARunningDarni` that is still a plain file (or is none yet, or no more); and, with
+    /// `journal` and the person's own app, `sidebar.json` changed in its journal's three numbers
+    /// alone and `History.json` written again with the same bytes. All else fails.
+    static func judge(before: Snapshot, after: Snapshot, ownerBefore: OwnerProcess?, ownerAfter: OwnerProcess?,
+                      journal: JournalLooks? = nil) -> Verdict {
         var verdict = Verdict()
         let darniRan = ranThroughout(ownerBefore, ownerAfter)
         for change in changes(before: before, after: after) {
@@ -209,11 +270,49 @@ final class SelfTestOwnerDataWatch {
             } ?? false
             if darniRan, plain, let name = change.name, filesOfARunningDarni.contains(name) {
                 verdict.reported.append(change)
+            } else if change.name == OwnerJournalSave.fileName, change.kind == .otherContents {
+                switch journalSave(change, before: before, after: after, darniRan: darniRan, journal: journal) {
+                case .journalOnly(let fields):
+                    verdict.reported.append(Change(name: change.name, text: change.text + ", in its journal's numbers only (\(fields))", kind: change.kind))
+                case .other(let why):
+                    verdict.failures.append(Change(name: change.name, text: change.text + "; not the journal save of the person's Darni: \(why)", kind: change.kind))
+                }
+            } else if darniRan, plain, change.name == historyFileName, change.kind == .writtenAgain, let journal, journal.notThePersonsApp == nil {
+                verdict.reported.append(change)
             } else {
                 verdict.failures.append(change)
             }
         }
         return verdict
+    }
+
+    /// Whether a change to `sidebar.json`'s bytes is the journal save and nothing else.
+    static func journalSave(_ change: Change, before: Snapshot, after: Snapshot, darniRan: Bool, journal: JournalLooks?) -> OwnerJournalSave.Verdict {
+        guard darniRan else { return .other("no Darni of the person's ran from before the run to after it") }
+        guard let journal else { return .other("the file was not read as JSON") }
+        if let why = journal.notThePersonsApp { return .other(why) }
+        // The digests are of the bytes each look judged: a save between the watch's read and
+        // this rule's read of the same look is another file than the one compared.
+        switch journal.before {
+        case .look(let was)?:
+            guard was.fileDigest == before?[OwnerJournalSave.fileName]?.digest else { return .other("it changed while the first look read it") }
+        case .unreadable(let why)?: return .other("at the first look \(why)")
+        case nil: return .other("the first look did not read it")
+        }
+        switch journal.after {
+        case .look(let now)?:
+            guard now.fileDigest == after?[OwnerJournalSave.fileName]?.digest else { return .other("it changed while the last look read it") }
+        case .unreadable(let why)?: return .other("at the last look \(why)")
+        case nil: return .other("the last look did not read it")
+        }
+        return OwnerJournalSave.judge(before: journal.before, after: journal.after, window: journal.window)
+    }
+
+    /// `sidebar.json` in `folder` as the journal save's rule reads it; nil when the look found
+    /// no such plain file with a digest.
+    static func journalReading(in folder: URL, of snapshot: Snapshot) -> OwnerJournalSave.Reading? {
+        guard let entry = snapshot?[OwnerJournalSave.fileName], entry.isFile, entry.digest != nil else { return nil }
+        return OwnerJournalSave.read(fileAt: folder.appendingPathComponent(OwnerJournalSave.fileName).path)
     }
 
     /// What is known of the person's own Darni over the run, for the log and for a failure.
@@ -237,7 +336,9 @@ final class SelfTestOwnerDataWatch {
         guard !verdict.failures.isEmpty else { return nil }
         let allowed = filesOfARunningDarni.sorted().joined(separator: " and ")
         return "the person's data folder \(folder.path) changed during the self-test (\(verdict.failures.map(\.text).joined(separator: "; "))): "
-            + "a self-test writes only to its own data root (security QD-01). Only \(allowed) may change, and only while the "
+            + "a self-test writes only to its own data root (security QD-01). Only \(allowed) may change, and the sidebar's journal numbers "
+            + "(\(OwnerJournalSave.lastFlushedKey), \(OwnerJournalSave.tailKey) \(OwnerJournalSave.sequenceKey) and \(OwnerJournalSave.timestampKey)) "
+            + "with the history file written again unchanged, and only while the "
             + "person's own Darni runs throughout; \(ownerLine(ownerBefore, ownerAfter)). Nothing was put back"
     }
 
@@ -245,8 +346,13 @@ final class SelfTestOwnerDataWatch {
     /// changes that are the person's own Darni's.
     func finish() -> String? {
         let after = Self.snapshot(of: folder)
+        let sidebarAfter = Self.journalReading(in: folder, of: after)
         ownerAfter = owner(folder)
-        verdict = Self.judge(before: before, after: after, ownerBefore: ownerBefore, ownerAfter: ownerAfter)
+        let ended = clock()
+        let journal = JournalLooks(before: sidebarBefore, after: sidebarAfter,
+                                   window: began.timeIntervalSince1970...max(began.timeIntervalSince1970, ended.timeIntervalSince1970),
+                                   notThePersonsApp: personsAppProblem(ownerAfter))
+        verdict = Self.judge(before: before, after: after, ownerBefore: ownerBefore, ownerAfter: ownerAfter, journal: journal)
         return Self.problem(verdict, folder: folder, ownerBefore: ownerBefore, ownerAfter: ownerAfter)
     }
 
@@ -270,11 +376,42 @@ final class SelfTestOwnerDataWatch {
     /// there points ("<host>-<pid>"); nil when there is no such link, the process is gone, or it
     /// is this one. The link is read, never followed, and no file is opened.
     static func ownerProcess(of folder: URL, own: pid_t = ProcessInfo.processInfo.processIdentifier,
-                             started: (pid_t) -> Int64? = SelfTestOwnerDataWatch.startTime(of:)) -> OwnerProcess? {
+                             started: (pid_t) -> Int64? = SelfTestOwnerDataWatch.startTime(of:),
+                             executable: (pid_t) -> String? = SelfTestOwnerDataWatch.executable(of:)) -> OwnerProcess? {
         let link = folder.appendingPathComponent(engineFolderName).appendingPathComponent(profileLockName).path
         guard let target = try? FileManager.default.destinationOfSymbolicLink(atPath: link), let pid = lockHolder(target),
               pid != own, let began = started(pid) else { return nil }
-        return OwnerProcess(pid: pid, started: began)
+        return OwnerProcess(pid: pid, started: began, executable: executable(pid))
+    }
+
+    /// The path of the file a process runs; nil when there is no such process or the system
+    /// does not say.
+    static func executable(of pid: pid_t) -> String? {
+        var buffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+        guard proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 else { return nil }
+        return String(cString: buffer)
+    }
+
+    /// Why `process` is not the person's own Darni; nil when it is: it runs from `app`, that
+    /// bundle calls itself `identifier`, and it is not a process of this copy (`ownBundle`).
+    static func whyNotThePersonsApp(_ process: OwnerProcess?, app: String = SelfTestOwnerDataWatch.personsApp,
+                                    identifier: String = SelfTestOwnerDataWatch.personsBundleIdentifier,
+                                    ownBundle: String = Bundle.main.bundlePath,
+                                    bundleIdentifier: (String) -> String? = SelfTestOwnerDataWatch.bundleIdentifier(ofAppAt:)) -> String? {
+        guard let process else { return "no process holds the person's engine profile" }
+        guard let executable = process.executable else { return "the process that holds the person's engine profile (pid \(process.pid)) does not say what it runs" }
+        guard executable.hasPrefix(app + "/Contents/MacOS/") else {
+            return "the process that holds the person's engine profile (pid \(process.pid)) does not run from \(app)"
+        }
+        let own = ownBundle.hasSuffix("/") ? ownBundle : ownBundle + "/"
+        guard !executable.hasPrefix(own) else { return "the process that holds the person's engine profile (pid \(process.pid)) is one of this copy's" }
+        guard bundleIdentifier(app) == identifier else { return "\(app) does not call itself \(identifier)" }
+        return nil
+    }
+
+    /// `CFBundleIdentifier` of the app at `path`, from its Info.plist.
+    static func bundleIdentifier(ofAppAt path: String) -> String? {
+        NSDictionary(contentsOfFile: path + "/Contents/Info.plist")?["CFBundleIdentifier"] as? String
     }
 
     /// The process number at the end of the engine's lock target, "<host>-<pid>".
