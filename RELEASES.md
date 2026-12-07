@@ -24,6 +24,51 @@ that adds the entry, so write it as the last commit before the release, with
 Merged since the last release and not yet in a build. The next release's entry takes these
 lines and this section starts empty again.
 
+## Darni 2026.1208.2501 — 2026-12-08
+
+**New**
+- A zoom badge in the address bar. When a page isn't at 100%, a magnifier shows in its address bar:
+  click it for the percent, −, + and Reset. ⌘+, ⌘- and ⌘0 show the new percent beside it for a
+  moment. It's in every address bar, a private window's too, and zoom is still kept for each site.
+- Always use Reader on a site. Reader's Aa menu ends with a switch, "Always use Reader on" and the
+  site's name. With it on, that site's articles open straight in Reader, with the look you chose
+  for that site. A reader you leave stays closed on that page. Settings › General lists the sites,
+  each with a remove button. The list stays on this Mac and isn't synced, and a private window
+  never adds to it.
+- The Reader button is easier to find. It's a little larger, it highlights under the pointer, and
+  its tooltip gives the shortcut (⌥⌘R). The first time a page that reads as an article is shown,
+  Darni says once that it can open in Reader.
+
+**Changed**
+- Capturing an area works as it does in Arc. After a drag or a click in Capture (⇧⌘2), the capture
+  stays where you took it and a menu sits beside it: Send To…, Save to Library, Copy, Save…, Send
+  via iMessage…, Edit, Retake and New Easel. Send To… finds an Easel or a space as you type, and
+  Edit opens macOS's Markup.
+- An area capture no longer goes into the Library by itself. Choose Save to Library to keep it
+  there; Send To… and New Easel store it too. Esc, or a click beside it, drops a capture you didn't
+  keep. Capture Full Page, Capture Visible Area and Capture in Portrait Mode save to the Library as
+  before.
+- The copies a capture hands to Messages or Markup are removed once they're a day old, when Darni
+  starts and when it quits.
+- Site controls: "Dark mode on this site" is one click on and one click off.
+- Site controls: the ⋯ menu follows Arc's: Clear Cache, Clear Cookies, Manage Boosts…, New Boost…,
+  Manage Extensions…, Add Extension… and All Site Settings…. Clear Cache and Clear Cookies are
+  listed but greyed in this release: they need a newer engine. Zoom has moved to the address bar's
+  badge.
+- Site controls: the Secure button says how the page is connected, in the panel. It no longer opens
+  the Site Settings page. The site's certificate will show there too, with the newer engine.
+- Engine: Chromium 159.0.8154.59, as in the last release.
+
+**Fixed**
+- Capture Full Page could quit Darni on a very long page. A capture that fails now shows a notice
+  and Darni keeps running. A page over 16,384 points tall can't be captured whole yet.
+- A Little Darni window gives its page the keyboard, so typing reaches the page without a click
+  first. When a link from another app opens the window, the page takes the keyboard once you've
+  stopped typing for half a second, so that what you were typing in the other app doesn't go to
+  the page.
+- In a capture's Send To…, Return sends to the row you highlighted with the arrow keys, not to the
+  first match.
+
 ## Darni 2026.1207.2458 — 2026-12-07
 
 **Changed**
