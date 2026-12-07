@@ -450,6 +450,19 @@ class Fixture(BaseHTTPRequestHandler):
         elif self.path.startswith("/freeze"):
             body = FREEZE_PAGE
             mime = "text/html"
+        elif self.path.split("?")[0] == "/sd-page":
+            body = SITE_DATA_PAGE
+            mime = "text/html"
+        elif self.path == "/sd-cached":
+            SITE_DATA_SERIAL[0] += 1
+            body = f"serial-{SITE_DATA_SERIAL[0]}".encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Cache-Control", "public, max-age=3600")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         elif self.path.split("?")[0] in DARK_PAGES:
             body = DARK_PAGES[self.path.split("?")[0]]
             mime = "text/html"
@@ -1408,6 +1421,18 @@ DARK_PAGES = {
 }
 
 
+# One site's cache or cookies (c_abi_site_data_host.mm, tab/123). The page sets no cookie on load (a
+# reload after Clear Cookies would set it again); setCookie() does, once. state() says whether the
+# page sees its cookie and reads /sd-cached twice: the fixture numbers each answer and lets the
+# cache keep it for an hour, so the same number twice is a cache hit and a new number means the
+# entry was cleared. The title names the load (the query).
+SITE_DATA_PAGE = b"""<!doctype html><html><head><script>document.title = 'sd-ready-' + location.search.slice(1);
+function setCookie() { document.cookie = 'sd=1; path=/; max-age=600'; return {set: true}; }
+function read() { const x = new XMLHttpRequest(); x.open('GET', '/sd-cached', false); x.send(); return x.responseText; }
+function state() { const serial = read(); return {cookie: document.cookie.split('; ').includes('sd=1'), serial: serial, again: read()}; }
+</script></head><body><p>site data fixture</p></body></html>"""
+SITE_DATA_SERIAL = [0]
+
 def quiet_local_state(user_data_dir):
     """Secure DNS (automatic mode) dials its resolver's IP literal (e.g. Google
     Public DNS), which resolver rules cannot map; every scratch profile is seeded
@@ -1855,7 +1880,7 @@ def main():
     if lsof:
         lsof.thread.start()
     try:
-        for kind in (sys.argv[1:] or ("launch", "devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "history", "danger", "discard", "passwords", "context", "permissions", "files", "dialogs", "helpers", "find", "downloads", "webui", "migration", "shutdown", "shutdown_veto", "fast_quit", "core", "services", "urls", "eval", "scheme_return", "profiles", "containers", "identity", "zoom", "messages", "branding", "theme", "display_capture", "dark_mode", "freeze", "freeze_now", "local_passkeys", "native_messaging", "safe_browsing_state", "old_downloads", "initial_preferences", "external_extensions", "otr_actions", "otr_visibility", "boost_markers", "debugger_sessions", "agent_compat", "extension_tab_groups", "pending_address", "no_ipv6_probe", "no_suggest")):
+        for kind in (sys.argv[1:] or ("launch", "devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "history", "danger", "discard", "passwords", "context", "permissions", "files", "dialogs", "helpers", "find", "downloads", "webui", "migration", "shutdown", "shutdown_veto", "fast_quit", "core", "services", "urls", "eval", "scheme_return", "profiles", "containers", "identity", "zoom", "messages", "branding", "theme", "display_capture", "dark_mode", "freeze", "freeze_now", "local_passkeys", "native_messaging", "safe_browsing_state", "old_downloads", "initial_preferences", "external_extensions", "otr_actions", "otr_visibility", "boost_markers", "debugger_sessions", "agent_compat", "extension_tab_groups", "pending_address", "no_ipv6_probe", "no_suggest", "site_data")):
             if lsof:
                 lsof.kind = kind
             ran_kinds.append(kind)
@@ -2039,7 +2064,7 @@ def main():
                 netlog = workspace / f"netlog-{kind}{suffix}.json"
                 quiet_local_state(profile)
                 with log.open("wb") as output:
-                    result = subprocess.run(host_command(app, profile, timeout=scaled_timeout("300" if kind in ("freeze", "freeze_now") else "120" if kind in ("devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "helpers", "webui", "urls", "profiles", "migration", "dialogs", "files", "permissions", "context", "passwords", "display_capture", "dark_mode", "otr_actions", "otr_visibility", "boost_markers", "debugger_sessions", "agent_compat", "extension_tab_groups", "pending_address", "no_suggest") else "45"), switches=[
+                    result = subprocess.run(host_command(app, profile, timeout=scaled_timeout("300" if kind in ("freeze", "freeze_now") else "120" if kind in ("devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "helpers", "webui", "urls", "profiles", "migration", "dialogs", "files", "permissions", "context", "passwords", "display_capture", "dark_mode", "otr_actions", "otr_visibility", "boost_markers", "debugger_sessions", "agent_compat", "extension_tab_groups", "pending_address", "no_suggest", "site_data") else "45"), switches=[
                         f"--log-net-log={netlog}",
                         "--enable-logging=stderr",  # so an ignored test switch shows in the log (below)
                         # Chromium's "Your profile could not be opened correctly" is a modal alert on
@@ -2052,7 +2077,7 @@ def main():
                         *(["--process-per-site", *(["--disable-features=WebContentsDiscard"] if phase else [])] if kind == "discard" else []),
                         *(["--safebrowsing-manual-download-blacklist=" + hashlib.sha256(b"a" * 65536).hexdigest()] if kind == "danger" else []),
                         *(["--remote-debugging-port=0", "--enable-logging=stderr", "--vmodule=close_controller=1,rearc_keep_alive=1,keep_alive_registry=1,devtools_ui_bindings=1"] if kind in ("display_capture", "devtools", "webui", "helpers", "permissions", "passwords", "fullscreen", "pip", "extensions", "autofill", "leak", "save", "interstitials") else []),
-                        *(["--disable-backgrounding-occluded-windows"] if kind in ("freeze", "freeze_now", "display_capture", "dark_mode", "theme", "devtools", "helpers", "permissions", "passwords", "fullscreen", "pip", "pip_embedded", "perf", "extensions", "otr_actions", "otr_visibility", "boost_markers", "debugger_sessions", "agent_compat", "extension_tab_groups", "pending_address", "autofill", "leak", "save", "interstitials") else []),
+                        *(["--disable-backgrounding-occluded-windows"] if kind in ("freeze", "freeze_now", "display_capture", "dark_mode", "theme", "devtools", "helpers", "permissions", "passwords", "fullscreen", "pip", "pip_embedded", "perf", "extensions", "otr_actions", "otr_visibility", "boost_markers", "debugger_sessions", "agent_compat", "extension_tab_groups", "pending_address", "autofill", "leak", "save", "interstitials", "site_data") else []),
                         *(["--use-fake-device-for-media-stream"] if kind == "permissions" else []),
                         # Chromium's own parameters: a tab hidden a second ago may be frozen (a release
                         # keeps five minutes). The sound of the page that must not be frozen goes to a

@@ -1128,30 +1128,55 @@ private struct WebViewRepresentable: NSViewRepresentable {
 extension WKEngine: LittleArcLinkOpening {}
 extension WKEngine: ShiftClickPeekConfigurable {}
 
-/// Site Control Center: the site's records in this view's data store.
+/// Site controls › Clear Cache and Clear Cookies, in this view's data store.
+/// WebKit names what it keeps by registrable domain, and that name is the
+/// site: the page's host and every host under the same name.
 @MainActor
-extension WKEngine: SiteDataManaging {
-    private func records(for host: String) async -> [WKWebsiteDataRecord] {
+extension WKEngine: SiteDataClearing {
+    /// WebKit's HTTP caches of fetched files, on disk and in memory: what
+    /// the Chromium engine's Clear Cache takes too. Not cookies, and not what
+    /// the site stored itself (`WKWebsiteDataTypeFetchCache` is the site's
+    /// Cache Storage, kept as Chromium keeps it).
+    static let cacheDataTypes: Set<String> = [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache]
+
+    var canClearSiteData: Bool { true }
+
+    private func records(for host: String, types: Set<String>) async -> [WKWebsiteDataRecord] {
         let store = webView.configuration.websiteDataStore
-        let all = await store.dataRecords(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes())
+        let all = await store.dataRecords(ofTypes: types)
         return all.filter { SiteControlCenter.siteDataRecord($0.displayName, belongsTo: host) }
     }
 
-    func siteDataKindCount(host: String) async -> Int {
-        await records(for: host).reduce(into: Set<String>()) { $0.formUnion($1.dataTypes) }.count
-    }
-
-    func clearSiteData(host: String) async {
-        let matching = await records(for: host)
-        guard !matching.isEmpty else { return }
-        await webView.configuration.websiteDataStore.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), for: matching)
+    func clearSiteData(_ kind: SiteDataKind, origin: String) async -> SiteDataClearOutcome {
+        // The page this view shows now, not the one the panel was drawn for.
+        guard let url = webView.url, PageOrigin.of(url) == origin, let host = url.host()?.lowercased() else { return .pageChanged }
+        let store = webView.configuration.websiteDataStore
+        switch kind {
+        case .cache:
+            let matching = await records(for: host, types: Self.cacheDataTypes)
+            // The shortest name is the site's; without a record nothing was cached under it.
+            let site = matching.map(\.displayName).min { $0.count < $1.count }?.lowercased() ?? host
+            if !matching.isEmpty { await store.removeData(ofTypes: Self.cacheDataTypes, for: matching) }
+            return .cleared(site: site, removed: nil)
+        case .cookies:
+            let matching = await records(for: host, types: [WKWebsiteDataTypeCookies])
+            guard let site = matching.map(\.displayName).min(by: { $0.count < $1.count })?.lowercased() else {
+                return .cleared(site: host, removed: 0)
+            }
+            let cookies = await store.httpCookieStore.allCookies().filter { SiteControlCenter.cookieDomain($0.domain, isOfSite: site) }
+            for cookie in cookies { await store.httpCookieStore.deleteCookie(cookie) }
+            return .cleared(site: site, removed: cookies.count)
+        }
     }
 }
 
-/// The site controls' Secure badge shows this certificate.
+/// The site controls' Secure button shows this connection.
 @MainActor
-extension WKEngine: ServerCertificateProviding {
-    var serverTrust: SecTrust? { webView.serverTrust }
+extension WKEngine: ConnectionDetailsProviding {
+    func connectionDetails() -> SiteConnectionDetails? {
+        guard let url = webView.url, let origin = PageOrigin.of(url) else { return nil }
+        return SiteConnectionDetails(origin: origin, certificates: webView.serverTrust.map(SiteCertificate.chain(of:)) ?? [])
+    }
 }
 
 extension WKEngine: PageElementLocating {

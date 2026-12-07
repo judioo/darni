@@ -227,43 +227,166 @@ final class WebsiteDarkModeTests: XCTestCase {
 
     // MARK: The site controls row
 
-    func testTheRowSaysWhatThePageIsAndOffersTheOtherChoices() {
-        func row(_ setting: WebsiteDarkModeSetting, dark appIsDark: Bool = false, _ choice: WebsiteDarkModeSiteChoice?, isPrivate: Bool = false) -> SiteControlCenter.SettingRow {
-            SiteControlCenter.websiteDarkModeRow(setting: setting, appIsDark: appIsDark, choice: choice, isPrivate: isPrivate)
-        }
+    private func row(_ setting: WebsiteDarkModeSetting, dark appIsDark: Bool = false, _ choice: WebsiteDarkModeSiteChoice?,
+                     isPrivate: Bool = false) -> SiteControlCenter.SettingRow {
+        SiteControlCenter.websiteDarkModeRow(setting: setting, appIsDark: appIsDark, choice: choice, isPrivate: isPrivate)
+    }
+
+    /// The owner, 2026-12-07: "It should be a quick click on and off button."
+    func testTheRowIsASwitchWithOneActionAndNoMenu() {
         let off = row(.off, nil)
         XCTAssertEqual(off.kind, .websiteDarkMode)
         XCTAssertEqual(off.title, "Dark mode on this site")
         XCTAssertEqual(off.state, "Off")
         XCTAssertEqual(off.symbol, "moon")
+        XCTAssertEqual(off.isOn, false)
         XCTAssertFalse(off.isBlocked)
         XCTAssertEqual(off.actions, [.darkModeOnForSite], "one action is a click")
 
         let always = row(.always, nil)
         XCTAssertEqual(always.state, "On")
         XCTAssertEqual(always.symbol, "moon.fill")
+        XCTAssertEqual(always.isOn, true)
         XCTAssertEqual(always.actions, [.darkModeOffForSite])
 
         XCTAssertEqual(row(.followAppearance, dark: true, nil).state, "On")
         XCTAssertEqual(row(.followAppearance, dark: false, nil).state, "Off")
 
-        let on = row(.off, .on)
-        XCTAssertEqual(on.state, "On for this site")
-        XCTAssertEqual(on.symbol, "moon.fill")
-        XCTAssertEqual(on.actions, [.darkModeOffForSite, .darkModeDefaultForSite])
-
-        let never = row(.always, .off)
-        XCTAssertEqual(never.state, "Off for this site")
-        XCTAssertEqual(never.symbol, "moon")
-        XCTAssertEqual(never.actions, [.darkModeOnForSite, .darkModeDefaultForSite])
+        // Every combination of setting, appearance and choice: one action, the one that turns
+        // the site the other way, and the state is "On" or "Off" and nothing else.
+        for setting in WebsiteDarkModeSetting.allCases {
+            for appIsDark in [false, true] {
+                for choice in [WebsiteDarkModeSiteChoice?.none, .on, .off] {
+                    let row = row(setting, dark: appIsDark, choice)
+                    let dark = WebsiteDarkMode.isDark(setting: setting, appIsDark: appIsDark, choice: choice)
+                    XCTAssertEqual(row.isOn, dark)
+                    XCTAssertEqual(row.state, dark ? "On" : "Off", "\(setting) \(appIsDark) \(String(describing: choice))")
+                    XCTAssertEqual(row.actions, [dark ? .darkModeOffForSite : .darkModeOnForSite], "never a menu")
+                    XCTAssertEqual(row.symbol, dark ? "moon.fill" : "moon")
+                }
+            }
+        }
 
         let privateWindow = row(.always, .off, isPrivate: true)
-        XCTAssertEqual(privateWindow.state, "Off for this site", "a private window reads its profile's choice")
+        XCTAssertEqual(privateWindow.state, "Off", "a private window reads its profile's choice")
+        XCTAssertEqual(privateWindow.isOn, false)
         XCTAssertEqual(privateWindow.actions, [], "and writes none")
 
-        XCTAssertEqual(SiteControlCenter.SettingAction.darkModeOnForSite.title, "Turn On for This Site")
-        XCTAssertEqual(SiteControlCenter.SettingAction.darkModeOffForSite.title, "Turn Off for This Site")
-        XCTAssertEqual(SiteControlCenter.SettingAction.darkModeDefaultForSite.title, "Use the Setting for All Websites")
+        XCTAssertEqual(SiteControlCenter.SettingAction.darkModeOnForSite.title, "Turn On Dark Mode for This Site")
+        XCTAssertEqual(SiteControlCenter.SettingAction.darkModeOffForSite.title, "Turn Off Dark Mode for This Site")
+    }
+
+    func testOnlyTheSwitchRowsSayWhetherTheyAreOn() {
+        let blocking = SiteControlCenter.contentBlockingRow(settings: .newProfile, pageURL: URL(string: "https://news.example/"),
+                                                            blockedCount: 2, listsAvailable: true, isPrivate: false)
+        XCTAssertNil(blocking.isOn)
+        let rows = SiteControlCenter.settingRows(permissions: [], permissionsInEngine: true, autoPiP: .enabled, autoPiPEnabled: true)
+        XCTAssertTrue(rows.allSatisfy { $0.isOn == nil })
+    }
+
+    /// What a click stores: nothing where the site is turned to what the setting gives it.
+    func testTheSwitchStoresAChoiceOnlyWhereTheSiteDiffersFromTheSetting() {
+        func choice(_ on: Bool, _ setting: WebsiteDarkModeSetting, dark: Bool = false) -> WebsiteDarkModeSiteChoice? {
+            WebsiteDarkMode.choice(turningOn: on, setting: setting, appIsDark: dark)
+        }
+        XCTAssertEqual(choice(true, .off), .on)
+        XCTAssertNil(choice(false, .off), "off is what the setting says: the site follows it again")
+        XCTAssertNil(choice(true, .always))
+        XCTAssertEqual(choice(false, .always), .off)
+        XCTAssertEqual(choice(true, .followAppearance, dark: false), .on)
+        XCTAssertNil(choice(false, .followAppearance, dark: false))
+        XCTAssertNil(choice(true, .followAppearance, dark: true))
+        XCTAssertEqual(choice(false, .followAppearance, dark: true), .off)
+    }
+
+    /// The owner's report: "The wording never returns to the original." One click and one
+    /// more, from every start: the row reads what it read, and the site is as it was.
+    func testOnAndOffAgainLeavesTheRowReadingWhatItReadBefore() throws {
+        for setting in WebsiteDarkModeSetting.allCases {
+            for appIsDark in [false, true] {
+                for start in [WebsiteDarkModeSiteChoice?.none, .on, .off] {
+                    let before = row(setting, dark: appIsDark, start)
+                    let wasDark = try XCTUnwrap(before.isOn)
+                    let first = WebsiteDarkMode.choice(turningOn: !wasDark, setting: setting, appIsDark: appIsDark)
+                    let middle = row(setting, dark: appIsDark, first)
+                    XCTAssertEqual(middle.isOn, !wasDark, "one click turns it the other way")
+                    XCTAssertNotEqual(middle.state, before.state)
+                    let second = WebsiteDarkMode.choice(turningOn: wasDark, setting: setting, appIsDark: appIsDark)
+                    let after = row(setting, dark: appIsDark, second)
+                    XCTAssertEqual(after.state, before.state, "\(setting) \(appIsDark) \(String(describing: start))")
+                    XCTAssertEqual(after.symbol, before.symbol)
+                    XCTAssertEqual(after.actions, before.actions)
+                    XCTAssertEqual(WebsiteDarkMode.isDark(setting: setting, appIsDark: appIsDark, choice: second), wasDark)
+                }
+            }
+        }
+        // From a site that followed the setting, the two clicks leave no choice behind.
+        let on = WebsiteDarkMode.choice(turningOn: true, setting: .off, appIsDark: false)
+        XCTAssertEqual(on, .on)
+        XCTAssertNil(WebsiteDarkMode.choice(turningOn: false, setting: .off, appIsDark: false))
+    }
+
+    // MARK: The stored choices of builds before the switch (migration)
+
+    /// A `WebsiteDarkMode.json` as every build from 1433 to 2458 wrote it, with the choices
+    /// the old row's menu made: "On for this site", "Off for this site", and choices that say
+    /// what the setting says. The file is read as it is, nothing in it is rewritten or dropped
+    /// by reading, each site is dark or not as before, and the switch takes each on from there.
+    func testAFileOfChoicesFromBeforeTheSwitchIsKeptAndWorksWithIt() throws {
+        let profile = UUID(uuidString: "8D3A5C0E-1B2F-4A6D-9E7C-0F1A2B3C4D5E")!
+        let old = #"{"scopes":{"8D3A5C0E-1B2F-4A6D-9E7C-0F1A2B3C4D5E":{"always-off.example":"off","news.example":"on","theguardian.com":"off"}},"version":1}"#
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("dark-mode-migration-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent(WebsiteDarkModeSites.fileName)
+        try Data(old.utf8).write(to: file)
+
+        var sites = WebsiteDarkModeSites.load(from: file)
+        XCTAssertEqual(sites.version, 1)
+        XCTAssertEqual(sites.choices(for: profile), ["always-off.example": .off, "news.example": .on, "theguardian.com": .off])
+
+        // Saved again without a change, the file is byte for byte what the old build wrote.
+        try sites.save(to: file)
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), old)
+
+        // The engine is told what it was told before.
+        XCTAssertEqual(WebsiteDarkMode.engineState(setting: .off, appIsDark: false, sites: sites.choices(for: profile)),
+                       WebsiteDarkMode.EngineState(dark: false, darkHosts: ["news.example"], lightHosts: ["always-off.example", "theguardian.com"]))
+
+        // The old row said "On for this site" and "Off for this site"; the switch says On and Off.
+        func state(_ host: String, _ setting: WebsiteDarkModeSetting) -> String {
+            row(setting, sites.choice(forHost: host, profile: profile)).state
+        }
+        XCTAssertEqual(state("news.example", .off), "On")
+        XCTAssertEqual(state("theguardian.com", .off), "Off", "the owner's recording ended here, at \"Off for this site\"")
+        XCTAssertEqual(state("always-off.example", .always), "Off")
+
+        // A click on each, as the view model makes it.
+        func click(_ host: String, _ setting: WebsiteDarkModeSetting) {
+            let dark = WebsiteDarkMode.isDark(setting: setting, appIsDark: false, choice: sites.choice(forHost: host, profile: profile))
+            sites.set(WebsiteDarkMode.choice(turningOn: !dark, setting: setting, appIsDark: false), forHost: host, profile: profile)
+        }
+        // "On for this site" off: the old choice goes, and the site follows the setting again.
+        click("news.example", .off)
+        XCTAssertNil(sites.choice(forHost: "news.example", profile: profile))
+        XCTAssertEqual(state("news.example", .off), "Off")
+        // An old "off" that says what the setting says: one click turns the site on, one more leaves no choice.
+        click("theguardian.com", .off)
+        XCTAssertEqual(sites.choice(forHost: "theguardian.com", profile: profile), .on)
+        XCTAssertEqual(state("theguardian.com", .off), "On")
+        click("theguardian.com", .off)
+        XCTAssertNil(sites.choice(forHost: "theguardian.com", profile: profile))
+        XCTAssertEqual(state("theguardian.com", .off), "Off")
+        // An old "off" against Always holds until it is switched on, and then follows the setting.
+        click("always-off.example", .always)
+        XCTAssertNil(sites.choice(forHost: "always-off.example", profile: profile))
+        XCTAssertEqual(state("always-off.example", .always), "On")
+
+        // What this build writes is the same format: an older build reads it.
+        sites.set(.off, forHost: "kept.example", profile: profile)
+        try sites.save(to: file)
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8),
+                       #"{"scopes":{"8D3A5C0E-1B2F-4A6D-9E7C-0F1A2B3C4D5E":{"kept.example":"off"}},"version":1}"#)
     }
 
     func testTheRowSitsUnderBlockingAndIsAbsentWithoutAnEngineThatHasIt() {
