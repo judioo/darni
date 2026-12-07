@@ -54,19 +54,98 @@ final class ReaderCenter {
     /// Tabs whose article is being extracted now.
     private(set) var opening: Set<UUID> = []
     @ObservationIgnored private let store: ReaderAppearanceStore
+    @ObservationIgnored private let siteRuleStore: ReaderSiteRuleStore
+    @ObservationIgnored let buttonHint: ReaderButtonHintStore
 
-    /// Font, text size, width and theme, kept in the app's settings. A change shows in every open reader at once.
+    /// Font, text size, width and theme, kept in the app's settings: the look of
+    /// every reader but those of the sites in `siteRules`, which have their own.
+    /// A change shows in each of those open readers at once.
     var appearance: ReaderAppearance {
         didSet {
             guard appearance != oldValue else { return }
             store.save(appearance, replacing: oldValue)
-            for session in Array(sessions.values) + Array(staged.values) { session.page.applyAppearance(appearance) }
+            applyLooks()
         }
     }
 
+    /// The sites the person asked to always read in Reader, each with its own look.
+    private(set) var siteRules: ReaderSiteRules
+
+    /// Pages whose reader the person left, at the address they left it on:
+    /// "Always use Reader" does not open it again until the page goes somewhere else.
+    @ObservationIgnored private var leftByPerson: [UUID: URL] = [:]
+
     init(defaults: UserDefaults = .standard) {
         store = ReaderAppearanceStore(defaults: defaults)
+        siteRuleStore = ReaderSiteRuleStore(defaults: defaults)
+        buttonHint = ReaderButtonHintStore(defaults: defaults)
         appearance = store.load()
+        siteRules = siteRuleStore.load()
+    }
+
+    // MARK: Looks and "Always use Reader"
+
+    /// The look of a reader of `url`: its site's own, or the app's.
+    func look(forPageAt url: URL?) -> ReaderAppearance {
+        siteRules.look(for: url) ?? appearance
+    }
+
+    /// The look of the tab's reader (shown or on its way).
+    func look(forReaderOf tabID: UUID?) -> ReaderAppearance {
+        look(forPageAt: tabID.flatMap { mounted(for: $0)?.article.sourceURL })
+    }
+
+    /// A change in a reader's menu: its site's look when the site has the rule, else the app's.
+    func setLook(_ look: ReaderAppearance, forReaderOf tabID: UUID?) {
+        let url = tabID.flatMap { mounted(for: $0)?.article.sourceURL }
+        if siteRules.isOn(for: url) {
+            siteRules.setLook(look, for: url)
+            siteRuleStore.save(siteRules)
+            applyLooks()
+        } else {
+            appearance = look
+        }
+    }
+
+    func alwaysUsesReader(for url: URL?) -> Bool { siteRules.isOn(for: url) }
+
+    /// Turns "Always use Reader" on or off for the site of the tab's reader.
+    /// On, the site keeps the look its reader shows now.
+    func setAlwaysUseReader(_ on: Bool, forReaderOf tabID: UUID) {
+        guard let url = mounted(for: tabID)?.article.sourceURL else { return }
+        if on {
+            siteRules.turnOn(for: url, look: look(forPageAt: url))
+        } else {
+            siteRules.turnOff(for: url)
+        }
+        siteRuleStore.save(siteRules)
+        applyLooks()
+    }
+
+    /// Settings: the site no longer opens in Reader by itself, and its readers take the app's look.
+    func removeAlwaysUseReader(site: String) {
+        siteRules.turnOff(site: site)
+        siteRuleStore.save(siteRules)
+        applyLooks()
+    }
+
+    /// Each open reader shows its own look.
+    private func applyLooks() {
+        for session in Array(sessions.values) + Array(staged.values) {
+            session.page.applyAppearance(look(forPageAt: session.article.sourceURL))
+        }
+    }
+
+    /// The person left the tab's reader at `url`.
+    func noteLeftByPerson(tabID: UUID, url: URL?) {
+        leftByPerson[tabID] = url
+    }
+
+    /// Whether "Always use Reader" may open the tab's reader at `url` by itself:
+    /// the site has the rule, and the person did not leave its reader at this address.
+    func opensByItself(tabID: UUID, url: URL?) -> Bool {
+        guard let url, siteRules.isOn(for: url) else { return false }
+        return leftByPerson[tabID] != url
     }
 
     // MARK: Is it an article?
@@ -200,7 +279,7 @@ final class ReaderCenter {
     /// site's colour above the reader).
     func toolbarTint(forPage id: UUID?, pageColor: PageColor?, isDark: Bool) -> PageColor? {
         guard let id, isShowing(id) else { return pageColor }
-        return appearance.backgroundColor(isDark: isDark)
+        return look(forReaderOf: id).backgroundColor(isDark: isDark)
     }
 
     /// Extracts the page's article and opens its reader. `url` is the address
@@ -329,7 +408,7 @@ final class ReaderCenter {
     private func makeSession(_ article: ReaderArticle, tabID: UUID, onLink: @escaping (URL, Bool) -> Void) -> Session {
         let page = ReaderPage()
         page.onLink = onLink
-        page.show(article, appearance: appearance)
+        page.show(article, appearance: look(forPageAt: article.sourceURL))
         return Session(tabID: tabID, article: article, page: page)
     }
 
@@ -356,6 +435,7 @@ final class ReaderCenter {
         if let waiting = staged.removeValue(forKey: tabID) { discard(waiting) }
         answers[tabID] = nil
         stale.remove(tabID)
+        leftByPerson[tabID] = nil
         // Not reset: a look still running must not match a later one's number.
         looks[tabID, default: 0] += 1
         opening.remove(tabID)

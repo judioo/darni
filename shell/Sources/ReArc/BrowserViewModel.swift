@@ -36,7 +36,8 @@ final class BrowserViewModel {
     let store: SidebarStore
     let engineHost = EngineHost()
     /// The reader view: open readers, which pages are articles, its appearance (docs/FEATURE-SPECS/READER-VIEW.md).
-    let reader = ReaderCenter()
+    /// Settable only so a test can give it scratch defaults before anything reads it.
+    @ObservationIgnored var reader = ReaderCenter()
     @ObservationIgnored let themeColors = SpaceThemeColorCache()
     let easelStore = EaselDocumentStore()
     let captureFileStore = CaptureFileStore()

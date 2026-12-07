@@ -1671,6 +1671,11 @@ final class ChromiumSelfTest {
         let settingsDomain = "darni-selftest-settings-\(UUID().uuidString)"
         if let settingsDefaults = UserDefaults(suiteName: settingsDomain) {
             model.externalLinkDefaults = settingsDefaults
+            // The reader's look, its "Always use Reader" sites and its one-time hint: the
+            // reader steps would otherwise use up the person's hint.
+            model.reader = ReaderCenter(defaults: settingsDefaults)
+            // Its one-time toast would sit over the steps that read the toast; its own test is a unit test.
+            model.reader.buttonHint.markShown()
             // The toolbar's pins too (extensionChecks gives the controller a scratch of its own later).
             model.extensions.defaults = settingsDefaults
         }
@@ -1956,6 +1961,7 @@ final class ChromiumSelfTest {
         try await closedTabChecks(model: model, store: store, window: first)
         try await contentBlockingChecks(model: model, store: store)
         try await readerViewChecks(model: model, store: store)
+        try await readerAlwaysUseChecks(model: model, store: store)
         try await readerLazyPicturesChecks(model: model, store: store)
         try await contentBlockingBlockedListChecks(model: model, store: store, shell: shell)
         try hostSitesChecks()
@@ -5939,6 +5945,53 @@ extension ChromiumSelfTest {
         }
     }
 
+    // MARK: Reader view: Always use Reader on a site
+
+    /// "Always use Reader on <site>" on the engine (orchestrator 2026-12-07): with the rule
+    /// on, the site's next article opens in Reader with no click once the address field's
+    /// look finds it; a reader the person left stays closed on that page. The rule is in
+    /// the run's scratch defaults, and taken off at the end.
+    @MainActor
+    private func readerAlwaysUseChecks(model: BrowserViewModel, store: SidebarStore) async throws {
+        typealias Fixture = SelfTestReaderFixture
+        try await withFixtureTab(model, store, title: "Reader always", path: Fixture.articlePath) { tab, engine in
+            try await wait("the reader fixture's article") { engine.pageTitle?.contains(Fixture.articleTitle) == true && !engine.isLoading }
+            await model.keepLookingForReaderArticle(forPage: tab.id, engine: engine)
+            try check(model.readerButtonState(for: tab, engine: engine) == .available && !model.reader.isShowing(tab.id),
+                      "reader always: with no rule the article was not left as it is (\(model.readerButtonState(for: tab, engine: engine)))")
+            model.toggleReader(tabID: tab.id)
+            try await wait("the reader", timeout: 20) { model.reader.isShowing(tab.id) }
+            guard model.canSetAlwaysUseReader(forPage: tab.id), let site = model.readerSiteName(forPage: tab.id) else {
+                throw Failure(description: "reader always: the quick menu offers no switch for the fixture's site")
+            }
+            model.setAlwaysUseReader(true, forPage: tab.id)
+            defer { model.reader.removeAlwaysUseReader(site: site) }
+            // The person leaves Reader: the same page stays as it is.
+            model.closeReader(tabID: tab.id)
+            await model.keepLookingForReaderArticle(forPage: tab.id, engine: engine)
+            try check(!model.reader.isShowing(tab.id) && !model.reader.opening.contains(tab.id),
+                      "reader always: the reader the person left opened again on the same page")
+            // The site's next article opens in Reader by itself.
+            // The same article at another address: the fixture server answers by path.
+            let next = URL(string: "\(serverBase)\(Fixture.articlePath)?next=1")!
+            engine.load(next)
+            // As the address field's task: a look each time the page stops loading, until Reader is open.
+            // The next article has the first one's title, so a settled page alone is not proof it arrived.
+            let deadline = Date().addingTimeInterval(20)
+            while !model.reader.isShowing(tab.id), Date() < deadline {
+                if engine.currentURL == next, !engine.isLoading {
+                    await model.keepLookingForReaderArticle(forPage: tab.id, engine: engine, pauses: [])
+                }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            try await wait("Always use Reader opened the next article", timeout: 5) { model.reader.isShowing(tab.id) }
+            try check(model.reader.session(for: tab.id)?.article.sourceURL == next, "reader always: the reader is not the next article's")
+            model.closeReader(tabID: tab.id)
+            log("PASS reader always: rule on \(site) from the quick menu; left by the person -> stays closed; "
+                + "the site's next article -> Reader with no click; rule removed")
+        }
+    }
+
     // MARK: Reader view: the page's own lazy pictures
 
     /// The reader asking a page to load its own lazy article pictures, on the engine
@@ -7092,6 +7145,7 @@ extension ChromiumSelfTest {
         let coldSettingsDomain = "darni-selftest-settings-\(UUID().uuidString)"
         if let settingsDefaults = UserDefaults(suiteName: coldSettingsDomain) {
             model.externalLinkDefaults = settingsDefaults
+            model.reader = ReaderCenter(defaults: settingsDefaults)
         }
         defer { UserDefaults(suiteName: coldSettingsDomain)?.removePersistentDomain(forName: coldSettingsDomain) }
         let shell = ChromiumShell(runtime: runtime, autosavesFrames: false, sessionFile: scratch.appendingPathComponent("window-session.json"))

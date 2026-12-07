@@ -273,8 +273,8 @@ struct PrivateSidebarView: View {
                     model.submitPrivateAddress(in: window)
                     if window.addressError == nil { addressFocused = false }
                 }
-            ReaderAddressButton(model: model, pageID: tab.id, engine: engine, ink: chrome.secondaryText, size: 11)
-            PageZoomAddressButton(model: model, engine: engine, ink: chrome.secondaryText, size: 11)
+            ReaderAddressButton(model: model, pageID: tab.id, engine: engine, ink: chrome.secondaryText, size: AddressBarGlyph.field)
+            PageZoomAddressButton(model: model, engine: engine, ink: chrome.secondaryText, size: AddressBarGlyph.field)
             // The main window's site controls button: here it opens the extensions
             // allowed in private windows and the site's settings, with or without a site.
             Button { showsSiteControls.toggle() } label: {
