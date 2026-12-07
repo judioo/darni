@@ -239,6 +239,9 @@ final class BrowserViewModel {
     /// Counts, for each window, the times its shown page was asked to take a keyboard nobody
     /// has: only the latest ask of a window still hands it over (`shownPageTakesKeyboardNobodyHas`).
     @ObservationIgnored var pageKeyboardAsks: [SidebarWindowID?: Int] = [:]
+    /// The same count for each Little Darni window (`littleDarniPageTakesKeyboardNobodyHas`); a
+    /// window is in here from its first ask until it closes.
+    @ObservationIgnored var littleDarniKeyboardAsks: [LittleArcWindow.ID: Int] = [:]
     /// The page's claim on the keyboard after Return in a private window's address field, by
     /// the window's id, for as long as it stands (`pageKeepsKeyboardAfterSubmit`).
     @ObservationIgnored var submittedPageKeyboards: [UUID: SubmittedPageKeyboard] = [:]
@@ -2207,6 +2210,7 @@ final class BrowserViewModel {
         if focusedLittleArcID == id { focusedLittleArcID = nil }
         cancelLittleArcOpenIn(for: id)
         withdrawQuestions(closingLittleArc: id)
+        littleDarniKeyboardAsks[id] = nil
     }
 
     /// The live Little Darni window whose page `engine` is, if any (an

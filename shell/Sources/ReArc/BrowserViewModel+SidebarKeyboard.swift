@@ -198,6 +198,56 @@ extension BrowserViewModel {
         shownPageTakesKeyboardNobodyHas(in: window.sidebarID)
     }
 
+    /// A Little Darni window's page takes a keyboard nobody has in that window.
+    ///
+    /// A window opened for a link from another app became the key window and its page got no
+    /// keyboard: the window itself stayed first responder, and typing reached nothing until
+    /// a click on the page (on screen, 2026-12-07, Darni 2458). A link that opens as a tab in
+    /// the current space gives its page the keyboard, and so do Arc's and Chrome's windows.
+    /// The same held after an answer to "Open N more links?" on a Little Darni window whose
+    /// page never had the keyboard: the card gives the keyboard back to whoever had it, and
+    /// that was nobody.
+    ///
+    /// Asked when the window reports that it is the key window (`LittleArcWindowView`) and
+    /// when a card of Darni's leaves it (`LittleArcHeldLinksPrompt`). As for a browser window
+    /// (`shownPageTakesKeyboardNobodyHas(in:)`): the page's view is in the window a turn or
+    /// more later, so this asks a bounded number of times; only the latest ask of a window
+    /// still hands the keyboard over; and whoever has the keyboard keeps it (a field, the
+    /// Open in list, the page, a question of Darni's over the window, a permission dialog
+    /// over the page). A window a program opened behind the others never becomes the key
+    /// window by itself, so its page takes nothing (`LittleArcWindowOrdering`).
+    func littleDarniPageTakesKeyboardNobodyHas(_ id: LittleArcWindow.ID) {
+        guard store.littleArcWindow(withID: id) != nil,
+              let host = windowPresenter?.window(forLittleArc: id) ?? keyWindowProvider() else { return }
+        let ask = (littleDarniKeyboardAsks[id] ?? 0) + 1
+        littleDarniKeyboardAsks[id] = ask
+        littleDarniPageTakesKeyboardNobodyHas(id, in: host, ask: ask, attempts: Self.pageKeyboardAttempts)
+    }
+
+    private func littleDarniPageTakesKeyboardNobodyHas(_ id: LittleArcWindow.ID, in host: NSWindow, ask: Int, attempts: Int) {
+        let delay = attempts == Self.pageKeyboardAttempts ? 0 : Self.pageKeyboardInterval
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak host] in
+            // A later ask of the same window asks for itself; a closed window has no page.
+            guard let self, let host, ask == self.littleDarniKeyboardAsks[id],
+                  let record = self.store.littleArcWindow(withID: id) else { return }
+            // A question of Darni's over the window has the keyboard, or takes it back.
+            if DarniQuestions.shared.keepKeyboard(in: host) { return }
+            // Somebody has it: a field, the Open in list, or the page already.
+            guard let responder = host.firstResponder, responder !== host else {
+                // The window's own engine, never one made for the asking.
+                if let engine = self.engineHost.existingLittleArcEngine(id, profileID: record.profileID) {
+                    // Its dialog took the keyboard from the page so that Return and Esc reach its buttons.
+                    if engine.pagePrompts.permissionCovered { return }
+                    if (engine as? PageFocusing)?.focusPage() == true { return }
+                }
+                // The page's view is not in the window yet.
+                guard attempts > 1 else { return }
+                self.littleDarniPageTakesKeyboardNobodyHas(id, in: host, ask: ask, attempts: attempts - 1)
+                return
+            }
+        }
+    }
+
     /// Return in a private window's address field (its sidebar's, or a popup's header).
     /// The address loads, and the page has the keyboard after, as after Return in the
     /// command bar of a browser window (`restorePageFocus`). Before, the field let go and
