@@ -2951,6 +2951,33 @@ final class ChromiumSelfTest {
         try check(engineSaysDark() == false && model.websiteDarkMode.sites.choices(for: model.store.owningProfileID(of: model.profileID(for: tab))).isEmpty,
                   "dark mode off: engine \(String(describing: engineSaysDark())), sites left")
 
+        // 5b. One meaning of "this site" (SiteKey, 2026-12-07): a choice made on www.localhost is
+        //     the site localhost's, and the engine darkens both names (it matches hosts whole, so it
+        //     is told each site and its www. form). The setting stays off: only the choice darkens.
+        let siteOwner = store.owningProfileID(of: model.profileID(for: tab))
+        _ = model.websiteDarkMode.change { $0.set(.on, forHost: "www.localhost", profile: siteOwner) }
+        model.websiteDarkModeStateChanged()
+        try check(model.websiteDarkMode.sites.choices(for: siteOwner) == ["localhost": .on],
+                  "dark mode site key: the choice for www.localhost was kept as \(model.websiteDarkMode.sites.choices(for: siteOwner))")
+        var darkNames: [String] = []
+        for (name, query) in [("localhost", "bare"), ("www.localhost", "www")] {
+            guard let page = URL(string: base.replacingOccurrences(of: "127.0.0.1", with: name) + "/dark?\(query)") else { continue }
+            engine.load(page)
+            let loaded = await eventually(timeout: 20) { engine.currentURL == page && !engine.isLoading && engine.pageTitle == "dark-ready" }
+            guard loaded else { break }
+            try await Task.sleep(nanoseconds: 600_000_000)
+            let named = await state()
+            try check(named.hasPrefix("dark:true:"), "dark mode site key: \(name) is not dark with the site's choice on: \(named)")
+            darkNames.append(name)
+        }
+        let siteKeyResult = darkNames.count == 2 ? "PASS dark mode site key: localhost and www.localhost dark from one choice"
+            : "SKIP dark mode site key: only \(darkNames) loaded here (the name did not resolve); the shell side is unit-tested"
+        _ = model.websiteDarkMode.change { $0.set(nil, forHost: "localhost", profile: siteOwner) }
+        model.websiteDarkModeStateChanged()
+        engine.load(url)
+        try await wait("the dark mode fixture again", timeout: 20) { engine.currentURL == url && !engine.isLoading && engine.pageTitle == "dark-ready" }
+        log(siteKeyResult)
+
         // 6. The sites and the history (security DM-1). A site keeps its choice only while the
         //    profile's history has it. The fixture's host has this step's visits; the other name
         //    was never visited. With Chromium's Clear Browsing Data page open the sites are

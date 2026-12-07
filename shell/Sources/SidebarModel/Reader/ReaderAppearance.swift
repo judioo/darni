@@ -88,6 +88,42 @@ public struct ReaderAppearance: Equatable, Sendable {
     }
 }
 
+// MARK: The stored form
+
+extension ReaderAppearance {
+    /// The field names of a stored look, in `stored` and `init(stored:)`.
+    public enum StoredField: String, CaseIterable, Sendable {
+        case font, size, width, theme
+    }
+
+    /// A look as it is kept: each field's raw value (the size a number). The
+    /// one place a stored look is written, for the app's look and a site's.
+    public var stored: [String: Any] {
+        [StoredField.font.rawValue: font.rawValue, StoredField.size.rawValue: size,
+         StoredField.width.rawValue: width.rawValue, StoredField.theme.rawValue: theme.rawValue]
+    }
+
+    /// A look read back. A value this build does not know (a newer build's
+    /// font, a size out of `sizeRange`, a damaged value) reads as that
+    /// setting's default, and a missing one too. The one place a stored look is read.
+    public init(stored: [String: Any]) {
+        let standard = ReaderAppearance()
+        let size = (stored[StoredField.size.rawValue] as? Int).flatMap { Self.sizeRange.contains($0) ? $0 : nil }
+        self.init(
+            font: (stored[StoredField.font.rawValue] as? String).flatMap(Font.init(rawValue:)) ?? standard.font,
+            size: size ?? standard.size,
+            width: (stored[StoredField.width.rawValue] as? String).flatMap(Width.init(rawValue:)) ?? standard.width,
+            theme: (stored[StoredField.theme.rawValue] as? String).flatMap(Theme.init(rawValue:)) ?? standard.theme
+        )
+    }
+
+    /// The fields whose stored values differ between two looks.
+    public func storedFieldsChanged(from previous: ReaderAppearance) -> [StoredField] {
+        let now = stored, before = previous.stored
+        return StoredField.allCases.filter { "\(now[$0.rawValue] ?? "")" != "\(before[$0.rawValue] ?? "")" }
+    }
+}
+
 /// Reads and writes `ReaderAppearance` in the app's defaults, one key per
 /// setting. A value this build does not know (written by a newer build, or
 /// damaged) reads as that setting's default and is left as it is until the
@@ -104,23 +140,30 @@ public struct ReaderAppearanceStore {
         self.defaults = defaults
     }
 
+    /// Each field's own key in the defaults.
+    static func key(_ field: ReaderAppearance.StoredField) -> String {
+        switch field {
+        case .font: return fontKey
+        case .size: return sizeKey
+        case .width: return widthKey
+        case .theme: return themeKey
+        }
+    }
+
     public func load() -> ReaderAppearance {
-        let standard = ReaderAppearance()
-        let size = (defaults.object(forKey: Self.sizeKey) as? Int).flatMap { ReaderAppearance.sizeRange.contains($0) ? $0 : nil }
-        return ReaderAppearance(
-            font: defaults.string(forKey: Self.fontKey).flatMap(ReaderAppearance.Font.init(rawValue:)) ?? standard.font,
-            size: size ?? standard.size,
-            width: defaults.string(forKey: Self.widthKey).flatMap(ReaderAppearance.Width.init(rawValue:)) ?? standard.width,
-            theme: defaults.string(forKey: Self.themeKey).flatMap(ReaderAppearance.Theme.init(rawValue:)) ?? standard.theme
-        )
+        var fields: [String: Any] = [:]
+        for field in ReaderAppearance.StoredField.allCases {
+            if let value = defaults.object(forKey: Self.key(field)) { fields[field.rawValue] = value }
+        }
+        return ReaderAppearance(stored: fields)
     }
 
     /// Writes only what differs from `previous`, so a setting this build could
     /// not read keeps its stored value until that setting is changed.
     public func save(_ appearance: ReaderAppearance, replacing previous: ReaderAppearance) {
-        if appearance.font != previous.font { defaults.set(appearance.font.rawValue, forKey: Self.fontKey) }
-        if appearance.size != previous.size { defaults.set(appearance.size, forKey: Self.sizeKey) }
-        if appearance.width != previous.width { defaults.set(appearance.width.rawValue, forKey: Self.widthKey) }
-        if appearance.theme != previous.theme { defaults.set(appearance.theme.rawValue, forKey: Self.themeKey) }
+        let fields = appearance.stored
+        for field in appearance.storedFieldsChanged(from: previous) {
+            defaults.set(fields[field.rawValue], forKey: Self.key(field))
+        }
     }
 }

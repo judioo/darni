@@ -59,7 +59,7 @@ final class WebsiteDarkModeTests: XCTestCase {
 
     func testASiteIsThePagesHostWholeAndOnlyAWebsiteHasOne() {
         func host(_ text: String) -> String? { WebsiteDarkModeSites.host(for: URL(string: text)) }
-        XCTAssertEqual(host("https://www.Example.com/a?b#c"), "www.example.com", "lower case, and www. is part of it")
+        XCTAssertEqual(host("https://www.Example.com/a?b#c"), "example.com", "lower case, without www.: one meaning of this site (SiteKey)")
         XCTAssertEqual(host("http://example.com:8080/"), "example.com", "no port")
         XCTAssertEqual(host("https://user:secret@example.com/"), "example.com", "no credentials")
         XCTAssertEqual(host("http://127.0.0.1:9000/x"), "127.0.0.1")
@@ -88,7 +88,8 @@ final class WebsiteDarkModeTests: XCTestCase {
         XCTAssertFalse(sites.set(.on, forHost: "Not A Host", profile: profile))
         XCTAssertEqual(sites.choice(forHost: "news.example", profile: profile), .on)
         XCTAssertEqual(sites.choice(forHost: "news.example", profile: other), .off, "another profile's own")
-        XCTAssertNil(sites.choice(forHost: "www.news.example", profile: profile), "a host is matched whole")
+        XCTAssertEqual(sites.choice(forHost: "www.news.example", profile: profile), .on, "www. is the same site (SiteKey)")
+        XCTAssertNil(sites.choice(forHost: "blog.news.example", profile: profile), "a subdomain is another site")
         XCTAssertEqual(sites.choices(for: profile), ["news.example": .on, "bank.example": .off])
 
         XCTAssertTrue(sites.set(nil, forHost: "news.example", profile: profile))
@@ -135,7 +136,7 @@ final class WebsiteDarkModeTests: XCTestCase {
         sites.set(.off, forHost: "bank.example", profile: profile)
         try sites.save(to: file)
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
-        XCTAssertEqual(json["version"] as? Int, 1)
+        XCTAssertEqual(json["version"] as? Int, WebsiteDarkModeSites.currentVersion)
         XCTAssertEqual(json["scopes"] as? [String: [String: String]], [profile.uuidString: ["news.example": "on", "bank.example": "off"]])
         XCTAssertEqual(WebsiteDarkModeSites.load(from: file), sites)
 
@@ -172,10 +173,13 @@ final class WebsiteDarkModeTests: XCTestCase {
 
     func testTheEngineIsToldWhetherPagesAreDarkAndWhichHostsDiffer() {
         let sites: [String: WebsiteDarkModeSiteChoice] = ["z.example": .on, "a.example": .on, "m.example": .off]
+        // Each site and its www. form: the engine matches a page's host whole.
         XCTAssertEqual(WebsiteDarkMode.engineState(setting: .off, appIsDark: true, sites: sites),
-                       .init(dark: false, darkHosts: ["a.example", "z.example"], lightHosts: ["m.example"]))
+                       .init(dark: false, darkHosts: ["a.example", "www.a.example", "z.example", "www.z.example"],
+                             lightHosts: ["m.example", "www.m.example"]))
         XCTAssertEqual(WebsiteDarkMode.engineState(setting: .always, appIsDark: false, sites: sites),
-                       .init(dark: true, darkHosts: ["a.example", "z.example"], lightHosts: ["m.example"]),
+                       .init(dark: true, darkHosts: ["a.example", "www.a.example", "z.example", "www.z.example"],
+                             lightHosts: ["m.example", "www.m.example"]),
                        "a choice that says what the setting says is sent too: it holds when the setting changes")
         XCTAssertEqual(WebsiteDarkMode.engineState(setting: .followAppearance, appIsDark: true, sites: [:]), .init(dark: true))
         XCTAssertEqual(WebsiteDarkMode.engineState(setting: .followAppearance, appIsDark: false, sites: [:]), .init(dark: false))
@@ -330,8 +334,9 @@ final class WebsiteDarkModeTests: XCTestCase {
 
     /// A `WebsiteDarkMode.json` as every build from 1433 to 2458 wrote it, with the choices
     /// the old row's menu made: "On for this site", "Off for this site", and choices that say
-    /// what the setting says. The file is read as it is, nothing in it is rewritten or dropped
-    /// by reading, each site is dark or not as before, and the switch takes each on from there.
+    /// what the setting says. Nothing in it is dropped by reading, each site is dark or not as
+    /// before, and the switch takes each on from there. Since one meaning of "this site"
+    /// (2026-12-07) it is read as version 2, and the engine is also told each site's www. form.
     func testAFileOfChoicesFromBeforeTheSwitchIsKeptAndWorksWithIt() throws {
         let profile = UUID(uuidString: "8D3A5C0E-1B2F-4A6D-9E7C-0F1A2B3C4D5E")!
         let old = #"{"scopes":{"8D3A5C0E-1B2F-4A6D-9E7C-0F1A2B3C4D5E":{"always-off.example":"off","news.example":"on","theguardian.com":"off"}},"version":1}"#
@@ -342,16 +347,17 @@ final class WebsiteDarkModeTests: XCTestCase {
         try Data(old.utf8).write(to: file)
 
         var sites = WebsiteDarkModeSites.load(from: file)
-        XCTAssertEqual(sites.version, 1)
+        XCTAssertEqual(sites.version, WebsiteDarkModeSites.currentVersion)
         XCTAssertEqual(sites.choices(for: profile), ["always-off.example": .off, "news.example": .on, "theguardian.com": .off])
 
-        // Saved again without a change, the file is byte for byte what the old build wrote.
+        // Saved again without a change, only the version differs: these names had no www.
         try sites.save(to: file)
-        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), old)
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), old.replacingOccurrences(of: #""version":1"#, with: #""version":2"#))
 
-        // The engine is told what it was told before.
+        // The engine is told what it was told before, and each site's www. form.
         XCTAssertEqual(WebsiteDarkMode.engineState(setting: .off, appIsDark: false, sites: sites.choices(for: profile)),
-                       WebsiteDarkMode.EngineState(dark: false, darkHosts: ["news.example"], lightHosts: ["always-off.example", "theguardian.com"]))
+                       WebsiteDarkMode.EngineState(dark: false, darkHosts: ["news.example", "www.news.example"],
+                                                   lightHosts: ["always-off.example", "www.always-off.example", "theguardian.com", "www.theguardian.com"]))
 
         // The old row said "On for this site" and "Off for this site"; the switch says On and Off.
         func state(_ host: String, _ setting: WebsiteDarkModeSetting) -> String {
@@ -423,7 +429,8 @@ final class WebsiteDarkModeTests: XCTestCase {
     func testAHistoryRowIsAVisitToAHostByTheRuleTheChoicesAreKeptUnder() {
         XCTAssertTrue(WebsiteDarkModeHistory.isVisit("https://news.example/story?id=1", toHost: "news.example"))
         XCTAssertTrue(WebsiteDarkModeHistory.isVisit("http://NEWS.example:8080/", toHost: "news.example"))
-        XCTAssertFalse(WebsiteDarkModeHistory.isVisit("https://www.news.example/", toHost: "news.example"), "another host")
+        XCTAssertTrue(WebsiteDarkModeHistory.isVisit("https://www.news.example/", toHost: "news.example"), "www. is the same site")
+        XCTAssertFalse(WebsiteDarkModeHistory.isVisit("https://blog.news.example/", toHost: "news.example"), "a subdomain is another site")
         XCTAssertFalse(WebsiteDarkModeHistory.isVisit("https://other.example/?from=news.example", toHost: "news.example"),
                        "the host in a query is not a visit: the history's text search finds such rows too")
         XCTAssertFalse(WebsiteDarkModeHistory.isVisit("chrome://history/?q=news.example", toHost: "news.example"))
