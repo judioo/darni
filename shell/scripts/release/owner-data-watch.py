@@ -22,6 +22,29 @@ What a change means (security MERGE-2bc5a20fe..cdf447605, decision 1):
 - Every other change fails, and so does a change to either file when no such process ran
   throughout.
 
+The journal save (security ruling 2026-12-07, RC-2026.1207-nightly.md). The person's Darni also
+saves `sidebar.json` and `History.json` by itself, every few minutes, when it journals a change
+that changed nothing. That save is reported and does not fail, only when all of this holds:
+
+- `sidebar.json`, parsed as JSON at both looks, differs in `lastFlushedSequence` and
+  `journalPersistedTail[].sequence` and `.timestamp` and in nothing else. Those three are taken
+  out and must be numbers (the sequences whole, not negative); everything left must be the same
+  data: every key, every value, the order of every list. The one thing that is no order: the
+  sidebar's top-level dictionaries keyed by an id (DICTIONARY_KEYS) are written as flat lists
+  `[key, value, key, value, …]` in the order of the dictionary's storage, which changes from
+  save to save with no change to the data; those are compared as the same keys with the same
+  values. Spaces and line breaks between JSON's tokens are not data.
+- No sequence fell, at least one rose, and an entry whose sequence rose carries a time within
+  the run (from the first look to the last, SLACK seconds either side).
+- `History.json` has the same bytes (it may have been written again).
+- The process that holds the person's engine profile ran from before the first look to after
+  the last, runs from PERSONS_APP (which calls itself PERSONS_BUNDLE_ID), and is no process of
+  the copy (`--gone APP`).
+
+The report names the fields with their numbers before and after, and no contents. Anything else
+in either file fails as before. Of `sidebar.json` the first look keeps two digests and the
+three fields' numbers, never its contents.
+
 Read-only. Only the plain files directly in the folder are opened, for reading, never through
 a link. Folders are listed by name and never looked into: nothing under `Chromium/`, the engine
 profile, is opened. The one thing read there is where the link `SingletonLock` points (the
@@ -37,10 +60,14 @@ Exit status: 0 nothing failed; 1 a change that fails, or processes of the copy s
 2 the first look cannot be read; 64 wrong usage.
 """
 import argparse
+import ctypes
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
+import plistlib
+import re
 import stat
 import subprocess
 import sys
@@ -53,6 +80,33 @@ FILES_OF_A_RUNNING_DARNI = ("sync-state.json", "window-session.json")
 # A file over this size is compared by size, time and file number only.
 DIGEST_LIMIT = 256 * 1024 * 1024
 PREFIX = "owner data:"
+
+# The journal save.
+SIDEBAR_FILE = "sidebar.json"
+HISTORY_FILE = "History.json"
+LAST_FLUSHED_KEY = "lastFlushedSequence"
+TAIL_KEY = "journalPersistedTail"
+SEQUENCE_KEY = "sequence"
+TIMESTAMP_KEY = "timestamp"
+# The top-level keys SidebarSnapshot declares as dictionaries keyed by a UUID: JSONEncoder writes
+# each as a flat list of keys and values, in the dictionary's own order.
+DICTIONARY_KEYS = frozenset((
+    "autoArchiveThresholdByProfile", "boostLibrariesByProfileID", "capturesByID", "easelRefsByID", "foldersByID",
+    "lastActiveSpaceByProfile", "selectionBySpace", "spaceContainers", "splitsByID", "tabsByID",
+    "topAppsContainersByProfileID",
+))
+# A sidebar.json over this size is not parsed: a change to it is then no known save.
+PARSE_LIMIT = 64 * 1024 * 1024
+# Seconds a journal entry's time may lie outside the run: an entry is stamped when the change is
+# made, and the file is written a moment later.
+SLACK = 5.0
+# Swift's Date is saved as seconds since 2001-01-01.
+TIMESTAMP_EPOCH = 978307200.0
+# Where the person's own Darni is installed, and what it calls itself (the bundle kept its first
+# name and identifier through the rename).
+PERSONS_APP = "/Applications/ReArc.app"
+PERSONS_BUNDLE_ID = "com.rearc.browser"
+WHOLE_NUMBER = re.compile(r"(0|[1-9][0-9]*)\Z")
 
 
 def default_folder():
@@ -101,6 +155,196 @@ def entries(folder):
     return found
 
 
+# The journal save: one look at sidebar.json
+
+class Number(str):
+    """A JSON number, kept as it is written."""
+
+
+class NotTheSidebar(ValueError):
+    """Why a file is not the sidebar file the journal save's rule knows. Never a value from it."""
+
+
+def _object(pairs):
+    found = {}
+    for key, value in pairs:
+        if key in found:
+            raise NotTheSidebar("it has a key twice in one object")
+        found[key] = value
+    return found
+
+
+def _no_constant(name):
+    raise NotTheSidebar("it holds a number that is not JSON")
+
+
+def _text(update, text):
+    data = text.encode("utf-8", "surrogatepass")
+    update(b"s%d:" % len(data))
+    update(data)
+
+
+def _feed(update, value):
+    """One value in a fixed form: its kind and length, an object's keys in order, a list as it is."""
+    if value is None:
+        update(b"z")
+    elif value is True:
+        update(b"t")
+    elif value is False:
+        update(b"f")
+    elif isinstance(value, Number):
+        update(b"n" + value.encode("ascii") + b";")
+    elif isinstance(value, str):
+        _text(update, value)
+    elif isinstance(value, list):
+        update(b"[%d:" % len(value))
+        for element in value:
+            _feed(update, element)
+        update(b"]")
+    elif isinstance(value, dict):
+        update(b"{%d:" % len(value))
+        for key in sorted(value):
+            _text(update, key)
+            _feed(update, value[key])
+        update(b"}")
+    else:
+        raise NotTheSidebar("it holds a value that is not JSON")
+
+
+def _feed_dictionary_list(update, name, value):
+    """A dictionary keyed by an id, written as [key, value, key, value, …]: its pairs in key order."""
+    if not isinstance(value, list) or len(value) % 2:
+        raise NotTheSidebar(f"{name} is no list of keys and values")
+    keys = value[0::2]
+    if any(type(key) is not str for key in keys) or len(set(keys)) != len(keys):
+        raise NotTheSidebar(f"{name} is no list of keys and values, each key once")
+    update(b"<%d:" % len(keys))
+    for key, element in sorted(zip(keys, value[1::2]), key=lambda pair: pair[0]):
+        _text(update, key)
+        _feed(update, element)
+    update(b">")
+
+
+def _sequence(value):
+    """A whole number that is not negative, written with no fraction or exponent; else None."""
+    return int(value) if isinstance(value, Number) and WHOLE_NUMBER.match(value) else None
+
+
+def _number(value):
+    if not isinstance(value, Number):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) else None
+
+
+def journal_look(data):
+    """What a look keeps of sidebar.json's bytes: {"file_sha256", "rest_sha256", "last_flushed",
+    "tail": [[sequence, timestamp], …]}, or {"unreadable": why}. `rest_sha256` is of the file's
+    data without the three fields. The contents are not kept."""
+    try:
+        if len(data) > PARSE_LIMIT:
+            raise NotTheSidebar(f"it is over {PARSE_LIMIT} bytes")
+        try:
+            root = json.loads(data.decode("utf-8"), parse_int=Number, parse_float=Number, parse_constant=_no_constant,
+                              object_pairs_hook=_object)
+        except NotTheSidebar:
+            raise
+        except (ValueError, RecursionError):
+            raise NotTheSidebar("it cannot be read as JSON")
+        if not isinstance(root, dict):
+            raise NotTheSidebar("its JSON is not an object")
+        flushed = _sequence(root.get(LAST_FLUSHED_KEY))
+        if flushed is None:
+            raise NotTheSidebar(f"it has no {LAST_FLUSHED_KEY} that is a whole number")
+        entries = root.get(TAIL_KEY)
+        if not isinstance(entries, list):
+            raise NotTheSidebar(f"it has no {TAIL_KEY} list")
+        tail = []
+        for index, entry in enumerate(entries):
+            sequence = _sequence(entry.get(SEQUENCE_KEY)) if isinstance(entry, dict) else None
+            timestamp = _number(entry.get(TIMESTAMP_KEY)) if isinstance(entry, dict) else None
+            if sequence is None or timestamp is None:
+                raise NotTheSidebar(f"{TAIL_KEY}[{index}] has no {SEQUENCE_KEY} and {TIMESTAMP_KEY} that are numbers")
+            tail.append([sequence, timestamp])
+        rest = hashlib.sha256()
+        update = rest.update
+        keys = sorted(key for key in root if key != LAST_FLUSHED_KEY)
+        update(b"{%d:" % len(keys))
+        for key in keys:
+            _text(update, key)
+            if key == TAIL_KEY:
+                update(b"[%d:" % len(entries))
+                for entry in entries:
+                    _feed(update, {name: value for name, value in entry.items() if name not in (SEQUENCE_KEY, TIMESTAMP_KEY)})
+                update(b"]")
+            elif key in DICTIONARY_KEYS:
+                _feed_dictionary_list(update, key, root[key])
+            else:
+                _feed(update, root[key])
+        update(b"}")
+        return {"file_sha256": hashlib.sha256(data).hexdigest(), "rest_sha256": rest.hexdigest(), "last_flushed": flushed, "tail": tail}
+    except NotTheSidebar as problem:
+        return {"unreadable": str(problem)}
+    except RecursionError:
+        return {"unreadable": "it cannot be read as JSON"}
+
+
+def read_journal_look(folder, found):
+    """sidebar.json in `folder` as the journal save's rule reads it; None when the look `found`
+    no such plain file with a digest."""
+    entry = (found or {}).get(SIDEBAR_FILE)
+    if not entry or not entry["file"] or not entry["sha256"]:
+        return None
+    try:
+        descriptor = os.open(os.path.join(folder, SIDEBAR_FILE), os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError:
+        return {"unreadable": "it cannot be opened"}
+    try:
+        with os.fdopen(descriptor, "rb") as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                return {"unreadable": "it is no plain file"}
+            data = handle.read(PARSE_LIMIT + 1)
+    except OSError:
+        return {"unreadable": "it cannot be read"}
+    return journal_look(data)
+
+
+def journal_verdict(was, now, began, ended):
+    """(fields, None) when two looks differ in the three fields only, `fields` naming each one
+    that moved with its number before and after; else (None, why). `began` and `ended` are the
+    run, in seconds since 1970."""
+    for look, when in ((was, "first"), (now, "last")):
+        if look is None:
+            return None, f"the {when} look did not read it"
+        if "unreadable" in look:
+            return None, f"at the {when} look {look['unreadable']}"
+    if was["rest_sha256"] != now["rest_sha256"] or len(was["tail"]) != len(now["tail"]):
+        return None, f"more than {LAST_FLUSHED_KEY} and {TAIL_KEY}'s {SEQUENCE_KEY} and {TIMESTAMP_KEY} differs in its data"
+    moved = []
+    if now["last_flushed"] < was["last_flushed"]:
+        return None, f"{LAST_FLUSHED_KEY} fell ({was['last_flushed']} → {now['last_flushed']})"
+    if now["last_flushed"] > was["last_flushed"]:
+        moved.append(f"{LAST_FLUSHED_KEY} {was['last_flushed']} → {now['last_flushed']}")
+    for index, (old, new) in enumerate(zip(was["tail"], now["tail"])):
+        if old == new:
+            continue
+        name = f"{TAIL_KEY}[{index}]"
+        if new[0] < old[0]:
+            return None, f"{name}.{SEQUENCE_KEY} fell ({old[0]} → {new[0]})"
+        if new[0] == old[0]:
+            return None, f"{name}.{TIMESTAMP_KEY} moved ({old[1]!r} → {new[1]!r}) under the same {SEQUENCE_KEY} ({old[0]})"
+        stamped = new[1] + TIMESTAMP_EPOCH
+        if stamped < began - SLACK:
+            return None, f"{name}.{TIMESTAMP_KEY} ({new[1]!r}) is {began - stamped:.1f} s before the run began"
+        if stamped > ended + SLACK:
+            return None, f"{name}.{TIMESTAMP_KEY} ({new[1]!r}) is {stamped - ended:.1f} s after the run ended"
+        moved.append(f"{name}.{SEQUENCE_KEY} {old[0]} → {new[0]}")
+        moved.append(f"{name}.{TIMESTAMP_KEY} {old[1]!r} → {new[1]!r}")
+    if not moved:
+        return None, "its bytes differ and no sequence rose: not a journal save"
+    return ", ".join(moved), None
+
+
 def lock_holder(target):
     """The process number at the end of the engine's lock target, "<host>-<pid>"."""
     digits = target.rsplit("-", 1)[-1] if "-" in target else ""
@@ -116,7 +360,18 @@ def started(pid):
     return text or None
 
 
-def owner_process(folder, started=started):
+def executable(pid):
+    """The path of the file a process runs, as the system says it (proc_pidpath: the file itself,
+    not the name the process was started under); None when there is none with that number."""
+    try:
+        buffer = ctypes.create_string_buffer(4 * 1024)
+        length = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True).proc_pidpath(int(pid), buffer, len(buffer))
+        return os.fsdecode(buffer.raw[:length]) if length > 0 else None
+    except (OSError, AttributeError, ValueError):
+        return None
+
+
+def owner_process(folder, started=started, executable=executable):
     """The process that holds the engine profile in `folder`, from where the engine's own link
     there points. The link is read, never followed, and no file is opened."""
     try:
@@ -127,7 +382,34 @@ def owner_process(folder, started=started):
     if pid is None or pid == os.getpid():
         return None
     began = started(pid)
-    return {"pid": pid, "started": began} if began else None
+    return {"pid": pid, "started": began, "executable": executable(pid)} if began else None
+
+
+def bundle_identifier(app):
+    """CFBundleIdentifier of the app at `app`, from its Info.plist; None when it cannot be read."""
+    try:
+        with open(os.path.join(app, "Contents", "Info.plist"), "rb") as handle:
+            return plistlib.load(handle).get("CFBundleIdentifier")
+    except Exception:
+        return None
+
+
+def why_not_the_persons_app(owner, copy=None, app=PERSONS_APP, identifier=PERSONS_BUNDLE_ID, bundle_identifier=bundle_identifier):
+    """Why `owner` is not the person's own Darni; None when it is: it runs from `app`, that
+    bundle calls itself `identifier`, and it is no process of the copy (the bundle `copy`)."""
+    if owner is None:
+        return "no process holds the person's engine profile"
+    path = owner.get("executable")
+    who = f"the process that holds the person's engine profile (pid {owner['pid']})"
+    if not path:
+        return f"{who} does not say what it runs"
+    if not path.startswith(app + "/Contents/MacOS/"):
+        return f"{who} does not run from {app}"
+    if copy and path.startswith(copy.rstrip("/") + "/"):
+        return f"{who} is one of the copy's"
+    if bundle_identifier(app) != identifier:
+        return f"{app} does not call itself {identifier}"
+    return None
 
 
 def clock(mtime_ns):
@@ -138,31 +420,38 @@ def printable(name):
     return "".join("?" if ord(c) < 32 or ord(c) == 127 else c for c in name)[:120]
 
 
+OTHER_CONTENTS = "other contents"
+WRITTEN_AGAIN = "written again"
+
+
 def changes(before, after):
-    """What differs: (name or None for the folder itself, text), sorted by name."""
+    """What differs: (name or None for the folder itself, text, kind), sorted by name. The kind
+    is OTHER_CONTENTS or WRITTEN_AGAIN for a plain file read at both looks, else None."""
     if before is None and after is None:
         return []
     if before is None:
-        return [(None, "the folder itself was made")]
+        return [(None, "the folder itself was made", None)]
     if after is None:
-        return [(None, "the folder itself is gone")]
+        return [(None, "the folder itself is gone", None)]
     found = []
     for name in sorted(set(before) | set(after)):
         label = f'"{printable(name)}"'
         old, new = before.get(name), after.get(name)
         if old is None:
             detail = f" ({new['size']} bytes, written at {clock(new['mtime_ns'])})" if new["file"] else ""
-            found.append((name, f"{label} is new{detail}"))
+            found.append((name, f"{label} is new{detail}", None))
         elif new is None:
-            found.append((name, f"{label} is gone"))
+            found.append((name, f"{label} is gone", None))
         elif not old["file"] and not new["file"]:
             continue
         elif old["file"] != new["file"]:
-            found.append((name, f"{label} is no longer the kind of thing it was"))
+            found.append((name, f"{label} is no longer the kind of thing it was", None))
         elif old["size"] != new["size"] or old["sha256"] != new["sha256"]:
-            found.append((name, f"{label} has other contents ({old['size']} → {new['size']} bytes, written at {clock(new['mtime_ns'])})"))
+            found.append((name, f"{label} has other contents ({old['size']} → {new['size']} bytes, written at {clock(new['mtime_ns'])})",
+                          OTHER_CONTENTS if old["sha256"] and new["sha256"] else None))
         elif old["mtime_ns"] != new["mtime_ns"] or old["ino"] != new["ino"]:
-            found.append((name, f"{label} was written again with the same contents ({new['size']} bytes, at {clock(new['mtime_ns'])})"))
+            found.append((name, f"{label} was written again with the same contents ({new['size']} bytes, at {clock(new['mtime_ns'])})",
+                          WRITTEN_AGAIN if new["sha256"] else None))
     return found
 
 
@@ -170,15 +459,43 @@ def ran_throughout(owner_before, owner_after):
     return owner_before is not None and owner_before == owner_after
 
 
-def judge(before, after, owner_before, owner_after):
-    """(failures, reported). One of FILES_OF_A_RUNNING_DARNI that is a plain file in every look
-    that has it, changed while the person's Darni ran throughout, is reported; all else fails."""
+def journal_save(before, after, darni_ran, journal):
+    """Whether a change to sidebar.json's bytes is the journal save and nothing else: (fields,
+    None) or (None, why). `journal` is {"before", "after": the looks of journal_look, "began",
+    "ended": the run, "not_the_persons_app": why, or None}."""
+    if not darni_ran:
+        return None, "no Darni of the person's ran from before the run to after it"
+    if journal is None:
+        return None, "the file was not read as JSON"
+    if journal["not_the_persons_app"]:
+        return None, journal["not_the_persons_app"]
+    # The digests are of the bytes each look judged: a save between the watch's read and this
+    # rule's read of the same look is another file than the one compared.
+    for look, entries_then, when in ((journal["before"], before, "first"), (journal["after"], after, "last")):
+        if look and "unreadable" not in look and look["file_sha256"] != entries_then[SIDEBAR_FILE]["sha256"]:
+            return None, f"it changed while the {when} look read it"
+    return journal_verdict(journal["before"], journal["after"], journal["began"], journal["ended"])
+
+
+def judge(before, after, owner_before, owner_after, journal=None):
+    """(failures, reported). Reported, while the person's Darni ran throughout: one of
+    FILES_OF_A_RUNNING_DARNI that is a plain file in every look that has it; and, with `journal`
+    and the person's own app, sidebar.json changed in its journal's three numbers alone and
+    History.json written again with the same bytes. All else fails."""
     failures, reported = [], []
     darni_ran = ran_throughout(owner_before, owner_after)
-    for name, text in changes(before, after):
+    for name, text, kind in changes(before, after):
         looks = [look[name] for look in (before or {}, after or {}) if name in look] if name is not None else []
         plain = bool(looks) and all(entry["file"] for entry in looks)
         if darni_ran and plain and name in FILES_OF_A_RUNNING_DARNI:
+            reported.append(text)
+        elif name == SIDEBAR_FILE and kind == OTHER_CONTENTS:
+            fields, why = journal_save(before, after, darni_ran, journal)
+            if fields:
+                reported.append(f"{text}, in its journal's numbers only ({fields})")
+            else:
+                failures.append(f"{text}; not the journal save of the person's Darni: {why}")
+        elif darni_ran and plain and name == HISTORY_FILE and kind == WRITTEN_AGAIN and journal and not journal["not_the_persons_app"]:
             reported.append(text)
         else:
             failures.append(text)
@@ -239,8 +556,9 @@ def write_private(path, text):
 
 
 def snapshot(arguments):
-    look = {"version": 1, "folder": arguments.folder, "taken": time.time(), "entries": entries(arguments.folder),
-            "owner": owner_process(arguments.folder)}
+    look = {"version": 2, "folder": arguments.folder, "taken": time.time(), "entries": entries(arguments.folder)}
+    look["sidebar"] = read_journal_look(arguments.folder, look["entries"])
+    look["owner"] = owner_process(arguments.folder)
     write_private(arguments.out, json.dumps(look))
     names = look["entries"]
     count = "no such folder" if names is None else f"{len(names)} name(s), {sum(1 for e in names.values() if e['file'])} file(s)"
@@ -252,7 +570,8 @@ def compare(arguments):
     try:
         look = json.loads(Path(arguments.before).read_text())
         folder, before, owner_before = look["folder"], look["entries"], look["owner"]
-        if look.get("version") != 1:
+        sidebar_before, began = look["sidebar"], float(look["taken"])
+        if look.get("version") != 2:
             raise ValueError("another version")
     except (OSError, ValueError, KeyError, TypeError) as error:
         print(f"{PREFIX} FAIL the first look {arguments.before} cannot be read ({error}): nothing can be said of the run", file=sys.stderr)
@@ -265,21 +584,26 @@ def compare(arguments):
                   f"(pid {', '.join(map(str, left))}): the last look would not be after the copy")
             status = 1
     after = entries(folder)
+    sidebar_after = read_journal_look(folder, after)
     owner_after = owner_process(folder)
+    ended = time.time()
     if not arguments.keep:
         try:
             os.unlink(arguments.before)
         except OSError:
             pass
-    failures, reported = judge(before, after, owner_before, owner_after)
+    journal = {"before": sidebar_before, "after": sidebar_after, "began": began, "ended": max(began, ended),
+               "not_the_persons_app": why_not_the_persons_app(owner_after, copy=arguments.gone)}
+    failures, reported = judge(before, after, owner_before, owner_after, journal)
     who = owner_line(owner_before, owner_after)
     for text in reported:
         print(f"{PREFIX} NOTE {text}: {who}, which saves that file by itself")
     if failures:
         allowed = " and ".join(FILES_OF_A_RUNNING_DARNI)
         print(f"{PREFIX} FAIL the person's data folder {folder} changed during the run ({'; '.join(failures)}): a test copy writes "
-              f"only to its own data folder (security QD-01). Only {allowed} may change, and only while the person's own Darni "
-              f"runs throughout; {who}. Nothing was put back")
+              f"only to its own data folder (security QD-01). Only {allowed} may change, and the sidebar's journal numbers "
+              f"({LAST_FLUSHED_KEY}, {TAIL_KEY} {SEQUENCE_KEY} and {TIMESTAMP_KEY}) with the history file written again unchanged, "
+              f"and only while the person's own Darni runs throughout; {who}. Nothing was put back")
         return 1
     if status == 0:
         if before is None:
