@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import Security
 import SwiftUI
 import SidebarModel
 
@@ -420,6 +421,9 @@ final class BrowserViewModel {
     /// (`noteExtensionWindowBehind`). Tests put their own here.
     @ObservationIgnored var appIsActive: () -> Bool = { NSApp?.isActive ?? true }
     @ObservationIgnored var requestDockAttention: () -> Void = { _ = NSApp?.requestUserAttention(.informationalRequest) }
+    /// How the site controls' Show Certificate… shows a chain (macOS's viewer). Per model, so a
+    /// test's stand-in never reaches another test. Tests put their own here.
+    @ObservationIgnored var presentCertificate: @MainActor (SecTrust, NSWindow?) -> Void = { SiteCertificate.present($0, in: $1) }
     /// Each loop breaker trip, for the log and the self-test.
     @ObservationIgnored var extensionFocusLog: [String] = []
     /// Each burst the rate cap stopped, for the log and the self-test.

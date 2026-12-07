@@ -14,12 +14,16 @@ for either: the host could not clear one site's data, and it had no certificate 
     REARC_SITE_DATA_COOKIES (2): DeviceBoundSessionManager::DeleteAllSessions with the same filter
       (with a session left, the site could mint its session cookie again without a sign-in), then
       CookieManager::DeleteCookies with including_domains = [site]: every cookie whose domain is the
-      site or a host under it, in every cookie partition.
+      site or a host under it, in every cookie partition; then (security C1, 2026-12-07) a second
+      DeleteCookies with partitioned_state_only and the partition keys of the site as top-level site
+      (CookiePartitionKeyCollection::MatchesSite, https and http): every partitioned (CHIPS) cookie
+      kept under this site, whoever set it. removed counts both.
   Not through BrowsingDataRemover: its embedder half (ChromeBrowsingDataRemoverDelegate) clears more
   than the one thing each call is for (interest groups, shader and code caches, and what Chrome
   keeps beside them). Not touched by either kind: local storage, IndexedDB, Cache Storage, service
-  workers, history, passwords, permissions, and every other site's data, a third party's cookies on
-  this site's pages included.
+  workers, history, passwords, permissions, and every other site's data: another site's own cookies,
+  and a third party's cookies that are not partitioned or are partitioned under another top-level
+  site.
 - The site is the registrable domain of the page's host, private registries included, with every
   host under it, or the host itself when it has none (an IP address, localhost, a public suffix).
   That is the rule both filters match by (net::DoesUrlMatchFilter, net::CookieDeletionInfo's
@@ -95,7 +99,7 @@ index 91ea7c7..090d0b9 100644
        "rearc_bridge/rearc_webauthn.cc",
        "rearc_bridge/rearc_webauthn.h",
 diff --git a/chrome/browser/rearc_bridge/rearc_engine_abi.h b/chrome/browser/rearc_bridge/rearc_engine_abi.h
-index d952477..a5f7993 100644
+index d952477..6be0409 100644
 --- a/chrome/browser/rearc_bridge/rearc_engine_abi.h
 +++ b/chrome/browser/rearc_bridge/rearc_engine_abi.h
 @@ -42,7 +42,7 @@ enum {
@@ -107,7 +111,7 @@ index d952477..a5f7993 100644
  
  // kind: 0 created, 1 updated, 2 closed, 3 navigation committed, 4 failed.
  // ABI 1.25 adds kind 5 discarded, 6 discard cleared (also on state refresh).
-@@ -2479,6 +2479,69 @@ typedef uint32_t (*ReArcTabGroupAskCallback)(void* context,
+@@ -2479,6 +2479,73 @@ typedef uint32_t (*ReArcTabGroupAskCallback)(void* context,
  REARC_ENGINE_EXPORT void ReArcEngineSetTabGroupAskCallback(
      ReArcTabGroupAskCallback callback, void* context);
  
@@ -130,8 +134,11 @@ index d952477..a5f7993 100644
 +//     under it, in every cookie partition, and the site's device-bound
 +//     sessions (with one left the site could mint its session cookie again
 +//     without a sign-in). Not the cache, not the site's other storage, not
-+//     history, not passwords, not permissions. Another site's cookies are
-+//     never touched, a third party's on this site's pages included.
++//     history, not passwords, not permissions. Then every partitioned (CHIPS)
++//     cookie kept under the site as the top-level site, whoever set it (a
++//     third party's state on this site's pages). Another site's own cookies,
++//     and a third party's cookies under another top-level site or not
++//     partitioned, are never touched.
 +// origin: the page's origin as the host showed it ("https://www.example.com").
 +// The tab's page is of another origin by now (a navigation since):
 +// invalid_state, and nothing is cleared. A page without a site (an empty
@@ -140,8 +147,9 @@ index d952477..a5f7993 100644
 +// REARC_OK from the call: no completion comes.
 +// The completion is delivered deferred, exactly once, on main. status
 +// REARC_OK: cleared; site is the name it was cleared for (borrowed for the
-+// call), removed the number of cookies deleted (0 for the cache, which is
-+// not counted). status cancelled: the store did not answer (the tab or the
++// call), removed the number of cookies deleted, the site's own and the
++// partitioned ones under it together (0 for the cache, which is not
++// counted). status cancelled: the store did not answer (the tab or the
 +// engine went away first); what was cleared by then is not known. The page
 +// is not reloaded: the host reloads it or says so. Nothing is persisted, and
 +// the engine keeps no record of what was cleared.
@@ -204,10 +212,10 @@ index 6c86298..e2a6a02 100644
  void ReArcEngineSetLifecycleCallbacks(
 diff --git a/chrome/browser/rearc_bridge/rearc_site_data.cc b/chrome/browser/rearc_bridge/rearc_site_data.cc
 new file mode 100644
-index 0000000..788b2ea
+index 0000000..6ed4784
 --- /dev/null
 +++ b/chrome/browser/rearc_bridge/rearc_site_data.cc
-@@ -0,0 +1,323 @@
+@@ -0,0 +1,383 @@
 +// Copyright 2026 The ReArc Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -230,8 +238,11 @@ index 0000000..788b2ea
 +//            under it, in every cookie partition. Before that, the site's
 +//            device-bound sessions (DeviceBoundSessionManager::
 +//            DeleteAllSessions with the same filter): with one left, the site
-+//            could mint its session cookie again without a sign-in. Nothing
-+//            else.
++//            could mint its session cookie again without a sign-in. After
++//            it, every partitioned (CHIPS) cookie kept under the site as the
++//            top-level site, whoever set it: a third party's state on this
++//            site's pages. Nothing else: that third party's unpartitioned
++//            cookies, and its cookies under other top-level sites, are kept.
 +//
 +// The site is the registrable domain of the page's host, private registries
 +// included, or the host itself when it has none (an IP address, localhost, a
@@ -250,6 +261,7 @@ index 0000000..788b2ea
 +
 +#include "base/base64.h"
 +#include "base/check.h"
++#include "base/containers/flat_set.h"
 +#include "base/functional/bind.h"
 +#include "base/json/json_writer.h"
 +#include "base/memory/raw_ptr.h"
@@ -265,9 +277,12 @@ index 0000000..788b2ea
 +#include "content/public/browser/storage_partition.h"
 +#include "content/public/browser/web_contents.h"
 +#include "net/base/registry_controlled_domains/registry_controlled_domain.h"
++#include "net/base/schemeful_site.h"
 +#include "net/cert/cert_status_flags.h"
 +#include "net/cert/x509_certificate.h"
 +#include "net/cert/x509_util.h"
++#include "net/cookies/cookie_partition_key.h"
++#include "net/cookies/cookie_partition_key_collection.h"
 +#include "net/device_bound_sessions/deletion_reason.h"
 +#include "net/ssl/ssl_cipher_suite_names.h"
 +#include "net/ssl/ssl_connection_status_flags.h"
@@ -368,25 +383,78 @@ index 0000000..788b2ea
 +  request->Finish(REARC_OK, 0);
 +}
 +
-+void CookiesDeleted(std::unique_ptr<ClearRequest> request,
-+                    uint32_t num_deleted) {
-+  request->Finish(REARC_OK, num_deleted);
++// The cookie store of the tab's page, asked for again at each step: the tab
++// may have gone meanwhile, and then the request ends cancelled.
++network::mojom::CookieManager* CookieManagerOf(uint64_t tab_id) {
++  TabSession* session = TabRegistry::Get().FindSession(tab_id);
++  if (!session || !session->web_contents()) {
++    return nullptr;
++  }
++  return session->web_contents()
++      ->GetPrimaryMainFrame()
++      ->GetStoragePartition()
++      ->GetCookieManagerForBrowserProcess();
++}
++
++// The partition keys whose top-level site is the site, with either ancestor
++// chain bit, on https and on http: what a third party's partitioned (CHIPS)
++// cookie on this site's pages is kept under.
++net::CookiePartitionKeyCollection PartitionKeysOf(const std::string& site) {
++  base::flat_set<net::CookiePartitionKey> keys;
++  for (const char* scheme : {url::kHttpsScheme, url::kHttpScheme}) {
++    const GURL url(std::string(scheme) + url::kStandardSchemeSeparator + site);
++    if (!url.is_valid()) {
++      continue;
++    }
++    const net::CookiePartitionKeyCollection matches =
++        net::CookiePartitionKeyCollection::MatchesSite(
++            net::SchemefulSite(url));
++    for (const net::CookiePartitionKey& key : matches.PartitionKeys()) {
++      keys.insert(key);
++    }
++  }
++  return net::CookiePartitionKeyCollection(std::move(keys));
++}
++
++void PartitionedCookiesDeleted(std::unique_ptr<ClearRequest> request,
++                               uint32_t own_deleted,
++                               uint32_t partitioned_deleted) {
++  request->Finish(REARC_OK, own_deleted + partitioned_deleted);
++}
++
++// The site's own cookies are gone: now every partitioned cookie kept under
++// the site as the top-level site, whoever set it (security C1, 2026-12-07:
++// to a person those are this site's state too). Only partitioned cookies,
++// and only in those partitions: a third party's cookie under another
++// top-level site, and its unpartitioned cookies, are kept.
++void OwnCookiesDeleted(std::unique_ptr<ClearRequest> request,
++                       uint64_t tab_id,
++                       uint32_t num_deleted) {
++  network::mojom::CookieManager* cookies = CookieManagerOf(tab_id);
++  if (!cookies) {
++    return;
++  }
++  auto filter = network::mojom::CookieDeletionFilter::New();
++  filter->cookie_partition_key_collection = PartitionKeysOf(request->site());
++  filter->partitioned_state_only = true;
++  cookies->DeleteCookies(std::move(filter),
++                         base::BindOnce(&PartitionedCookiesDeleted,
++                                        std::move(request), num_deleted));
 +}
 +
 +// The site's device-bound sessions are gone (or this engine has none): now
-+// its cookies. The partition is asked for again by the tab: it may have gone
-+// with the tab meanwhile, and then the request ends cancelled.
++// its cookies, every one whose domain is the site or a host under it, in
++// every partition.
 +void DeleteCookies(std::unique_ptr<ClearRequest> request, uint64_t tab_id) {
-+  TabSession* session = TabRegistry::Get().FindSession(tab_id);
-+  if (!session || !session->web_contents()) {
++  network::mojom::CookieManager* cookies = CookieManagerOf(tab_id);
++  if (!cookies) {
 +    return;
 +  }
-+  content::StoragePartition* partition =
-+      session->web_contents()->GetPrimaryMainFrame()->GetStoragePartition();
 +  auto filter = network::mojom::CookieDeletionFilter::New();
 +  filter->including_domains = std::vector<std::string>{request->site()};
-+  partition->GetCookieManagerForBrowserProcess()->DeleteCookies(
-+      std::move(filter), base::BindOnce(&CookiesDeleted, std::move(request)));
++  cookies->DeleteCookies(
++      std::move(filter),
++      base::BindOnce(&OwnCookiesDeleted, std::move(request), tab_id));
 +}
 +
 +void ClearCookies(content::StoragePartition* partition,

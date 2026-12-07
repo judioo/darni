@@ -3985,13 +3985,45 @@ final class ChromiumSelfTest {
         try await reloaded("the second Clear Cookies")
         try check(none == .cleared(site: host, removed: 0), "a second Clear Cookies found \(none)")
 
+        // A private window on the same site (security C4): Clear Cookies there takes the private
+        // session's cookie and leaves the profile's cookie for the same site.
+        let profileCookie = "darni_selftest_profile", privateCookie = "darni_selftest_private"
+        func read(_ tab: ChromiumEngine, _ script: String) async -> String { ((try? await tab.evaluate(script, in: .page)) as? String) ?? "" }
+        func has(_ tab: ChromiumEngine, _ name: String) async -> Bool { await read(tab, "document.cookie").contains("\(name)=1") }
+        _ = await read(engine, "document.cookie = '\(profileCookie)=1; path=/; max-age=600'; 'set'")
+        guard let pageURL = engine.currentURL else { throw Failure(description: "tab A has no address") }
+        let privateWindow = model.openPrivateWindow(url: pageURL)
+        guard let privateEngine = privateWindow.engine as? ChromiumEngine else { throw Failure(description: "private window engine is not Chromium") }
+        try await wait("the private window's page", timeout: 20) { privateEngine.pageTitle == Self.titleA && !privateEngine.isLoading }
+        _ = await read(privateEngine, "document.cookie = '\(privateCookie)=1; path=/; max-age=600'; 'set'")
+        let privateSeesOwn = await has(privateEngine, privateCookie), privateSeesProfile = await has(privateEngine, profileCookie)
+        let profileSeesOwn = await has(engine, profileCookie), profileSeesPrivate = await has(engine, privateCookie)
+        try check(privateSeesOwn && !privateSeesProfile && profileSeesOwn && !profileSeesPrivate,
+                  "the private window and the profile do not keep their own cookies: private sees its own \(privateSeesOwn), "
+                  + "the profile's \(privateSeesProfile); the profile sees its own \(profileSeesOwn), the private one \(profileSeesPrivate)")
+        let privateCleared = await model.clearSiteData(.cookies, of: privateEngine, site: site)
+        try await wait("the private tab reloaded after Clear Cookies", timeout: 20) { privateEngine.pageTitle == Self.titleA && !privateEngine.isLoading }
+        try check(privateCleared == .cleared(site: host, removed: 1), "Clear Cookies in a private window answered \(privateCleared)")
+        try check(!(await has(privateEngine, privateCookie)), "Clear Cookies in a private window left the private cookie")
+        try check(await has(engine, profileCookie), "Clear Cookies in a private window removed the profile's cookie for the same site")
+        let privateKey = privateEngine.profileKey
+        model.closePrivateWindow(privateWindow)
+        try await wait("the private session to close", timeout: 20) { model.privateWindows.isEmpty && runtime.engineProfileID(for: privateKey) == nil }
+        // Leave nothing behind in the profile.
+        let cleanup = await model.clearSiteData(.cookies, of: engine, site: site)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        try await reloaded("the clean-up Clear Cookies")
+        let profileCookieLeft = await has(engine, profileCookie)
+        try check(cleanup == .cleared(site: host, removed: 1) && !profileCookieLeft, "the clean-up Clear Cookies answered \(cleanup)")
+
         // The connection as the engine hands it over: this page's origin, and over http no certificate.
         let details = engine.connectionDetails()
         try check(details?.origin == site.origin && details?.certificates.isEmpty == true,
                   "the engine's connection for tab A: \(String(describing: details))")
         log("PASS site data for \(host): Clear Cache removed the HTTP cache entry (\(first) -> \(fourth)) and left the cookie; "
             + "Clear Cookies removed \(removed) cookie(s) and left the cache entry; a hard reload alone left the entry; "
-            + "a clear for another origin was refused by the shell and by the engine; the connection is this page's, without a certificate over http")
+            + "a clear for another origin was refused by the shell and by the engine; in a private window Clear Cookies took the private "
+            + "session's cookie and left the profile's; the connection is this page's, without a certificate over http")
     }
 
     /// A link from another app shows and saves its address only at commit (security ruling

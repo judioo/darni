@@ -3871,7 +3871,7 @@ container's or its private window's), and nothing else:
 | Kind | Deleted | Not touched |
 |---|---|---|
 | 1 cache | The HTTP cache's entries whose address is on the site (`NetworkContext::ClearHttpCache`, `DELETE_MATCHES` with the site as its one domain), whichever page loaded them. | Cookies; what the site stored itself (local storage, IndexedDB, Cache Storage, service workers); the shader and code caches; another site's files loaded by this site's pages; history, passwords, permissions. |
-| 2 cookies | The site's device-bound sessions (`DeviceBoundSessionManager::DeleteAllSessions`, same filter; with one left the site could mint its session cookie again without a sign-in), then every cookie whose domain is the site or a host under it, in every cookie partition (`CookieManager::DeleteCookies`, `including_domains = [site]`, no partition key collection = all partitions). | The cache; the site's other storage; another site's cookies, a third party's cookies on this site's pages included; history, passwords, permissions. |
+| 2 cookies | The site's device-bound sessions (`DeviceBoundSessionManager::DeleteAllSessions`, same filter; with one left the site could mint its session cookie again without a sign-in), then every cookie whose domain is the site or a host under it, in every cookie partition (`CookieManager::DeleteCookies`, `including_domains = [site]`, no partition key collection = all partitions), then every partitioned (CHIPS) cookie kept under the site as top-level site, whoever set it (security C1: a second `DeleteCookies` with `partitioned_state_only` and `CookiePartitionKeyCollection::MatchesSite` for the site on https and on http, both ancestor-chain bits). `removed` counts both. | The cache; the site's other storage; another site's own cookies; a third party's cookies that are not partitioned, or are partitioned under another top-level site; history, passwords, permissions. |
 
 Not through `BrowsingDataRemover`: its embedder half (`ChromeBrowsingDataRemoverDelegate`) clears
 more than the one thing each call is for.
@@ -3880,7 +3880,7 @@ more than the one thing each call is for.
 |---|---|
 | `origin` | The page's origin as the host showed it. A tab that is on another origin by now answers `invalid_state` and nothing is cleared (as `ReArcTabSetSitePermission`): a click meant for one site never clears another. |
 | Refusals | A page without a site (empty, a file, an internal or error page): `unsupported`. Another kind, a null origin or a null completion: `invalid_argument`. An unknown tab: `tab_not_found`. Any status but `REARC_OK` from the call: no completion comes. |
-| The completion | Deferred, exactly once, on main. `REARC_OK` with the site's name (borrowed for the call) and the number of cookies deleted (0 for the cache, which is not counted), or `cancelled` when the store never answered (the tab or the engine went first). |
+| The completion | Deferred, exactly once, on main. `REARC_OK` with the site's name (borrowed for the call) and the number of cookies deleted, the site's own and the partitioned ones under it together (0 for the cache, which is not counted), or `cancelled` when the store never answered (the tab or the engine went first). |
 | The page | Not reloaded: the host reloads it. |
 | Kept | Nothing: no record of what was cleared, no switch, no network request of the engine's own. |
 
@@ -3897,13 +3897,18 @@ committed origin. Nothing is fetched and nothing is verified again.
 
 The shell reaches both functions by `dlsym` (`ChromiumSiteData.swift`), so it runs on an older
 engine: there Clear Cache and Clear Cookies are listed off and the Secure button shows the
-connection without a certificate.
+connection without a certificate. With `certificate_error` true the shell takes Chromium's
+verdict first (security C2): the badge, the panel's footer and its details say Dangerous whatever
+the security state says, and a line above Show Certificate… says Darni did not accept the
+certificate (macOS's viewer shows its own check, which can differ).
 
 Tests: `engine/tests/c_abi_site_data_host.mm` (`run_c_abi.py site_data`), off screen: two sites
 (127.0.0.1 and localhost), each with a cookie and a cached resource the fixture numbers; the
 refusals clear nothing and never complete; Clear Cache takes the site's entry and leaves its
-cookie and the other site's entry and cookie; Clear Cookies takes the site's cookie and leaves its
-cache entry and the other site's cookie, and a second one counts none; the connection of a page
+cookie and the other site's entry and cookie; Clear Cookies takes the site's cookie and the
+partitioned cookie a localhost frame keeps under it (exactly 2 counted), and leaves the same
+frame's partitioned cookie under localhost, the other site's cookie and the cache entry; a second
+one counts none; the connection of a page
 over http has no certificate and a blank tab no origin; every accepted call completes once.
 `engine/tests/check_abi183_imports.py`: the 1.82 layouts kept, two functions and one callback type
 (returning void) added, no struct, the Swift adoption, the shell's symbol-lookup types and its kind

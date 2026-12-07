@@ -157,12 +157,17 @@ extension BrowserViewModel {
     }
 }
 
-/// How a certificate is shown; tests replace it.
-@MainActor var presentCertificate: (SecTrust, NSWindow?) -> Void = { trust, window in
-    guard let panel = SFCertificatePanel.shared() else { return }
-    if let window {
-        panel.beginSheet(for: window, modalDelegate: nil, didEnd: nil, contextInfo: nil, trust: trust, showGroup: true)
-    } else {
-        panel.runModal(for: trust, showGroup: true)
+extension SiteCertificate {
+    /// macOS's certificate viewer for `trust`, as a sheet on `window` (or
+    /// modal without one): what `BrowserViewModel.presentCertificate` does
+    /// unless a test puts its own there.
+    @MainActor
+    static func present(_ trust: SecTrust, in window: NSWindow?) {
+        guard let panel = SFCertificatePanel.shared() else { return }
+        if let window {
+            panel.beginSheet(for: window, modalDelegate: nil, didEnd: nil, contextInfo: nil, trust: trust, showGroup: true)
+        } else {
+            panel.runModal(for: trust, showGroup: true)
+        }
     }
 }
