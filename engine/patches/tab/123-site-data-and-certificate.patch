@@ -212,10 +212,10 @@ index 6c86298..e2a6a02 100644
  void ReArcEngineSetLifecycleCallbacks(
 diff --git a/chrome/browser/rearc_bridge/rearc_site_data.cc b/chrome/browser/rearc_bridge/rearc_site_data.cc
 new file mode 100644
-index 0000000..6ed4784
+index 0000000..e944698
 --- /dev/null
 +++ b/chrome/browser/rearc_bridge/rearc_site_data.cc
-@@ -0,0 +1,383 @@
+@@ -0,0 +1,388 @@
 +// Copyright 2026 The ReArc Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -276,6 +276,7 @@ index 0000000..6ed4784
 +#include "content/public/browser/ssl_status.h"
 +#include "content/public/browser/storage_partition.h"
 +#include "content/public/browser/web_contents.h"
++#include "mojo/public/cpp/bindings/callback_helpers.h"
 +#include "net/base/registry_controlled_domains/registry_controlled_domain.h"
 +#include "net/base/schemeful_site.h"
 +#include "net/cert/cert_status_flags.h"
@@ -467,10 +468,14 @@ index 0000000..6ed4784
 +    return;
 +  }
 +  network::mojom::ClearDataFilterPtr filter = FilterFor(request->site());
++  // Where the network service keeps no device-bound sessions it never binds
++  // the manager, and the pipe closes with the callback unrun: the cookies
++  // are deleted all the same (as StoragePartitionImpl's own clear does).
 +  sessions->DeleteAllSessions(
 +      net::device_bound_sessions::DeletionReason::kClearBrowsingData,
 +      std::nullopt, std::nullopt, std::move(filter),
-+      base::BindOnce(&DeleteCookies, std::move(request), tab_id));
++      mojo::WrapCallbackWithDefaultInvokeIfNotRun(
++          base::BindOnce(&DeleteCookies, std::move(request), tab_id)));
 +}
 +
 +void ClearCache(content::StoragePartition* partition,
