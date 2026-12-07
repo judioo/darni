@@ -57,8 +57,9 @@ enum PageCaptureScripts {
 }
 
 /// Arc's Capture (EASEL-CAPTURE §4.1): over the page, drag a region or
-/// click an element; the result is a library capture with Copy and Add to
-/// Easel. Capture in Portrait Mode frames the visible page on the space theme.
+/// click an element; the capture then stays on the page with its menu beside
+/// it (`BrowserViewModel+CaptureResult`). Capture in Portrait Mode frames the
+/// visible page on the space theme and goes to the Library.
 extension BrowserViewModel {
 
     /// The window showing the capture overlay, and its tab.
@@ -83,6 +84,7 @@ extension BrowserViewModel {
               let tab = selectedTab(in: target) else { return "No page to capture" }
         guard boostEditorDraftByTab[tab.id] == nil else { return "Close the boost editor first" }
         dismissCommandBar()
+        dismissCaptureResult()
         pageCaptureSession = PageCaptureSession(tabID: tab.id, window: target)
         return nil
     }
@@ -92,7 +94,10 @@ extension BrowserViewModel {
     }
 
     /// The overlay's result: a dragged region, or a click at a point (both as
-    /// fractions of the page view).
+    /// fractions of the page view). On the main actor: as a plain async method
+    /// of this class it went on after each await on the cooperative pool, and
+    /// changed the store and the shown capture off the main thread.
+    @MainActor
     func completePageCapture(region: CaptureRect?, clickAt point: (x: Double, y: Double)?) async {
         guard let session = pageCaptureSession, let tab = store.tab(withID: session.tabID) else { return }
         pageCaptureSession = nil
@@ -112,7 +117,9 @@ extension BrowserViewModel {
         do {
             let png = try await engine.captureSnapshot(scope: .visible)
             guard let cropped = CaptureImaging.crop(png, to: fraction) else { throw PageCaptureError.imageFailed }
-            saveCapture(cropped, from: tab, engine: engine, scope: .visible, detail: detail)
+            // Arc's way: the capture stays where it was taken, with its menu beside it.
+            showCaptureResult(cropped, from: tab, engine: engine, detail: detail, region: fraction,
+                              window: session.window ?? store.keyWindowID)
         } catch {
             captureErrorMessage = error.localizedDescription
         }

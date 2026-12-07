@@ -8619,6 +8619,36 @@ extension ChromiumSelfTest {
         try check(portrait.width > full.width && portrait.height > full.height, "portrait \(portrait.width)x\(portrait.height)")
         log("PASS capture: region \(region.width)x\(region.height) of the \(full.width)x\(full.height) viewport snapshot, "
             + "clicked element <h1> \(element.width)x\(element.height) measured in the editor world, portrait \(portrait.width)x\(portrait.height)")
+
+        // Capture's menu (owner 2026-12-07, Arc's): an area capture stays on the page with its menu and
+        // is not in the Library until Save to Library; Copy writes the cropped PNG.
+        let librarySize = store.captures.count
+        let window = store.keyWindowID
+        model.store.selectTab(tab.id)
+        try check(model.beginPageCapture(in: window) == nil, "Capture did not start again over tab A")
+        await model.completePageCapture(region: CaptureRect(x: 0, y: 0, width: 0.5, height: 0.5), clickAt: nil)
+        let shown = try XCTUnwrapValue(model.pageCaptureResult, "the capture and its menu on the page")
+        let piece = try XCTUnwrapImage(shown.png, "the capture on the page")
+        try check(!model.isCapturePreviewPresented && store.captures.count == librarySize,
+                  "the area capture went to a centred card or to the Library by itself")
+        try check(abs(piece.width * 2 - full.width) <= 2 && abs(piece.height * 2 - full.height) <= 2,
+                  "capture \(piece.width)x\(piece.height) of \(full.width)x\(full.height)")
+        let personPasteboard = model.capturePasteboard
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("darni-selftest-capture-\(UUID().uuidString)"))
+        model.capturePasteboard = pasteboard
+        model.performCaptureResultAction(.copy)
+        model.capturePasteboard = personPasteboard
+        try check(pasteboard.data(forType: .png) == shown.png && model.pageCaptureResult == nil, "Copy from the capture menu")
+        pasteboard.releaseGlobally()
+        try check(model.beginPageCapture(in: window) == nil, "Capture did not start a third time over tab A")
+        await model.completePageCapture(region: CaptureRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5), clickAt: nil)
+        model.performCaptureResultAction(.saveToLibrary)
+        let saved = try XCTUnwrapValue(store.captures.first, "the capture in the Library")
+        try check(store.captures.count == librarySize + 1 && model.pageCaptureResult == nil
+                  && model.captureFileStore.loadPNG(for: saved) != nil, "Save to Library from the capture menu")
+        model.deleteCapture(saved)
+        log("PASS capture menu: the \(piece.width)x\(piece.height) area stayed on the page outside the Library, Copy wrote it, "
+            + "Save to Library stored it")
     }
 
     // MARK: DevTools (ABI 1.40) and client certificates (ABI 1.41)

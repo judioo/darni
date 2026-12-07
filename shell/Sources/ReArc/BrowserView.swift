@@ -499,6 +499,15 @@ struct BrowserView: View {
                     }
                 }
                 .overlay {
+                    if let result = model.pageCaptureResult, model.captureResultShows(result, in: windowID) {
+                        CaptureResultLayer(model: model, result: result)
+                            .id(result.id)
+                    }
+                }
+                .onChange(of: model.selectedTab(in: windowID)?.id) { _, _ in
+                    model.dismissCaptureResultIfTabLeft(in: windowID)
+                }
+                .overlay {
                     // Only for a drag that began in this window: on another window's
                     // page a sidebar drag drops nothing, as before.
                     if let dragged = draggedItemID, model.sidebarDragBegan(in: windowID),
