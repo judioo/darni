@@ -1,6 +1,27 @@
 import AppKit
 import SidebarModel
 
+/// A Little Darni window that a link from another app opened, while its page still waits for
+/// quiet input before it takes the keyboard (security LDK-01;
+/// `BrowserViewModel.littleDarniPageTakesKeyboardNobodyHas`). Times are `KeyRepeatGate.clock`'s.
+struct LittleDarniLinkArrival {
+    /// When the link arrived, or when a question of Darni's left the window: a key that goes
+    /// down after this ends the wait with the keyboard left where it is.
+    var at: TimeInterval
+    /// From when the input counts as quiet: `at`, or the last look that found a key held.
+    var quietFrom: TimeInterval
+    /// A look found a question of Darni's over the window: the wait starts again when it leaves, once.
+    var questionUp = false
+    /// A key went down during the wait, or the wait ran out: the page is given nothing by
+    /// itself any more. The person's click in the window, or their coming back to it, ends this.
+    var refused = false
+
+    init(at time: TimeInterval) {
+        at = time
+        quietFrom = time
+    }
+}
+
 /// The keyboard in the sidebar (owner, 2026-12-03): after a rename ended with Return the
 /// keyboard stayed on the row and nothing showed it, and the arrow keys did not move it.
 /// The row the keyboard is on draws a ring; ↑ and ↓ move it through the favourites and
@@ -196,6 +217,132 @@ extension BrowserViewModel {
     /// A private window shows another of its tabs (`PrivateWindowModel.select`): the same.
     func privateWindowShowsAnotherTab(_ window: PrivateWindowModel) {
         shownPageTakesKeyboardNobodyHas(in: window.sidebarID)
+    }
+
+    /// A Little Darni window's page takes a keyboard nobody has in that window.
+    ///
+    /// A window opened for a link from another app became the key window and its page got no
+    /// keyboard: the window itself stayed first responder, and typing reached nothing until
+    /// a click on the page (on screen, 2026-12-07, Darni 2458). A link that opens as a tab in
+    /// the current space gives its page the keyboard, and so do Arc's and Chrome's windows.
+    /// The same held after an answer to "Open N more links?" on a Little Darni window whose
+    /// page never had the keyboard: the card gives the keyboard back to whoever had it, and
+    /// that was nobody.
+    ///
+    /// Asked when the window reports that it is the key window (`LittleArcWindowView`) and
+    /// when a card of Darni's leaves it (`littleDarniQuestionLeft`). As for a browser window
+    /// (`shownPageTakesKeyboardNobodyHas(in:)`): the page's view is in the window a turn or
+    /// more later, so this asks a bounded number of times; only the latest ask of a window
+    /// still hands the keyboard over; and whoever has the keyboard keeps it (a field, the
+    /// Open in list, the page, a question of Darni's over the window, a permission dialog
+    /// over the page). A window a program opened behind the others never becomes the key
+    /// window by itself, so its page takes nothing (`LittleArcWindowOrdering`).
+    ///
+    /// **A window a link from another app opened waits for quiet input** (security LDK-01,
+    /// 2026-12-07). Little Darni is where such links go by default, and Darni comes forward
+    /// for a link. The person may be typing in the other app at that moment, a password or
+    /// a message, and the rest of it would go to a page that app chose, whose script reads
+    /// every key. So for such a window (`littleDarniLinkArrivals`):
+    /// - a key that goes down after the link arrived, in Darni or anywhere, leaves the
+    ///   keyboard with nobody, as before this change, and no later ask hands it over by
+    ///   itself (`LittleDarniLinkArrival.refused`): the person's click on the page gives it
+    ///   the keyboard;
+    /// - while a key is held, the page waits;
+    /// - the page takes the keyboard once `littleDarniLinkQuiet` has passed since the link
+    ///   arrived, and since a key was last seen held, with no key down in it.
+    /// The keys are `KeyRepeatGate`'s, which sees every key on its way to a window of Darni's
+    /// and asks the system for the rest. A window the person makes the key one themselves
+    /// (a click, a switch back to it) is not such a window any more and is given the
+    /// keyboard at once.
+    func littleDarniPageTakesKeyboardNobodyHas(_ id: LittleArcWindow.ID) {
+        guard store.littleArcWindow(withID: id) != nil,
+              let host = windowPresenter?.window(forLittleArc: id) ?? keyWindowProvider() else { return }
+        let ask = (littleDarniKeyboardAsks[id] ?? 0) + 1
+        littleDarniKeyboardAsks[id] = ask
+        littleDarniPageTakesKeyboardNobodyHas(id, in: host, ask: ask, attempts: Self.pageKeyboardAttempts)
+    }
+
+    /// How long the input is quiet before the page of a Little Darni window that a link from
+    /// another app opened takes the keyboard (security LDK-01).
+    static let littleDarniLinkQuiet: TimeInterval = 0.5
+
+    private func littleDarniPageTakesKeyboardNobodyHas(_ id: LittleArcWindow.ID, in host: NSWindow, ask: Int, attempts: Int) {
+        let delay = attempts == Self.pageKeyboardAttempts ? 0 : Self.pageKeyboardInterval
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak host] in
+            // A later ask of the same window asks for itself; a closed window has no page.
+            guard let self, let host, ask == self.littleDarniKeyboardAsks[id],
+                  let record = self.store.littleArcWindow(withID: id) else { return }
+            // A question of Darni's over the window has the keyboard, or takes it back. A
+            // link's wait stands, and starts again when the question leaves.
+            if DarniQuestions.shared.keepKeyboard(in: host) {
+                self.littleDarniLinkArrivals[id]?.questionUp = true
+                return
+            }
+            // Somebody has it: a field, the Open in list, or the page already (a click on it).
+            if let responder = host.firstResponder, responder !== host {
+                self.littleDarniLinkArrivals[id] = nil
+                return
+            }
+            func again() {
+                // The page's view is not in the window yet, or the input is not quiet yet. A
+                // link's wait that runs out leaves the keyboard with nobody.
+                guard attempts > 1 else {
+                    self.littleDarniLinkArrivals[id]?.refused = true
+                    return
+                }
+                self.littleDarniPageTakesKeyboardNobodyHas(id, in: host, ask: ask, attempts: attempts - 1)
+            }
+            if let arrival = self.littleDarniLinkArrivals[id] {
+                if arrival.refused { return }
+                let now = KeyRepeatGate.clock()
+                // The person is typing: the keyboard stays with nobody, as it did before.
+                if KeyRepeatGate.shared.keyWentDown(since: arrival.at) {
+                    self.littleDarniLinkArrivals[id]?.refused = true
+                    return
+                }
+                if KeyRepeatGate.anyKeyHeld() {
+                    self.littleDarniLinkArrivals[id]?.quietFrom = now
+                    return again()
+                }
+                if now - arrival.quietFrom < Self.littleDarniLinkQuiet { return again() }
+            }
+            // The window's own engine, never one made for the asking.
+            if let engine = self.engineHost.existingLittleArcEngine(id, profileID: record.profileID) {
+                // Its dialog took the keyboard from the page so that Return and Esc reach its buttons.
+                if engine.pagePrompts.permissionCovered { return }
+                if (engine as? PageFocusing)?.focusPage() == true {
+                    self.littleDarniLinkArrivals[id] = nil
+                    return
+                }
+            }
+            again()
+        }
+    }
+
+    /// A card of Darni's left a Little Darni window ("Open N more links?", answered or
+    /// withdrawn): its page takes a keyboard nobody has. In a window a link opened, the wait
+    /// for quiet input starts again from here, once for each question: the Return that
+    /// answered may be one of a sentence the person is typing for another app.
+    func littleDarniQuestionLeft(_ id: LittleArcWindow.ID) {
+        if let arrival = littleDarniLinkArrivals[id], arrival.questionUp, !arrival.refused {
+            littleDarniLinkArrivals[id] = LittleDarniLinkArrival(at: KeyRepeatGate.clock())
+        }
+        littleDarniPageTakesKeyboardNobodyHas(id)
+    }
+
+    /// The person made a Little Darni window theirs: it left the front (so its next time as
+    /// the key window is the person's doing). Its page no longer waits.
+    func littleDarniLinkWaitIsOver(_ id: LittleArcWindow.ID) {
+        littleDarniLinkArrivals[id] = nil
+    }
+
+    /// A mouse button went down in `window` (the shell's monitor): a click in a Little Darni
+    /// window is the person's, and what it makes the key window takes the keyboard at once.
+    func littleDarniLinkWaitEndsForClick(in window: NSWindow?) {
+        guard let window, !littleDarniLinkArrivals.isEmpty else { return }
+        for id in Array(littleDarniLinkArrivals.keys) where windowPresenter?.window(forLittleArc: id) === window {
+            littleDarniLinkArrivals[id] = nil
+        }
     }
 
     /// Return in a private window's address field (its sidebar's, or a popup's header).

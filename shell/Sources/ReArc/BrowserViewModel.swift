@@ -241,6 +241,12 @@ final class BrowserViewModel {
     /// Counts, for each window, the times its shown page was asked to take a keyboard nobody
     /// has: only the latest ask of a window still hands it over (`shownPageTakesKeyboardNobodyHas`).
     @ObservationIgnored var pageKeyboardAsks: [SidebarWindowID?: Int] = [:]
+    /// The same count for each Little Darni window (`littleDarniPageTakesKeyboardNobodyHas`); a
+    /// window is in here from its first ask until it closes.
+    @ObservationIgnored var littleDarniKeyboardAsks: [LittleArcWindow.ID: Int] = [:]
+    /// The Little Darni windows a link from another app opened, until the keyboard in each is
+    /// settled: its page waits for quiet input before it takes the keyboard (`LittleDarniLinkArrival`).
+    @ObservationIgnored var littleDarniLinkArrivals: [LittleArcWindow.ID: LittleDarniLinkArrival] = [:]
     /// The page's claim on the keyboard after Return in a private window's address field, by
     /// the window's id, for as long as it stands (`pageKeepsKeyboardAfterSubmit`).
     @ObservationIgnored var submittedPageKeyboards: [UUID: SubmittedPageKeyboard] = [:]
@@ -2172,7 +2178,11 @@ final class BrowserViewModel {
         let preparedID = engineHost.takePreparedLittleArc(profileID: originProfile)
         let record = store.createLittleArcWindow(id: preparedID ?? UUID(), url: incomingLink == nil ? url : IncomingLinkCommit.noPageYet,
                                                  title: incomingLink == nil ? title : Self.blankLittleArcTitle, profileID: originProfile)
-        if let incomingLink { incomingLinkAddresses[record.id] = incomingLink }
+        if let incomingLink {
+            incomingLinkAddresses[record.id] = incomingLink
+            // Another app chose this page and Darni comes forward for it: its page waits for quiet input.
+            littleDarniLinkArrivals[record.id] = LittleDarniLinkArrival(at: KeyRepeatGate.clock())
+        }
         scheduleTransientWarmup()
         if pageLink { loadLittleArcIfNeeded(record.id, pageLink: true) }
         requestLittleArcWindow(record.id)
@@ -2217,6 +2227,8 @@ final class BrowserViewModel {
         if focusedLittleArcID == id { focusedLittleArcID = nil }
         cancelLittleArcOpenIn(for: id)
         withdrawQuestions(closingLittleArc: id)
+        littleDarniKeyboardAsks[id] = nil
+        littleDarniLinkArrivals[id] = nil
     }
 
     /// The live Little Darni window whose page `engine` is, if any (an

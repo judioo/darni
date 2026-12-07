@@ -99,7 +99,11 @@ struct LittleArcWindowView: View {
         .modifier(LittleArcHeldLinksPrompt(model: model, windowID: windowID))
         .background(
             WindowKeyObserver(
-                onBecameKey: { model.keyLittleArcID = windowID },
+                onBecameKey: {
+                    model.keyLittleArcID = windowID
+                    // The window in front has a page that takes the keyboard, as a tab does.
+                    model.littleDarniPageTakesKeyboardNobodyHas(windowID)
+                },
                 onClose: {
                     // Before the window stops being the one that draws it.
                     model.withdrawQuestions(closingLittleArc: windowID)
@@ -107,6 +111,8 @@ struct LittleArcWindowView: View {
                 },
                 onResignKey: {
                     if model.keyLittleArcID == windowID { model.keyLittleArcID = nil }
+                    // Its next time in front is the person's doing: its page no longer waits (LDK-01).
+                    model.littleDarniLinkWaitIsOver(windowID)
                     // A dropdown does not outlive its window's focus.
                     showsSpacePicker = false
                 }
