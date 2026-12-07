@@ -503,12 +503,59 @@ final class ClearForgetsClosedTabsShellTests: XCTestCase {
         XCTAssertFalse(preferences.keepsText(for: profile).contains("Always use Reader"))
     }
 
+    /// The ticks are one list, in order, as iOS's: the Archive's, then the Reader sites'.
+    func testTheTicksAreOneListInOrder() throws {
+        let fixture = try makeFixture()
+        let preferences = fixture.model.clearPreferences
+        XCTAssertEqual(preferences.ticks(for: fixture.work).map(\.title),
+                       [ClearBrowsingDataText.alsoClearArchive, ClearBrowsingDataText.alsoClearReaderSites])
+        XCTAssertEqual(preferences.ticks(for: fixture.work).map(\.isOn), [true, true], "both on unless turned off")
+        preferences.set(.archive, false, for: fixture.work)
+        XCTAssertEqual(preferences.ticks(for: fixture.work).map(\.isOn), [false, true])
+        XCTAssertFalse(preferences.clearsArchive(for: fixture.work))
+        preferences.set(.readerSites, false, for: fixture.work)
+        XCTAssertFalse(preferences.clearsReaderSites(for: fixture.work))
+        XCTAssertEqual(preferences.ticks(for: fixture.personal).map(\.isOn), [true, true], "another profile's are its own")
+    }
+
+    /// The two lists are `ProfileKeyedDefaults.ids` now: a list an earlier build stored is read
+    /// as it was, and written back in the same form (a sorted list of ids).
+    func testTheStoredListsAreReadAndWrittenAsEarlierBuildsKeptThem() throws {
+        let suite = "darni-cl01-kept-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let a = UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
+        let b = UUID(uuidString: "BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB")!
+        let c = UUID(uuidString: "55555555-5555-5555-5555-555555555555")!
+        // As 2458 and the Reader range wrote them: uppercase ids, sorted.
+        let stored = [a.uuidString, b.uuidString]
+        defaults.set(stored, forKey: ClearBrowsingDataPreferences.archiveKeptKey)
+        defaults.set([b.uuidString], forKey: ClearBrowsingDataPreferences.readerSitesKeptKey)
+
+        let preferences = ClearBrowsingDataPreferences(defaults: defaults)
+        XCTAssertFalse(preferences.clearsArchive(for: a))
+        XCTAssertFalse(preferences.clearsArchive(for: b))
+        XCTAssertTrue(preferences.clearsArchive(for: c))
+        XCTAssertFalse(preferences.clearsReaderSites(for: b))
+        XCTAssertTrue(preferences.clearsReaderSites(for: a))
+        XCTAssertEqual(preferences.archiveKept, [a, b])
+
+        // A change writes the whole list in the form it had: sorted uppercase ids.
+        preferences.setClearsArchive(false, for: c)
+        XCTAssertEqual(defaults.stringArray(forKey: ClearBrowsingDataPreferences.archiveKeptKey), [a.uuidString, c.uuidString, b.uuidString])
+        preferences.setClearsArchive(true, for: c)
+        XCTAssertEqual(defaults.stringArray(forKey: ClearBrowsingDataPreferences.archiveKeptKey), stored, "byte for byte as stored before")
+        XCTAssertEqual(defaults.stringArray(forKey: ClearBrowsingDataPreferences.readerSitesKeptKey), [b.uuidString], "the other list untouched")
+        // Read again by a later launch.
+        XCTAssertEqual(ClearBrowsingDataPreferences(defaults: defaults).archiveKept, [a, b])
+    }
+
     func testTheTickInSettingsTurnsTheProfilesChoice() throws {
         let fixture = try makeFixture()
         let model = fixture.model
-        let host = NSHostingView(rootView: ClearReaderSitesTick(model: model, profileID: fixture.work).frame(width: 400))
+        let host = NSHostingView(rootView: VStack { ClearTicks(model: model, profileID: fixture.work) }.frame(width: 400))
         host.sizingOptions = []
-        let window = OffscreenWindow(contentRect: NSRect(x: -30000, y: -30000, width: 420, height: 60),
+        let window = OffscreenWindow(contentRect: NSRect(x: -30000, y: -30000, width: 420, height: 90),
                                      styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
@@ -524,5 +571,9 @@ final class ClearForgetsClosedTabsShellTests: XCTestCase {
         XCTAssertEqual(tick.accessibilityPerformPress?(), true)
         XCTAssertFalse(model.clearPreferences.clearsReaderSites(for: fixture.work))
         XCTAssertTrue(model.clearPreferences.clearsReaderSites(for: fixture.personal), "another profile's tick is its own")
+        XCTAssertTrue(model.clearPreferences.clearsArchive(for: fixture.work), "the Archive's tick is not touched")
+        let archive = try XCTUnwrap(AccessibilityTree.element(labelled: ClearBrowsingDataText.alsoClearArchive, in: host, maxDepth: 20))
+        XCTAssertEqual(archive.accessibilityPerformPress?(), true)
+        XCTAssertFalse(model.clearPreferences.clearsArchive(for: fixture.work))
     }
 }

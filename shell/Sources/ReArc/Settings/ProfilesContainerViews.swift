@@ -81,9 +81,7 @@ struct ContainerSettingsDetail: View {
                     Button("Clear…") { model.openBrowserPage(.clearBrowsingData, inStorageOf: container.id) }
                         .buttonStyle(SettingsButtonStyle())
                 }
-                ClearArchiveTick(model: model, profileID: container.id)
-                ClearReaderSitesTick(model: model, profileID: container.id)
-                    .padding(.bottom, 6)
+                ClearTicks(model: model, profileID: container.id, lastPadding: 6)
             }
             SettingsLabeledRow(label: "Make This a Profile", detail: "The space leaves \(parent?.name ?? "its profile") with its sign-ins, as a profile of its own.") {
                 Button("Make Profile") { model.makeProfile(container.id) }

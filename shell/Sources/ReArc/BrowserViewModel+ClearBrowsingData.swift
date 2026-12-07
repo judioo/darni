@@ -128,15 +128,19 @@ final class ClearBrowsingDataPreferences {
     static let readerSitesKeptKey = "rearc.clearBrowsingData.readerSitesKeptProfiles"
 
     @ObservationIgnored let defaults: UserDefaults
-    /// The profiles whose Archive a clear leaves.
-    private(set) var archiveKept: Set<Profile.ID>
+    /// The profiles whose Archive a clear leaves: a sorted list of ids, the
+    /// shared per-profile shape (`ProfileKeyedDefaults.ids`), as every build wrote it.
+    private var archiveKeptProfiles: ProfileKeyedDefaults<Bool>
     /// The profiles whose clear leaves the Always use Reader sites.
-    private(set) var readerSitesKept: Set<Profile.ID>
+    private var readerSitesKeptProfiles: ProfileKeyedDefaults<Bool>
+
+    var archiveKept: Set<Profile.ID> { archiveKeptProfiles.trueProfiles }
+    var readerSitesKept: Set<Profile.ID> { readerSitesKeptProfiles.trueProfiles }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        archiveKept = Set((defaults.stringArray(forKey: Self.archiveKeptKey) ?? []).compactMap(UUID.init(uuidString:)))
-        readerSitesKept = Set((defaults.stringArray(forKey: Self.readerSitesKeptKey) ?? []).compactMap(UUID.init(uuidString:)))
+        archiveKeptProfiles = .ids(key: Self.archiveKeptKey, defaults: defaults)
+        readerSitesKeptProfiles = .ids(key: Self.readerSitesKeptKey, defaults: defaults)
     }
 
     func clearsReaderSites(for profileID: Profile.ID) -> Bool {
@@ -144,8 +148,36 @@ final class ClearBrowsingDataPreferences {
     }
 
     func setClearsReaderSites(_ clears: Bool, for profileID: Profile.ID) {
-        if clears { readerSitesKept.remove(profileID) } else { readerSitesKept.insert(profileID) }
-        defaults.set(readerSitesKept.map(\.uuidString).sorted(), forKey: Self.readerSitesKeptKey)
+        readerSitesKeptProfiles.set(!clears, for: profileID)
+    }
+
+    /// One tick under Clear Browsing Data.
+    struct Tick: Identifiable, Equatable {
+        enum Kind: CaseIterable { case archive, readerSites }
+        let kind: Kind
+        let title: String
+        let isOn: Bool
+        var id: Kind { kind }
+    }
+
+    /// The ticks a profile's Clear Browsing Data shows, in order: the Archive, then the
+    /// Always use Reader sites. Both are on unless the person turned them off.
+    func ticks(for profileID: Profile.ID) -> [Tick] {
+        Tick.Kind.allCases.map { kind in
+            switch kind {
+            case .archive:
+                return Tick(kind: kind, title: ClearBrowsingDataText.alsoClearArchive, isOn: clearsArchive(for: profileID))
+            case .readerSites:
+                return Tick(kind: kind, title: ClearBrowsingDataText.alsoClearReaderSites, isOn: clearsReaderSites(for: profileID))
+            }
+        }
+    }
+
+    func set(_ kind: Tick.Kind, _ isOn: Bool, for profileID: Profile.ID) {
+        switch kind {
+        case .archive: setClearsArchive(isOn, for: profileID)
+        case .readerSites: setClearsReaderSites(isOn, for: profileID)
+        }
     }
 
     func clearsArchive(for profileID: Profile.ID) -> Bool {
@@ -153,7 +185,6 @@ final class ClearBrowsingDataPreferences {
     }
 
     func setClearsArchive(_ clears: Bool, for profileID: Profile.ID) {
-        if clears { archiveKept.remove(profileID) } else { archiveKept.insert(profileID) }
-        defaults.set(archiveKept.map(\.uuidString).sorted(), forKey: Self.archiveKeptKey)
+        archiveKeptProfiles.set(!clears, for: profileID)
     }
 }
