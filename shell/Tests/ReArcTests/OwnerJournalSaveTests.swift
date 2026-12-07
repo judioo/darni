@@ -6,283 +6,251 @@ import XCTest
 /// `sidebar.json` every few minutes with three numbers of its journal moved and nothing else
 /// (`lastFlushedSequence`, `journalPersistedTail[].sequence` and `.timestamp`), and writes
 /// `History.json` again with the same bytes. The owner-data watch reports exactly that save and
-/// fails everything else. These tests use files of their own in Darni's shape; the real folder
-/// is never read here.
+/// fails everything else.
+///
+/// The rule has two implementations that must never differ: `OwnerJournalSave` here, and the
+/// script that decides, `scripts/release/owner-data-watch.py`. Its cases are files, read by this
+/// suite and by the script's (`scripts/release/tests/fixtures/owner-journal`, one folder a
+/// case), and the two sets of constants are checked against each other here. The files are made
+/// up; the real folder is never read here.
 final class OwnerJournalSaveTests: XCTestCase {
     private typealias Save = OwnerJournalSave
     private typealias Watch = SelfTestOwnerDataWatch
 
-    // MARK: A sidebar file in the shape Darni saves
+    // MARK: The shared cases
 
-    private static let tab1 = "00000001-AAAA-4AAA-8AAA-000000000001"
-    private static let tab2 = "00000002-AAAA-4AAA-8AAA-000000000002"
-    private static let tab3 = "00000003-AAAA-4AAA-8AAA-000000000003"
-    private static let tab4 = "00000004-AAAA-4AAA-8AAA-000000000004"
-    private static let space = "10000001-BBBB-4BBB-8BBB-000000000001"
-    private static let folder1 = "10000002-BBBB-4BBB-8BBB-000000000002"
-    private static let folder2 = "10000003-BBBB-4BBB-8BBB-000000000003"
-    private static let split = "10000004-BBBB-4BBB-8BBB-000000000004"
-    private static let profile = "10000005-BBBB-4BBB-8BBB-000000000005"
-    private static let device = "10000006-BBBB-4BBB-8BBB-000000000006"
-    private static let secretTitle = "Quarterly numbers, do not share"
-    private static let secretAddress = "https://private.example/inbox?id=7781"
-    private static let secrets = [secretTitle, secretAddress, "private.example", tab1, tab3, device, "Personal"]
+    private struct Case: Decodable {
+        var what: String
+        var began: TimeInterval
+        var ended: TimeInterval
+        var verdict: String
+        var fields: String?
+        var reason: String?
+    }
 
-    /// A save stamped 300 s after the one before it, in a run that began 100 s before it and
-    /// ended 200 s after.
-    private static let stampBefore = 786_890_000.5
+    /// `shell/`, from this file's own path.
+    private static let shellFolder = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    private static let script = shellFolder.appendingPathComponent("scripts/release/owner-data-watch.py")
+    private static let casesFolder = shellFolder.appendingPathComponent("scripts/release/tests/fixtures/owner-journal", isDirectory: true)
+
+    private static func caseNames() throws -> [String] {
+        try FileManager.default.contentsOfDirectory(atPath: casesFolder.path).sorted().filter {
+            FileManager.default.fileExists(atPath: casesFolder.appendingPathComponent($0).appendingPathComponent("case.json").path)
+        }
+    }
+
+    private static func caseFile(_ name: String, _ which: String) throws -> Data {
+        try Data(contentsOf: casesFolder.appendingPathComponent(name).appendingPathComponent("\(which).json"))
+    }
+
+    private static func caseOf(_ name: String) throws -> Case {
+        try JSONDecoder().decode(Case.self, from: caseFile(name, "case"))
+    }
+
+    /// The save itself, and the pieces of it the watch's tests use.
+    private static let save = "save-three-fields"
+    private static func before() throws -> Data { try caseFile(save, "before") }
+    private static func after() throws -> Data { try caseFile(save, "after") }
+    private static let movedFields = "lastFlushedSequence 41 → 42, journalPersistedTail[0].sequence 42 → 43, "
+        + "journalPersistedTail[0].timestamp 786890000.5 → 786890300.25"
     private static let stampAfter = 786_890_300.25
     private static let began = stampAfter + Save.timestampEpoch - 100
     private static let ended = stampAfter + Save.timestampEpoch + 200
     private static let window = began...ended
-
-    /// A Swift dictionary keyed by an id as JSONEncoder writes it: `[key, value, key, value, …]`,
-    /// in an order that is not fixed (`order` turns the pairs).
-    private static func flat(_ pairs: [(String, Any)], order: Int) -> [Any] {
-        guard !pairs.isEmpty else { return [] }
-        let turn = order % pairs.count
-        return (pairs[turn...] + pairs[..<turn]).flatMap { [$0.0, $0.1] as [Any] }
-    }
-
-    /// Pretty printed with sorted keys, as Darni saves. `edit` changes the data before it is written.
-    private static func sidebar(flushed: Any = 41, tail: [(Any, Any)] = [(42, stampBefore)], order: Int = 0, pretty: Bool = true,
-                                edit: ((NSMutableDictionary) -> Void)? = nil) -> Data {
-        let tabs: [(String, Any)] = [
-            (tab1, ["id": tab1, "title": secretTitle, "url": secretAddress, "lastActiveAt": 786_889_000.125]),
-            (tab2, ["id": tab2, "title": "Two", "url": "https://two.example/"]),
-            (tab3, ["id": tab3, "title": "Three", "url": "https://three.example/"]),
-            (tab4, ["id": tab4, "title": "Four", "url": "https://four.example/"]),
-        ]
-        let data: [String: Any] = [
-            "schemaVersion": 10,
-            "lastFlushedSequence": flushed,
-            "journalPersistedTail": tail.map { ["deviceID": device, "mutation": ["upsertItem": ["id": tab3]], "sequence": $0.0, "timestamp": $0.1] as [String: Any] },
-            "activeSpaceID": space,
-            "selectedItemID": tab1,
-            "spaces": [["id": space, "name": "Personal", "arcImportedItemIDs": [tab1, tab2, tab3, tab4]] as [String: Any]],
-            "expandedFolderIDs": [folder1, folder2],
-            "tabsByID": flat(tabs, order: order),
-            "foldersByID": flat([(folder1, ["title": "Work", "childIDs": [tab1, tab2]] as [String: Any]),
-                                 (folder2, ["title": "Home", "childIDs": [String]()] as [String: Any])], order: order),
-            "spaceContainers": flat([(space, ["pinned": ["childIDs": [folder1, folder2]], "unpinned": ["childIDs": [tab3, tab4]]])], order: order),
-            "splitsByID": flat([(split, ["id": split, "widthFactors": [tab1, 0.5, tab2, 0.5] as [Any]] as [String: Any])], order: order),
-            "lastActiveSpaceByProfile": flat([(profile, space)], order: order),
-            "closedTabStack": ["entries": [String]()],
-            "commandBarUsageBumps": ["two.example": 3],
-        ]
-        var object: Any = data
-        if let edit {
-            let plain = try! JSONSerialization.data(withJSONObject: data)
-            let root = try! JSONSerialization.jsonObject(with: plain, options: [.mutableContainers]) as! NSMutableDictionary
-            edit(root)
-            object = root
-        }
-        return try! JSONSerialization.data(withJSONObject: object, options: pretty ? [.prettyPrinted, .sortedKeys] : [.sortedKeys])
-    }
-
-    /// The save as it is on the person's Mac: the three numbers, and the dictionaries' pairs turned.
-    private static func journalOnly() -> Data { sidebar(flushed: 42, tail: [(43, stampAfter)], order: 1) }
-
-    /// The value under `key` in the dictionary `name`, wherever its pair stands.
-    private static func value(_ root: NSMutableDictionary, _ name: String, _ key: String) -> NSMutableDictionary {
-        let list = root[name] as! NSMutableArray
-        return list[list.index(of: key) + 1] as! NSMutableDictionary
-    }
-
-    private static func entry(_ root: NSMutableDictionary, _ index: Int = 0) -> NSMutableDictionary {
-        (root["journalPersistedTail"] as! NSMutableArray)[index] as! NSMutableDictionary
-    }
-
-    private func judged(_ after: Data, before: Data = OwnerJournalSaveTests.sidebar(), window: ClosedRange<TimeInterval> = OwnerJournalSaveTests.window) -> Save.Verdict {
-        Save.judge(before: Save.read(before), after: Save.read(after), window: window)
-    }
-
-    private func assertOther(_ verdict: Save.Verdict, _ said: String? = nil, file: StaticString = #filePath, line: UInt = #line) {
-        guard case .other(let why) = verdict else { return XCTFail("not a failure: \(verdict)", file: file, line: line) }
-        if let said { XCTAssertTrue(why.contains(said), why, file: file, line: line) }
-        assertNoContents(why, file: file, line: line)
-    }
+    /// What the made-up files hold that a line must never say.
+    private static let secrets = ["Quarterly numbers, do not share", "https://private.example/inbox?id=7781", "private.example",
+                                  "00000001-AAAA-4AAA-8AAA-000000000001", "00000003-AAAA-4AAA-8AAA-000000000003",
+                                  "10000006-BBBB-4BBB-8BBB-000000000006", "Personal"]
 
     private func assertNoContents(_ text: String, file: StaticString = #filePath, line: UInt = #line) {
         for secret in Self.secrets { XCTAssertFalse(text.contains(secret), "never a value from the file: \(text)", file: file, line: line) }
     }
 
-    // MARK: The save itself
-
-    func testTheThreeFieldsAloneAreTheJournalSave() {
-        XCTAssertEqual(judged(Self.journalOnly()), .journalOnly(fields:
-            "lastFlushedSequence 41 → 42, journalPersistedTail[0].sequence 42 → 43, journalPersistedTail[0].timestamp 786890000.5 → 786890300.25"))
+    func testThereAreCasesOfBothKindsAndTheSaveIsAmongThem() throws {
+        let cases = try Self.caseNames().map { try Self.caseOf($0) }
+        XCTAssertGreaterThan(cases.filter { $0.verdict == "journal-save" }.count, 10)
+        XCTAssertGreaterThan(cases.filter { $0.verdict == "other" }.count, 100)
+        XCTAssertEqual(Set(cases.map(\.verdict)), ["journal-save", "other"])
+        let save = try Self.caseOf(Self.save)
+        XCTAssertEqual(save.fields, Self.movedFields)
+        XCTAssertEqual(save.began...save.ended, Self.window)
+        let text = String(decoding: try Self.before(), as: UTF8.self)
+        for secret in Self.secrets { XCTAssertTrue(text.contains(secret), "the made-up file no longer holds \(secret)") }
     }
 
-    func testTwoSavesInOneRunAndAFlushAlone() {
-        XCTAssertEqual(judged(Self.sidebar(flushed: 43, tail: [(44, Self.stampAfter)], order: 2)), .journalOnly(fields:
-            "lastFlushedSequence 41 → 43, journalPersistedTail[0].sequence 42 → 44, journalPersistedTail[0].timestamp 786890000.5 → 786890300.25"))
-        XCTAssertEqual(judged(Self.sidebar(flushed: 42, tail: [], order: 1), before: Self.sidebar(flushed: 41, tail: [])),
-                       .journalOnly(fields: "lastFlushedSequence 41 → 42"))
-    }
-
-    /// Each dictionary keyed by an id is the same data whatever order its pairs are written in.
-    func testThePairsOfANamedDictionaryHaveNoOrder() throws {
-        guard case .look(let one) = Save.read(Self.sidebar(order: 0)), case .look(let other) = Save.read(Self.sidebar(order: 3)) else { return XCTFail("not read") }
-        XCTAssertEqual(one.restDigest, other.restDigest)
-        XCTAssertNotEqual(one.fileDigest, other.fileDigest)
-        XCTAssertEqual(one.lastFlushedSequence, 41)
-        XCTAssertEqual(one.tail, [Save.TailEntry(sequence: 42, timestamp: Self.stampBefore)])
-    }
-
-    // MARK: One thing more
-
-    func testOneMoreFieldIsNotTheJournalSave() {
-        let edits: [(String, (NSMutableDictionary) -> Void)] = [
-            ("title", { Self.value($0, "tabsByID", Self.tab1)["title"] = "Another" }),
-            ("address", { Self.value($0, "tabsByID", Self.tab1)["url"] = "https://elsewhere.example/" }),
-            ("one byte more", { Self.value($0, "tabsByID", Self.tab2)["title"] = "Two!" }),
-            ("number", { Self.value($0, "tabsByID", Self.tab1)["lastActiveAt"] = 786_889_000.126 }),
-            ("selection", { $0["selectedItemID"] = Self.tab2 }),
-            ("added key", { Self.value($0, "tabsByID", Self.tab2)["isUnread"] = true }),
-            ("removed key", { Self.value($0, "tabsByID", Self.tab2).removeObject(forKey: "url") }),
-            ("added top key", { $0["archivedTabs"] = [String]() }),
-            ("added tab", { ($0["tabsByID"] as! NSMutableArray).addObjects(from: ["00000009-AAAA-4AAA-8AAA-000000000009", ["title": "New"]] as [Any]) }),
-            ("removed tab", { ($0["tabsByID"] as! NSMutableArray).removeObjects(in: NSRange(location: 6, length: 2)) }),
-            ("true for one", { ($0["commandBarUsageBumps"] as! NSMutableDictionary)["two.example"] = true }),
-            ("text for a number", { $0["schemaVersion"] = "10" }),
-            ("version", { $0["schemaVersion"] = 11 }),
-            ("null", { $0["selectedItemID"] = NSNull() }),
-        ]
-        for (name, edit) in edits {
-            XCTContext.runActivity(named: name) { _ in
-                assertOther(judged(Self.sidebar(flushed: 42, tail: [(43, Self.stampAfter)], order: 1, edit: edit)),
-                            "more than lastFlushedSequence and journalPersistedTail's sequence and timestamp differs in its data")
+    /// Every case folder through the rule: the script's suite reads the same folders, so a case
+    /// the two would answer differently fails one of them.
+    func testEveryCaseThroughTheRule() throws {
+        for name in try Self.caseNames() {
+            let wanted = try Self.caseOf(name)
+            let verdict = Save.judge(before: Save.read(try Self.caseFile(name, "before")), after: Save.read(try Self.caseFile(name, "after")),
+                                     window: wanted.began...wanted.ended)
+            switch verdict {
+            case .journalOnly(let fields):
+                XCTAssertEqual(wanted.verdict, "journal-save", "\(name) (\(wanted.what)): reported as a journal save")
+                XCTAssertEqual(fields, wanted.fields, name)
+                assertNoContents(fields)
+            case .other(let why):
+                XCTAssertEqual(wanted.verdict, "other", "\(name) (\(wanted.what)): refused: \(why)")
+                XCTAssertTrue(why.contains(try XCTUnwrap(wanted.reason, name)), "\(name): \(why)")
+                assertNoContents(why)
             }
         }
     }
 
-    func testTheOrderOfAListIsData() {
-        let edits: [(NSMutableDictionary) -> Void] = [
-            { (Self.value($0, "spaceContainers", Self.space)["unpinned"] as! NSMutableDictionary)["childIDs"] = [Self.tab4, Self.tab3] },
-            { Self.value($0, "foldersByID", Self.folder1)["childIDs"] = [Self.tab2, Self.tab1] },
-            { $0["expandedFolderIDs"] = [Self.folder2, Self.folder1] },
-            { (($0["spaces"] as! NSMutableArray)[0] as! NSMutableDictionary)["arcImportedItemIDs"] = [Self.tab3, Self.tab4, Self.tab1, Self.tab2] },
-            // A dictionary inside a value is not one of the named top-level ones: its order counts.
-            { Self.value($0, "splitsByID", Self.split)["widthFactors"] = [Self.tab2, 0.5, Self.tab1, 0.5] as [Any] },
-            // A pair of a named dictionary whose value went to another key is other data, not another order.
-            { let tabs = $0["tabsByID"] as! NSMutableArray; tabs.exchangeObject(at: 1, withObjectAt: 3) },
-        ]
-        for edit in edits {
-            assertOther(judged(Self.sidebar(flushed: 42, tail: [(43, Self.stampAfter)], edit: edit)), "more than lastFlushedSequence")
+    /// The same cases as files in a folder, looked at twice beside the person's Darni: a journal
+    /// save is reported, and anything else fails the run with its reason.
+    func testEveryCaseThroughTheWatch() throws {
+        let folder = try folder()
+        for name in try Self.caseNames() {
+            let wanted = try Self.caseOf(name)
+            try Self.caseFile(name, "before").write(to: folder.appendingPathComponent("sidebar.json"))
+            let world = World(owner: Self.darni)
+            world.now = Date(timeIntervalSince1970: wanted.began)
+            let watch = watch(folder, world)
+            try rewrite("sidebar.json", in: folder, try Self.caseFile(name, "after"))
+            world.now = Date(timeIntervalSince1970: wanted.ended)
+            let problem = watch.finish()
+            if wanted.verdict == "journal-save" {
+                XCTAssertNil(problem, name)
+                XCTAssertEqual(watch.reported.count, 1, name)
+                XCTAssertTrue(watch.reported.first?.contains(", in its journal's numbers only (\(wanted.fields ?? "?")): ") ?? false, "\(name): \(watch.reported)")
+            } else {
+                let said = try XCTUnwrap(problem, name)
+                XCTAssertTrue(said.contains("\"sidebar.json\" has other contents ("), "\(name): \(said)")
+                XCTAssertTrue(said.contains("; not the journal save of the person's Darni: "), "\(name): \(said)")
+                XCTAssertTrue(said.contains(try XCTUnwrap(wanted.reason, name)), "\(name): \(said)")
+                XCTAssertEqual(watch.reported, [], name)
+                assertNoContents(said)
+            }
         }
     }
 
-    func testAJournalEntryThatChangedIsNotTheJournalSave() {
-        let edits: [(NSMutableDictionary) -> Void] = [
-            { Self.entry($0)["mutation"] = ["upsertItem": ["id": Self.tab4]] },
-            { Self.entry($0)["mutation"] = ["deleteItem": ["id": Self.tab3]] },
-            { Self.entry($0)["deviceID"] = Self.profile },
-            { Self.entry($0)["note"] = 1 },
-        ]
-        for edit in edits {
-            assertOther(judged(Self.sidebar(flushed: 42, tail: [(43, Self.stampAfter)], order: 1, edit: edit)), "more than lastFlushedSequence")
-        }
-        // One entry more, or one fewer.
-        assertOther(judged(Self.sidebar(flushed: 42, tail: [(43, Self.stampAfter), (44, Self.stampAfter)])), "more than lastFlushedSequence")
-        assertOther(judged(Self.sidebar(flushed: 42, tail: [])), "more than lastFlushedSequence")
+    // MARK: One rule, written twice: the script's constants are this type's
+
+    /// What follows `NAME = ` in the script, to the end of the line.
+    private static func scriptValue(_ name: String, in text: String) throws -> String {
+        let lines = text.components(separatedBy: "\n").filter { $0.hasPrefix("\(name) = ") }
+        XCTAssertEqual(lines.count, 1, "\(name) is set \(lines.count) times in the script")
+        return String(try XCTUnwrap(lines.first).dropFirst("\(name) = ".count))
     }
 
-    // MARK: The three fields themselves
-
-    func testASequenceThatFellIsNotTheJournalSave() {
-        assertOther(judged(Self.sidebar(flushed: 40, tail: [(43, Self.stampAfter)])), "lastFlushedSequence fell (41 → 40)")
-        assertOther(judged(Self.sidebar(flushed: 42, tail: [(41, Self.stampAfter)])), "journalPersistedTail[0].sequence fell (42 → 41)")
+    /// The quoted strings of a literal.
+    private static func strings(in literal: String) -> [String] {
+        literal.components(separatedBy: "\"").enumerated().filter { $0.offset % 2 == 1 }.map(\.element)
     }
 
-    func testATimestampOutsideTheRunIsNotTheJournalSave() {
-        let early = Self.stampAfter - 100 - Save.slack - 1
-        let late = Self.stampAfter + 200 + Save.slack + 1
-        assertOther(judged(Self.sidebar(flushed: 42, tail: [(43, early)])), "s before the run began")
-        assertOther(judged(Self.sidebar(flushed: 42, tail: [(43, late)])), "s after the run ended")
-        // The entry of the save before: its sequence rose and its time did not.
-        assertOther(judged(Self.sidebar(flushed: 42, tail: [(43, Self.stampBefore)])), "s before the run began")
-        // A time that moved under the same sequence is not a new entry.
-        assertOther(judged(Self.sidebar(flushed: 42, tail: [(42, Self.stampAfter)])), "under the same sequence (42)")
-        for stamp in [Self.stampAfter - 100 - Save.slack + 1, Self.stampAfter + 200 + Save.slack - 1] {
-            guard case .journalOnly = judged(Self.sidebar(flushed: 42, tail: [(43, stamp)])) else { return XCTFail("a few seconds either side") }
-        }
-        XCTAssertEqual(Save.slack, 5)
+    func testTheScriptsConstantsAreThisTypes() throws {
+        let text = try String(contentsOf: Self.script, encoding: .utf8)
+        // DICTIONARY_KEYS = frozenset(( … )) over several lines.
+        let start = try XCTUnwrap(text.range(of: "DICTIONARY_KEYS = frozenset(("))
+        let end = try XCTUnwrap(text.range(of: "))", range: start.upperBound..<text.endIndex))
+        let keys = Self.strings(in: String(text[start.upperBound..<end.lowerBound]))
+        XCTAssertEqual(keys.count, Set(keys).count, "a key twice in the script's list")
+        XCTAssertEqual(Set(keys), Save.dictionaryKeys, "the script's DICTIONARY_KEYS and OwnerJournalSave.dictionaryKeys")
+
+        XCTAssertEqual(Double(try Self.scriptValue("SLACK", in: text)), Save.slack)
+        XCTAssertEqual(Double(try Self.scriptValue("TIMESTAMP_EPOCH", in: text)), Save.timestampEpoch)
         XCTAssertEqual(Save.timestampEpoch, 978_307_200, "Date is saved as seconds since 2001")
-    }
+        let limit = try Self.scriptValue("PARSE_LIMIT", in: text).components(separatedBy: " * ").map { try XCTUnwrap(Int($0), "PARSE_LIMIT is no product of whole numbers") }
+        XCTAssertEqual(limit.reduce(1, *), Save.sizeLimit)
+        XCTAssertEqual(Int(try Self.scriptValue("DEPTH_LIMIT", in: text)), Save.depthLimit)
 
-    func testTheThreeFieldsMustBeNumbers() {
-        let edits: [(NSMutableDictionary) -> Void] = [
-            { Self.entry($0)["sequence"] = "43" },
-            { $0["lastFlushedSequence"] = "42" },
-            { $0["lastFlushedSequence"] = true },
-            { $0["lastFlushedSequence"] = 42.5 },
-            { $0["lastFlushedSequence"] = -1 },
-            { Self.entry($0)["sequence"] = 43.5 },
-            { Self.entry($0)["sequence"] = false },
-            { Self.entry($0)["timestamp"] = "786890300.25" },
-            { Self.entry($0)["timestamp"] = true },
-            { Self.entry($0)["timestamp"] = NSNull() },
-            { Self.entry($0).removeObject(forKey: "timestamp") },
-            { Self.entry($0).removeObject(forKey: "sequence") },
-            { $0.removeObject(forKey: "lastFlushedSequence") },
-            { $0.removeObject(forKey: "journalPersistedTail") },
-            { $0["journalPersistedTail"] = ["sequence": 43, "timestamp": Self.stampAfter] as [String: Any] },
-            { ($0["journalPersistedTail"] as! NSMutableArray)[0] = [43, Self.stampAfter] as [Any] },
+        let names: [(String, String)] = [
+            ("SIDEBAR_FILE", Save.fileName), ("HISTORY_FILE", Watch.historyFileName), ("LAST_FLUSHED_KEY", Save.lastFlushedKey),
+            ("TAIL_KEY", Save.tailKey), ("SEQUENCE_KEY", Save.sequenceKey), ("TIMESTAMP_KEY", Save.timestampKey),
+            ("PERSONS_APP", Watch.personsApp), ("PERSONS_BUNDLE_ID", Watch.personsBundleIdentifier),
         ]
-        for edit in edits {
-            let broken = Self.sidebar(flushed: 42, tail: [(43, Self.stampAfter)], edit: edit)
-            assertOther(judged(broken), "at the last look ")
-            // A file that was not right before is not made right by the save.
-            assertOther(judged(Self.journalOnly(), before: broken), "at the first look ")
+        for (name, value) in names {
+            XCTAssertEqual(Self.strings(in: try Self.scriptValue(name, in: text)), [value], name)
         }
-        XCTAssertEqual(Save.sequence(NSNumber(value: 7)), 7)
-        XCTAssertEqual(Save.sequence(NSNumber(value: UInt64.max)), UInt64.max)
-        XCTAssertNil(Save.sequence(NSNumber(value: 7.0)), "a whole number is written with no fraction")
-        XCTAssertNil(Save.sequence(NSNumber(value: true)))
-        XCTAssertNil(Save.number(NSNumber(value: false)))
-        XCTAssertEqual(Save.number(NSNumber(value: 7)), 7)
+        let running = Self.strings(in: try Self.scriptValue("FILES_OF_A_RUNNING_DARNI", in: text))
+        XCTAssertEqual(Set(running), Watch.filesOfARunningDarni)
     }
 
-    func testAFileThatIsNotJSONIsNotTheJournalSave() {
-        let good = String(decoding: Self.journalOnly(), as: UTF8.self)
-        let texts = [String(good.dropLast()), good + "x", "", "[]", "7", "\"text\"", good.replacingOccurrences(of: "\"schemaVersion\" : 10", with: "\"schemaVersion\" : NaN")]
-        XCTAssertNotEqual(texts.last, good, "the fixture's spelling of the key")
-        for text in texts {
-            assertOther(judged(Data(text.utf8)), "at the last look ")
-            assertOther(judged(Self.journalOnly(), before: Data(text.utf8)), "at the first look ")
+    /// `dictionaryKeys` against the sidebar file's own type: a snapshot with one entry in each
+    /// of its dictionaries keyed by an id, saved as Darni saves it. The keys written as flat
+    /// lists `[key, value]` are exactly the set. A dictionary added to the file later fails
+    /// here until it has an entry below and a place in both lists.
+    func testTheDictionaryKeysAreTheSidebarFilesDictionaries() throws {
+        let key = UUID()
+        let other = UUID()
+        let tab = Tab(id: other, kind: .today, title: "One", url: URL(string: "https://one.example/")!)
+        let second = Tab(kind: .today, title: "Two", url: URL(string: "https://two.example/")!)
+        let container = ItemContainerRecord(kind: .topApps)
+        let snapshot = SidebarSnapshot(
+            profiles: [Profile.personalDefault()],
+            activeProfileID: other,
+            lastActiveSpaceByProfile: [key: other],
+            spaces: [],
+            activeSpaceID: other,
+            selectedItemID: nil,
+            selectionBySpace: [key: other],
+            topAppsContainer: container,
+            spaceContainers: [key: SidebarSnapshot.SpaceContainerBundle(pinned: container, unpinned: container)],
+            tabsByID: [key: tab],
+            splitsByID: [key: SplitViewItem(orientation: .horizontal, tabs: [tab, second])],
+            boostLibrariesByProfileID: [key: ProfileBoostLibrary(profileID: other)],
+            easelRefsByID: [key: SidebarEaselRef(easelDocumentID: other)],
+            capturesByID: [key: CaptureRecord(sourceURL: nil, sourceTitle: "One", scope: .visible)],
+            topAppsContainersByProfileID: [key: container],
+            foldersByID: [key: SidebarFolderRecord(id: other, title: "Folder", childIDs: [], sortRank: "a")],
+            autoArchiveThresholdByProfile: [key: .oneDay]
+        )
+
+        // Every stored dictionary of the type that is keyed by an id has its one entry.
+        var keyedByID: Set<String> = []
+        for child in Mirror(reflecting: snapshot).children {
+            guard let name = child.label, String(describing: type(of: child.value)).hasPrefix("Dictionary<UUID,") else { continue }
+            XCTAssertEqual(Mirror(reflecting: child.value).children.count, 1, "\(name) has no entry in this test: give it one, and list it in both dictionary lists")
+            keyedByID.insert(name)
         }
-        XCTAssertEqual(Save.read(Data("{\"spaces\":[".utf8)), .unreadable("it cannot be read as JSON"))
-        XCTAssertEqual(Save.read(Data([0xFF, 0xFE, 0x7B, 0x7D])), .unreadable("it cannot be read as JSON"))
-        XCTAssertEqual(Save.read(Data("[1]".utf8)), .unreadable("its JSON is not an object"))
-        // A named dictionary that is no list of pairs, or has a key twice, is not the file this rule knows.
-        let edits: [(NSMutableDictionary) -> Void] = [
-            { ($0["tabsByID"] as! NSMutableArray).add(Self.tab1) },
-            { ($0["tabsByID"] as! NSMutableArray).addObjects(from: [Self.tab1, [String: Any]()] as [Any]) },
-            { $0["foldersByID"] = [String: Any]() },
-            { ($0["splitsByID"] as! NSMutableArray)[0] = 7 },
-        ]
-        for edit in edits {
-            assertOther(judged(Self.sidebar(flushed: 42, tail: [(43, Self.stampAfter)], edit: edit)), "at the last look ")
+        XCTAssertEqual(keyedByID, Save.dictionaryKeys, "SidebarSnapshot's dictionaries keyed by an id")
+
+        // And what the encoder writes for them: a flat list that begins with the key.
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let data = try encoder.encode(snapshot)
+        let saved = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let flatLists = saved.filter { ($0.value as? [Any])?.first as? String == key.uuidString }
+        XCTAssertEqual(Set(flatLists.keys), Save.dictionaryKeys, "the keys written as [key, value, …]")
+        for (name, value) in flatLists {
+            XCTAssertEqual((value as? [Any])?.count, 2, "\(name): one key and its value")
         }
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("\"\(key.uuidString)\" :"), "no dictionary is written as an object under its key")
+        // The rule reads that file, and each of its dictionaries as one.
+        guard case .look = Save.read(data) else { return XCTFail("the snapshot's own file is not read: \(Save.read(data))") }
     }
 
-    func testBytesThatDifferWithNoSequenceRisenAreNotTheJournalSave() {
-        assertOther(judged(Self.sidebar(order: 1)), "no sequence rose")
-        assertOther(judged(Self.sidebar(pretty: false)), "no sequence rose")
+    // MARK: The rule's own reading
+
+    func testThePairsOfANamedDictionaryHaveNoOrder() throws {
+        guard case .look(let one) = Save.read(try Self.caseFile("same-data-other-order", "before")),
+              case .look(let other) = Save.read(try Self.caseFile("same-data-other-order", "after")) else { return XCTFail("not read") }
+        XCTAssertEqual(one.restDigest, other.restDigest)
+        XCTAssertNotEqual(one.fileDigest, other.fileDigest)
+        XCTAssertEqual(one.lastFlushedSequence, 41)
+        XCTAssertEqual(one.tail, [Save.TailEntry(sequence: 42, timestamp: 786_890_000.5)])
     }
 
-    /// The rule compares the files as JSON (the ruling's condition 1): the same save printed with
-    /// other spacing is the same data.
-    func testSpacesBetweenTokensAreNotData() {
-        guard case .journalOnly = judged(Self.sidebar(flushed: 42, tail: [(43, Self.stampAfter)], pretty: false)) else { return XCTFail("the same data") }
-    }
-
-    func testALookKeepsNoContents() {
-        guard case .look(let look) = Save.read(Self.sidebar()) else { return XCTFail("not read") }
+    func testALookKeepsNoContents() throws {
+        guard case .look(let look) = Save.read(try Self.before()) else { return XCTFail("not read") }
         assertNoContents(String(describing: look))
         XCTAssertEqual(look.fileDigest.count, 64)
         XCTAssertEqual(look.restDigest.count, 64)
+    }
+
+    func testWhatIsNotTheSidebarFileSaysWhy() {
+        XCTAssertEqual(Save.read(Data("{\"spaces\":[".utf8)), .unreadable("it cannot be read as JSON"))
+        XCTAssertEqual(Save.read(Data([0xFF, 0xFE, 0x7B, 0x7D])), .unreadable("it cannot be read as JSON"))
+        XCTAssertEqual(Save.read(Data("[1]".utf8)), .unreadable("its JSON is not an object"))
+        XCTAssertEqual(Save.read(Data("{\"a\":1,\"a\":1}".utf8)), .unreadable("it has a key twice in one object"))
+        XCTAssertEqual(Save.read(Data("{\"a\":1,\"\\u0061\":1}".utf8)), .unreadable("it has a key twice in one object"))
+        XCTAssertEqual(Save.read(Data("{\"a\":\"\\ud800\"}".utf8)), .unreadable("it holds text that is not Unicode"))
+        XCTAssertEqual(Save.read(Data("{\"a\":1,}".utf8)), .unreadable("it cannot be read as JSON"), "a comma before the brace, which Foundation's parser takes")
+        XCTAssertEqual(Save.read(Data("{\"a\":1}".utf8)), .unreadable("it has no lastFlushedSequence that is a whole number"))
+        XCTAssertEqual(Save.read(Data("{\"lastFlushedSequence\":1}".utf8)), .unreadable("it has no journalPersistedTail list"))
+        guard case .look = Save.read(Data(" {\"lastFlushedSequence\":0,\"journalPersistedTail\":[]}\n".utf8)) else { return XCTFail("the least file") }
     }
 
     func testAFileIsReadThroughNoLinkAndOnlyWhenPlain() throws {
@@ -299,10 +267,11 @@ final class OwnerJournalSaveTests: XCTestCase {
 
     // MARK: What Darni itself saves
 
-    /// The real store, journal and file writer: an `upsertItem` that changes nothing, saved
-    /// twice, differs in the three fields only, whatever order the encoder gave the
-    /// dictionaries; a change to one title does not.
-    func testASaveOfTheRealStoreAfterAnUpsertThatChangedNothingIsTheJournalSave() throws {
+    /// The real store, journal and file writer. A Darni from before t3/journal-real-changes
+    /// journals an `upsertItem` for a tab that is as it was (the person's installed one does,
+    /// until it updates): saved again and again, the file differs in the three fields only,
+    /// whatever order the encoder gave the dictionaries. One renamed tab does not.
+    func testASaveOfTheRealStoreAfterAJournalEntryThatChangedNothingIsTheJournalSave() throws {
         let folder = try folder()
         let file = folder.appendingPathComponent("real-sidebar.json")
         let store = SidebarStore()
@@ -319,15 +288,16 @@ final class OwnerJournalSaveTests: XCTestCase {
         persistence.start(autoSave: store)
         defer { persistence.stop() }
         let background = tabs[7]
+        // What the older `updateTab` did for a title and address the tab already had.
+        let upsertOfAnUnchangedTab = { store.mutationJournal.record(.upsertItem(id: background.id)) }
 
         // As on the person's Mac: everything before is flushed, and one entry waits in the tail.
         store.mutationJournal.markFlushed(upTo: store.mutationJournal.allEntries().last?.sequence ?? 0)
-        store.updateTab(background.id, title: background.title, url: background.url)
+        upsertOfAnUnchangedTab()
         persistence.flush()
         let began = Date().timeIntervalSince1970
         let first = Save.read(fileAt: file.path)
-        guard case .look(let was) = first else { return XCTFail("the store's own file is not read: \(first)") }
-        XCTAssertEqual(was.tail.count, 1)
+        guard case .look(let was) = first, was.tail.count == 1 else { return XCTFail("the store's own file is not read with one entry in its tail: \(first)") }
         let saved = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
         for name in Save.dictionaryKeys {
             let list = try XCTUnwrap(saved[name] as? [Any], "\(name) is written, as a list")
@@ -338,10 +308,10 @@ final class OwnerJournalSaveTests: XCTestCase {
         var last = was
         for round in 1...6 {
             store.mutationJournal.markFlushed(upTo: last.tail[0].sequence)
-            store.updateTab(background.id, title: background.title, url: background.url)
+            upsertOfAnUnchangedTab()
             persistence.flush()
             let second = Save.read(fileAt: file.path)
-            guard case .look(let now) = second else { return XCTFail("round \(round): not read: \(second)") }
+            guard case .look(let now) = second, now.tail.count == 1 else { return XCTFail("round \(round): not read with one entry in its tail: \(second)") }
             let verdict = Save.judge(before: .look(last), after: second, window: began...(Date().timeIntervalSince1970))
             XCTAssertEqual(verdict, .journalOnly(fields: "lastFlushedSequence \(last.lastFlushedSequence) → \(now.lastFlushedSequence), "
                 + "journalPersistedTail[0].sequence \(last.tail[0].sequence) → \(now.tail[0].sequence), "
@@ -355,8 +325,10 @@ final class OwnerJournalSaveTests: XCTestCase {
         store.mutationJournal.markFlushed(upTo: last.tail[0].sequence)
         store.updateTab(background.id, title: "Tab 7, renamed")
         persistence.flush()
-        assertOther(Save.judge(before: .look(last), after: Save.read(fileAt: file.path), window: began...(Date().timeIntervalSince1970)),
-                    "more than lastFlushedSequence")
+        guard case .other(let why) = Save.judge(before: .look(last), after: Save.read(fileAt: file.path), window: began...(Date().timeIntervalSince1970)) else {
+            return XCTFail("a renamed tab was taken for a journal save")
+        }
+        XCTAssertTrue(why.contains("more than lastFlushedSequence"), why)
     }
 
     // MARK: The watch: whose save, and which files
@@ -364,8 +336,8 @@ final class OwnerJournalSaveTests: XCTestCase {
     private func folder() throws -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("darni-owner-journal-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: url.appendingPathComponent("Chromium/Default", isDirectory: true), withIntermediateDirectories: true)
-        try Self.sidebar().write(to: url.appendingPathComponent("sidebar.json"))
-        try Data("[{\"url\":\"\(Self.secretAddress)\",\"visits\":3}]".utf8).write(to: url.appendingPathComponent("History.json"))
+        try Self.before().write(to: url.appendingPathComponent("sidebar.json"))
+        try Data("[{\"url\":\"\(Self.secrets[1])\",\"visits\":3}]".utf8).write(to: url.appendingPathComponent("History.json"))
         try Data("{\"windows\":[]}".utf8).write(to: url.appendingPathComponent("window-session.json"))
         try Data("log\n".utf8).write(to: url.appendingPathComponent("debugger.log"))
         try Data("cookies".utf8).write(to: url.appendingPathComponent("Chromium/Default/Cookies"))
@@ -392,8 +364,9 @@ final class OwnerJournalSaveTests: XCTestCase {
         try data.write(to: folder.appendingPathComponent(name), options: [.atomic])
     }
 
-    /// The run: the first look, `change`, the last look.
-    private func run(_ folder: URL, _ world: World, _ change: () throws -> Void) rethrows -> Watch {
+    /// The run: the first look (at the case's `before`), `change`, the last look.
+    private func run(_ folder: URL, _ world: World, _ change: () throws -> Void) throws -> Watch {
+        try Self.before().write(to: folder.appendingPathComponent("sidebar.json"))
         world.now = Date(timeIntervalSince1970: Self.began)
         let watch = watch(folder, world)
         try change()
@@ -405,15 +378,15 @@ final class OwnerJournalSaveTests: XCTestCase {
         let folder = try folder()
         let history = try Data(contentsOf: folder.appendingPathComponent("History.json"))
         let watch = try run(folder, World(owner: Self.darni)) {
-            try rewrite("sidebar.json", in: folder, Self.journalOnly())
+            try rewrite("sidebar.json", in: folder, try Self.after())
             try rewrite("History.json", in: folder, history)
         }
         XCTAssertNil(watch.finish())
         XCTAssertEqual(watch.reported.count, 2)
         XCTAssertTrue(watch.reported[0].hasPrefix("\"History.json\" was written again with the same contents (\(history.count) bytes, at "), watch.reported[0])
         XCTAssertTrue(watch.reported[1].hasPrefix("\"sidebar.json\" has other contents ("), watch.reported[1])
-        XCTAssertTrue(watch.reported[1].contains("in its journal's numbers only (lastFlushedSequence 41 → 42, journalPersistedTail[0].sequence 42 → 43, "
-            + "journalPersistedTail[0].timestamp 786890000.5 → 786890300.25): the person's Darni (pid 5374) ran from before the run to after it"), watch.reported[1])
+        XCTAssertTrue(watch.reported[1].contains("in its journal's numbers only (\(Self.movedFields)): "
+            + "the person's Darni (pid 5374) ran from before the run to after it"), watch.reported[1])
         for line in watch.reported {
             XCTAssertTrue(line.hasSuffix("which saves that file by itself"), line)
             assertNoContents(line)
@@ -425,47 +398,37 @@ final class OwnerJournalSaveTests: XCTestCase {
     func testEitherFileAloneIsReported() throws {
         let folder = try folder()
         let history = try Data(contentsOf: folder.appendingPathComponent("History.json"))
-        let sidebarOnly = try run(folder, World(owner: Self.darni)) { try rewrite("sidebar.json", in: folder, Self.journalOnly()) }
+        let sidebarOnly = try run(folder, World(owner: Self.darni)) { try rewrite("sidebar.json", in: folder, try Self.after()) }
         XCTAssertNil(sidebarOnly.finish())
         XCTAssertEqual(sidebarOnly.reported.count, 1)
         let historyOnly = try run(folder, World(owner: Self.darni)) { try rewrite("History.json", in: folder, history) }
         XCTAssertNil(historyOnly.finish())
         XCTAssertEqual(historyOnly.reported.count, 1)
-        let untouched = run(folder, World(owner: Self.darni)) {}
+        let untouched = try run(folder, World(owner: Self.darni)) {}
         XCTAssertNil(untouched.finish())
         XCTAssertEqual(untouched.reported, [])
         XCTAssertTrue(untouched.summary.contains("4 file(s), all with the same contents"), untouched.summary)
     }
 
-    func testOneChangedTitleFailsTheRunAndSaysNoContents() throws {
-        let edits: [(NSMutableDictionary) -> Void] = [
-            { Self.value($0, "tabsByID", Self.tab1)["title"] = "Another secret" },
-            { Self.value($0, "tabsByID", Self.tab1)["url"] = "https://elsewhere.example/" },
-            { Self.value($0, "tabsByID", Self.tab2)["title"] = "Two!" },
-            { Self.entry($0)["mutation"] = ["upsertItem": ["id": Self.tab4]] },
-        ]
-        for edit in edits {
-            let folder = try folder()
-            let watch = try run(folder, World(owner: Self.darni)) {
-                try rewrite("sidebar.json", in: folder, Self.sidebar(flushed: 42, tail: [(43, Self.stampAfter)], order: 1, edit: edit))
-            }
-            let problem = try XCTUnwrap(watch.finish())
-            XCTAssertTrue(problem.contains("\"sidebar.json\" has other contents ("), problem)
-            XCTAssertTrue(problem.contains("; not the journal save of the person's Darni: more than lastFlushedSequence and journalPersistedTail's "
-                + "sequence and timestamp differs in its data"), problem)
-            XCTAssertTrue(problem.contains("Only sync-state.json and window-session.json may change, and the sidebar's journal numbers "
-                + "(lastFlushedSequence, journalPersistedTail sequence and timestamp) with the history file written again unchanged"), problem)
-            XCTAssertFalse(problem.contains("Another secret") || problem.contains("elsewhere.example"), problem)
-            assertNoContents(problem)
-            XCTAssertEqual(watch.reported, [])
-        }
+    func testOneChangedTitleFailsTheRunAndSaysWhatMayChange() throws {
+        let folder = try folder()
+        let watch = try run(folder, World(owner: Self.darni)) { try rewrite("sidebar.json", in: folder, try Self.caseFile("more-title", "after")) }
+        let problem = try XCTUnwrap(watch.finish())
+        XCTAssertTrue(problem.contains("\"sidebar.json\" has other contents ("), problem)
+        XCTAssertTrue(problem.contains("; not the journal save of the person's Darni: more than lastFlushedSequence and journalPersistedTail's "
+            + "sequence and timestamp differs in its data"), problem)
+        XCTAssertTrue(problem.contains("Only sync-state.json and window-session.json may change, and the sidebar's journal numbers "
+            + "(lastFlushedSequence, journalPersistedTail sequence and timestamp) with the history file written again unchanged"), problem)
+        XCTAssertFalse(problem.contains("Another"), problem)
+        assertNoContents(problem)
+        XCTAssertEqual(watch.reported, [])
     }
 
     func testAHistoryWithOtherBytesFailsTheRun() throws {
-        for other in ["[]", "[{\"url\":\"\(Self.secretAddress)\",\"visits\":4}]"] {
+        for other in ["[]", "[{\"url\":\"\(Self.secrets[1])\",\"visits\":4}]"] {
             let folder = try folder()
             let watch = try run(folder, World(owner: Self.darni)) {
-                try rewrite("sidebar.json", in: folder, Self.journalOnly())
+                try rewrite("sidebar.json", in: folder, try Self.after())
                 try rewrite("History.json", in: folder, Data(other.utf8))
             }
             let problem = try XCTUnwrap(watch.finish())
@@ -478,45 +441,30 @@ final class OwnerJournalSaveTests: XCTestCase {
     func testAnotherFileChangedFailsTheRun() throws {
         let folder = try folder()
         let appended = try run(folder, World(owner: Self.darni)) {
-            try rewrite("sidebar.json", in: folder, Self.journalOnly())
+            try rewrite("sidebar.json", in: folder, try Self.after())
             try rewrite("debugger.log", in: folder, Data("log\nmore\n".utf8))
         }
         XCTAssertTrue(try XCTUnwrap(appended.finish()).contains("\"debugger.log\" has other contents (4 → 9 bytes"))
         let added = try run(folder, World(owner: Self.darni)) {
-            try rewrite("sidebar.json", in: folder, Self.sidebar(flushed: 43, tail: [(44, Self.stampAfter)]))
+            try rewrite("sidebar.json", in: folder, try Self.after())
             try rewrite("scripting.log", in: folder, Data("x".utf8))
         }
         XCTAssertTrue(try XCTUnwrap(added.finish()).contains("\"scripting.log\" is new"))
         // sidebar.json itself written again with the same bytes is not the journal save.
-        let same = try Data(contentsOf: folder.appendingPathComponent("sidebar.json"))
-        let again = try run(folder, World(owner: Self.darni)) { try rewrite("sidebar.json", in: folder, same) }
+        let again = try run(folder, World(owner: Self.darni)) { try rewrite("sidebar.json", in: folder, try Self.before()) }
         XCTAssertTrue(try XCTUnwrap(again.finish()).contains("\"sidebar.json\" was written again with the same contents"))
         XCTAssertEqual(again.reported, [])
     }
 
-    func testAFallingSequenceAndATimeOutsideTheRunFailTheRun() throws {
-        let cases: [(Data, String)] = [
-            (Self.sidebar(flushed: 40, tail: [(43, Self.stampAfter)]), "lastFlushedSequence fell (41 → 40)"),
-            (Self.sidebar(flushed: 42, tail: [(41, Self.stampAfter)]), "journalPersistedTail[0].sequence fell (42 → 41)"),
-            (Self.sidebar(flushed: 42, tail: [(43, Self.stampAfter - 106)]), "is 6.0 s before the run began"),
-            (Self.sidebar(flushed: 42, tail: [(43, Self.stampAfter + 206)]), "is 6.0 s after the run ended"),
-            (Data("{\"spaces\":[1]}".utf8), "at the last look it has no lastFlushedSequence that is a whole number"),
-            (Data("{\"lastFlushedSequence\":42,".utf8), "at the last look it cannot be read as JSON"),
-        ]
-        for (after, said) in cases {
-            let folder = try folder()
-            let watch = try run(folder, World(owner: Self.darni)) { try rewrite("sidebar.json", in: folder, after) }
-            let problem = try XCTUnwrap(watch.finish(), said)
-            XCTAssertTrue(problem.contains("; not the journal save of the person's Darni: ") && problem.contains(said), problem)
-            XCTAssertEqual(watch.reported, [])
-        }
-    }
-
-    func testAFileThatWasNotJSONAtTheFirstLookFailsTheRun() throws {
+    /// The window is the run's own: from just before the first look to just after the last.
+    func testTheSaveStampedOutsideTheWatchsOwnRunFailsIt() throws {
         let folder = try folder()
-        try rewrite("sidebar.json", in: folder, Data(String(decoding: Self.sidebar(), as: UTF8.self).dropLast().utf8))
-        let watch = try run(folder, World(owner: Self.darni)) { try rewrite("sidebar.json", in: folder, Self.journalOnly()) }
-        XCTAssertTrue(try XCTUnwrap(watch.finish()).contains("at the first look it cannot be read as JSON"))
+        let world = World(owner: Self.darni)
+        world.now = Date(timeIntervalSince1970: Self.ended + 60)
+        let watch = watch(folder, world)
+        try rewrite("sidebar.json", in: folder, try Self.after())
+        world.now = Date(timeIntervalSince1970: Self.ended + 400)
+        XCTAssertTrue(try XCTUnwrap(watch.finish()).contains("s before the run began"))
     }
 
     func testTheSameSaveWithNoDarniOfThePersonsFailsTheRun() throws {
@@ -534,7 +482,7 @@ final class OwnerJournalSaveTests: XCTestCase {
             let history = try Data(contentsOf: folder.appendingPathComponent("History.json"))
             let world = World(owner: before)
             let watch = try run(folder, world) {
-                try rewrite("sidebar.json", in: folder, Self.journalOnly())
+                try rewrite("sidebar.json", in: folder, try Self.after())
                 try rewrite("History.json", in: folder, history)
                 world.owner = after
             }
@@ -552,7 +500,7 @@ final class OwnerJournalSaveTests: XCTestCase {
         let world = World(owner: Self.darni)
         world.notThePersonsApp = "the process that holds the person's engine profile (pid 5374) does not run from /Applications/ReArc.app"
         let watch = try run(folder, world) {
-            try rewrite("sidebar.json", in: folder, Self.journalOnly())
+            try rewrite("sidebar.json", in: folder, try Self.after())
             try rewrite("History.json", in: folder, history)
             try rewrite("window-session.json", in: folder, Data("{\"windows\":[1]}".utf8))
         }
@@ -606,7 +554,7 @@ final class OwnerJournalSaveTests: XCTestCase {
         let parent = try XCTUnwrap(Watch.ownerProcess(of: folder))
         XCTAssertTrue(try XCTUnwrap(Watch.whyNotThePersonsApp(parent)).contains("does not run from /Applications/ReArc.app"))
         let watch = Watch(folder: folder)
-        try rewrite("sidebar.json", in: folder, Self.sidebar(flushed: 42, tail: [(43, Date().timeIntervalSince1970 - Save.timestampEpoch)], order: 1))
+        try rewrite("sidebar.json", in: folder, try Self.after())
         let problem = try XCTUnwrap(watch.finish())
         XCTAssertTrue(problem.contains("(pid \(getppid())) does not run from /Applications/ReArc.app"), problem)
     }
@@ -616,9 +564,9 @@ final class OwnerJournalSaveTests: XCTestCase {
         let folder = try folder()
         let before = Watch.snapshot(of: folder)
         let sidebarBefore = Watch.journalReading(in: folder, of: before)
-        try rewrite("sidebar.json", in: folder, Self.journalOnly())
+        try rewrite("sidebar.json", in: folder, try Self.after())
         let after = Watch.snapshot(of: folder)
-        try rewrite("sidebar.json", in: folder, Self.sidebar(flushed: 43, tail: [(44, Self.stampAfter)]))
+        try rewrite("sidebar.json", in: folder, try Self.caseFile("save-two-in-one-run", "after"))
         let looks = Watch.JournalLooks(before: sidebarBefore, after: Watch.journalReading(in: folder, of: after), window: Self.window, notThePersonsApp: nil)
         let verdict = Watch.judge(before: before, after: after, ownerBefore: Self.darni, ownerAfter: Self.darni, journal: looks)
         XCTAssertEqual(verdict.reported, [])

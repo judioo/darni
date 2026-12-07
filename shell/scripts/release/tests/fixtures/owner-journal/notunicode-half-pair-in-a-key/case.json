@@ -1,0 +1,8 @@
+{
+  "began": 1765197400.25,
+  "ended": 1765197700.25,
+  "fields": null,
+  "reason": "at the last look it holds text that is not Unicode",
+  "verdict": "other",
+  "what": "at the last look, an escaped half pair in a key"
+}

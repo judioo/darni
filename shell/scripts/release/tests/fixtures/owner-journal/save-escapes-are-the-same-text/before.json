@@ -1,0 +1,115 @@
+{
+  "activeSpaceID": "10000001-BBBB-4BBB-8BBB-000000000001",
+  "closedTabStack": {
+    "entries": []
+  },
+  "commandBarUsageBumps": {
+    "two.example": 3
+  },
+  "expandedFolderIDs": [
+    "10000002-BBBB-4BBB-8BBB-000000000002",
+    "10000003-BBBB-4BBB-8BBB-000000000003"
+  ],
+  "foldersByID": [
+    "10000002-BBBB-4BBB-8BBB-000000000002",
+    {
+      "childIDs": [
+        "00000001-AAAA-4AAA-8AAA-000000000001",
+        "00000002-AAAA-4AAA-8AAA-000000000002"
+      ],
+      "title": "Work"
+    },
+    "10000003-BBBB-4BBB-8BBB-000000000003",
+    {
+      "childIDs": [],
+      "title": "Home"
+    }
+  ],
+  "journalPersistedTail": [
+    {
+      "deviceID": "10000006-BBBB-4BBB-8BBB-000000000006",
+      "mutation": {
+        "upsertItem": {
+          "id": "00000003-AAAA-4AAA-8AAA-000000000003"
+        }
+      },
+      "sequence": 42,
+      "timestamp": 786890000.5
+    }
+  ],
+  "lastActiveSpaceByProfile": [
+    "10000005-BBBB-4BBB-8BBB-000000000005",
+    "10000001-BBBB-4BBB-8BBB-000000000001"
+  ],
+  "lastFlushedSequence": 41,
+  "schemaVersion": 10,
+  "selectedItemID": "00000001-AAAA-4AAA-8AAA-000000000001",
+  "spaceContainers": [
+    "10000001-BBBB-4BBB-8BBB-000000000001",
+    {
+      "pinned": {
+        "childIDs": [
+          "10000002-BBBB-4BBB-8BBB-000000000002",
+          "10000003-BBBB-4BBB-8BBB-000000000003"
+        ]
+      },
+      "unpinned": {
+        "childIDs": [
+          "00000003-AAAA-4AAA-8AAA-000000000003",
+          "00000004-AAAA-4AAA-8AAA-000000000004"
+        ]
+      }
+    }
+  ],
+  "spaces": [
+    {
+      "arcImportedItemIDs": [
+        "00000001-AAAA-4AAA-8AAA-000000000001",
+        "00000002-AAAA-4AAA-8AAA-000000000002",
+        "00000003-AAAA-4AAA-8AAA-000000000003",
+        "00000004-AAAA-4AAA-8AAA-000000000004"
+      ],
+      "id": "10000001-BBBB-4BBB-8BBB-000000000001",
+      "name": "Personal"
+    }
+  ],
+  "splitsByID": [
+    "10000004-BBBB-4BBB-8BBB-000000000004",
+    {
+      "id": "10000004-BBBB-4BBB-8BBB-000000000004",
+      "widthFactors": [
+        "00000001-AAAA-4AAA-8AAA-000000000001",
+        0.5,
+        "00000002-AAAA-4AAA-8AAA-000000000002",
+        0.5
+      ]
+    }
+  ],
+  "tabsByID": [
+    "00000001-AAAA-4AAA-8AAA-000000000001",
+    {
+      "id": "00000001-AAAA-4AAA-8AAA-000000000001",
+      "lastActiveAt": 786889000.125,
+      "title": "Quarterly numbers, do not share",
+      "url": "https://private.example/inbox?id=7781"
+    },
+    "00000002-AAAA-4AAA-8AAA-000000000002",
+    {
+      "id": "00000002-AAAA-4AAA-8AAA-000000000002",
+      "title": "Caf\u00e9 \ud83d\ude00 \u2028 \"quoted\" \\ / \t end",
+      "url": "https://two.example/"
+    },
+    "00000003-AAAA-4AAA-8AAA-000000000003",
+    {
+      "id": "00000003-AAAA-4AAA-8AAA-000000000003",
+      "title": "Three",
+      "url": "https://three.example/"
+    },
+    "00000004-AAAA-4AAA-8AAA-000000000004",
+    {
+      "id": "00000004-AAAA-4AAA-8AAA-000000000004",
+      "title": "Four",
+      "url": "https://four.example/"
+    }
+  ]
+}

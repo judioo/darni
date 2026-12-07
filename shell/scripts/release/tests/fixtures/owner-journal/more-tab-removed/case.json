@@ -1,0 +1,8 @@
+{
+  "began": 1765197400.25,
+  "ended": 1765197700.25,
+  "fields": null,
+  "reason": "more than lastFlushedSequence and journalPersistedTail's sequence and timestamp differs in its data",
+  "verdict": "other",
+  "what": "the save, and a tab removed changed"
+}
