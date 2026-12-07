@@ -8,12 +8,10 @@ struct DarniMenuList: View {
     let state: DarniMenuState
     var minWidth: CGFloat = DarniMenuMetrics.minWidth
 
-    @Environment(\.colorScheme) private var colorScheme
     /// VoiceOver follows the highlight as the arrows move it.
     @AccessibilityFocusState private var spoken: Int?
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: DarniMenuMetrics.cornerRadius, style: .continuous)
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(state.items.enumerated()), id: \.offset) { index, item in
                 if item.isSeparator {
@@ -29,22 +27,10 @@ struct DarniMenuList: View {
         .padding(DarniMenuMetrics.padding)
         .frame(minWidth: minWidth, maxWidth: max(minWidth, DarniMenuMetrics.maxWidth))
         .fixedSize()
-        .background {
-            shape.fill(.regularMaterial)
-                .overlay(shape.fill(surface.opacity(0.9)))
-        }
-        .overlay(shape.strokeBorder(dark ? Color.white.opacity(0.14) : Color.black.opacity(0.12), lineWidth: 0.5))
-        .clipShape(shape)
+        .darniMenuSurface()
         .onChange(of: state.highlighted) { _, now in spoken = now }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(state.label)
-    }
-
-    private var dark: Bool { colorScheme == .dark }
-
-    /// The panel's own colour over the material, as Little Darni's space picker has it.
-    private var surface: Color {
-        dark ? Color(red: 0.16, green: 0.16, blue: 0.18) : Color(red: 0.985, green: 0.985, blue: 0.995)
     }
 
     private func row(_ item: DarniMenuItem, at index: Int) -> some View {
@@ -112,7 +98,7 @@ struct DarniMenuRowLabel: View {
     var isHighlighted = false
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: DarniMenuMetrics.imageSpacing) {
             if showsCheck {
                 Image(systemName: "checkmark")
                     .font(.system(size: 10, weight: .bold))
@@ -121,7 +107,7 @@ struct DarniMenuRowLabel: View {
             }
             if showsImage {
                 Image(systemName: systemImage ?? "circle")
-                    .frame(width: 18)
+                    .frame(width: DarniMenuMetrics.imageColumn)
                     .foregroundStyle(Color.secondary.opacity(isEnabled ? 1 : 0.5))
                     .opacity(systemImage == nil ? 0 : 1)
             }

@@ -190,6 +190,12 @@ enum DarniMenuMetrics {
     static let rowHeight: CGFloat = 26
     static let rowRadius: CGFloat = 6
     static let rowInset: CGFloat = 8
+    /// A row's symbol column, and the space between it and the title.
+    static let imageColumn: CGFloat = 18
+    static let imageSpacing: CGFloat = 8
+    /// Where a row's title starts, from the row's edge: a search field over
+    /// the rows puts its magnifier in the symbol column and its text here.
+    static var titleInset: CGFloat { rowInset + imageColumn + imageSpacing }
     static let padding: CGFloat = 6
     static let fontSize: CGFloat = 13
     static let cornerRadius: CGFloat = 10

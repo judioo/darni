@@ -906,6 +906,10 @@ final class BrowserViewModel {
     @ObservationIgnored var capturePasteboard: NSPasteboard = .general
     @ObservationIgnored var captureSharing: CaptureSharing = SystemCaptureSharing()
     @ObservationIgnored var captureDestinationChooser: CaptureDestinationChoosing = SavePanelCaptureChooser()
+    /// Where copies for Messages and Markup go (`CaptureShareFolders`); tests use their own.
+    @ObservationIgnored var captureShareRoot = CaptureShareFolders.defaultRoot
+    /// The clock the day-old copies are measured by; tests set it.
+    @ObservationIgnored var captureClock: () -> Date = Date.init
 
     /// Cmd+F bar; targets one page at a time.
     let findBar = FindBarModel()
@@ -1163,6 +1167,7 @@ final class BrowserViewModel {
         wireMediaKeyHandlers()
         runAutoArchive()
         startAutoArchiveTimer()
+        sweepCaptureShareFolders(waiting: false)
         // The first launch with a card sets ReArc's start date.
         membershipCard.loadInBackground()
         locateOnePasswordAppIfPromptMayShow()
@@ -2270,6 +2275,7 @@ final class BrowserViewModel {
         }
         boostEditorDraftByTab.removeAll()
         easelStore.flushAllCachedDocuments()
+        sweepCaptureShareFolders(waiting: true)
         // History.json encodes on its own queue while the sidebar and the
         // downloads save here; all three are on disk when this returns.
         startVisitHistorySave()

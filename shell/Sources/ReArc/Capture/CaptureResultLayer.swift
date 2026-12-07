@@ -93,10 +93,8 @@ struct CaptureResultMenuView: View {
 
     @FocusState private var fieldFocused: Bool
     @State private var hovered: CaptureResultMenuState.Row?
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: DarniMenuMetrics.cornerRadius, style: .continuous)
         VStack(alignment: .leading, spacing: 0) {
             searchField
                 .padding(.bottom, 4)
@@ -128,35 +126,38 @@ struct CaptureResultMenuView: View {
         }
         .padding(DarniMenuMetrics.padding)
         .frame(width: Self.width, alignment: .leading)
-        .background {
-            shape.fill(.regularMaterial)
-                .overlay(shape.fill(surface.opacity(0.9)))
-        }
-        .overlay(shape.strokeBorder(dark ? Color.white.opacity(0.14) : Color.black.opacity(0.12), lineWidth: 0.5))
-        .clipShape(shape)
-        .shadow(color: .black.opacity(0.22), radius: 14, y: 6)
+        .darniMenuSurface(shadow: Self.shadow)
         .onExitCommand { model.dismissCaptureResult() }
         .onAppear { DispatchQueue.main.async { fieldFocused = true } }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Capture")
     }
 
-    private var dark: Bool { colorScheme == .dark }
+    static let shadow = DarniMenuSurface.Shadow(lightOpacity: 0.22, darkOpacity: 0.22, radius: 14, y: 6)
 
-    private var surface: Color {
-        dark ? Color(red: 0.16, green: 0.16, blue: 0.18) : Color(red: 0.985, green: 0.985, blue: 0.995)
+    /// Little Darni's space picker's search look: the magnifier in the rows'
+    /// symbol column and the typed text where the row titles start.
+    private var searchField: some View {
+        HStack(spacing: DarniMenuMetrics.imageSpacing) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: DarniMenuMetrics.fontSize, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: DarniMenuMetrics.imageColumn)
+                .accessibilityHidden(true)
+            field
+        }
+        .padding(.horizontal, DarniMenuMetrics.rowInset)
+        .frame(height: 28)
+        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: DarniMenuMetrics.rowRadius, style: .continuous))
     }
 
-    private var searchField: some View {
+    private var field: some View {
         TextField(CaptureResultAction.sendToPlaceholder, text: Binding(
             get: { menu.query },
             set: { menu.setQuery($0, targets: model.captureSendTargets(matching: $0)) }
         ))
         .textFieldStyle(.plain)
         .font(.system(size: DarniMenuMetrics.fontSize))
-        .padding(.horizontal, DarniMenuMetrics.rowInset)
-        .frame(height: 28)
-        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: DarniMenuMetrics.rowRadius, style: .continuous))
         .focused($fieldFocused)
         .onSubmit { if let row = menu.submittedRow { pick(row) } }
         .onKeyPress(.downArrow) { menu.move(by: 1); return .handled }
