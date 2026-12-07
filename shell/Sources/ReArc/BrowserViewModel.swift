@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import Security
 import SwiftUI
 import SidebarModel
 
@@ -36,7 +37,8 @@ final class BrowserViewModel {
     let store: SidebarStore
     let engineHost = EngineHost()
     /// The reader view: open readers, which pages are articles, its appearance (docs/FEATURE-SPECS/READER-VIEW.md).
-    let reader = ReaderCenter()
+    /// Settable only so a test can give it scratch defaults before anything reads it.
+    @ObservationIgnored var reader = ReaderCenter()
     @ObservationIgnored let themeColors = SpaceThemeColorCache()
     let easelStore = EaselDocumentStore()
     let captureFileStore = CaptureFileStore()
@@ -423,6 +425,9 @@ final class BrowserViewModel {
     /// (`noteExtensionWindowBehind`). Tests put their own here.
     @ObservationIgnored var appIsActive: () -> Bool = { NSApp?.isActive ?? true }
     @ObservationIgnored var requestDockAttention: () -> Void = { _ = NSApp?.requestUserAttention(.informationalRequest) }
+    /// How the site controls' Show Certificate… shows a chain (macOS's viewer). Per model, so a
+    /// test's stand-in never reaches another test. Tests put their own here.
+    @ObservationIgnored var presentCertificate: @MainActor (SecTrust, NSWindow?) -> Void = { SiteCertificate.present($0, in: $1) }
     /// Each loop breaker trip, for the log and the self-test.
     @ObservationIgnored var extensionFocusLog: [String] = []
     /// Each burst the rate cap stopped, for the log and the self-test.
@@ -909,6 +914,10 @@ final class BrowserViewModel {
     @ObservationIgnored var capturePasteboard: NSPasteboard = .general
     @ObservationIgnored var captureSharing: CaptureSharing = SystemCaptureSharing()
     @ObservationIgnored var captureDestinationChooser: CaptureDestinationChoosing = SavePanelCaptureChooser()
+    /// Where copies for Messages and Markup go (`CaptureShareFolders`); tests use their own.
+    @ObservationIgnored var captureShareRoot = CaptureShareFolders.defaultRoot
+    /// The clock the day-old copies are measured by; tests set it.
+    @ObservationIgnored var captureClock: () -> Date = Date.init
 
     /// Cmd+F bar; targets one page at a time.
     let findBar = FindBarModel()
@@ -1166,6 +1175,7 @@ final class BrowserViewModel {
         wireMediaKeyHandlers()
         runAutoArchive()
         startAutoArchiveTimer()
+        sweepCaptureShareFolders(waiting: false)
         // The first launch with a card sets ReArc's start date.
         membershipCard.loadInBackground()
         locateOnePasswordAppIfPromptMayShow()
@@ -2274,6 +2284,7 @@ final class BrowserViewModel {
         }
         boostEditorDraftByTab.removeAll()
         easelStore.flushAllCachedDocuments()
+        sweepCaptureShareFolders(waiting: true)
         // History.json encodes on its own queue while the sidebar and the
         // downloads save here; all three are on disk when this returns.
         startVisitHistorySave()

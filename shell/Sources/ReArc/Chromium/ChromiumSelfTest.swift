@@ -1671,6 +1671,11 @@ final class ChromiumSelfTest {
         let settingsDomain = "darni-selftest-settings-\(UUID().uuidString)"
         if let settingsDefaults = UserDefaults(suiteName: settingsDomain) {
             model.externalLinkDefaults = settingsDefaults
+            // The reader's look, its "Always use Reader" sites and its one-time hint: the
+            // reader steps would otherwise use up the person's hint.
+            model.reader = ReaderCenter(defaults: settingsDefaults)
+            // Its one-time toast would sit over the steps that read the toast; its own test is a unit test.
+            model.reader.buttonHint.markShown()
             // The toolbar's pins too (extensionChecks gives the controller a scratch of its own later).
             model.extensions.defaults = settingsDefaults
         }
@@ -1956,6 +1961,7 @@ final class ChromiumSelfTest {
         try await closedTabChecks(model: model, store: store, window: first)
         try await contentBlockingChecks(model: model, store: store)
         try await readerViewChecks(model: model, store: store)
+        try await readerAlwaysUseChecks(model: model, store: store)
         try await readerLazyPicturesChecks(model: model, store: store)
         try await contentBlockingBlockedListChecks(model: model, store: store, shell: shell)
         try hostSitesChecks()
@@ -3985,13 +3991,45 @@ final class ChromiumSelfTest {
         try await reloaded("the second Clear Cookies")
         try check(none == .cleared(site: host, removed: 0), "a second Clear Cookies found \(none)")
 
+        // A private window on the same site (security C4): Clear Cookies there takes the private
+        // session's cookie and leaves the profile's cookie for the same site.
+        let profileCookie = "darni_selftest_profile", privateCookie = "darni_selftest_private"
+        func read(_ tab: ChromiumEngine, _ script: String) async -> String { ((try? await tab.evaluate(script, in: .page)) as? String) ?? "" }
+        func has(_ tab: ChromiumEngine, _ name: String) async -> Bool { await read(tab, "document.cookie").contains("\(name)=1") }
+        _ = await read(engine, "document.cookie = '\(profileCookie)=1; path=/; max-age=600'; 'set'")
+        guard let pageURL = engine.currentURL else { throw Failure(description: "tab A has no address") }
+        let privateWindow = model.openPrivateWindow(url: pageURL)
+        guard let privateEngine = privateWindow.engine as? ChromiumEngine else { throw Failure(description: "private window engine is not Chromium") }
+        try await wait("the private window's page", timeout: 20) { privateEngine.pageTitle == Self.titleA && !privateEngine.isLoading }
+        _ = await read(privateEngine, "document.cookie = '\(privateCookie)=1; path=/; max-age=600'; 'set'")
+        let privateSeesOwn = await has(privateEngine, privateCookie), privateSeesProfile = await has(privateEngine, profileCookie)
+        let profileSeesOwn = await has(engine, profileCookie), profileSeesPrivate = await has(engine, privateCookie)
+        try check(privateSeesOwn && !privateSeesProfile && profileSeesOwn && !profileSeesPrivate,
+                  "the private window and the profile do not keep their own cookies: private sees its own \(privateSeesOwn), "
+                  + "the profile's \(privateSeesProfile); the profile sees its own \(profileSeesOwn), the private one \(profileSeesPrivate)")
+        let privateCleared = await model.clearSiteData(.cookies, of: privateEngine, site: site)
+        try await wait("the private tab reloaded after Clear Cookies", timeout: 20) { privateEngine.pageTitle == Self.titleA && !privateEngine.isLoading }
+        try check(privateCleared == .cleared(site: host, removed: 1), "Clear Cookies in a private window answered \(privateCleared)")
+        try check(!(await has(privateEngine, privateCookie)), "Clear Cookies in a private window left the private cookie")
+        try check(await has(engine, profileCookie), "Clear Cookies in a private window removed the profile's cookie for the same site")
+        let privateKey = privateEngine.profileKey
+        model.closePrivateWindow(privateWindow)
+        try await wait("the private session to close", timeout: 20) { model.privateWindows.isEmpty && runtime.engineProfileID(for: privateKey) == nil }
+        // Leave nothing behind in the profile.
+        let cleanup = await model.clearSiteData(.cookies, of: engine, site: site)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        try await reloaded("the clean-up Clear Cookies")
+        let profileCookieLeft = await has(engine, profileCookie)
+        try check(cleanup == .cleared(site: host, removed: 1) && !profileCookieLeft, "the clean-up Clear Cookies answered \(cleanup)")
+
         // The connection as the engine hands it over: this page's origin, and over http no certificate.
         let details = engine.connectionDetails()
         try check(details?.origin == site.origin && details?.certificates.isEmpty == true,
                   "the engine's connection for tab A: \(String(describing: details))")
         log("PASS site data for \(host): Clear Cache removed the HTTP cache entry (\(first) -> \(fourth)) and left the cookie; "
             + "Clear Cookies removed \(removed) cookie(s) and left the cache entry; a hard reload alone left the entry; "
-            + "a clear for another origin was refused by the shell and by the engine; the connection is this page's, without a certificate over http")
+            + "a clear for another origin was refused by the shell and by the engine; in a private window Clear Cookies took the private "
+            + "session's cookie and left the profile's; the connection is this page's, without a certificate over http")
     }
 
     /// A link from another app shows and saves its address only at commit (security ruling
@@ -6032,6 +6070,53 @@ extension ChromiumSelfTest {
         }
     }
 
+    // MARK: Reader view: Always use Reader on a site
+
+    /// "Always use Reader on <site>" on the engine (orchestrator 2026-12-07): with the rule
+    /// on, the site's next article opens in Reader with no click once the address field's
+    /// look finds it; a reader the person left stays closed on that page. The rule is in
+    /// the run's scratch defaults, and taken off at the end.
+    @MainActor
+    private func readerAlwaysUseChecks(model: BrowserViewModel, store: SidebarStore) async throws {
+        typealias Fixture = SelfTestReaderFixture
+        try await withFixtureTab(model, store, title: "Reader always", path: Fixture.articlePath) { tab, engine in
+            try await wait("the reader fixture's article") { engine.pageTitle?.contains(Fixture.articleTitle) == true && !engine.isLoading }
+            await model.keepLookingForReaderArticle(forPage: tab.id, engine: engine)
+            try check(model.readerButtonState(for: tab, engine: engine) == .available && !model.reader.isShowing(tab.id),
+                      "reader always: with no rule the article was not left as it is (\(model.readerButtonState(for: tab, engine: engine)))")
+            model.toggleReader(tabID: tab.id)
+            try await wait("the reader", timeout: 20) { model.reader.isShowing(tab.id) }
+            guard model.canSetAlwaysUseReader(forPage: tab.id), let site = model.readerSiteName(forPage: tab.id) else {
+                throw Failure(description: "reader always: the quick menu offers no switch for the fixture's site")
+            }
+            model.setAlwaysUseReader(true, forPage: tab.id)
+            defer { model.reader.removeAlwaysUseReader(site: site) }
+            // The person leaves Reader: the same page stays as it is.
+            model.closeReader(tabID: tab.id)
+            await model.keepLookingForReaderArticle(forPage: tab.id, engine: engine)
+            try check(!model.reader.isShowing(tab.id) && !model.reader.opening.contains(tab.id),
+                      "reader always: the reader the person left opened again on the same page")
+            // The site's next article opens in Reader by itself.
+            // The same article at another address: the fixture server answers by path.
+            let next = URL(string: "\(serverBase)\(Fixture.articlePath)?next=1")!
+            engine.load(next)
+            // As the address field's task: a look each time the page stops loading, until Reader is open.
+            // The next article has the first one's title, so a settled page alone is not proof it arrived.
+            let deadline = Date().addingTimeInterval(20)
+            while !model.reader.isShowing(tab.id), Date() < deadline {
+                if engine.currentURL == next, !engine.isLoading {
+                    await model.keepLookingForReaderArticle(forPage: tab.id, engine: engine, pauses: [])
+                }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            try await wait("Always use Reader opened the next article", timeout: 5) { model.reader.isShowing(tab.id) }
+            try check(model.reader.session(for: tab.id)?.article.sourceURL == next, "reader always: the reader is not the next article's")
+            model.closeReader(tabID: tab.id)
+            log("PASS reader always: rule on \(site) from the quick menu; left by the person -> stays closed; "
+                + "the site's next article -> Reader with no click; rule removed")
+        }
+    }
+
     // MARK: Reader view: the page's own lazy pictures
 
     /// The reader asking a page to load its own lazy article pictures, on the engine
@@ -7185,6 +7270,7 @@ extension ChromiumSelfTest {
         let coldSettingsDomain = "darni-selftest-settings-\(UUID().uuidString)"
         if let settingsDefaults = UserDefaults(suiteName: coldSettingsDomain) {
             model.externalLinkDefaults = settingsDefaults
+            model.reader = ReaderCenter(defaults: settingsDefaults)
         }
         defer { UserDefaults(suiteName: coldSettingsDomain)?.removePersistentDomain(forName: coldSettingsDomain) }
         let shell = ChromiumShell(runtime: runtime, autosavesFrames: false, sessionFile: scratch.appendingPathComponent("window-session.json"))

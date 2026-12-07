@@ -69,7 +69,7 @@ struct SplitPaneToolbarView: View, Equatable {
                 if let site = SiteControlCenter.site(for: url) { SiteInfoButton(model: model, engine: engine, site: site, ink: ink.quiet) }
                 address(url, ink: ink)
                 // The focused pane's zoom, as in the single toolbar (the keys act on that pane).
-                if row.isActive { PageZoomAddressButton(model: model, engine: engine, ink: ink.quiet) }
+                if row.isActive { PageZoomAddressButton(model: model, engine: engine, ink: ink.quiet, size: AddressBarGlyph.toolbar) }
             }
             .layoutPriority(1)
 

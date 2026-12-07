@@ -2,6 +2,16 @@ import AppKit
 import SidebarModel
 import SwiftUI
 
+/// The glyph size of the page buttons at an address's end (Reader, zoom):
+/// one size per kind of address bar, so they read as one row of buttons.
+enum AddressBarGlyph {
+    /// The sidebar's URL field and a private window's sidebar field.
+    static let field: CGFloat = 12
+    /// The card toolbar, a split pane's row, a private popup's row.
+    static let toolbar: CGFloat = 13
+    static let weight: Font.Weight = .medium
+}
+
 /// The reader button in the address field: there only when the page looks
 /// like an article (or its reader is open). It also asks the page, once it
 /// has loaded, whether it is one.
@@ -11,7 +21,12 @@ struct ReaderAddressButton: View {
     let pageID: UUID?
     let engine: (any WebEngine)?
     var ink: Color = .secondary
-    var size: CGFloat = 13
+    var size: CGFloat = AddressBarGlyph.toolbar
+    @State private var hovering = false
+
+    static func help(showing: Bool) -> String {
+        showing ? "Hide Reader (⌥⌘R)" : "Show Reader (⌥⌘R). Read this page without the clutter."
+    }
 
     /// The button while its reader is being made: dimmed, and pulsing.
     static let openingOpacity = 0.6
@@ -28,19 +43,22 @@ struct ReaderAddressButton: View {
             if state != .hidden {
                 Button { model.toggleReader(pageID: pageID) } label: {
                     Image(systemName: state == .showing ? "doc.plaintext.fill" : "doc.plaintext")
-                        .font(.system(size: size, weight: .medium))
+                        .font(.system(size: size, weight: AddressBarGlyph.weight))
                         .foregroundStyle(state == .showing ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(ink))
                         // The article is being read out of the page, which may be loading its
                         // pictures for up to three seconds: the button breathes, so it is seen to work.
                         .symbolEffect(.pulse, options: .repeating, isActive: state == .opening)
                         .opacity(state == .opening ? ReaderAddressButton.openingOpacity : 1)
                         .frame(width: 22, height: 22)
+                        .background(Color.primary.opacity(hovering && state != .opening ? 0.10 : 0),
+                                    in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .addressBarControlFocus()
+                .onHover { hovering = $0 }
                 .disabled(state == .opening)
-                .darniHelp(state == .showing ? "Hide Reader (⌥⌘R)" : "Show Reader (⌥⌘R)")
+                .darniHelp(Self.help(showing: state == .showing))
                 .accessibilityLabel(state == .showing ? "Hide Reader" : "Show Reader")
                 .accessibilityIdentifier("reader-button")
             }
@@ -96,7 +114,7 @@ struct ReaderSurface: View {
     @Environment(\.addressBarOverlayInset) private var topInset
 
     var body: some View {
-        let appearance = model.reader.appearance
+        let appearance = model.reader.look(forReaderOf: session.tabID)
         let palette = ReaderPalette(theme: appearance.theme, isDark: colorScheme == .dark)
         ZStack(alignment: .topTrailing) {
             palette.background
@@ -106,7 +124,7 @@ struct ReaderSurface: View {
                     showsSettings.toggle()
                 }
                 .popover(isPresented: $showsSettings, arrowEdge: .bottom) {
-                    ReaderSettingsView(model: model)
+                    ReaderSettingsView(model: model, pageID: session.tabID)
                 }
                 ReaderChromeButton(symbol: "xmark", label: "Hide Reader (⌥⌘R)", palette: palette) {
                     model.closeReader(tabID: session.tabID)
@@ -175,22 +193,32 @@ private struct ReaderChromeButton: View {
     }
 }
 
-/// Font, text size, width and theme. Each change is kept and shows at once.
+/// Reader's quick menu: font, text size, width and theme, and "Always use
+/// Reader" for the page's site. Each change is kept and shows at once: in the
+/// site's own look when the site has the rule, else in every reader's.
 struct ReaderSettingsView: View {
     let model: BrowserViewModel
+    /// The page whose reader the menu is for.
+    var pageID: UUID?
+
+    private func change(_ edit: (inout ReaderAppearance) -> Void) {
+        var look = model.reader.look(forReaderOf: pageID)
+        edit(&look)
+        model.reader.setLook(look, forReaderOf: pageID)
+    }
 
     var body: some View {
-        let appearance = model.reader.appearance
+        let appearance = model.reader.look(forReaderOf: pageID)
         VStack(alignment: .leading, spacing: 12) {
             row("Font") {
-                ReaderChoiceRow(options: ReaderAppearance.Font.allCases, selected: appearance.font, title: \.title) {
-                    model.reader.appearance.font = $0
+                ReaderChoiceRow(options: ReaderAppearance.Font.allCases, selected: appearance.font, title: \.title) { font in
+                    change { $0.font = font }
                 }
             }
             row("Size") {
                 HStack(spacing: 6) {
                     ReaderStepButton(symbol: "textformat.size.smaller", label: "Smaller text", enabled: appearance.canShrink) {
-                        model.reader.appearance = appearance.resized(by: -1)
+                        change { $0 = $0.resized(by: -1) }
                     }
                     Text("\(appearance.size) of \(ReaderAppearance.sizeRange.upperBound)")
                         .font(.system(size: 11, weight: .medium))
@@ -198,19 +226,26 @@ struct ReaderSettingsView: View {
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity)
                     ReaderStepButton(symbol: "textformat.size.larger", label: "Larger text", enabled: appearance.canGrow) {
-                        model.reader.appearance = appearance.resized(by: 1)
+                        change { $0 = $0.resized(by: 1) }
                     }
                 }
             }
             row("Width") {
-                ReaderChoiceRow(options: ReaderAppearance.Width.allCases, selected: appearance.width, title: \.title) {
-                    model.reader.appearance.width = $0
+                ReaderChoiceRow(options: ReaderAppearance.Width.allCases, selected: appearance.width, title: \.title) { width in
+                    change { $0.width = width }
                 }
             }
             row("Theme") {
-                ReaderChoiceRow(options: ReaderAppearance.Theme.allCases, selected: appearance.theme, title: \.title) {
-                    model.reader.appearance.theme = $0
+                ReaderChoiceRow(options: ReaderAppearance.Theme.allCases, selected: appearance.theme, title: \.title) { theme in
+                    change { $0.theme = theme }
                 }
+            }
+            if let pageID, model.canSetAlwaysUseReader(forPage: pageID), let site = model.readerSiteName(forPage: pageID) {
+                Divider()
+                ReaderAlwaysRow(site: site, isOn: Binding(
+                    get: { model.alwaysUsesReader(forPage: pageID) },
+                    set: { model.setAlwaysUseReader($0, forPage: pageID) }
+                ))
             }
         }
         .padding(14)
@@ -225,6 +260,45 @@ struct ReaderSettingsView: View {
                 .frame(width: 44, alignment: .leading)
             content()
         }
+    }
+}
+
+/// "Always use Reader on example.com": the site's pages that read as articles
+/// open in Reader, in the look set above. Per Mac; listed in Settings › General.
+struct ReaderAlwaysRow: View {
+    let site: String
+    @Binding var isOn: Bool
+
+    static func title(_ site: String) -> String { "Always use Reader on \(site)" }
+
+    static func detail(isOn: Bool) -> String {
+        isOn ? "Its articles open in Reader, in this look. Remove it here or in Settings, General."
+             : "Open this site's articles in Reader, with this look."
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(Self.title(site))
+                    .font(.system(size: 12, weight: .medium))
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+                Text(Self.detail(isOn: isOn))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 4)
+            Toggle(Self.title(site), isOn: $isOn)
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .labelsHidden()
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(Self.title(site))
+        .accessibilityValue(isOn ? "On" : "Off")
+        .accessibilityAddTraits(.isToggle)
+        .accessibilityAction { isOn.toggle() }
     }
 }
 
@@ -276,5 +350,43 @@ private struct ReaderStepButton: View {
         .disabled(!enabled)
         .darniHelp(label)
         .accessibilityLabel(label)
+    }
+}
+
+/// Settings › General: the sites with "Always use Reader", each with its
+/// remove button. The only reader settings that name a site, so they are
+/// listed where they can be read and taken off.
+struct ReaderSitesSettingsGroup: View {
+    let model: BrowserViewModel
+
+    static let label = "Always use Reader on"
+    static func detail(isEmpty: Bool) -> String {
+        isEmpty
+            ? "No sites yet. In Reader, open its Aa menu and turn on Always use Reader for the site."
+            : "These sites' articles open in Reader, each in its own look. Only on this Mac."
+    }
+
+    var body: some View {
+        let sites = model.reader.siteRules.sites
+        SettingsGroup {
+            SettingsLabeledRow(label: Self.label, detail: Self.detail(isEmpty: sites.isEmpty),
+                               icon: SettingsIconTile(systemImage: "doc.plaintext", color: .orange)) {
+                EmptyView()
+            }
+            ForEach(sites, id: \.self) { site in
+                HStack(spacing: 10) {
+                    Text(site)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 12)
+                    Button { model.reader.removeAlwaysUseReader(site: site) } label: { Image(systemName: "trash") }
+                        .buttonStyle(.borderless)
+                        .darniHelp("Stop using Reader by itself on \(site)")
+                        .accessibilityLabel("Remove \(site)")
+                }
+                .padding(.horizontal, SettingsMetrics.rowInset)
+                .frame(minHeight: SettingsMetrics.rowHeight)
+            }
+        }
     }
 }

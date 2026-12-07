@@ -96,12 +96,75 @@ extension BrowserViewModel {
                                      pauses: [Duration] = ReaderScripts.lookAgainAfter) async {
         await waitForLookInProgress(forPage: id, engine: engine)
         await lookForReaderArticle(forPage: id, engine: engine)
+        readerLookEnded(forShownPage: id, engine: engine)
         for pause in pauses {
             guard !Task.isCancelled, !engine.isLoading, reader.wantsLook(for: id, url: engine.currentURL) else { return }
             try? await Task.sleep(for: pause)
             guard !Task.isCancelled else { return }
             await lookForReaderArticle(forPage: id, engine: engine)
+            readerLookEnded(forShownPage: id, engine: engine)
         }
+    }
+
+    /// After a look at the page the address field shows (only a shown page's
+    /// field looks): an article on a site with "Always use Reader" opens in
+    /// Reader; any other article may show the one-time hint.
+    @MainActor
+    func readerLookEnded(forShownPage id: UUID, engine: any WebEngine) {
+        guard !Task.isCancelled, !engine.isLoading, readerButtonState(forPage: id, engine: engine) == .available else { return }
+        if openReaderByItselfIfAlways(forPage: id, engine: engine) { return }
+        showReaderButtonHintIfFirst()
+    }
+
+    // MARK: Always use Reader on a site
+
+    /// Opens the page's reader with no click when its site has "Always use Reader",
+    /// unless the person left this page's reader at this address. True when it opens.
+    @discardableResult
+    func openReaderByItselfIfAlways(forPage id: UUID, engine: any WebEngine) -> Bool {
+        guard !reader.isShowing(id), !reader.opening.contains(id),
+              reader.availability(for: id, url: engine.currentURL) == .article,
+              reader.opensByItself(tabID: id, url: engine.currentURL) else { return false }
+        return openReader(pageID: id, automatic: true)
+    }
+
+    /// The quick menu's switch can be offered: the reader is on a web page, not in a private window.
+    /// A private window never adds a site (the rule names it, and lasts).
+    func canSetAlwaysUseReader(forPage id: UUID?) -> Bool {
+        guard let id, let url = reader.mounted(for: id)?.article.sourceURL, ReaderSiteRules.siteKey(for: url) != nil else { return false }
+        return !isPrivatePage(id)
+    }
+
+    func alwaysUsesReader(forPage id: UUID?) -> Bool {
+        reader.alwaysUsesReader(for: id.flatMap { reader.mounted(for: $0)?.article.sourceURL })
+    }
+
+    func setAlwaysUseReader(_ on: Bool, forPage id: UUID) {
+        guard canSetAlwaysUseReader(forPage: id) else { return }
+        reader.setAlwaysUseReader(on, forReaderOf: id)
+    }
+
+    /// The site the reader's switch names ("example.com").
+    func readerSiteName(forPage id: UUID?) -> String? {
+        ReaderSiteRules.siteKey(for: id.flatMap { reader.mounted(for: $0)?.article.sourceURL })
+    }
+
+    private func isPrivatePage(_ id: UUID) -> Bool {
+        if privateTab(withID: id) != nil { return true }
+        return readerEngine(forPage: id)?.pagePrompts.privateSession != nil
+    }
+
+    // MARK: The one-time hint
+
+    static let readerHintMessage = "This page can open in Reader: the page icon beside the address, or ⌥⌘R."
+    static let readerHintDuration: TimeInterval = 8
+
+    /// The first time a page that reads as an article is shown on this Mac:
+    /// a Darni toast says where Reader is. Never again after that.
+    func showReaderButtonHintIfFirst() {
+        guard !reader.buttonHint.wasShown else { return }
+        reader.buttonHint.markShown()
+        showToast(Self.readerHintMessage, systemImage: "doc.plaintext", keycaps: ["⌥⌘R"], duration: Self.readerHintDuration)
     }
 
     /// The longest one look can take: its first ask and the asks after it, each with its time limit,
@@ -167,10 +230,18 @@ extension BrowserViewModel {
             closeReader(pageID: pageID)
             return
         }
+        openReader(pageID: pageID, automatic: false)
+    }
+
+    /// Opens the page's reader. `automatic`: "Always use Reader" opened it, so
+    /// a page with no article to show says nothing (the person asked for nothing).
+    /// False when it does not start (already open or opening, or the page is loading).
+    @discardableResult
+    func openReader(pageID: UUID, automatic: Bool) -> Bool {
         // Already on its way (the page may be loading its pictures): a second press changes nothing.
-        guard !reader.opening.contains(pageID) else { return }
+        guard !reader.opening.contains(pageID), !reader.isShowing(pageID) else { return false }
         guard let engine = readerEngine(forPage: pageID), let evaluator = engine as? any ReaderScriptEvaluating,
-              let url = engine.currentURL, !engine.isLoading else { return }
+              let url = engine.currentURL, !engine.isLoading else { return false }
         let images = readerImageMode(forPage: pageID, engine: engine)
         let lazyPictures = readerAsksForLazyPictures(forPage: pageID, engine: engine)
         Task { @MainActor [weak self] in
@@ -180,19 +251,25 @@ extension BrowserViewModel {
                                            askingForLazyPictures: lazyPictures, currentURL: { engine.currentURL }) { [weak self] link, inNewTab in
                     self?.openReaderLink(link, fromPage: pageID, inNewTab: inNewTab)
                 }
-            } catch ReaderCenter.OpenError.noArticle {
-                self.showToast("No article to show in the reader", systemImage: "doc.plaintext")
             } catch ReaderCenter.OpenError.abandoned, ReaderCenter.OpenError.alreadyOpening {
                 // The tab is gone or shows another page, or its reader is already on its way: nothing to tell anyone.
+            } catch _ where automatic {
+                // Nobody asked: the page stays as it is, its button there to try.
+            } catch ReaderCenter.OpenError.noArticle {
+                self.showToast("No article to show in the reader", systemImage: "doc.plaintext")
             } catch {
                 self.showToast("The reader could not open this page", systemImage: "doc.plaintext")
             }
         }
+        return true
     }
 
     /// Leaves the reader: the page is as it was left, and takes the keyboard back.
+    /// On a site with "Always use Reader" the reader stays closed for this page
+    /// until it goes somewhere else.
     func closeReader(pageID: UUID) {
-        guard reader.isShowing(pageID) else { return }
+        guard let session = reader.session(for: pageID) else { return }
+        reader.noteLeftByPerson(tabID: pageID, url: session.article.sourceURL)
         reader.close(tabID: pageID)
         (readerEngine(forPage: pageID) as? PageFocusing)?.focusPage()
     }

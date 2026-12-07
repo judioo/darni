@@ -172,7 +172,6 @@ struct LittleArcSpacePickerView: View {
         let rows = LittleArcSpacePicker.rows(for: sections, query: query)
         // One highlight, as in a menu: the keys and the pointer both move it.
         let current = LittleArcSpacePicker.highlight(moved ?? initialHighlight, in: rows)
-        let shape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
         ScrollViewReader { proxy in
             VStack(spacing: 0) {
                 searchRow(current: current)
@@ -186,13 +185,7 @@ struct LittleArcSpacePickerView: View {
                 .frame(height: Self.listHeight(for: rows, maxHeight: maxHeight))
             }
             .frame(width: Self.width)
-            .clipShape(shape)
-            .background {
-                shape.fill(.regularMaterial)
-                    .overlay(shape.fill(surface.opacity(0.9)))
-                    .shadow(color: .black.opacity(dark ? 0.5 : 0.22), radius: 16, y: 6)
-            }
-            .overlay(shape.strokeBorder(dark ? Color.white.opacity(0.14) : Color.black.opacity(0.12), lineWidth: 0.5))
+            .darniMenuSurface(cornerRadius: Self.cornerRadius, shadow: Self.shadow)
             .littleArcPart(.picker)
             .onExitCommand(perform: close)
             .onKeyPress(.upArrow) { move(-1, from: current, in: rows, proxy) }
@@ -211,10 +204,8 @@ struct LittleArcSpacePickerView: View {
         return .handled
     }
 
-    /// The panel's own colour over the material: near white, or a dark grey.
-    private var surface: Color {
-        dark ? Color(red: 0.16, green: 0.16, blue: 0.18) : Color(red: 0.985, green: 0.985, blue: 0.995)
-    }
+    /// The panel's shadow, from its shape only (`DarniMenuSurface`).
+    static let shadow = DarniMenuSurface.Shadow(lightOpacity: 0.22, darkOpacity: 0.5, radius: 16, y: 6)
 
     private func searchRow(current: Space.ID?) -> some View {
         HStack(spacing: 0) {

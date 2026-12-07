@@ -212,7 +212,13 @@ class Fixture(BaseHTTPRequestHandler):
     auth_seen = set()
     link_referrers = []
 
+    # The site_data kind (security C5): every request the fixture is asked, with its Host. None
+    # while another kind runs.
+    site_data_requests = None
+
     def do_GET(self):
+        if Fixture.site_data_requests is not None:
+            Fixture.site_data_requests.append((self.path, self.headers.get("Host", "")))
         if self.path == "/link-result":
             Fixture.link_referrers.append(self.headers.get("Referer", ""))
         if self.path.startswith("/auth/"):
@@ -452,6 +458,9 @@ class Fixture(BaseHTTPRequestHandler):
             mime = "text/html"
         elif self.path.split("?")[0] == "/sd-page":
             body = SITE_DATA_PAGE
+            mime = "text/html"
+        elif self.path == "/sd-frame":
+            body = SITE_DATA_FRAME
             mime = "text/html"
         elif self.path == "/sd-cached":
             SITE_DATA_SERIAL[0] += 1
@@ -1425,12 +1434,27 @@ DARK_PAGES = {
 # reload after Clear Cookies would set it again); setCookie() does, once. state() says whether the
 # page sees its cookie and reads /sd-cached twice: the fixture numbers each answer and lets the
 # cache keep it for an hour, so the same number twice is a cache hit and a new number means the
-# entry was cleared. The title names the load (the query).
+# entry was cleared. Every page embeds a localhost frame (a third party on 127.0.0.1's pages): on
+# "set" it sets a partitioned (CHIPS) cookie, kept under the page's site as top-level site, and it
+# posts what it sees of its cookies at load and on "read" (security C1). The title names the load.
 SITE_DATA_PAGE = b"""<!doctype html><html><head><script>document.title = 'sd-ready-' + location.search.slice(1);
+let frameCookie = null;
+addEventListener('message', e => { if (e.source === frames[0]) frameCookie = String(e.data); });
 function setCookie() { document.cookie = 'sd=1; path=/; max-age=600'; return {set: true}; }
 function read() { const x = new XMLHttpRequest(); x.open('GET', '/sd-cached', false); x.send(); return x.responseText; }
 function state() { const serial = read(); return {cookie: document.cookie.split('; ').includes('sd=1'), serial: serial, again: read()}; }
-</script></head><body><p>site data fixture</p></body></html>"""
+function tellFrame(what) { frameCookie = null; frames[0].postMessage(what, '*'); return {sent: what}; }
+function chipsState() { return {ready: frameCookie !== null, chips: (frameCookie || '').split('; ').includes('chips=1')}; }
+</script></head><body><p>site data fixture</p>
+<script>document.write('<iframe src="http://localhost:' + location.port + '/sd-frame"></iframe>');</script></body></html>"""
+SITE_DATA_FRAME = b"""<!doctype html><html><head><script>
+function tell() { parent.postMessage(document.cookie, '*'); }
+addEventListener('message', e => {
+  if (e.data === 'set') document.cookie = 'chips=1; Secure; SameSite=None; Partitioned; Path=/; Max-Age=600';
+  tell();
+});
+addEventListener('load', tell);
+</script></head><body>frame</body></html>"""
 SITE_DATA_SERIAL = [0]
 
 def quiet_local_state(user_data_dir):
@@ -1885,6 +1909,7 @@ def main():
                 lsof.kind = kind
             ran_kinds.append(kind)
             Fixture.suggest_probe = kind == "no_suggest"
+            Fixture.site_data_requests = [] if kind == "site_data" else None
             Fixture.suggest_requests = []
             # Security (PRE-tab-117): no IPv6 route to the probe address, or the kind is not started.
             route = ipv6_probe_route()
@@ -2134,6 +2159,18 @@ def main():
                                      f"ReArcEngineAllowTestSwitches, or it may reach the outside network; {log}")
                 assert result.returncode == 0, f"{kind}: rc={result.returncode}; {log}"
                 print(f"{kind} phase={phase} PASS ({log})", flush=True)
+                if kind == "site_data":
+                    # Security C5: the clears and the connection call ask nothing of their own. Every
+                    # request is one of the pages' own loads (the page, its frame, the numbered file,
+                    # the icon a page asks for), from the two fixture hosts.
+                    import re as _re
+                    own = _re.compile(r"^/(sd-page\?\d+|sd-frame|sd-cached|favicon\.ico)$")
+                    hosts = {f"127.0.0.1:{server.server_port}", f"localhost:{server.server_port}"}
+                    other = [(path, host) for path, host in Fixture.site_data_requests if not own.match(path) or host not in hosts]
+                    assert not other, f"site_data: requests that are not the pages' own: {other[:10]}"
+                    cached = sum(1 for path, _ in Fixture.site_data_requests if path == "/sd-cached")
+                    print(f"site_data: {len(Fixture.site_data_requests)} fixture request(s), all the pages' own "
+                          f"({cached} of the numbered file); no request of the engine's own PASS", flush=True)
                 if (env.get("REARC_OTR_SKIP_SHUTDOWN") or env.get("REARC_NO_SUGGEST_SKIP_SHUTDOWN")) and not wait_for_netlog(netlog):
                     print(f"{kind}: the net log was not finished within 10 s; its whole events are audited", flush=True)
                 outside = audit_netlog(netlog, f"{kind}{suffix}")

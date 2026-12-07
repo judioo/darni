@@ -135,7 +135,7 @@ extension BrowserViewModel {
     func dismissCaptureResult() {
         guard let result = pageCaptureResult else { return }
         pageCaptureResult = nil
-        if !result.handedOut { try? FileManager.default.removeItem(at: Self.captureShareFolder(result)) }
+        if !result.handedOut { try? FileManager.default.removeItem(at: captureShareFolder(result)) }
     }
 
     /// Browser window `window` draws the capture: the window it was taken in,
@@ -202,11 +202,7 @@ extension BrowserViewModel {
 
     func copyCaptureResult() {
         guard let result = pageCaptureResult else { return }
-        let item = NSPasteboardItem()
-        item.setData(result.png, forType: .png)
-        if let tiff = NSImage(data: result.png)?.tiffRepresentation { item.setData(tiff, forType: .tiff) }
-        capturePasteboard.clearContents()
-        capturePasteboard.writeObjects([item])
+        writeCapture(png: result.png, to: capturePasteboard)
         showToast("Copied", systemImage: "doc.on.doc")
         dismissCaptureResult()
     }
@@ -229,7 +225,7 @@ extension BrowserViewModel {
     /// own, handed to the service. Markup's edited picture replaces the capture.
     func shareCaptureResult(_ service: CaptureShareService) {
         guard var result = pageCaptureResult else { return }
-        let folder = Self.captureShareFolder(result)
+        let folder = captureShareFolder(result)
         let file = folder.appendingPathComponent(CaptureFileName.suggested(title: result.record.sourceTitle, date: result.record.createdAt))
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -308,10 +304,9 @@ extension BrowserViewModel {
             showToast("Sent to \(title)", systemImage: "scribble.variable")
         case .space(let spaceID, let name):
             guard store.space(withID: spaceID) != nil else { return }
-            let document = EaselDocumentOps.emptyEasel(title: record.sourceTitle.isEmpty ? "Untitled Easel" : record.sourceTitle)
-            easelStore.create(document)
-            store.addEaselSidebarItem(documentID: document.id, spaceID: spaceID)
-            insertCapture(record, intoEasel: document.id, select: false)
+            guard let ref = createEasel(title: record.sourceTitle.isEmpty ? "Untitled Easel" : record.sourceTitle,
+                                        in: spaceID, select: false) else { return }
+            insertCapture(record, intoEasel: ref.easelDocumentID, select: false)
             showToast("Sent to \(name)", systemImage: "square.stack")
         }
         dismissCaptureResult()
@@ -323,11 +318,17 @@ extension BrowserViewModel {
         (result.window ?? store.keyWindowID).flatMap(openBrowserWindow)
     }
 
-    /// One folder per capture in the temporary directory, for share services.
-    static func captureShareFolder(_ result: PageCaptureResult) -> URL {
-        FileManager.default.temporaryDirectory
-            .appendingPathComponent("Darni-Capture", isDirectory: true)
-            .appendingPathComponent(result.id.uuidString, isDirectory: true)
+    /// One folder per capture, for share services (`CaptureShareFolders`).
+    func captureShareFolder(_ result: PageCaptureResult) -> URL {
+        CaptureShareFolders.folder(for: result.id, root: captureShareRoot)
+    }
+
+    /// Copies handed out a day ago or more go: at launch off the main
+    /// thread, at quit before it returns (`waiting`).
+    func sweepCaptureShareFolders(waiting: Bool) {
+        let root = captureShareRoot, now = captureClock()
+        let sweep = { _ = CaptureShareFolders.sweep(root: root, now: now) }
+        if waiting { sweep() } else { DispatchQueue.global(qos: .utility).async(execute: sweep) }
     }
 
     /// PNG bytes from what a share service returns.

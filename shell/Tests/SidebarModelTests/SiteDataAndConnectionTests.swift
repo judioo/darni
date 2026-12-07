@@ -212,4 +212,28 @@ final class SiteDataAndConnectionTests: XCTestCase {
         XCTAssertFalse(bare.hasCertificate)
         XCTAssertEqual(info(.secure, certificate: SiteCertificateSummary(subject: "a.example", issuer: "")).lines.map(\.label), ["Issued to"])
     }
+
+    /// Security C2: Chromium's verdict first. A page whose certificate the engine found fault
+    /// with (the person went past the warning) is never called secure, whatever the security
+    /// state says, and the panel says why above Show Certificate…, whose viewer is macOS's check.
+    func testACertificateTheEngineRejectedIsNeverSecureAndIsSaidAboveShowCertificate() {
+        for verdict in [SiteControlCenter.Connection.secure, .insecure, .dangerous, .unknown] {
+            XCTAssertEqual(SiteControlCenter.connection(verdict, certificateError: true), .dangerous)
+            XCTAssertEqual(SiteControlCenter.connection(verdict, certificateError: false), verdict)
+        }
+        let rejected = info(.secure, certificate: SiteCertificateSummary(subject: "secure.example", issuer: "Some CA"),
+                            protocolName: "TLS 1.3", certificateError: true)
+        XCTAssertEqual(rejected.title, "This site is not safe")
+        XCTAssertTrue(rejected.detail.contains("its certificate was not accepted"))
+        XCTAssertTrue(rejected.isWarning)
+        XCTAssertEqual(rejected.symbol, "exclamationmark.octagon.fill")
+        XCTAssertEqual(rejected.certificateWarning, SiteControlCenter.certificateErrorWarning)
+        XCTAssertTrue(rejected.hasCertificate, "the chain can still be looked at")
+        for words in [rejected.title, rejected.detail, rejected.certificateWarning ?? ""] {
+            XCTAssertFalse(words.lowercased().contains("is secure"), words)
+            XCTAssertFalse(words.contains("Secure"), words)
+        }
+        XCTAssertTrue(SiteControlCenter.certificateErrorWarning.contains("Darni did not accept"))
+        XCTAssertNil(info(.secure).certificateWarning, "no warning without an error")
+    }
 }

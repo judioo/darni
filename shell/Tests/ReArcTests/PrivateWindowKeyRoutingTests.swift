@@ -45,7 +45,10 @@ private final class RoutedEngine: WebEngine, PageSelectionReading {
     func makeView() -> AnyView { AnyView(Color.clear) }
     func installBoosts(_ entries: [BoostRuntimeEntry]) {}
     func refreshBoostsOnPage() {}
-    func captureSnapshot(scope: CaptureScope) async throws -> Data { Data() }
+    func captureSnapshot(scope: CaptureScope) async throws -> Data {
+        calls.append("snapshot")
+        return Data()
+    }
     func selectedText() async -> String? { nil }
     func scrollSelectionIntoView() async -> Bool {
         calls.append("jump")
@@ -395,6 +398,35 @@ final class PrivateWindowKeyRoutingTests: XCTestCase {
         f.browserHost.addChildWindow(stray, ordered: .above)
         addTeardownBlock { @MainActor [host = f.browserHost] in host.removeChildWindow(stray) }
         XCTAssertNil(model.keyPrivateWindow, "a browser window's popover is a browser window's")
+    }
+
+    // MARK: Capture
+
+    /// Security's rule (review of aac560107..381302a90): a private page is
+    /// never area-captured. Capture works from the browser windows' store,
+    /// and a private tab is not in it. Its menu items are off while a private
+    /// window has the keyboard (below). Whatever way a capture is started
+    /// then, the private page is never read and never shown in a capture.
+    func testAPrivatePageIsNeverAreaCaptured() throws {
+        let f = fixture()
+        let model = f.model
+        makePrivateKey(f)
+        let privateTab = f.window.selectedTabID
+        XCTAssertNil(model.store.tab(withID: privateTab), "a private tab is not in the store capture reads")
+        XCTAssertFalse(try item("Capture", in: ShellMenus.capture(model)).isEnabledNow)
+
+        // Named with the private window's sidebar, and with no window (the command bar's way).
+        for start in [{ model.beginPageCapture(in: f.window.sidebarID) }, { model.executeCommand(.captureAreaOrElement, commandID: nil) }] {
+            _ = start()
+            if let session = model.pageCaptureSession {
+                XCTAssertNotEqual(session.tabID, privateTab)
+                XCTAssertNotNil(model.store.tab(withID: session.tabID), "only a browser window's tab")
+            }
+            XCTAssertNil(model.pageCaptureResult)
+            model.cancelPageCapture()
+        }
+        XCTAssertFalse(f.engine.calls.contains("snapshot"), "the private page was never read")
+        XCTAssertTrue(model.store.captures.isEmpty)
     }
 
     // MARK: The menu bar
