@@ -426,9 +426,9 @@ final class Wave26ShellTests: XCTestCase {
         XCTAssertEqual(model.store.boostsMatchingPage(url).first?.1.enabled, !boost.1.enabled)
         XCTAssertTrue(model.store.boostsMatchingPage(URL(string: "about:blank")!).isEmpty)
 
-        model.zoom(.zoomIn, engine: engine)
+        model.stepZoom(.zoomIn, on: engine)
         XCTAssertEqual(engine.zoomFactor, PageZoom.factor(after: .zoomIn, from: 1), accuracy: PageZoom.tolerance)
-        model.zoom(.reset, engine: engine)
+        model.stepZoom(.reset, on: engine)
         XCTAssertTrue(PageZoom.isDefault(engine.zoomFactor))
 
         // A page that never loaded is no site's page yet: nothing is cleared for the address it was asked for.

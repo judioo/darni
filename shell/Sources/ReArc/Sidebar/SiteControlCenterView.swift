@@ -3,11 +3,6 @@ import SwiftUI
 import SidebarModel
 
 extension BrowserViewModel {
-    /// Zoom for a page, whichever window it is in.
-    func zoom(_ step: PageZoom.Step, engine: any WebEngine) {
-        engine.setZoomFactor(PageZoom.factor(after: step, from: engine.zoomFactor))
-    }
-
     /// The command bar's Site Controls: the key window's URL field opens its panel.
     func showSiteControlCenter() {
         siteControlCenterRequest += 1
