@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import XCTest
 @testable import ReArc
 @testable import SidebarModel
@@ -40,6 +41,8 @@ final class ClearForgetsClosedTabsShellTests: XCTestCase {
         )
         let suite = "darni-cl01-clear-\(UUID().uuidString)"
         model.clearPreferences = ClearBrowsingDataPreferences(defaults: UserDefaults(suiteName: suite)!)
+        // The reader's Always use Reader sites, which a clear may take, in the same scratch domain.
+        model.reader = ReaderCenter(defaults: UserDefaults(suiteName: suite)!)
         addTeardownBlock { UserDefaults().removePersistentDomain(forName: suite) }
         model.tabUnloadDefaults = UserDefaults(suiteName: "darni-cl01-\(UUID().uuidString)")!
         model.externalLinkDefaults = UserDefaults(suiteName: "darni-cl01-links-\(UUID().uuidString)")!
@@ -372,5 +375,154 @@ final class ClearForgetsClosedTabsShellTests: XCTestCase {
 
         XCTAssertNil(store.image(for: URL(string: "https://mine.test/")!))
         XCTAssertNotNil(store.image(for: URL(string: "https://open.test/")!))
+    }
+
+    // MARK: Also clear Always use Reader sites (security's should, 2026-12-07; iOS 7e's "Also clear site settings")
+
+    private let sepia = ReaderAppearance(font: .sans, size: 6, width: .wide, theme: .sepia)
+
+    /// Two sites set to Always use Reader, one with a look of its own, as Reader's quick menu sets them.
+    private func seedReaderSites(_ model: BrowserViewModel) {
+        for url in ["https://news.example/one", "https://www.daily.example/two"] {
+            let page = UUID()
+            model.reader.show(ReaderArticle(sourceURL: URL(string: url)!, title: "Story", siteName: "News", body: []), tabID: page) { _, _ in }
+            model.reader.setAlwaysUseReader(true, forReaderOf: page)
+            model.reader.setLook(sepia, forReaderOf: page)
+            model.reader.close(tabID: page)
+        }
+        XCTAssertEqual(model.reader.siteRules.sites, ["daily.example", "news.example"])
+    }
+
+    private func storedReaderSites(_ model: BrowserViewModel) -> [String] {
+        ReaderSiteRuleStore(defaults: model.clearPreferences.defaults).load().sites
+    }
+
+    func testClearBrowsingDataAlsoClearsTheReaderSitesAndTheirLooksByDefault() throws {
+        let fixture = try makeFixture()
+        let model = fixture.model
+        seedReaderSites(model)
+        XCTAssertTrue(model.clearPreferences.clearsReaderSites(for: fixture.personal), "on unless turned off")
+        XCTAssertEqual(storedReaderSites(model), ["daily.example", "news.example"])
+
+        model.openBrowserPage(.clearBrowsingData)
+
+        XCTAssertTrue(model.reader.siteRules.isEmpty)
+        XCTAssertEqual(model.lastBrowsingDataClear?.readerSites, 2)
+        XCTAssertNil(model.clearPreferences.defaults.object(forKey: ReaderSiteRuleStore.key), "nothing of them is left in the defaults")
+        XCTAssertFalse(model.reader.opensByItself(tabID: UUID(), url: URL(string: "https://news.example/three")))
+        XCTAssertEqual(model.reader.look(forPageAt: URL(string: "https://news.example/three")), model.reader.appearance,
+                       "the site's look went with it")
+    }
+
+    func testWithItsTickOffAClearKeepsTheReaderSites() throws {
+        let fixture = try makeFixture()
+        let model = fixture.model
+        seedReaderSites(model)
+        model.clearPreferences.setClearsReaderSites(false, for: fixture.personal)
+
+        model.openBrowserPage(.clearBrowsingData)
+
+        XCTAssertEqual(model.reader.siteRules.sites, ["daily.example", "news.example"])
+        XCTAssertEqual(storedReaderSites(model), ["daily.example", "news.example"])
+        XCTAssertEqual(model.reader.look(forPageAt: URL(string: "https://news.example/")), sepia)
+        XCTAssertEqual(model.lastBrowsingDataClear?.readerSites, 0)
+        XCTAssertEqual(model.store.closedTabStack.records.map(\.tab.title), ["theirs.test"], "the rest of the clear happens")
+    }
+
+    /// The tick is each profile's, as the Archive's; the list is the Mac's, so the clear of a
+    /// profile whose tick is on takes all of it.
+    func testTheTickIsEachProfilesAndTheListIsTheMacs() throws {
+        let fixture = try makeFixture()
+        let model = fixture.model
+        seedReaderSites(model)
+        model.clearPreferences.setClearsReaderSites(false, for: fixture.work)
+
+        model.openBrowserPage(.clearBrowsingData, inStorageOf: fixture.work)
+        XCTAssertEqual(model.reader.siteRules.sites.count, 2, "Work's tick is off")
+
+        model.openBrowserPage(.clearBrowsingData, inStorageOf: fixture.personal)
+        XCTAssertTrue(model.reader.siteRules.isEmpty, "Personal's tick is on: every site goes")
+    }
+
+    func testTheTickIsOnByDefaultAndKeptForEachProfileAcrossLaunches() throws {
+        let suite = "darni-reader-clear-tick-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let personal = UUID(), work = UUID()
+        let preferences = ClearBrowsingDataPreferences(defaults: defaults)
+        XCTAssertTrue(preferences.clearsReaderSites(for: personal))
+        preferences.setClearsReaderSites(false, for: work)
+        XCTAssertTrue(preferences.clearsArchive(for: work), "the Archive's tick is its own")
+        let reread = ClearBrowsingDataPreferences(defaults: defaults)
+        XCTAssertFalse(reread.clearsReaderSites(for: work))
+        XCTAssertTrue(reread.clearsReaderSites(for: personal))
+        reread.setClearsReaderSites(true, for: work)
+        XCTAssertTrue(ClearBrowsingDataPreferences(defaults: defaults).clearsReaderSites(for: work))
+    }
+
+    func testFromAPrivateWindowItIsItsProfilesTick() throws {
+        let fixture = try makeFixture()
+        let model = fixture.model
+        seedReaderSites(model)
+        let window = model.openPrivateWindow(parentProfileID: fixture.work, engine: PlainEngine(url: URL(string: "https://private.test/")!),
+                                             url: URL(string: "https://private.test/")!, opening: .page)
+        defer { model.privateWindowClosed(window.id) }
+
+        model.clearPreferences.setClearsReaderSites(false, for: fixture.work)
+        model.openBrowserPage(.clearBrowsingData, fromPrivateWindow: window)
+        XCTAssertEqual(model.reader.siteRules.sites.count, 2, "Work's tick is off")
+
+        model.clearPreferences.setClearsReaderSites(true, for: fixture.work)
+        model.openBrowserPage(.clearBrowsingData, fromPrivateWindow: window)
+        XCTAssertTrue(model.reader.siteRules.isEmpty, "Work's tick is on")
+    }
+
+    func testClearCommandBarHistoryLeavesTheReaderSites() throws {
+        let fixture = try makeFixture()
+        let model = fixture.model
+        seedReaderSites(model)
+        XCTAssertNil(model.executeCommand(.clearCommandBarHistory, commandID: nil))
+        XCTAssertEqual(model.reader.siteRules.sites, ["daily.example", "news.example"], "its name says history, and it asks nothing")
+        XCTAssertEqual(model.lastBrowsingDataClear?.readerSites, 0)
+    }
+
+    func testSettingsSayWhatTheReaderTickClears() {
+        XCTAssertEqual(ClearBrowsingDataText.alsoClearReaderSites, "Also clear Always use Reader sites")
+        XCTAssertEqual(ClearBrowsingDataText.keeps(clearingArchive: true, clearingReaderSites: false),
+                       ClearBrowsingDataText.keeps(clearingArchive: true))
+        let both = ClearBrowsingDataText.keeps(clearingArchive: false, clearingReaderSites: true)
+        XCTAssertEqual(both, ClearBrowsingDataText.keeps + " " + ClearBrowsingDataText.readerSitesCleared)
+        XCTAssertTrue(both.contains("for every profile on this Mac"), "the list is the Mac's: the line says a profile's clear takes it all")
+        for text in [ClearBrowsingDataText.alsoClearReaderSites, ClearBrowsingDataText.readerSitesCleared] {
+            XCTAssertFalse(text.contains("—") || text.contains(";"), "Darni copy: \(text)")
+        }
+        let preferences = ClearBrowsingDataPreferences(defaults: UserDefaults(suiteName: "darni-reader-clear-text-\(UUID().uuidString)")!)
+        let profile = UUID()
+        XCTAssertTrue(preferences.keepsText(for: profile).hasSuffix(ClearBrowsingDataText.readerSitesCleared))
+        preferences.setClearsReaderSites(false, for: profile)
+        XCTAssertFalse(preferences.keepsText(for: profile).contains("Always use Reader"))
+    }
+
+    func testTheTickInSettingsTurnsTheProfilesChoice() throws {
+        let fixture = try makeFixture()
+        let model = fixture.model
+        let host = NSHostingView(rootView: ClearReaderSitesTick(model: model, profileID: fixture.work).frame(width: 400))
+        host.sizingOptions = []
+        let window = OffscreenWindow(contentRect: NSRect(x: -30000, y: -30000, width: 420, height: 60),
+                                     styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        AccessibilityTree.setAssistiveClient(true)
+        defer {
+            AccessibilityTree.setAssistiveClient(false)
+            window.close()
+        }
+        host.layoutSubtreeIfNeeded()
+        _ = host.accessibilityChildren()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        let tick = try XCTUnwrap(AccessibilityTree.element(labelled: ClearBrowsingDataText.alsoClearReaderSites, in: host, maxDepth: 20))
+        XCTAssertEqual(tick.accessibilityPerformPress?(), true)
+        XCTAssertFalse(model.clearPreferences.clearsReaderSites(for: fixture.work))
+        XCTAssertTrue(model.clearPreferences.clearsReaderSites(for: fixture.personal), "another profile's tick is its own")
     }
 }

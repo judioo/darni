@@ -184,6 +184,31 @@ struct ClearArchiveTick: View {
     }
 }
 
+/// "Also clear Always use Reader sites" under Clear Browsing Data, beside the
+/// Archive's tick, for this profile's (or container's) clear.
+struct ClearReaderSitesTick: View {
+    let model: BrowserViewModel
+    let profileID: Profile.ID
+
+    var body: some View {
+        Toggle(ClearBrowsingDataText.alsoClearReaderSites, isOn: Binding(
+            get: { model.clearPreferences.clearsReaderSites(for: profileID) },
+            set: { model.clearPreferences.setClearsReaderSites($0, for: profileID) }
+        ))
+        .toggleStyle(.checkbox)
+        .font(.system(size: 13))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, SettingsMetrics.rowInset)
+    }
+}
+
+extension ClearBrowsingDataPreferences {
+    /// The line under Clear Browsing Data for a profile's ticks.
+    func keepsText(for profileID: Profile.ID) -> String {
+        ClearBrowsingDataText.keeps(clearingArchive: clearsArchive(for: profileID), clearingReaderSites: clearsReaderSites(for: profileID))
+    }
+}
+
 /// Plain text between boxes (Links' and Profiles' introductions).
 struct SettingsIntro: View {
     let text: String

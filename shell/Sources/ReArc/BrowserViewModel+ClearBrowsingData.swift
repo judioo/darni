@@ -46,6 +46,13 @@ enum BrowsingDataClearScope: Equatable {
 /// any clear, the icons of hosts nothing in the sidebar names go from
 /// `Favicons/`.
 ///
+/// With "Also clear Always use Reader sites" (on by default, per profile, as
+/// iOS's "Also clear site settings", 7e), and only on Clear Browsing Data: the
+/// sites set to Always use Reader and their Reader looks
+/// (`rearc.reader.alwaysSites`). The list is kept for every profile on this
+/// Mac, so a profile's clear takes all of it; the tick's note says so. The
+/// command bar's clear never takes it (security's should, 2026-12-07).
+///
 /// Kept, as the person's own lists: open and pinned tabs, folders, Favorites,
 /// Little Darni windows and their archive, and the Archive when its tick is
 /// off or the clear is the command bar's. Settings says so (`ClearBrowsingDataText.keeps(clearingArchive:)`).
@@ -73,6 +80,9 @@ extension BrowserViewModel {
         report.archivedTabs = store.forgetArchivedTabs(where: clearsArchive)
         // Written now, not at the next save: the file holds the addresses too.
         if report.closedTabs + report.archivedTabs > 0 { persistence.flush() }
+        if let profileID = scope.profileID, clearPreferences.clearsReaderSites(for: profileID) {
+            report.readerSites = reader.forgetAllSiteRules()
+        }
         report.copies = SidebarBackup.forgetForClear(besides: persistence.fileURL, ofProfile: scope.profileID,
                                                        clearsArchive: clearsArchive, deletingDamagedCopies: scope == .everyProfile)
         // Icons of hosts nothing in the sidebar names any more.
@@ -103,23 +113,39 @@ extension BrowserViewModel {
 struct BrowsingDataClearReport: Equatable {
     var closedTabs = 0
     var archivedTabs = 0
+    /// Sites that were set to Always use Reader.
+    var readerSites = 0
     /// The copies of the sidebar file: rewritten, damaged ones deleted or left.
     var copies = SidebarBackup.ClearedCopies()
 }
 
-/// "Also clear the Archive", one tick per profile (a container has its own),
-/// on unless the person turned it off. Kept on this Mac, in the app's defaults.
+/// "Also clear the Archive" and "Also clear Always use Reader sites", each one
+/// tick per profile (a container has its own), on unless the person turned it
+/// off. Kept on this Mac, in the app's defaults.
 @Observable
 final class ClearBrowsingDataPreferences {
     static let archiveKeptKey = "rearc.clearBrowsingData.archiveKeptProfiles"
+    static let readerSitesKeptKey = "rearc.clearBrowsingData.readerSitesKeptProfiles"
 
     @ObservationIgnored let defaults: UserDefaults
     /// The profiles whose Archive a clear leaves.
     private(set) var archiveKept: Set<Profile.ID>
+    /// The profiles whose clear leaves the Always use Reader sites.
+    private(set) var readerSitesKept: Set<Profile.ID>
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         archiveKept = Set((defaults.stringArray(forKey: Self.archiveKeptKey) ?? []).compactMap(UUID.init(uuidString:)))
+        readerSitesKept = Set((defaults.stringArray(forKey: Self.readerSitesKeptKey) ?? []).compactMap(UUID.init(uuidString:)))
+    }
+
+    func clearsReaderSites(for profileID: Profile.ID) -> Bool {
+        !readerSitesKept.contains(profileID)
+    }
+
+    func setClearsReaderSites(_ clears: Bool, for profileID: Profile.ID) {
+        if clears { readerSitesKept.remove(profileID) } else { readerSitesKept.insert(profileID) }
+        defaults.set(readerSitesKept.map(\.uuidString).sorted(), forKey: Self.readerSitesKeptKey)
     }
 
     func clearsArchive(for profileID: Profile.ID) -> Bool {

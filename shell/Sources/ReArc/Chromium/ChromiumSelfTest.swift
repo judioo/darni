@@ -2965,7 +2965,18 @@ final class ChromiumSelfTest {
                       && model.websiteDarkMode.sites.choice(forHost: fixtureHost, profile: owner) == .on,
                   "dark mode: the two sites' choices were not kept")
         if model.websiteDarkMode.historyQuery != nil, model.canOpenBrowserPage(.clearBrowsingData) {
+            // Clear Browsing Data also forgets the Always use Reader sites (its tick is on by default).
+            // The reader's sites are in this run's scratch defaults (shellChecks).
+            let readerPage = UUID()
+            model.reader.show(ReaderArticle(sourceURL: URL(string: "https://reader-clear.example/story")!, title: "Clear",
+                                            siteName: "Clear", body: []), tabID: readerPage) { _, _ in }
+            model.reader.setAlwaysUseReader(true, forReaderOf: readerPage)
+            model.reader.close(tabID: readerPage)
+            try check(!model.reader.siteRules.isEmpty, "reader clear: the scratch rule was not kept")
             model.openBrowserPage(.clearBrowsingData)
+            try check(model.reader.siteRules.isEmpty && (model.lastBrowsingDataClear?.readerSites ?? 0) >= 1,
+                      "reader clear: Clear Browsing Data left the Always use Reader sites \(model.reader.siteRules.sites)")
+            log("PASS reader clear: opening Clear Browsing Data forgot the Always use Reader sites")
             try await wait("Clear Browsing Data starts the checks of the sites against the history", timeout: 20) {
                 model.websiteDarkMode.historyPagesForTesting.values.contains(owner) && model.websiteDarkMode.historyTimerIsRunning
             }
