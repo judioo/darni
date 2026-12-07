@@ -895,7 +895,6 @@ final class BrowserViewModel {
     var lastCapturePreview: CaptureRecord?
     /// Capture's drag-or-click overlay, while it is up.
     var pageCaptureSession: PageCaptureSession?
-    var captureErrorMessage: String?
 
     /// Cmd+F bar; targets one page at a time.
     let findBar = FindBarModel()

@@ -8619,6 +8619,65 @@ extension ChromiumSelfTest {
         try check(portrait.width > full.width && portrait.height > full.height, "portrait \(portrait.width)x\(portrait.height)")
         log("PASS capture: region \(region.width)x\(region.height) of the \(full.width)x\(full.height) viewport snapshot, "
             + "clicked element <h1> \(element.width)x\(element.height) measured in the editor world, portrait \(portrait.width)x\(portrait.height)")
+
+        // Status names: the shell's table (`EngineStatusName`) against the engine's own, here on
+        // the main thread, where the engine's call is allowed. Everywhere else the shell reads its table.
+        for code in Int32(0)..<Int32(EngineStatusName.names.count) {
+            let engineName = String(cString: ReArcStatusName(code))
+            try check(EngineStatusName.name(code) == engineName, "status \(code) is “\(engineName)” to the engine, “\(EngineStatusName.name(code))” to the shell")
+        }
+        let nextName = String(cString: ReArcStatusName(Int32(EngineStatusName.names.count)))
+        try check(nextName == "internal", "the engine has a status the shell's table lacks: \(EngineStatusName.names.count) is “\(nextName)”")
+        try check(ReArcStatus(4242).rearcName == "unknown (4242)", "an unknown status is “\(ReArcStatus(4242).rearcName)”")
+
+        // Capture Full Page, as the site controls panel's button runs it (a task of its own
+        // awaiting `performCapture`). A page of 3,000 CSS px comes whole. A page over the
+        // engine's bound for one snapshot (16,384 CSS px a side) is refused: Darni says so in
+        // its toast, adds nothing to the Library, and goes on. Darni 2326 quit there
+        // (2026-12-07): the refusal's text was read off the main thread, where the engine's
+        // status name CHECKs.
+        let capturesBefore = store.captures.count
+        let cssViewportHeight = try XCTUnwrapValue(try await engine.evaluate("innerHeight", in: .page) as? NSNumber, "the viewport's height").doubleValue
+        let pixelsPerCSSPixel = Double(full.height) / cssViewportHeight
+        func pageHeight(_ minimum: String) async throws -> Double {
+            let height = try await engine.evaluate(
+                "(function(){ document.documentElement.style.minHeight = '\(minimum)'; return document.documentElement.scrollHeight; })()", in: .page) as? NSNumber
+            return try XCTUnwrapValue(height, "the page's height").doubleValue
+        }
+        model.toast = nil
+        let wholeHeight = try await pageHeight("3000px")
+        try check(wholeHeight >= 3000 && wholeHeight <= 16384, "the page is \(wholeHeight) CSS px tall")
+        await Task.detached { await model.performCapture(scope: .fullPage) }.value
+        let shown = model.isCapturePreviewPresented
+        model.isCapturePreviewPresented = false
+        try check(store.captures.count == capturesBefore + 1 && shown && model.toast == nil,
+                  "Capture Full Page of a \(wholeHeight) px page: \(store.captures.count - capturesBefore) captures, toast \(model.toast?.message ?? "none")")
+        let whole = try XCTUnwrapValue(model.lastCapturePreview, "the full-page capture")
+        let picture = try XCTUnwrapImage(model.captureFileStore.loadPNG(for: whole), "the full-page picture")
+        model.deleteCapture(whole)
+        try check(whole.scope == .fullPage && picture.height > full.height && picture.width > full.width / 2
+                  && abs(Double(picture.height) - wholeHeight * pixelsPerCSSPixel) <= 4,
+                  "the full-page picture is \(picture.width)x\(picture.height) for \(wholeHeight) CSS px at \(pixelsPerCSSPixel) (viewport \(full.width)x\(full.height))")
+
+        let longHeight = try await pageHeight("20000px")
+        try check(longHeight >= 20000, "the long page is \(longHeight) CSS px tall")
+        do {
+            _ = try await engine.captureSnapshot(scope: .fullPage)
+            throw Failure(description: "the engine captured a \(longHeight) px page in one snapshot: its bound moved, look at CaptureFailure.tooLarge again")
+        } catch let error as ChromiumEngineError {
+            // The error's text off the main thread, as a concurrency thread that caught it reads it.
+            let text = await Task.detached { error.localizedDescription }.value
+            try check(error.captureFailure == .tooLarge && text.hasSuffix("too_large"), "the long page's snapshot failed with “\(text)”")
+        }
+        await Task.detached { await model.performCapture(scope: .fullPage) }.value
+        let longToast = model.toast?.message
+        try check(longToast == CaptureFailure.tooLarge.message(scope: .fullPage) && store.captures.count == capturesBefore && !model.isCapturePreviewPresented,
+                  "Capture Full Page of a \(longHeight) px page: toast \(longToast ?? "none"), \(store.captures.count - capturesBefore) captures")
+        model.toast = nil
+        _ = try await pageHeight("")
+        _ = try await engine.captureSnapshot(scope: .visible)
+        log("PASS capture full page: a \(Int(wholeHeight)) px page comes whole (\(picture.width)x\(picture.height)); a \(Int(longHeight)) px page "
+            + "is refused with Darni's toast (“\(longToast ?? "")”), its error read off the main thread, and the page still captures after")
     }
 
     // MARK: DevTools (ABI 1.40) and client certificates (ABI 1.41)

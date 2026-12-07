@@ -93,6 +93,7 @@ extension BrowserViewModel {
 
     /// The overlay's result: a dragged region, or a click at a point (both as
     /// fractions of the page view).
+    @MainActor
     func completePageCapture(region: CaptureRect?, clickAt point: (x: Double, y: Double)?) async {
         guard let session = pageCaptureSession, let tab = store.tab(withID: session.tabID) else { return }
         pageCaptureSession = nil
@@ -104,7 +105,7 @@ extension BrowserViewModel {
             detail = .element
         }
         guard let fraction else {
-            if point != nil { captureErrorMessage = "Nothing to capture there" }
+            if point != nil { showCaptureProblem("Nothing to capture there") }
             return
         }
         // Let the overlay leave the screen before the page is read.
@@ -114,11 +115,12 @@ extension BrowserViewModel {
             guard let cropped = CaptureImaging.crop(png, to: fraction) else { throw PageCaptureError.imageFailed }
             saveCapture(cropped, from: tab, engine: engine, scope: .visible, detail: detail)
         } catch {
-            captureErrorMessage = error.localizedDescription
+            captureFailed(error, scope: .visible)
         }
     }
 
     /// Capture in Portrait Mode: the visible page on the space's theme.
+    @MainActor
     func capturePortrait() async {
         guard let tab = store.selectedTab else { return }
         let engine = engineHost.engine(for: tab, profileID: profileID(for: tab))
@@ -131,7 +133,7 @@ extension BrowserViewModel {
             }
             saveCapture(framed, from: tab, engine: engine, scope: .visible, detail: .portrait)
         } catch {
-            captureErrorMessage = error.localizedDescription
+            captureFailed(error, scope: .visible)
         }
     }
 
@@ -149,14 +151,13 @@ extension BrowserViewModel {
             lastCapturePreview = record
             isCapturePreviewPresented = true
         } catch {
-            captureErrorMessage = error.localizedDescription
+            captureFailed(error, scope: scope)
         }
     }
 }
 
-enum PageCaptureError: LocalizedError {
+enum PageCaptureError: Error {
     case imageFailed
-    var errorDescription: String? { "The capture could not be made." }
 }
 
 /// PNG cropping and the portrait frame, with CoreGraphics.
