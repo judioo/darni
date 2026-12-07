@@ -53,7 +53,9 @@ final class SiteControlsPanelShellTests: XCTestCase {
         XCTAssertEqual(model.siteControlSettingRows(for: engine, site: site).count, 1)
     }
 
-    func testMoreMenuZoomsAndTogglesTheSitesBoosts() throws {
+    /// On WebKit: the shell clears through the page's data store, and there is no Site
+    /// Settings page. The rest of the menu and what each row does: `SiteControlsMenuShellTests`.
+    func testMoreMenuOnWebKitClearsAndHasNoSiteSettings() throws {
         let model = makeModel()
         let url = URL(string: "https://docs.test/page")!
         let tab = model.store.addTab(kind: .today, title: "Docs", url: url)
@@ -61,21 +63,19 @@ final class SiteControlsPanelShellTests: XCTestCase {
         let engine = model.engineHost.engine(for: tab, profileID: model.profileID(for: tab))
         let site = try XCTUnwrap(SiteControlCenter.site(for: url))
 
-        var menu = model.siteControlsMenu(for: engine, site: site)
-        XCTAssertEqual(menu, [[.zoomLevel(percent: 100), .zoomIn, .zoomOut, .actualSize(enabled: false)], [.clearSiteData]])
-        model.performSiteControlsMenuItem(.zoomIn, engine: engine, site: site)
-        XCTAssertFalse(PageZoom.isDefault(engine.zoomFactor))
-        model.performSiteControlsMenuItem(.actualSize(enabled: true), engine: engine, site: site)
-        XCTAssertTrue(PageZoom.isDefault(engine.zoomFactor))
-
-        model.newBoost()
-        let boost = try XCTUnwrap(model.siteControlBoostRows(for: url).first)
-        menu = model.siteControlsMenu(for: engine, site: site)
-        XCTAssertEqual(menu[1], [.boost(id: boost.id, name: boost.name, enabled: boost.isEnabled), .editBoosts])
-        model.performSiteControlsMenuItem(menu[1][0], engine: engine, site: site)
-        XCTAssertEqual(model.siteControlBoostRows(for: url).first?.isEnabled, !boost.isEnabled)
+        let menu = model.siteControlsMenu(for: engine, site: site)
+        XCTAssertEqual(menu.map { $0.map(\.item) }, [
+            [.clearCache, .clearCookies], [.manageBoosts, .newBoost], [.manageExtensions, .addExtension], [.allSiteSettings],
+        ])
+        let enabled = Set(menu.joined().filter(\.isEnabled).map(\.item))
+        XCTAssertTrue(enabled.isSuperset(of: [.clearCache, .clearCookies, .manageBoosts, .newBoost]))
+        XCTAssertFalse(enabled.contains(.allSiteSettings), "WebKit has no Site Settings page")
+        XCTAssertFalse(menu.joined().contains { $0.item.title.contains("Zoom") })
 
         let footer = model.siteControlsFooter(for: engine)
-        XCTAssertNil(footer.action, "no certificate before a load, and WebKit has no Site Settings page")
+        XCTAssertEqual(footer.title, "Site Info", "no connection before a load")
+        let info = model.siteConnectionInfo(for: engine, site: site)
+        XCTAssertFalse(info.hasCertificate, "and no certificate")
+        XCTAssertEqual(info.lines, [])
     }
 }

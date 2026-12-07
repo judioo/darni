@@ -46,6 +46,11 @@ public enum WebsiteDarkModeSetting: String, CaseIterable, Sendable {
 
 /// "Dark mode on this site" in the site controls: no choice follows the
 /// setting, `on` is dark whatever the setting says, `off` never is.
+///
+/// The row is a switch (the owner, 2026-12-07): it writes a choice only
+/// where the site differs from the setting (`WebsiteDarkMode.choice`). The
+/// two values, and the file they are kept in, are as every build since the
+/// setting wrote them.
 public enum WebsiteDarkModeSiteChoice: String, Codable, Sendable {
     case on, off
 }
@@ -204,6 +209,14 @@ public enum WebsiteDarkMode {
         }
     }
 
+    /// What the row's switch stores for a site turned on or off: nothing
+    /// where that is what the setting already gives the site, else the
+    /// choice. So a site turned on and off again is as it was before: it
+    /// follows the setting, and the row reads as it did.
+    public static func choice(turningOn on: Bool, setting: WebsiteDarkModeSetting, appIsDark: Bool) -> WebsiteDarkModeSiteChoice? {
+        setting.isDark(appIsDark: appIsDark) == on ? nil : (on ? .on : .off)
+    }
+
     /// What the engine is told for a profile (`ReArcProfileSetWebsiteDarkMode`):
     /// whether pages are dark, and the hosts that differ, sorted. A choice
     /// that says what the setting already says is sent all the same: it
@@ -360,28 +373,26 @@ public enum WebsiteDarkModeHistory {
 extension SiteControlCenter {
     public static let websiteDarkModeTitle = "Dark mode on this site"
 
-    /// The panel's "Dark mode on this site" row. Its state says what the
-    /// page is now and whether that is the site's own choice; its menu holds
-    /// the other two of Default, On and Off. In a private window the row
-    /// only reports: a site visited there is never written down.
+    /// The row's two states, whoever decided: the setting or the site's own choice.
+    public static let websiteDarkModeOnState = "On"
+    public static let websiteDarkModeOffState = "Off"
+
+    /// The panel's "Dark mode on this site" row: a switch. Its state says
+    /// what the page is now, "On" or "Off", and one click turns the site the
+    /// other way (`WebsiteDarkMode.choice` decides what is stored). A click
+    /// on and a click off leave the row reading what it read before. It has
+    /// no menu: a site follows the setting again as soon as it is switched
+    /// to what the setting says. In a private window the row only reports: a
+    /// site visited there is never written down.
     public static func websiteDarkModeRow(setting: WebsiteDarkModeSetting, appIsDark: Bool,
                                           choice: WebsiteDarkModeSiteChoice?, isPrivate: Bool) -> SettingRow {
         let dark = WebsiteDarkMode.isDark(setting: setting, appIsDark: appIsDark, choice: choice)
-        let state: String
-        let actions: [SettingAction]
-        switch choice {
-        case .on?:
-            state = "On for this site"
-            actions = [.darkModeOffForSite, .darkModeDefaultForSite]
-        case .off?:
-            state = "Off for this site"
-            actions = [.darkModeOnForSite, .darkModeDefaultForSite]
-        case nil:
-            state = dark ? "On" : "Off"
-            actions = [dark ? .darkModeOffForSite : .darkModeOnForSite]
-        }
-        return SettingRow(kind: .websiteDarkMode, title: websiteDarkModeTitle, state: state,
-                          symbol: dark ? "moon.fill" : "moon", isBlocked: false, actions: isPrivate ? [] : actions)
+        var row = SettingRow(kind: .websiteDarkMode, title: websiteDarkModeTitle,
+                             state: dark ? websiteDarkModeOnState : websiteDarkModeOffState,
+                             symbol: dark ? "moon.fill" : "moon", isBlocked: false,
+                             actions: isPrivate ? [] : [dark ? .darkModeOffForSite : .darkModeOnForSite])
+        row.isOn = dark
+        return row
     }
 }
 

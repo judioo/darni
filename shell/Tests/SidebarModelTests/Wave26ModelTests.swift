@@ -449,19 +449,4 @@ final class Wave26SiteControlModelTests: XCTestCase {
         XCTAssertFalse(SiteControlCenter.siteDataRecord("mail.example.com", belongsTo: "example.com"))
         XCTAssertFalse(SiteControlCenter.siteDataRecord("", belongsTo: "example.com"))
     }
-
-    func testBoostRowsAndSiteDataSummary() {
-        let store = SidebarStore(spaces: [Space(name: "Main", sortRank: "a")])
-        let url = URL(string: "https://docs.test/page")!
-        _ = store.createBoostForCurrentSite(name: "zeta", css: "", pageURL: url)
-        _ = store.createBoostForCurrentSite(name: "Alpha", css: "", pageURL: url)
-        let rows = SiteControlCenter.boostRows(store.boostsMatchingPage(url))
-        XCTAssertEqual(rows.map(\.name), ["Alpha", "zeta"])
-        XCTAssertTrue(SiteControlCenter.boostRows(store.boostsMatchingPage(URL(string: "https://other.test/")!)).isEmpty)
-
-        XCTAssertEqual(SiteControlCenter.siteDataSummary(recordCount: 0), "No cookies or site data")
-        XCTAssertEqual(SiteControlCenter.siteDataSummary(recordCount: 1), "1 kind of site data stored")
-        XCTAssertEqual(SiteControlCenter.siteDataSummary(recordCount: 3), "3 kinds of site data stored")
-        XCTAssertTrue(SiteControlCenter.siteDataSummary(recordCount: nil).contains("engine"))
-    }
 }

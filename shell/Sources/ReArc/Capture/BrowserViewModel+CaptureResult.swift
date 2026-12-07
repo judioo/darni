@@ -22,6 +22,14 @@ struct PageCaptureResult: Identifiable {
     var handedOut = false
 }
 
+/// What the capture menu's toast says when a row could not do its part, in
+/// Darni's words (as `CaptureFailure`'s: no error's own text is shown).
+enum CaptureResultProblem {
+    static let library = "The capture could not be saved to the Library"
+    static let file = "The capture could not be saved"
+    static let share = "The capture could not be shared"
+}
+
 /// The macOS share services the menu uses.
 enum CaptureShareService: CaseIterable {
     /// "Send via iMessage…".
@@ -183,7 +191,7 @@ extension BrowserViewModel {
         do {
             try captureFileStore.savePNG(result.png, for: result.record)
         } catch {
-            captureErrorMessage = error.localizedDescription
+            showCaptureProblem(CaptureResultProblem.library)
             return nil
         }
         store.addCapture(result.record)
@@ -212,7 +220,7 @@ extension BrowserViewModel {
                 try current.png.write(to: url, options: .atomic)
                 self.dismissCaptureResult()
             } catch {
-                self.captureErrorMessage = error.localizedDescription
+                self.showCaptureProblem(CaptureResultProblem.file)
             }
         }
     }
@@ -227,7 +235,7 @@ extension BrowserViewModel {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             try result.png.write(to: file, options: .atomic)
         } catch {
-            captureErrorMessage = error.localizedDescription
+            showCaptureProblem(CaptureResultProblem.share)
             return
         }
         let started = captureSharing.perform(service, file: file, window: captureResultWindow(result)) { [weak self] items in

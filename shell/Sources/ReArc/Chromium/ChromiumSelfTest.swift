@@ -1901,9 +1901,19 @@ final class ChromiumSelfTest {
         try await wait("zoom in on tab A and its same-host sibling") {
             abs(engineA.zoomFactor - zoomed) < PageZoom.tolerance && abs(engineB.zoomFactor - zoomed) < PageZoom.tolerance
         }
+        // The address bar's zoom badge (owner 2026-12-07): told of the change, and shown on both tabs of the site.
+        try check(PageZoomIndicator.isFor(model.pageZoomChange, engine: engineA), "Zoom In was not told to tab A's zoom badge")
+        try check(!PageZoomIndicator.isFor(model.pageZoomChange, engine: engineB), "Zoom In on tab A was told to tab B's badge")
+        for (name, engine) in [("A", engineA), ("B", engineB)] {
+            try check(PageZoomIndicator.isShown(factor: engine.zoomFactor, controlsOpen: false, flashing: false),
+                      "tab \(name) at \(engine.zoomFactor) would show no zoom badge")
+        }
         model.zoom(.reset)
         try await wait("zoom reset on both") { PageZoom.isDefault(engineA.zoomFactor) && PageZoom.isDefault(engineB.zoomFactor) }
-        log(String(format: "PASS zoom command: Zoom In -> tab A %.2f and same-host tab B %.2f (zoom events); Actual Size -> 1.00", zoomed, zoomed))
+        try check(!PageZoomIndicator.isShown(factor: engineB.zoomFactor, controlsOpen: false, flashing: false),
+                  "tab B still shows a zoom badge at \(engineB.zoomFactor) after Actual Size")
+        log(String(format: "PASS zoom command: Zoom In -> tab A %.2f and same-host tab B %.2f (zoom events, both badges %@); Actual Size -> 1.00, no badge",
+                   zoomed, zoomed, PageZoomIndicator.percentText(zoomed)))
 
         try await sidebarNavigationChecks(model: model, store: store, tab: tabA, engine: engineA, base: base)
         try await shellFindAndHistoryChecks(model: model, engine: engineA, base: base)
@@ -2902,21 +2912,28 @@ final class ChromiumSelfTest {
         try check(token(dark) == token(before) && !token(dark).isEmpty, "dark mode reloaded the page: \(before) then \(dark)")
         try check(engineSaysDark() == true && row()?.state == "On", "dark mode always: engine \(String(describing: engineSaysDark())), row \(String(describing: row()))")
 
-        // 3. The site controls row: off for this site, at once and after a navigation.
+        // 3. The site controls row is a switch (the owner, 2026-12-07): one click and the site is
+        //    off, at once and after a navigation; one more and it is on, and follows the setting.
         guard let onRow = row() else { throw Failure(description: "no dark mode row in the site controls") }
+        try check(onRow.isOn == true && onRow.actions == [.darkModeOffForSite], "the dark mode row is not a switch that is on: \(onRow)")
         model.performSiteSetting(.darkModeOffForSite, on: onRow, engine: engine, site: site)
         try await waitAsync("the site's page goes light", timeout: 10) { await state().hasPrefix("light:") }
         let light = await state()
-        try check(token(light) == token(before) && engineSaysDark() == false && row()?.state == "Off for this site",
+        try check(token(light) == token(before) && engineSaysDark() == false && row()?.state == "Off" && row()?.isOn == false
+                      && row()?.actions == [.darkModeOnForSite],
                   "dark mode off for the site: page \(light), engine \(String(describing: engineSaysDark())), row \(String(describing: row()))")
         try await navigate("2")
         let lightAfter = await state()
         try check(lightAfter.hasPrefix("light:") && engineSaysDark() == false, "after a navigation the site is dark again: \(lightAfter)")
 
-        // 4. Back to the setting: dark, at once and after a navigation.
+        // 4. One more click: dark, at once and after a navigation; the row reads what it read
+        //    before the first click, and the site has no choice of its own left.
         guard let offRow = row() else { throw Failure(description: "no dark mode row in the site controls") }
-        model.performSiteSetting(.darkModeDefaultForSite, on: offRow, engine: engine, site: site)
+        model.performSiteSetting(.darkModeOnForSite, on: offRow, engine: engine, site: site)
         try await waitAsync("the site's page follows the setting again", timeout: 10) { await state().hasPrefix("dark:true:") }
+        try check(row()?.state == onRow.state && row()?.actions == onRow.actions
+                      && model.websiteDarkMode.sites.choices(for: model.store.owningProfileID(of: model.profileID(for: tab))).isEmpty,
+                  "after off and on the dark mode row reads \(String(describing: row())), was \(onRow), or the site kept a choice")
         try await navigate("3")
         let darkAfter = await state()
         try check(darkAfter.hasPrefix("dark:true:") && engineSaysDark() == true && row()?.state == "On",
@@ -3867,28 +3884,114 @@ final class ChromiumSelfTest {
         try await incomingLinkGuardChecks(model: model, store: store, base: base, window: window)
         try await incomingLinkLittleDarniBurstChecks(model: model, store: store, base: base, window: window)
 
-        // Site Control Center on tab A: the panel's zoom acts on this page; site data lives in Chromium's Site Settings.
+        // Site Control Center on tab A: Arc's ⋯ menu, the Settings rows, and what the Secure button shows.
         guard let site = SiteControlCenter.site(for: engine.currentURL) else { throw Failure(description: "tab A has no site") }
-        model.zoom(.zoomIn, engine: engine)
-        try await wait("Site Control Center zoom in") { !PageZoom.isDefault(engine.zoomFactor) }
-        model.zoom(.reset, engine: engine)
-        try await wait("Site Control Center zoom reset") { PageZoom.isDefault(engine.zoomFactor) }
-        try check((engine as AnyObject) is SiteDataManaging == false && model.sitePermissionsLiveInEngine,
-                  "Chromium site data should open Site Settings")
-        // Arc's panel: the ⋯ menu ends with Chromium's pages; the footer has no certificate to show.
         let menu = model.siteControlsMenu(for: engine, site: site)
-        try check(menu.last == [.cookiesAndSiteData, .siteSettings], "⋯ menu \(menu)")
+        try check(menu.map { $0.map(\.item) } == [[.clearCache, .clearCookies], [.manageBoosts, .newBoost],
+                                                   [.manageExtensions, .addExtension], [.allSiteSettings]],
+                  "the ⋯ menu is not Arc's: \(menu)")
+        let canClear = ChromiumSiteDataChannel.isUsable
+        try check(menu[0].allSatisfy { $0.isEnabled == canClear } && menu[3][0].isEnabled == model.canOpenBrowserPage(.siteSettings),
+                  "⋯ menu rows on or off against the engine: \(menu)")
         let rows = model.siteControlSettingRows(for: engine, site: site)
         // The content blocking row (an engine with ABI 1.66) and the dark mode row (ABI 1.73)
         // have their own actions; the content blocking checks below and the dark mode step test them.
         let settingRows = rows.filter { $0.kind != .contentBlocking && $0.kind != .websiteDarkMode }
         try check(settingRows.last?.kind == .autoPictureInPicture
                   && settingRows.dropLast().allSatisfy { $0.actions == [.openSiteSettings] }, "settings rows \(rows.map(\.title))")
+        // The Secure button shows the connection in the panel. A loopback page over http has no certificate.
         let footer = model.siteControlsFooter(for: engine)
-        try check(footer.action == .openSiteSettings, "footer \(footer)")
-        log("PASS Site Control Center for \(site.host): panel zoom in and reset on tab A (zoom events); cookies and site data "
-            + "-> chrome://settings/content/siteDetails; Arc's panel: \(rows.count) settings rows, ⋯ menu \(menu.count) sections, "
-            + "footer '\(footer.title)'")
+        let connection = model.siteConnectionInfo(for: engine, site: site)
+        try check(!connection.title.isEmpty && !connection.hasCertificate && connection.lines.allSatisfy { $0.label == "Protocol" },
+                  "the connection of a page over http: \(connection)")
+        log("PASS Site Control Center for \(site.host): Arc's ⋯ menu (\(menu.joined().filter(\.isEnabled).count) of 7 rows on), "
+            + "\(rows.count) settings rows, footer '\(footer.title)' -> '\(connection.title)'")
+        try await siteDataChecks(model: model, engine: engine, site: site, base: base)
+    }
+
+    /// Clear Cache and Clear Cookies of the site controls' ⋯ menu, on a real page (ABI 1.83,
+    /// engine patch tab/123; security reviews what each deletes). The fixture's `/site-data/cached`
+    /// answers with the request's number and a lifetime, so a page that reads the same number
+    /// again read the HTTP cache. Each clear takes its own thing and leaves the other's: after
+    /// Clear Cache the number is new and the cookie is still there; after Clear Cookies the
+    /// cookie is gone and the number is the same. A hard reload alone leaves the cache entry
+    /// (the control), and a clear asked for another origin clears nothing.
+    @MainActor
+    private func siteDataChecks(model: BrowserViewModel, engine: ChromiumEngine, site: SiteControlCenter.Site, base: String) async throws {
+        guard ChromiumSiteDataChannel.isUsable else {
+            let missing = ChromiumSiteDataCalls.missingSymbols
+            return log("ABI-GAP \(ChromiumCapabilities.siteDataFeature) not advertised\(missing.isEmpty ? "" : " (missing \(missing.joined(separator: ", ")))"): "
+                + "Clear Cache and Clear Cookies are listed off, and Secure shows no certificate")
+        }
+        let cookie = "darni_selftest_clear"
+        func page(_ script: String) async -> String { ((try? await engine.evaluate(script, in: .page)) as? String) ?? "" }
+        func serial() async -> String {
+            await page("(() => { const x = new XMLHttpRequest(); x.open('GET', '\(LoopbackFixtureServer.siteDataCachedPath)', false); x.send(); return x.responseText })()")
+        }
+        func hasCookie() async -> Bool { await page("document.cookie").contains("\(cookie)=1") }
+        func reloaded(_ what: String) async throws {
+            try await wait("tab A reloaded after \(what)", timeout: 20) { engine.pageTitle == Self.titleA && !engine.isLoading }
+        }
+        _ = await page("document.cookie = '\(cookie)=1; path=/; max-age=600'; 'set'")
+        let first = await serial(), second = await serial()
+        try check(first.hasPrefix("serial-") && second == first, "the fixture's resource is not kept by the HTTP cache: \(first), \(second)")
+        try check(await hasCookie(), "the site data step's cookie was not set")
+
+        // The control: a hard reload alone leaves the entry.
+        engine.reload(ignoringCache: true)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        try await reloaded("a hard reload")
+        let third = await serial()
+        try check(third == first, "a hard reload removed the cache entry (\(first) then \(third)): the next check would prove nothing")
+
+        // A clear asked for a site the tab is not on clears nothing, in the shell and in the engine.
+        guard let other = SiteControlCenter.site(for: URL(string: "https://not-this-page.example/")) else {
+            throw Failure(description: "no site for the other origin")
+        }
+        let refused = await model.clearSiteData(.cookies, of: engine, site: other)
+        let engineRefused = await engine.clearSiteData(.cache, origin: other.origin)
+        try check(refused == .pageChanged && engineRefused == .pageChanged, "a clear for another origin: shell \(refused), engine \(engineRefused)")
+        let afterRefusal = await serial()
+        try check(afterRefusal == first, "a refused clear emptied the cache (\(afterRefusal))")
+        try check(await hasCookie(), "a refused clear removed the cookie")
+
+        // Clear Cache: the entry is gone, the cookie is not.
+        let cache = await model.clearSiteData(.cache, of: engine, site: site)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        try await reloaded("Clear Cache")
+        let fourth = await serial()
+        guard case .cleared(let cacheSite, nil) = cache, let host = URL(string: site.origin)?.host(), cacheSite == host else {
+            throw Failure(description: "Clear Cache answered \(cache)")
+        }
+        try check(fourth.hasPrefix("serial-") && fourth != first, "Clear Cache left the cache entry: \(first) then \(fourth)")
+        try check(await hasCookie(), "Clear Cache removed a cookie")
+        try check(model.toast?.message == SiteControlCenter.siteDataToast(.cache, outcome: cache, host: site.host).message,
+                  "Clear Cache's toast: \(String(describing: model.toast?.message))")
+
+        // Clear Cookies: the cookie is gone, the cache entry is not.
+        let cookies = await model.clearSiteData(.cookies, of: engine, site: site)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        try await reloaded("Clear Cookies")
+        guard case .cleared(let cookieSite, let removed?) = cookies, cookieSite == host, removed >= 1 else {
+            throw Failure(description: "Clear Cookies answered \(cookies)")
+        }
+        try check(!(await hasCookie()), "Clear Cookies left the cookie")
+        let fifth = await serial()
+        try check(fifth == fourth, "Clear Cookies emptied the cache (\(fourth) then \(fifth))")
+        try check(model.toast?.message == SiteControlCenter.siteDataToast(.cookies, outcome: cookies, host: site.host).message,
+                  "Clear Cookies' toast: \(String(describing: model.toast?.message))")
+        let none = await model.clearSiteData(.cookies, of: engine, site: site)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        try await reloaded("the second Clear Cookies")
+        try check(none == .cleared(site: host, removed: 0), "a second Clear Cookies found \(none)")
+
+        // The connection as the engine hands it over: this page's origin, and over http no certificate.
+        let details = engine.connectionDetails()
+        try check(details?.origin == site.origin && details?.certificates.isEmpty == true,
+                  "the engine's connection for tab A: \(String(describing: details))")
+        log("PASS site data for \(host): Clear Cache removed the HTTP cache entry (\(first) -> \(fourth)) and left the cookie; "
+            + "Clear Cookies removed \(removed) cookie(s) and left the cache entry; a hard reload alone left the entry; "
+            + "a clear for another origin was refused by the shell and by the engine; the connection is this page's, without a certificate over http")
     }
 
     /// A link from another app shows and saves its address only at commit (security ruling
@@ -8620,6 +8723,65 @@ extension ChromiumSelfTest {
         log("PASS capture: region \(region.width)x\(region.height) of the \(full.width)x\(full.height) viewport snapshot, "
             + "clicked element <h1> \(element.width)x\(element.height) measured in the editor world, portrait \(portrait.width)x\(portrait.height)")
 
+        // Status names: the shell's table (`EngineStatusName`) against the engine's own, here on
+        // the main thread, where the engine's call is allowed. Everywhere else the shell reads its table.
+        for code in Int32(0)..<Int32(EngineStatusName.names.count) {
+            let engineName = String(cString: ReArcStatusName(code))
+            try check(EngineStatusName.name(code) == engineName, "status \(code) is “\(engineName)” to the engine, “\(EngineStatusName.name(code))” to the shell")
+        }
+        let nextName = String(cString: ReArcStatusName(Int32(EngineStatusName.names.count)))
+        try check(nextName == "internal", "the engine has a status the shell's table lacks: \(EngineStatusName.names.count) is “\(nextName)”")
+        try check(ReArcStatus(4242).rearcName == "unknown (4242)", "an unknown status is “\(ReArcStatus(4242).rearcName)”")
+
+        // Capture Full Page, as the site controls panel's button runs it (a task of its own
+        // awaiting `performCapture`). A page of 3,000 CSS px comes whole. A page over the
+        // engine's bound for one snapshot (16,384 CSS px a side) is refused: Darni says so in
+        // its toast, adds nothing to the Library, and goes on. Darni 2326 quit there
+        // (2026-12-07): the refusal's text was read off the main thread, where the engine's
+        // status name CHECKs.
+        let capturesBefore = store.captures.count
+        let cssViewportHeight = try XCTUnwrapValue(try await engine.evaluate("innerHeight", in: .page) as? NSNumber, "the viewport's height").doubleValue
+        let pixelsPerCSSPixel = Double(full.height) / cssViewportHeight
+        func pageHeight(_ minimum: String) async throws -> Double {
+            let height = try await engine.evaluate(
+                "(function(){ document.documentElement.style.minHeight = '\(minimum)'; return document.documentElement.scrollHeight; })()", in: .page) as? NSNumber
+            return try XCTUnwrapValue(height, "the page's height").doubleValue
+        }
+        model.toast = nil
+        let wholeHeight = try await pageHeight("3000px")
+        try check(wholeHeight >= 3000 && wholeHeight <= 16384, "the page is \(wholeHeight) CSS px tall")
+        await Task.detached { await model.performCapture(scope: .fullPage) }.value
+        let shown = model.isCapturePreviewPresented
+        model.isCapturePreviewPresented = false
+        try check(store.captures.count == capturesBefore + 1 && shown && model.toast == nil,
+                  "Capture Full Page of a \(wholeHeight) px page: \(store.captures.count - capturesBefore) captures, toast \(model.toast?.message ?? "none")")
+        let whole = try XCTUnwrapValue(model.lastCapturePreview, "the full-page capture")
+        let picture = try XCTUnwrapImage(model.captureFileStore.loadPNG(for: whole), "the full-page picture")
+        model.deleteCapture(whole)
+        try check(whole.scope == .fullPage && picture.height > full.height && picture.width > full.width / 2
+                  && abs(Double(picture.height) - wholeHeight * pixelsPerCSSPixel) <= 4,
+                  "the full-page picture is \(picture.width)x\(picture.height) for \(wholeHeight) CSS px at \(pixelsPerCSSPixel) (viewport \(full.width)x\(full.height))")
+
+        let longHeight = try await pageHeight("20000px")
+        try check(longHeight >= 20000, "the long page is \(longHeight) CSS px tall")
+        do {
+            _ = try await engine.captureSnapshot(scope: .fullPage)
+            throw Failure(description: "the engine captured a \(longHeight) px page in one snapshot: its bound moved, look at CaptureFailure.tooLarge again")
+        } catch let error as ChromiumEngineError {
+            // The error's text off the main thread, as a concurrency thread that caught it reads it.
+            let text = await Task.detached { error.localizedDescription }.value
+            try check(error.captureFailure == .tooLarge && text.hasSuffix("too_large"), "the long page's snapshot failed with “\(text)”")
+        }
+        await Task.detached { await model.performCapture(scope: .fullPage) }.value
+        let longToast = model.toast?.message
+        try check(longToast == CaptureFailure.tooLarge.message(scope: .fullPage) && store.captures.count == capturesBefore && !model.isCapturePreviewPresented,
+                  "Capture Full Page of a \(longHeight) px page: toast \(longToast ?? "none"), \(store.captures.count - capturesBefore) captures")
+        model.toast = nil
+        _ = try await pageHeight("")
+        _ = try await engine.captureSnapshot(scope: .visible)
+        log("PASS capture full page: a \(Int(wholeHeight)) px page comes whole (\(picture.width)x\(picture.height)); a \(Int(longHeight)) px page "
+            + "is refused with Darni's toast (“\(longToast ?? "")”), its error read off the main thread, and the page still captures after")
+
         // Capture's menu (owner 2026-12-07, Arc's): an area capture stays on the page with its menu and
         // is not in the Library until Save to Library; Copy writes the cropped PNG.
         let librarySize = store.captures.count
@@ -8627,8 +8789,8 @@ extension ChromiumSelfTest {
         model.store.selectTab(tab.id)
         try check(model.beginPageCapture(in: window) == nil, "Capture did not start again over tab A")
         await model.completePageCapture(region: CaptureRect(x: 0, y: 0, width: 0.5, height: 0.5), clickAt: nil)
-        let shown = try XCTUnwrapValue(model.pageCaptureResult, "the capture and its menu on the page")
-        let piece = try XCTUnwrapImage(shown.png, "the capture on the page")
+        let onPage = try XCTUnwrapValue(model.pageCaptureResult, "the capture and its menu on the page")
+        let piece = try XCTUnwrapImage(onPage.png, "the capture on the page")
         try check(!model.isCapturePreviewPresented && store.captures.count == librarySize,
                   "the area capture went to a centred card or to the Library by itself")
         try check(abs(piece.width * 2 - full.width) <= 2 && abs(piece.height * 2 - full.height) <= 2,
@@ -8638,7 +8800,7 @@ extension ChromiumSelfTest {
         model.capturePasteboard = pasteboard
         model.performCaptureResultAction(.copy)
         model.capturePasteboard = personPasteboard
-        try check(pasteboard.data(forType: .png) == shown.png && model.pageCaptureResult == nil, "Copy from the capture menu")
+        try check(pasteboard.data(forType: .png) == onPage.png && model.pageCaptureResult == nil, "Copy from the capture menu")
         pasteboard.releaseGlobally()
         try check(model.beginPageCapture(in: window) == nil, "Capture did not start a third time over tab A")
         await model.completePageCapture(region: CaptureRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5), clickAt: nil)

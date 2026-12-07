@@ -98,6 +98,9 @@ struct ChromiumCapabilities: Equatable {
     /// tab/122: the engine asks the shell before an extension's tabs.group or tabs.ungroup
     /// changes a tab's group (`ReArcEngineSetTabGroupAskCallback`).
     static let extensionTabGroupAskFeature = "extension_tab_group_ask"
+    /// tab/123: one site's cache or cookies cleared, and the page's certificate
+    /// (`ReArcTabClearSiteData`, `ReArcTabGetConnectionInfo`).
+    static let siteDataFeature = "site_data"
     static let extensionCurrentWindowIncognitoFeature = "extension_current_window_incognito"
 
     /// ABI minor version that introduced each adopted feature (C-ABI.md).
@@ -180,6 +183,7 @@ struct ChromiumCapabilities: Equatable {
         extensionDisableFeature: 80,
         extensionTabGroupsHostFeature: 81,
         extensionTabGroupAskFeature: 82,
+        siteDataFeature: 83,
         // Bridge 0.95.0 (tab/118): where the embedded video's layer sits, no new call or minor.
         // Only the feature's name says an engine has it.
         pipEmbeddedInViewFeature: 43,
@@ -383,6 +387,11 @@ struct ChromiumCapabilities: Equatable {
     /// such a share after ten seconds (a tab it never showed), or tells the
     /// shared page it is visible; the shell does not share with it at all.
     var screenSharingHiddenTabs: Bool
+    /// One site's cache or its cookies cleared for a tab's page, and the
+    /// page's certificate chain (ABI 1.83, engine patch `tab/123`). Without
+    /// it the site controls' Clear Cache and Clear Cookies are listed off and
+    /// the Secure button shows no certificate.
+    var siteData: Bool
     /// Dark mode for websites: a profile's pages are dark, with the hosts
     /// that differ, read by the engine at every navigation (ABI 1.73, engine
     /// patch `tab/105`). Without it the setting and the site controls row
@@ -479,6 +488,7 @@ struct ChromiumCapabilities: Equatable {
         extensionDisable = debuggerSessions && adopted(Self.extensionDisableFeature)
         extensionTabGroupsHost = extensionWindows && adopted(Self.extensionTabGroupsHostFeature)
         extensionTabGroupAsk = extensionTabGroupsHost && adopted(Self.extensionTabGroupAskFeature)
+        siteData = adopted(Self.siteDataFeature)
     }
 
     /// Inspect in the page menu: the shell opens a hosted frontend itself
@@ -583,6 +593,7 @@ struct ChromiumCapabilities: Equatable {
             (Self.extensionDisableFeature, extensionDisable),
             (Self.extensionTabGroupsHostFeature, extensionTabGroupsHost),
             (Self.extensionTabGroupAskFeature, extensionTabGroupAsk),
+            (Self.siteDataFeature, siteData),
             (Self.pageThemeColorFeature, pageThemeColor),
             (Self.devToolsDockingFeature, devToolsDocking),
             (Self.extensionBackgroundTabsFeature, extensionBackgroundTabs),

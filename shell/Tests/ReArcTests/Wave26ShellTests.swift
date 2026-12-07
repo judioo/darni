@@ -419,21 +419,24 @@ final class Wave26ShellTests: XCTestCase {
         model.store.selectTab(tab.id)
         let engine = try XCTUnwrap(model.engineHost.engine(for: tab, profileID: model.profileID(for: tab)) as? WKEngine)
 
-        XCTAssertTrue(model.siteControlBoostRows(for: url).isEmpty)
+        XCTAssertTrue(model.store.boostsMatchingPage(url).isEmpty)
         model.newBoost()
-        let row = try XCTUnwrap(model.siteControlBoostRows(for: url).first)
-        model.setBoostEnabled(row.id, enabled: !row.isEnabled)
-        XCTAssertEqual(model.siteControlBoostRows(for: url).first?.isEnabled, !row.isEnabled, "the panel's switch")
-        XCTAssertTrue(model.siteControlBoostRows(for: URL(string: "about:blank")!).isEmpty)
+        let boost = try XCTUnwrap(model.store.boostsMatchingPage(url).first)
+        model.setBoostEnabled(boost.0.manifest.id, enabled: !boost.1.enabled)
+        XCTAssertEqual(model.store.boostsMatchingPage(url).first?.1.enabled, !boost.1.enabled)
+        XCTAssertTrue(model.store.boostsMatchingPage(URL(string: "about:blank")!).isEmpty)
 
-        model.zoom(.zoomIn, engine: engine)
+        model.stepZoom(.zoomIn, on: engine)
         XCTAssertEqual(engine.zoomFactor, PageZoom.factor(after: .zoomIn, from: 1), accuracy: PageZoom.tolerance)
-        model.zoom(.reset, engine: engine)
+        model.stepZoom(.reset, on: engine)
         XCTAssertTrue(PageZoom.isDefault(engine.zoomFactor))
 
-        let kinds = await engine.siteDataKindCount(host: "docs.test")
-        XCTAssertEqual(kinds, 0, "nothing stored for a page that never loaded")
-        await engine.clearSiteData(host: "docs.test")
+        // A page that never loaded is no site's page yet: nothing is cleared for the address it was asked for.
+        XCTAssertTrue(engine.canClearSiteData)
+        for kind in SiteDataKind.allCases {
+            let outcome = await engine.clearSiteData(kind, origin: "https://docs.test")
+            XCTAssertEqual(outcome, .pageChanged)
+        }
 
         let before = model.siteControlCenterRequest
         _ = model.executeCommand(.showSiteControlCenter, commandID: nil)

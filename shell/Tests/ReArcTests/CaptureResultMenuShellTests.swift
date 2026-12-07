@@ -179,9 +179,11 @@ final class CaptureResultMenuShellTests: XCTestCase {
         XCTAssertTrue(f.model.holdsQuestionForOtherApps, "the menu waits for the person")
     }
 
-    /// The full suite crashed in the store's observation cells: the capture
-    /// was shown from the cooperative pool. Called from another thread, it is
-    /// still shown on the main thread.
+    /// `completePageCapture` is on the main actor (main's crash fix,
+    /// 37c64102c): called from another thread, the capture and its menu are
+    /// still shown on the main thread. Before that, the shown capture changed
+    /// on the cooperative pool and the full suite crashed in the store's
+    /// observation cells.
     func testTheCaptureIsShownOnTheMainThread() async throws {
         final class Seen { var onMain: Bool? }
         let f = try makeFixture()
@@ -240,6 +242,12 @@ final class CaptureResultMenuShellTests: XCTestCase {
         XCTAssertEqual(f.chooser.suggested, [CaptureFileName.suggested(title: "Food | The Test", date: result.record.createdAt)])
         XCTAssertTrue(f.chooser.suggested[0].hasSuffix(".png"))
         XCTAssertNotNil(f.model.pageCaptureResult, "Cancel in the panel leaves the capture and its menu")
+
+        // A place that cannot be written: Darni's toast, and the menu stays.
+        f.chooser.answer = scratch.appendingPathComponent("no such folder/saved.png")
+        f.model.performCaptureResultAction(.save)
+        XCTAssertEqual(f.model.toast?.message, CaptureResultProblem.file)
+        XCTAssertNotNil(f.model.pageCaptureResult)
 
         let destination = scratch.appendingPathComponent("saved.png")
         f.chooser.answer = destination

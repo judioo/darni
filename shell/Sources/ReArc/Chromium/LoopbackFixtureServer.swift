@@ -740,6 +740,8 @@ final class LoopbackFixtureServer {
             return plain(connection, path: path, status: "302 Found", headers: "Location: /download/rearc-redirected.bin\r\n")
         }
         if route == "/no-content" { return plain(connection, path: path, status: "204 No Content", headers: "") }
+        // The site data step: an answer the HTTP cache keeps, numbered by request.
+        if route == siteDataCachedPath { return cachedSerial(connection, path: path) }
         let extra = route == "/image/tenor.gif" ? (body: linkedGIF, type: "image/gif") : blockingScript(path) ?? SelfTestReaderFixture.response(forPathAndQuery: path)
             ?? SelfTestClosedTabFixture.response(forPath: route) ?? settings.routes(route)
         let body = isIcon || extra != nil ? nil : pages[route]
@@ -761,6 +763,25 @@ final class LoopbackFixtureServer {
         } else {
             send()
         }
+    }
+
+    /// The site data step's cacheable resource (`ChromiumSelfTest.siteDataChecks`).
+    static let siteDataCachedPath = "/site-data/cached"
+    private static let siteDataLock = NSLock()
+    private static var siteDataSerial = 0
+
+    /// A body that says which request this was, with a lifetime: a page that reads the same
+    /// number twice read the HTTP cache the second time, and a new number means the entry was gone.
+    private static func cachedSerial(_ connection: NWConnection, path: String) {
+        let serial = siteDataLock.withLock { () -> Int in
+            siteDataSerial += 1
+            return siteDataSerial
+        }
+        log("[fixture] GET \(path) -> 200 (cacheable, serial \(serial))")
+        let body = Data("serial-\(serial)".utf8)
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: \(body.count)\r\n"
+            + "Cache-Control: public, max-age=3600\r\nConnection: close\r\n\r\n"
+        connection.send(content: Data(head.utf8) + body, completion: .contentProcessed { _ in connection.cancel() })
     }
 
     /// A response with no body: a redirect or a 204.

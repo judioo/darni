@@ -561,11 +561,7 @@ struct PrivateWindowView: View {
                     .font(.caption)
                     .foregroundStyle(Color(PrivateWindowTheme.error))
             }
-            if !PageZoom.isDefault(window.engine.zoomFactor) {
-                Button("\(PageZoom.percent(window.engine.zoomFactor))%") { window.engine.setZoomFactor(1.0) }
-                    .font(.caption.monospacedDigit())
-                    .darniHelp("Page zoom — click to reset to 100% (⌘0)")
-            }
+            PageZoomAddressButton(model: model, engine: window.engine, ink: chrome.secondaryText)
         }
         .buttonStyle(.borderless)
         .foregroundStyle(chrome.glyph)

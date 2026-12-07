@@ -273,7 +273,15 @@ extension BrowserViewModel {
         }
     }
 
-    /// The row's menu: the site's own choice, or nil for the setting again.
+    /// The row's switch (the owner, 2026-12-07: one click on, one click off).
+    /// A site turned to what the setting already gives it keeps no choice:
+    /// on and off again leaves the site, and the row's words, as they were.
+    func turnWebsiteDarkMode(on: Bool, forSiteOf engine: any WebEngine, site: SiteControlCenter.Site) {
+        setWebsiteDarkMode(WebsiteDarkMode.choice(turningOn: on, setting: websiteDarkModeSetting, appIsDark: websiteDarkMode.appIsDark),
+                           forSiteOf: engine, site: site)
+    }
+
+    /// A site's own choice, or nil for the setting again.
     /// Nothing is written from a private window.
     func setWebsiteDarkMode(_ choice: WebsiteDarkModeSiteChoice?, forSiteOf engine: any WebEngine, site: SiteControlCenter.Site) {
         guard websiteDarkMode.isAvailable, engine.pagePrompts.privateSession == nil,
