@@ -280,6 +280,7 @@ final class PrivateWindowKeyRoutingTests: XCTestCase {
         // ⌘= ⌘- ⌘0.
         model.zoom(.zoomIn)
         XCTAssertFalse(PageZoom.isDefault(f.engine.zoomFactor))
+        XCTAssertTrue(PageZoomIndicator.isFor(model.pageZoomChange, engine: f.engine), "the private page's zoom badge shows the new percent")
         model.zoom(.reset)
         XCTAssertTrue(PageZoom.isDefault(f.engine.zoomFactor))
         XCTAssertTrue(PageZoom.isDefault(model.focusedEngine?.zoomFactor ?? 1), "the browser window's page keeps its zoom")
