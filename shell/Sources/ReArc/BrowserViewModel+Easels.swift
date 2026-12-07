@@ -21,14 +21,17 @@ extension BrowserViewModel {
         easelMutationRevision &+= 1
     }
 
+    /// A new Easel or note in `spaceID` (the active space when nil), shown
+    /// unless `select` is false (the capture menu's Send To a space).
     @discardableResult
-    func createEasel(title: String = "Untitled Easel", note: Bool = false) -> SidebarEaselRef? {
+    func createEasel(title: String = "Untitled Easel", note: Bool = false, in spaceID: Space.ID? = nil,
+                     select: Bool = true) -> SidebarEaselRef? {
         let document = note
             ? EaselDocumentOps.noteDocument(title: title)
             : EaselDocumentOps.emptyEasel(title: title)
         easelStore.create(document)
-        let ref = store.addEaselSidebarItem(documentID: document.id)
-        store.selectEasel(ref.id)
+        let ref = store.addEaselSidebarItem(documentID: document.id, spaceID: spaceID)
+        if select { store.selectEasel(ref.id) }
         easelMutationRevision &+= 1
         return ref
     }
@@ -92,11 +95,20 @@ extension BrowserViewModel {
         showToast(message, systemImage: "exclamationmark.triangle")
     }
 
+    /// The Library's Copy: the same types as the capture menu's (`writeCapture`).
     func copyCaptureToClipboard(_ record: CaptureRecord) {
-        guard let data = captureFileStore.loadPNG(for: record),
-              let image = NSImage(data: data) else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.writeObjects([image])
+        guard let data = captureFileStore.loadPNG(for: record) else { return }
+        writeCapture(png: data, to: capturePasteboard)
+    }
+
+    /// Copy, wherever a capture is copied from: one item with the PNG and a
+    /// TIFF of it, so it pastes the same way into every app.
+    func writeCapture(png: Data, to pasteboard: NSPasteboard) {
+        let item = NSPasteboardItem()
+        item.setData(png, forType: .png)
+        if let tiff = NSImage(data: png)?.tiffRepresentation { item.setData(tiff, forType: .tiff) }
+        pasteboard.clearContents()
+        pasteboard.writeObjects([item])
     }
 
     func deleteCapture(_ record: CaptureRecord) {

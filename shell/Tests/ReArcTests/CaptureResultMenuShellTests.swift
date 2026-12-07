@@ -143,6 +143,7 @@ final class CaptureResultMenuShellTests: XCTestCase {
         model.captureSharing = sharing
         let chooser = FakeDestinationChooser()
         model.captureDestinationChooser = chooser
+        model.captureShareRoot = scratch.appendingPathComponent("shares", isDirectory: true)
         let url = URL(string: "https://food.test/")!
         let engine = SnapshotEngine(url: url, title: "Food | The Test", viewport: try png(width: 40, height: 20))
         model.engineHost.makeEngineForTesting = { _, _, _, _ in engine }
@@ -388,7 +389,7 @@ final class CaptureResultMenuShellTests: XCTestCase {
 
         // A share folder made for Edit goes with it when nothing outside Darni holds it.
         result = try await captureArea(f)
-        let folder = BrowserViewModel.captureShareFolder(result)
+        let folder = f.model.captureShareFolder(result)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         f.model.dismissCaptureResult()
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
@@ -408,5 +409,98 @@ final class CaptureResultMenuShellTests: XCTestCase {
         XCTAssertNil(f.model.beginPageCapture(in: f.window))
         XCTAssertNil(f.model.pageCaptureResult)
         f.model.cancelPageCapture()
+    }
+
+    // MARK: Day-old copies (security's should)
+
+    private func oldShareFolder(in root: URL, age: TimeInterval, now: Date) throws -> URL {
+        let folder = CaptureShareFolders.folder(for: UUID(), root: root)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent("capture.png")
+        try Data([1]).write(to: file)
+        for path in [file.path, folder.path] {
+            try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-age)], ofItemAtPath: path)
+        }
+        return folder
+    }
+
+    func testQuitRemovesCopiesHandedOutADayAgoAndKeepsNewerOnes() throws {
+        let f = try makeFixture()
+        let now = Date(timeIntervalSince1970: 1_796_639_732)
+        f.model.captureClock = { now }
+        let root = f.model.captureShareRoot
+        let old = try oldShareFolder(in: root, age: CaptureShareFolders.maximumAge + 60, now: now)
+        let fresh = try oldShareFolder(in: root, age: 60, now: now)
+        f.model.prepareForQuit()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: old.path), "gone before quit returns")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fresh.path))
+    }
+
+    func testLaunchRemovesCopiesHandedOutADayAgo() throws {
+        let store = SidebarStore(spaces: [Space(name: "Main", sortRank: "a")])
+        let model = BrowserViewModel(store: store,
+                                     persistence: SidebarFilePersistence(fileURL: scratch.appendingPathComponent("launch-sidebar.json")),
+                                     syncEngine: LocalSyncEngine(), faviconStore: FaviconStore(directory: nil), deferStartup: true)
+        model.tabUnloadDefaults = UserDefaults(suiteName: "darni-capture-launch-\(UUID().uuidString)")!
+        model.externalLinkDefaults = UserDefaults(suiteName: "darni-capture-launch-links-\(UUID().uuidString)")!
+        model.linkPasteboard = NSPasteboard(name: NSPasteboard.Name("darni-capture-launch-\(UUID().uuidString)"))
+        model.captureShareRoot = scratch.appendingPathComponent("launch-shares", isDirectory: true)
+        let now = Date(timeIntervalSince1970: 1_796_639_732)
+        model.captureClock = { now }
+        let old = try oldShareFolder(in: model.captureShareRoot, age: 2 * CaptureShareFolders.maximumAge, now: now)
+        let fresh = try oldShareFolder(in: model.captureShareRoot, age: 60, now: now)
+        model.finishStartup()
+        TestWait.until("the launch's sweep removed the day-old copy") { !FileManager.default.fileExists(atPath: old.path) }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fresh.path))
+    }
+
+    func testAHandedOutCopyIsInTheModelsShareRoot() async throws {
+        let f = try makeFixture()
+        _ = try await captureArea(f)
+        f.model.performCaptureResultAction(.sendViaMessages)
+        let handed = try XCTUnwrap(f.sharing.handed.first)
+        XCTAssertTrue(handed.file.path.hasPrefix(f.model.captureShareRoot.path + "/"), handed.file.path)
+    }
+
+    // MARK: Consistency's shoulds
+
+    func testSendToASpaceMakesItsEaselTheWayCreateEaselDoes() async throws {
+        let f = try makeFixture()
+        let kitchen = f.model.store.addSpace(name: "Kitchen")
+        _ = try await captureArea(f)
+        let revision = f.model.easelRevision
+        f.model.sendCaptureResult(to: .space(id: kitchen.id, name: "Kitchen"))
+        XCTAssertGreaterThan(f.model.easelRevision, revision, "the Easel list redraws")
+        let ref = try XCTUnwrap(f.model.store.allEaselRefs().first)
+        XCTAssertEqual(f.model.store.locateEasel(ref.id)?.spaceID, kitchen.id)
+        XCTAssertEqual(f.model.store.selectedTab?.id, f.tab.id)
+
+        // createEasel itself, in a space and not shown.
+        let made = try XCTUnwrap(f.model.createEasel(title: "Plans", in: kitchen.id, select: false))
+        XCTAssertEqual(f.model.store.locateEasel(made.id)?.spaceID, kitchen.id)
+        XCTAssertEqual(f.model.store.selectedTab?.id, f.tab.id, "select: false leaves the page shown")
+        let shown = try XCTUnwrap(f.model.createEasel(title: "Here"))
+        XCTAssertEqual(f.model.store.selectedEaselRef?.id, shown.id, "by default the new Easel is shown, as before")
+        f.model.store.captures.forEach(f.model.captureFileStore.deletePNG(for:))
+    }
+
+    func testCopyFromTheLibraryAndFromTheMenuPutTheSameTypes() async throws {
+        let f = try makeFixture()
+        let result = try await captureArea(f)
+        f.model.performCaptureResultAction(.copy)
+        let fromMenu = Set(f.pasteboard.types ?? [])
+        let menuPNG = f.pasteboard.data(forType: .png)
+
+        _ = try await captureArea(f)
+        let record = try XCTUnwrap(f.model.storeCaptureResult())
+        f.model.dismissCaptureResult()
+        f.pasteboard.clearContents()
+        f.model.copyCaptureToClipboard(record)
+        XCTAssertEqual(Set(f.pasteboard.types ?? []), fromMenu)
+        XCTAssertTrue(fromMenu.isSuperset(of: [.png, .tiff]))
+        XCTAssertEqual(f.pasteboard.data(forType: .png), f.model.captureFileStore.loadPNG(for: record))
+        XCTAssertEqual(menuPNG, result.png)
+        XCTAssertEqual(f.pasteboard.pasteboardItems?.count, 1, "one item, as the menu writes")
+        f.model.captureFileStore.deletePNG(for: record)
     }
 }
