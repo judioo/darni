@@ -3913,6 +3913,8 @@ over http has no certificate and a blank tab no origin; every accepted call comp
 `engine/tests/check_abi183_imports.py`: the 1.82 layouts kept, two functions and one callback type
 (returning void) added, no struct, the Swift adoption, the shell's symbol-lookup types and its kind
 numbers. The self-test step `siteDataChecks` (ChromiumSelfTest) clears both on a real tab through
-the shell. Neither engine test has run on a built engine yet: the import check passes against the
-patched headers (and fails on a wrong callback type), and the host test passes a syntax check
-against them (and fails against the 1.82 header).
+the shell. Both engine tests PASS on a dev build of the overlay (2026-12-07, out/ReArc-dev-arm64):
+the harness with exactly 2 cookies removed, one completion per call and only the pages' own fixture
+requests, and the import check against the overlay commit. The release engine is not built with
+tab/123 yet. Without device-bound sessions the network service never binds their manager: the
+clear goes on to the cookies all the same (`mojo::WrapCallbackWithDefaultInvokeIfNotRun`).

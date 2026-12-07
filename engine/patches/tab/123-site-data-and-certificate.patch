@@ -46,12 +46,17 @@ for either: the host could not clear one site's data, and it had no certificate 
 
 ABI 1.83, bridge 0.97.0. One callback type (it returns nothing), two functions, no struct.
 
-Tested: not built. Type-checked on 2026-12-07 with the tree's clang against out/ReArc-codecs-arm64
-(-fsyntax-only, the objects' own commands, the patched files in a scratch include overlay):
-rearc_site_data.cc (with rearc_site_permissions.o's command), rearc_engine_abi.mm and
-rearc_engine_entry_mac.mm compile; a copy of rearc_site_data.cc with a wrong call fails. Owed with
-the build: run_c_abi.py site_data (c_abi_site_data_host.mm), check_abi183_imports.py against the
-built tree, replay_overlay.py, and the self-test step siteDataChecks on screen.
+Tested: built 2026-12-07 in out/ReArc-dev-arm64 (debug, component) from overlay 23dd347cd4 on
+refs/rearc/overlay/tab-123-site-data-and-certificate (HEAD unchanged; the files were in the tree
+only for the build). ReArc-codecs-arm64 (the release engine) is NOT built with it. On that engine:
+run_c_abi.py site_data PASS (refusals, Clear Cache, Clear Cookies with exactly 2 removed: the site's
+own cookie and a third party's partitioned cookie under it, the same third party's partitioned
+cookie under another site kept; one completion per call; 11 fixture requests, all the pages' own;
+no outside connect), check_abi183_imports.py PASS against the overlay, both functions exported by
+libchrome_dll.dylib. The first build found that an engine with no device-bound sessions never binds
+their manager (the callback was dropped, Clear Cookies ended cancelled); fixed with
+mojo::WrapCallbackWithDefaultInvokeIfNotRun. Owed: the self-test step siteDataChecks on screen (with
+its private-window case), and the release out dir build when the orchestrator moves it to 1.83.
 
 Touches: chrome/browser/BUILD.gn (one source), chrome/app/framework.{exports,order}, and the
 bridge's rearc_engine_abi.{h,mm}, rearc_engine_entry_mac.mm and the new rearc_site_data.cc.
