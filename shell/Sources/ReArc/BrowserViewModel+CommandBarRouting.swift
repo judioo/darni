@@ -167,6 +167,8 @@ extension BrowserViewModel {
         if event.type == .leftMouseDown {
             // ⌥⌘-click routing on Chromium reads this (BrowserViewModel+LittleArcChrome).
             noteMouseDown(modifiers: event.modifierFlags)
+            // A click in a Little Darni window a link opened is the person's: no wait for its page (LDK-01).
+            littleDarniLinkWaitEndsForClick(in: event.window)
             // A click in another browser window closes the bar and brings that window forward.
             handleCommandBarMouseDown(in: event.window)
             return event

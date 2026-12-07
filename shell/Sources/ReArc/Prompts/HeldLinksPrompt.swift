@@ -25,14 +25,14 @@ struct HeldLinksPrompt: ViewModifier {
 /// links that open in Little Darni put their windows over the browser window, and a card on
 /// the browser window under them was a question nobody saw (on screen, 2026-12-06). The
 /// keyboard goes back to whoever had it in this window (`DarniConfirmKeyView`); when that was
-/// nobody, the window's page takes it (`littleDarniPageTakesKeyboardNobodyHas`).
+/// nobody, the window's page takes it (`littleDarniQuestionLeft`).
 struct LittleArcHeldLinksPrompt: ViewModifier {
     let model: BrowserViewModel
     let windowID: LittleArcWindow.ID
 
     func body(content: Content) -> some View {
         content.modifier(HeldLinksCard(model: model, isUp: model.showsHeldLinks(inLittleArc: windowID),
-                                       gone: { model.littleDarniPageTakesKeyboardNobodyHas(windowID) }))
+                                       gone: { model.littleDarniQuestionLeft(windowID) }))
     }
 }
 
