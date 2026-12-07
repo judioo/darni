@@ -388,11 +388,12 @@ final class WebsiteDarkModeTests: XCTestCase {
         XCTAssertNil(sites.choice(forHost: "always-off.example", profile: profile))
         XCTAssertEqual(state("always-off.example", .always), "On")
 
-        // What this build writes is the same format: an older build reads it.
-        sites.set(.off, forHost: "kept.example", profile: profile)
+        // What this build writes is the same format with version 2: an older build reads its
+        // scopes whatever the version (it matches only the names without www. then).
+        sites.set(.off, forHost: "www.kept.example", profile: profile)
         try sites.save(to: file)
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8),
-                       #"{"scopes":{"8D3A5C0E-1B2F-4A6D-9E7C-0F1A2B3C4D5E":{"kept.example":"off"}},"version":1}"#)
+                       #"{"scopes":{"8D3A5C0E-1B2F-4A6D-9E7C-0F1A2B3C4D5E":{"kept.example":"off"}},"version":2}"#)
     }
 
     func testTheRowSitsUnderBlockingAndIsAbsentWithoutAnEngineThatHasIt() {

@@ -159,8 +159,11 @@ final class WebsiteDarkModeShellTests: XCTestCase {
         model.websiteDarkModeSetting = .always
         _ = engine.take()
 
-        // Another site of the profile follows the setting; another host of the same name is another site.
-        let other = try page(model, "https://news.example/")
+        // The name without www. is the same site (SiteKey, as iOS 7i): its choice is the same.
+        // A subdomain is another site, and follows the setting.
+        let bare = try page(model, "https://news.example/")
+        XCTAssertEqual(try darkRow(model, bare).state, "Off", "news.example is www.news.example's site")
+        let other = try page(model, "https://blog.news.example/")
         XCTAssertEqual(try darkRow(model, other).state, "On")
 
         row = try darkRow(model, news)
