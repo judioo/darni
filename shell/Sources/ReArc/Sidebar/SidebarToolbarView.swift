@@ -159,8 +159,8 @@ struct SidebarURLField: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
             Spacer(minLength: 0)
-            if let engine { PageZoomAddressButton(model: model, engine: engine, size: 11) }
-            ReaderAddressButton(model: model, pageID: tab?.id, engine: engine, size: 11)
+            if let engine { PageZoomAddressButton(model: model, engine: engine, size: AddressBarGlyph.field) }
+            ReaderAddressButton(model: model, pageID: tab?.id, engine: engine, size: AddressBarGlyph.field)
             if let container = model.containerLabel(for: engine, tab: tab) {
                 ContainerChip(label: container)
             }

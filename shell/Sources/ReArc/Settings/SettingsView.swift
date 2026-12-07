@@ -233,6 +233,7 @@ struct GeneralSettingsPane: View {
                                   options: TabUnloadThreshold.allCases.map { ($0, $0.title) }, minWidth: 150)
                 }
             }
+            ReaderSitesSettingsGroup(model: model)
             SettingsGroup {
                 SettingsLabeledRow(label: "Manage your default search engine, Auto-Archive, and downloads in Profile Settings.") {
                     Button("Profile Settings…") { model.settingsPane = .profiles }

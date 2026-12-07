@@ -555,13 +555,14 @@ struct PrivateWindowView: View {
             .padding(.trailing, 5)
             .frame(height: 28)
             .background(PrivateWindowTheme.field(focused: addressFocused), in: RoundedRectangle(cornerRadius: 8))
-            ReaderAddressButton(model: model, pageID: window.selectedTabID, engine: window.engine, ink: chrome.secondaryText)
+            ReaderAddressButton(model: model, pageID: window.selectedTabID, engine: window.engine, ink: chrome.secondaryText,
+                                size: AddressBarGlyph.toolbar)
             if let error = window.addressError {
                 Text(error)
                     .font(.caption)
                     .foregroundStyle(Color(PrivateWindowTheme.error))
             }
-            PageZoomAddressButton(model: model, engine: window.engine, ink: chrome.secondaryText)
+            PageZoomAddressButton(model: model, engine: window.engine, ink: chrome.secondaryText, size: AddressBarGlyph.toolbar)
         }
         .buttonStyle(.borderless)
         .foregroundStyle(chrome.glyph)
