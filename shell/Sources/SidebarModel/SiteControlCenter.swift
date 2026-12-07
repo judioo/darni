@@ -1,8 +1,7 @@
 import Foundation
 
-/// The per-site panel behind the URL field's site icon (Arc `ARC_SiteControlCenter`,
-/// `SiteControlCenterBoostsView`; BOOSTS §5): connection, permissions, the
-/// site's boosts, its zoom and its cookies and site data.
+/// The per-site panel behind the URL field's site icon (Arc `ARC_SiteControlCenter`):
+/// extensions, the site's settings, its connection, and Arc's ⋯ menu.
 public enum SiteControlCenter {
     /// The site a page belongs to, for web pages only.
     public struct Site: Equatable, Sendable {
@@ -23,28 +22,6 @@ public enum SiteControlCenter {
         let name = host.lowercased().split(separator: ":").first.map(String.init) ?? host.lowercased()
         guard !record.isEmpty else { return false }
         return name == record || name.hasSuffix("." + record)
-    }
-
-    /// One boost row: its switch says whether it changes this site now.
-    public struct BoostRow: Equatable, Identifiable, Sendable {
-        public var id: UUID
-        public var name: String
-        public var isEnabled: Bool
-    }
-
-    public static func boostRows(_ matches: [(BoostPackage, BoostInstallation)]) -> [BoostRow] {
-        matches.map { BoostRow(id: $0.0.manifest.id, name: $0.0.manifest.name, isEnabled: $0.1.enabled) }
-            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-    }
-
-    /// The site data line: what WebKit holds for the site, or where Chromium's lives.
-    public static func siteDataSummary(recordCount: Int?) -> String {
-        switch recordCount {
-        case nil: return "Cookies and storage are kept by the engine"
-        case 0: return "No cookies or site data"
-        case 1: return "1 kind of site data stored"
-        case let count?: return "\(count) kinds of site data stored"
-        }
     }
 }
 
@@ -197,16 +174,15 @@ extension SiteControlCenter {
         case removeDevice
         /// After a permission change: the loaded page keeps what it had until it is reloaded.
         case reloadPage
-        /// "Dark mode on this site": the site's own choice, or back to the setting.
-        case darkModeOnForSite, darkModeOffForSite, darkModeDefaultForSite
+        /// "Dark mode on this site": the row's switch, on and off.
+        case darkModeOnForSite, darkModeOffForSite
 
         public var title: String {
             switch self {
             case .removeDevice: return "Remove Access"
             case .reloadPage: return "Reload Page"
-            case .darkModeOnForSite: return "Turn On for This Site"
-            case .darkModeOffForSite: return "Turn Off for This Site"
-            case .darkModeDefaultForSite: return "Use the Setting for All Websites"
+            case .darkModeOnForSite: return "Turn On Dark Mode for This Site"
+            case .darkModeOffForSite: return "Turn Off Dark Mode for This Site"
             case .turnOffBlockingForSite: return "Turn Off Blocking for This Site"
             case .turnOnBlockingForSite: return "Turn On Blocking for This Site"
             case .turnOffBlockingForSiteOnly: return "Turn Off Blocking for This Site Only"
@@ -245,6 +221,9 @@ extension SiteControlCenter {
         /// The row has a list behind it, opened by a disclosure at its right
         /// edge: what was blocked on this page.
         public var hasBlockedList = false
+        /// A row that is a switch: whether it is on. Nil for every other row.
+        /// Its one action turns it the other way.
+        public var isOn: Bool?
         public var id: Kind { kind }
     }
 
@@ -433,48 +412,103 @@ extension SiteControlCenter {
         return row
     }
 
-    /// The ⋯ menu: what the old panel held besides permissions.
-    public enum MenuItem: Hashable, Sendable {
-        case zoomLevel(percent: Int)
-        case zoomIn, zoomOut, actualSize(enabled: Bool)
-        case boost(id: UUID, name: String, enabled: Bool)
-        case editBoosts
-        /// WebKit: the shell clears the site's records itself.
-        case clearSiteData
-        /// Chromium: its Site Settings page lists and clears them.
-        case cookiesAndSiteData
-        case siteSettings
+    /// Arc's ⋯ menu, item for item (the owner, 2026-12-07: "for now mirror
+    /// Arc"). Each does one thing of its own; none opens the page another does.
+    public enum MenuItem: String, CaseIterable, Hashable, Sendable {
+        /// This site's cached files, and nothing else (`SiteDataKind.cache`).
+        case clearCache
+        /// This site's cookies, and nothing else (`SiteDataKind.cookies`).
+        case clearCookies
+        /// The Boosts library.
+        case manageBoosts
+        /// A new boost for this page, in the editor.
+        case newBoost
+        /// The extensions page.
+        case manageExtensions
+        /// The Chrome Web Store.
+        case addExtension
+        /// The engine's Site Settings, for every site.
+        case allSiteSettings
 
+        /// Arc's titles.
         public var title: String {
             switch self {
-            case .zoomLevel(let percent): return "Zoom \(percent)%"
-            case .zoomIn: return "Zoom In"
-            case .zoomOut: return "Zoom Out"
-            case .actualSize: return "Actual Size"
-            case .boost(_, let name, _): return name
-            case .editBoosts: return "Edit Boost…"
-            case .clearSiteData: return "Clear Cookies and Site Data"
-            case .cookiesAndSiteData: return "Cookies and Site Data…"
-            case .siteSettings: return "Site Settings…"
+            case .clearCache: return "Clear Cache"
+            case .clearCookies: return "Clear Cookies"
+            case .manageBoosts: return "Manage Boosts…"
+            case .newBoost: return "New Boost…"
+            case .manageExtensions: return "Manage Extensions…"
+            case .addExtension: return "Add Extension…"
+            case .allSiteSettings: return "All Site Settings…"
+            }
+        }
+
+        /// What it clears, for the two that clear.
+        public var siteDataKind: SiteDataKind? {
+            switch self {
+            case .clearCache: return .cache
+            case .clearCookies: return .cookies
+            case .manageBoosts, .newBoost, .manageExtensions, .addExtension, .allSiteSettings: return nil
             }
         }
     }
 
-    /// Sections of the ⋯ menu, divided in the view.
-    public static func moreMenu(zoomPercent: Int, boosts: [BoostRow], shellClearsSiteData: Bool, siteSettingsAvailable: Bool) -> [[MenuItem]] {
-        var sections: [[MenuItem]] = [[.zoomLevel(percent: zoomPercent), .zoomIn, .zoomOut, .actualSize(enabled: zoomPercent != 100)]]
-        if !boosts.isEmpty {
-            sections.append(boosts.map { .boost(id: $0.id, name: $0.name, enabled: $0.isEnabled) } + [.editBoosts])
+    /// One row of the ⋯ menu. A row that cannot run here is still listed,
+    /// off, so the menu is always Arc's seven rows in Arc's order.
+    public struct MenuEntry: Equatable, Sendable {
+        public var item: MenuItem
+        public var isEnabled: Bool
+        /// Why it is off (VoiceOver's hint; a Darni menu row has no tooltip).
+        public var help: String?
+
+        public init(_ item: MenuItem, isEnabled: Bool = true, help: String? = nil) {
+            self.item = item
+            self.isEnabled = isEnabled
+            self.help = isEnabled ? nil : help
         }
-        var site: [MenuItem] = []
-        if shellClearsSiteData {
-            site.append(.clearSiteData)
-        } else if siteSettingsAvailable {
-            site.append(.cookiesAndSiteData)
+    }
+
+    /// What the page and the engine allow of the ⋯ menu.
+    public struct MenuAvailability: Equatable, Sendable {
+        /// The engine can clear one site's cache and cookies.
+        public var clearsSiteData: Bool
+        /// Boosts can change this page (not the Web Store, not the engine's own pages).
+        public var boostsEligible: Bool
+        /// The engine runs extensions.
+        public var extensions: Bool
+        /// The engine has a Site Settings page.
+        public var siteSettings: Bool
+
+        public init(clearsSiteData: Bool, boostsEligible: Bool, extensions: Bool, siteSettings: Bool) {
+            self.clearsSiteData = clearsSiteData
+            self.boostsEligible = boostsEligible
+            self.extensions = extensions
+            self.siteSettings = siteSettings
         }
-        if siteSettingsAvailable { site.append(.siteSettings) }
-        if !site.isEmpty { sections.append(site) }
-        return sections
+    }
+
+    public static let cannotClearSiteDataHelp = "This engine cannot clear one site’s data"
+    public static let cannotBoostPageHelp = "Boosts cannot change this page"
+    public static let noExtensionsHelp = "This engine has no extensions"
+    public static let noSiteSettingsHelp = "This engine has no site settings page"
+
+    /// Sections of the ⋯ menu, divided in the view: Arc's four groups.
+    public static func moreMenu(_ available: MenuAvailability) -> [[MenuEntry]] {
+        [
+            [
+                MenuEntry(.clearCache, isEnabled: available.clearsSiteData, help: cannotClearSiteDataHelp),
+                MenuEntry(.clearCookies, isEnabled: available.clearsSiteData, help: cannotClearSiteDataHelp),
+            ],
+            [
+                MenuEntry(.manageBoosts),
+                MenuEntry(.newBoost, isEnabled: available.boostsEligible, help: cannotBoostPageHelp),
+            ],
+            [
+                MenuEntry(.manageExtensions, isEnabled: available.extensions, help: noExtensionsHelp),
+                MenuEntry(.addExtension, isEnabled: available.extensions, help: noExtensionsHelp),
+            ],
+            [MenuEntry(.allSiteSettings, isEnabled: available.siteSettings, help: noSiteSettingsHelp)],
+        ]
     }
 
     /// The connection as the footer shows it.
@@ -482,27 +516,24 @@ extension SiteControlCenter {
         case secure, insecure, dangerous, unknown
     }
 
-    public enum FooterAction: Equatable, Sendable {
-        case showCertificate, openSiteSettings
-    }
-
     public struct Footer: Equatable, Sendable {
         public var title: String
         public var symbol: String
         public var isWarning: Bool
-        /// Nil: the badge is a label.
-        public var action: FooterAction?
     }
 
-    /// "🔒 Secure" in Arc. A click shows the certificate where the engine
-    /// hands one over (WebKit), otherwise the site's settings (Chromium).
-    public static func footer(_ connection: Connection, certificateAvailable: Bool, siteSettingsAvailable: Bool) -> Footer {
-        let action: FooterAction? = certificateAvailable ? .showCertificate : (siteSettingsAvailable ? .openSiteSettings : nil)
+    /// "🔒 Secure" in Arc. A click shows the connection and its certificate
+    /// (`connectionInfo`), in the panel: never the site's settings page.
+    public static func footer(_ connection: Connection) -> Footer {
         switch connection {
-        case .secure: return Footer(title: "Secure", symbol: "lock.fill", isWarning: false, action: action)
-        case .insecure: return Footer(title: "Not Secure", symbol: "lock.open.fill", isWarning: true, action: action)
-        case .dangerous: return Footer(title: "Dangerous", symbol: "exclamationmark.octagon.fill", isWarning: true, action: action)
-        case .unknown: return Footer(title: "Site Info", symbol: "info.circle", isWarning: false, action: siteSettingsAvailable ? .openSiteSettings : nil)
+        case .secure: return Footer(title: "Secure", symbol: "lock.fill", isWarning: false)
+        case .insecure: return Footer(title: "Not Secure", symbol: "lock.open.fill", isWarning: true)
+        case .dangerous: return Footer(title: "Dangerous", symbol: "exclamationmark.octagon.fill", isWarning: true)
+        case .unknown: return Footer(title: "Site Info", symbol: "info.circle", isWarning: false)
         }
     }
+
+    /// The footer button's help, closed and open.
+    public static let showConnectionTitle = "Show Connection Details"
+    public static let hideConnectionTitle = "Hide Connection Details"
 }

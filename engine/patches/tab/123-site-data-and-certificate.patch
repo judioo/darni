@@ -1,0 +1,533 @@
+From: ReArc Authors
+Subject: [PATCH] P-TAB-001 one site's cache or cookies cleared, and the page's certificate (ABI 1.83, bridge 0.97.0)
+
+The owner's report of 2026-12-07: in the site controls panel the Secure button, "Cookies and Site
+Data…" and "Site Settings…" all opened the same Chromium page. The panel's ⋯ menu is now Arc's
+(Clear Cache, Clear Cookies, …) and its Secure button shows the connection. The engine had no call
+for either: the host could not clear one site's data, and it had no certificate to show.
+
+- ReArcTabClearSiteData(tab_id, origin, kind, completion, context). Clears ONE thing for the site of
+  the tab's page, in the storage partition that page uses (its profile's, its container's or its
+  private window's), and nothing else:
+    REARC_SITE_DATA_CACHE (1): NetworkContext::ClearHttpCache with the site as the one domain of a
+      DELETE_MATCHES filter: the HTTP cache's entries whose address is on the site.
+    REARC_SITE_DATA_COOKIES (2): DeviceBoundSessionManager::DeleteAllSessions with the same filter
+      (with a session left, the site could mint its session cookie again without a sign-in), then
+      CookieManager::DeleteCookies with including_domains = [site]: every cookie whose domain is the
+      site or a host under it, in every cookie partition.
+  Not through BrowsingDataRemover: its embedder half (ChromeBrowsingDataRemoverDelegate) clears more
+  than the one thing each call is for (interest groups, shader and code caches, and what Chrome
+  keeps beside them). Not touched by either kind: local storage, IndexedDB, Cache Storage, service
+  workers, history, passwords, permissions, and every other site's data, a third party's cookies on
+  this site's pages included.
+- The site is the registrable domain of the page's host, private registries included, with every
+  host under it, or the host itself when it has none (an IP address, localhost, a public suffix).
+  That is the rule both filters match by (net::DoesUrlMatchFilter, net::CookieDeletionInfo's
+  GetEffectiveDomainOrHost), and how cookies are kept: one for ".example.com" belongs to no one host.
+- origin is the page's origin as the host showed it. A tab that is on another origin by now answers
+  invalid_state and nothing is cleared (as ReArcTabSetSitePermission): a click meant for one site
+  never clears another. A page without a site (empty, a file, an internal or error page) answers
+  unsupported. Another kind, a null origin or a null completion: invalid_argument.
+- The completion comes deferred, exactly once: REARC_OK with the site's name and the number of
+  cookies deleted (0 for the cache), or cancelled when the store never answered (the tab or the
+  engine went first). The page is not reloaded; the host reloads it.
+- ReArcTabGetConnectionInfo(tab_id, &json). What the tab's committed page was served with: its
+  origin, the server's certificate chain as base64 DER (the site's own first; at most 16 of at most
+  64 KiB each, a longer chain left out whole), the protocol's name ("TLS 1.3"), and whether Chromium
+  found fault with the certificate. Read from the last committed navigation entry, and only when
+  that entry is of the committed origin; nothing is fetched and nothing is verified again. A page
+  without a site answers {"origin":""}.
+- Feature "site_data". Nothing is persisted and nothing is kept in the bridge. No new switch, no
+  network request of the engine's own, no change to a tab that the host did not ask for.
+
+ABI 1.83, bridge 0.97.0. One callback type (it returns nothing), two functions, no struct.
+
+Tested: not built. Type-checked on 2026-12-07 with the tree's clang against out/ReArc-codecs-arm64
+(-fsyntax-only, the objects' own commands, the patched files in a scratch include overlay):
+rearc_site_data.cc (with rearc_site_permissions.o's command), rearc_engine_abi.mm and
+rearc_engine_entry_mac.mm compile; a copy of rearc_site_data.cc with a wrong call fails. Owed with
+the build: run_c_abi.py site_data (c_abi_site_data_host.mm), check_abi183_imports.py against the
+built tree, replay_overlay.py, and the self-test step siteDataChecks on screen.
+
+Touches: chrome/browser/BUILD.gn (one source), chrome/app/framework.{exports,order}, and the
+bridge's rearc_engine_abi.{h,mm}, rearc_engine_entry_mac.mm and the new rearc_site_data.cc.
+
+Written: 2026-12-07 onto Chromium 159.0.8154.59 (overlay e69b9bd758), after tab/122.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+
+diff --git a/chrome/app/framework.exports b/chrome/app/framework.exports
+index 01a01ca..333531f 100644
+--- a/chrome/app/framework.exports
++++ b/chrome/app/framework.exports
+@@ -84,6 +84,8 @@ _ReArcTabSetGroup
+ _ReArcTabGroupRemove
+ _ReArcTabGroupsGet
+ _ReArcEngineSetTabGroupAskCallback
++_ReArcTabClearSiteData
++_ReArcTabGetConnectionInfo
+ _ReArcEngineSetDownloadHistoryCallback
+ _ReArcDownloadSetHistoryPolicy
+ _ReArcDownloadLoadHistory
+diff --git a/chrome/app/framework.order b/chrome/app/framework.order
+index ccd2c94..1f6438c 100644
+--- a/chrome/app/framework.order
++++ b/chrome/app/framework.order
+@@ -93,6 +93,8 @@ _ReArcTabSetGroup
+ _ReArcTabGroupRemove
+ _ReArcTabGroupsGet
+ _ReArcEngineSetTabGroupAskCallback
++_ReArcTabClearSiteData
++_ReArcTabGetConnectionInfo
+ _ReArcEngineSetDownloadHistoryCallback
+ _ReArcDownloadSetHistoryPolicy
+ _ReArcDownloadLoadHistory
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+index 91ea7c7..090d0b9 100644
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1772,6 +1772,7 @@ source_set("core") {
+       "rearc_bridge/rearc_website_dark_mode.cc",
+       "rearc_bridge/rearc_website_dark_mode.h",
+       "rearc_bridge/rearc_site_permissions.cc",
++      "rearc_bridge/rearc_site_data.cc",
+       "rearc_bridge/rearc_local_passkeys.cc",
+       "rearc_bridge/rearc_webauthn.cc",
+       "rearc_bridge/rearc_webauthn.h",
+diff --git a/chrome/browser/rearc_bridge/rearc_engine_abi.h b/chrome/browser/rearc_bridge/rearc_engine_abi.h
+index d952477..a5f7993 100644
+--- a/chrome/browser/rearc_bridge/rearc_engine_abi.h
++++ b/chrome/browser/rearc_bridge/rearc_engine_abi.h
+@@ -42,7 +42,7 @@ enum {
+   REARC_SCRIPT_ERROR = 17,
+   REARC_TIMEOUT = 18
+ };
+-enum { REARC_ABI_VERSION = 1, REARC_ABI_MINOR_VERSION = 82, REARC_MAX_BLOB_BYTES = 16777216 };
++enum { REARC_ABI_VERSION = 1, REARC_ABI_MINOR_VERSION = 83, REARC_MAX_BLOB_BYTES = 16777216 };
+ 
+ // kind: 0 created, 1 updated, 2 closed, 3 navigation committed, 4 failed.
+ // ABI 1.25 adds kind 5 discarded, 6 discard cleared (also on state refresh).
+@@ -2479,6 +2479,69 @@ typedef uint32_t (*ReArcTabGroupAskCallback)(void* context,
+ REARC_ENGINE_EXPORT void ReArcEngineSetTabGroupAskCallback(
+     ReArcTabGroupAskCallback callback, void* context);
+ 
++// One site's cache or its cookies cleared, and the page's connection
++// (site_data, ABI 1.83, tab/123). For the host's site panel: Clear Cache and
++// Clear Cookies for the site of the tab's page, and the certificate behind
++// its Secure button. The site of a page is the registrable domain of its
++// host, private registries included ("example.co.uk", "someone.github.io"),
++// with every host under it, or the host itself when it has none (an IP
++// address, "localhost"). A cookie for ".example.com" belongs to no one host,
++// so the site is what is cleared.
++//
++// ReArcTabClearSiteData clears ONE thing for that site, in the storage the
++// tab's page uses (its profile's, its container's, or its private window's):
++//   REARC_SITE_DATA_CACHE: the HTTP cache's entries whose address is on the
++//     site. Not cookies, not what the site stored itself (local storage,
++//     IndexedDB, Cache Storage, service workers), not history, not passwords,
++//     not permissions.
++//   REARC_SITE_DATA_COOKIES: every cookie whose domain is the site or a host
++//     under it, in every cookie partition, and the site's device-bound
++//     sessions (with one left the site could mint its session cookie again
++//     without a sign-in). Not the cache, not the site's other storage, not
++//     history, not passwords, not permissions. Another site's cookies are
++//     never touched, a third party's on this site's pages included.
++// origin: the page's origin as the host showed it ("https://www.example.com").
++// The tab's page is of another origin by now (a navigation since):
++// invalid_state, and nothing is cleared. A page without a site (an empty
++// tab, a file, an internal page, an error page): unsupported. Another kind,
++// a null origin or a null completion: invalid_argument. Any status but
++// REARC_OK from the call: no completion comes.
++// The completion is delivered deferred, exactly once, on main. status
++// REARC_OK: cleared; site is the name it was cleared for (borrowed for the
++// call), removed the number of cookies deleted (0 for the cache, which is
++// not counted). status cancelled: the store did not answer (the tab or the
++// engine went away first); what was cleared by then is not known. The page
++// is not reloaded: the host reloads it or says so. Nothing is persisted, and
++// the engine keeps no record of what was cleared.
++enum { REARC_SITE_DATA_CACHE = 1, REARC_SITE_DATA_COOKIES = 2 };
++typedef void (*ReArcSiteDataClearedCallback)(void* context,
++                                             ReArcStatus status,
++                                             uint64_t tab_id,
++                                             uint32_t kind,
++                                             const char* site,
++                                             uint32_t removed);
++REARC_ENGINE_EXPORT ReArcStatus ReArcTabClearSiteData(
++    uint64_t tab_id,
++    const char* origin,
++    uint32_t kind,
++    ReArcSiteDataClearedCallback completion,
++    void* context);
++// What the tab's committed page was served with. *json, to free with
++// ReArcBufferFree, a UTF-8 object; a host ignores keys it does not know:
++//   "origin": the page's origin, serialized; "" for a page without a site
++//     (as above), and then no other key.
++//   "certificates": the server's chain as base64 DER, the site's own
++//     certificate first; empty for a page that had none (http). At most 16
++//     certificates of at most 64 KiB each; a longer chain is left out whole.
++//   "protocol": "TLS 1.3", "QUIC", ...; absent when not known.
++//   "certificate_error": Chromium found fault with the certificate (the
++//     person went on past its warning).
++// Synchronous, main thread. Read from the last committed navigation entry;
++// nothing is fetched and nothing is verified again. On rejection *json is
++// null.
++REARC_ENGINE_EXPORT ReArcStatus ReArcTabGetConnectionInfo(uint64_t tab_id,
++                                                          char** json);
++
+ #ifdef __cplusplus
+ }  // extern "C"
+ #endif
+diff --git a/chrome/browser/rearc_bridge/rearc_engine_abi.mm b/chrome/browser/rearc_bridge/rearc_engine_abi.mm
+index 1e400d0..a03aeeb 100644
+--- a/chrome/browser/rearc_bridge/rearc_engine_abi.mm
++++ b/chrome/browser/rearc_bridge/rearc_engine_abi.mm
+@@ -968,6 +968,7 @@ bool ReArcEngineHasFeature(const char* feature) {
+          std::string(feature) == "extension_disable" ||
+          std::string(feature) == "extension_tab_groups_host" ||
+          std::string(feature) == "extension_tab_group_ask" ||
++         std::string(feature) == "site_data" ||
+          std::string(feature) == "extension_tab_groups" ||
+          std::string(feature) == "autofill_save_prompts" ||
+          std::string(feature) == "http_auth" ||
+diff --git a/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm b/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm
+index 6c86298..e2a6a02 100644
+--- a/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm
++++ b/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm
+@@ -45,7 +45,7 @@ bool HandleTerminateCancel() override {
+ 
+ const char* ReArcEngineBridgeVersion(void) {
+   CHECK([NSThread isMainThread]);
+-  return "0.96.0";
++  return "0.97.0";
+ }
+ 
+ void ReArcEngineSetLifecycleCallbacks(
+diff --git a/chrome/browser/rearc_bridge/rearc_site_data.cc b/chrome/browser/rearc_bridge/rearc_site_data.cc
+new file mode 100644
+index 0000000..788b2ea
+--- /dev/null
++++ b/chrome/browser/rearc_bridge/rearc_site_data.cc
+@@ -0,0 +1,323 @@
++// Copyright 2026 The ReArc Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// One site's cache or its cookies cleared, and the page's connection
++// (site_data, ABI 1.83, tab/123). For the host's site panel: Clear Cache and
++// Clear Cookies act on the site of the tab's page and on nothing else, and
++// the Secure button shows the certificate the page was served with.
++//
++// The clears go to the two stores themselves, with a filter for the one
++// site, in the storage partition the tab's page uses. They do not go through
++// BrowsingDataRemover: its embedder half (ChromeBrowsingDataRemoverDelegate)
++// clears more than the one thing each call is for.
++//
++//   cache:   NetworkContext::ClearHttpCache with the site as the one domain
++//            of the filter: the HTTP cache's entries whose address is on the
++//            site. Nothing else.
++//   cookies: CookieManager::DeleteCookies with the site as the one domain of
++//            the filter: every cookie whose domain is the site or a host
++//            under it, in every cookie partition. Before that, the site's
++//            device-bound sessions (DeviceBoundSessionManager::
++//            DeleteAllSessions with the same filter): with one left, the site
++//            could mint its session cookie again without a sign-in. Nothing
++//            else.
++//
++// The site is the registrable domain of the page's host, private registries
++// included, or the host itself when it has none (an IP address, localhost, a
++// public suffix): the same rule both filters match by
++// (net::DoesUrlMatchFilter, net::CookieDeletionInfo). Nothing is kept here.
++
++#include <pthread.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include <memory>
++#include <optional>
++#include <string>
++#include <utility>
++#include <vector>
++
++#include "base/base64.h"
++#include "base/check.h"
++#include "base/functional/bind.h"
++#include "base/json/json_writer.h"
++#include "base/memory/raw_ptr.h"
++#include "base/time/time.h"
++#include "base/values.h"
++#include "chrome/browser/rearc_bridge/rearc_abi_internal.h"
++#include "chrome/browser/rearc_bridge/tab_registry.h"
++#include "chrome/browser/rearc_bridge/tab_session.h"
++#include "content/public/browser/navigation_controller.h"
++#include "content/public/browser/navigation_entry.h"
++#include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/ssl_status.h"
++#include "content/public/browser/storage_partition.h"
++#include "content/public/browser/web_contents.h"
++#include "net/base/registry_controlled_domains/registry_controlled_domain.h"
++#include "net/cert/cert_status_flags.h"
++#include "net/cert/x509_certificate.h"
++#include "net/cert/x509_util.h"
++#include "net/device_bound_sessions/deletion_reason.h"
++#include "net/ssl/ssl_cipher_suite_names.h"
++#include "net/ssl/ssl_connection_status_flags.h"
++#include "services/network/public/mojom/clear_data_filter.mojom.h"
++#include "services/network/public/mojom/cookie_manager.mojom.h"
++#include "services/network/public/mojom/device_bound_sessions.mojom.h"
++#include "services/network/public/mojom/network_context.mojom.h"
++#include "url/gurl.h"
++#include "url/origin.h"
++#include "url/url_constants.h"
++
++namespace rearc {
++namespace {
++
++// A server sends a handful of certificates. A longer chain, or a longer
++// certificate, is not handed to the host: no certificate at all then, never
++// part of a chain.
++constexpr size_t kMaxCertificates = 16;
++constexpr size_t kMaxCertificateBytes = 64 * 1024;
++
++// The site of the tab's page: the primary main frame's committed origin,
++// http and https only (as site permissions, rearc_site_permissions.cc).
++// Nothing for an empty tab, a file, an internal page or an error page.
++std::optional<url::Origin> PageOriginOf(content::WebContents* contents) {
++  if (!contents) {
++    return std::nullopt;
++  }
++  const url::Origin& origin =
++      contents->GetPrimaryMainFrame()->GetLastCommittedOrigin();
++  if (origin.opaque() || (origin.scheme() != url::kHttpScheme &&
++                          origin.scheme() != url::kHttpsScheme)) {
++    return std::nullopt;
++  }
++  return origin;
++}
++
++// The name both stores' filters match by: the registrable domain, or the
++// host itself when it has none.
++std::string SiteNameOf(const url::Origin& origin) {
++  std::string domain = net::registry_controlled_domains::GetDomainAndRegistry(
++      origin, net::registry_controlled_domains::INCLUDE_PRIVATE_REGISTRIES);
++  return domain.empty() ? origin.host() : domain;
++}
++
++network::mojom::ClearDataFilterPtr FilterFor(const std::string& site) {
++  auto filter = network::mojom::ClearDataFilter::New();
++  filter->type = network::mojom::ClearDataFilter::Type::DELETE_MATCHES;
++  filter->domains.push_back(site);
++  return filter;
++}
++
++// One clear, from the call to its completion. The completion is the host's
++// exactly once: with what was cleared, or cancelled when the store's answer
++// never comes (the network service went away, or the engine is stopping) and
++// this is dropped with the reply it was bound to.
++class ClearRequest {
++ public:
++  ClearRequest(ReArcSiteDataClearedCallback completion,
++               void* context,
++               uint64_t tab_id,
++               uint32_t kind,
++               std::string site)
++      : completion_(completion),
++        context_(context),
++        tab_id_(tab_id),
++        kind_(kind),
++        site_(std::move(site)) {}
++  ClearRequest(const ClearRequest&) = delete;
++  ClearRequest& operator=(const ClearRequest&) = delete;
++  ~ClearRequest() { Finish(REARC_CANCELLED, 0); }
++
++  const std::string& site() const { return site_; }
++
++  void Finish(ReArcStatus status, uint32_t removed) {
++    if (!completion_) {
++      return;
++    }
++    ReArcSiteDataClearedCallback completion = completion_;
++    completion_ = nullptr;
++    ABIPost(base::BindOnce(
++        [](ReArcSiteDataClearedCallback completion, void* context,
++           ReArcStatus status, uint64_t tab_id, uint32_t kind,
++           std::string site, uint32_t removed) {
++          completion(context, status, tab_id, kind, site.c_str(), removed);
++        },
++        completion, context_.get(), status, tab_id_, kind_, site_, removed));
++  }
++
++ private:
++  ReArcSiteDataClearedCallback completion_;
++  const raw_ptr<void> context_;
++  const uint64_t tab_id_;
++  const uint32_t kind_;
++  const std::string site_;
++};
++
++void CacheCleared(std::unique_ptr<ClearRequest> request) {
++  request->Finish(REARC_OK, 0);
++}
++
++void CookiesDeleted(std::unique_ptr<ClearRequest> request,
++                    uint32_t num_deleted) {
++  request->Finish(REARC_OK, num_deleted);
++}
++
++// The site's device-bound sessions are gone (or this engine has none): now
++// its cookies. The partition is asked for again by the tab: it may have gone
++// with the tab meanwhile, and then the request ends cancelled.
++void DeleteCookies(std::unique_ptr<ClearRequest> request, uint64_t tab_id) {
++  TabSession* session = TabRegistry::Get().FindSession(tab_id);
++  if (!session || !session->web_contents()) {
++    return;
++  }
++  content::StoragePartition* partition =
++      session->web_contents()->GetPrimaryMainFrame()->GetStoragePartition();
++  auto filter = network::mojom::CookieDeletionFilter::New();
++  filter->including_domains = std::vector<std::string>{request->site()};
++  partition->GetCookieManagerForBrowserProcess()->DeleteCookies(
++      std::move(filter), base::BindOnce(&CookiesDeleted, std::move(request)));
++}
++
++void ClearCookies(content::StoragePartition* partition,
++                  std::unique_ptr<ClearRequest> request,
++                  uint64_t tab_id) {
++  network::mojom::DeviceBoundSessionManager* sessions =
++      partition->GetDeviceBoundSessionManager();
++  if (!sessions) {
++    DeleteCookies(std::move(request), tab_id);
++    return;
++  }
++  network::mojom::ClearDataFilterPtr filter = FilterFor(request->site());
++  sessions->DeleteAllSessions(
++      net::device_bound_sessions::DeletionReason::kClearBrowsingData,
++      std::nullopt, std::nullopt, std::move(filter),
++      base::BindOnce(&DeleteCookies, std::move(request), tab_id));
++}
++
++void ClearCache(content::StoragePartition* partition,
++                std::unique_ptr<ClearRequest> request) {
++  network::mojom::ClearDataFilterPtr filter = FilterFor(request->site());
++  partition->GetNetworkContext()->ClearHttpCache(
++      base::Time(), base::Time::Max(), std::move(filter),
++      base::BindOnce(&CacheCleared, std::move(request)));
++}
++
++// What the tab's committed page was served with. The certificate is the
++// last committed entry's, and only for a page that has a site: an error
++// page's or an interstitial's is not handed over.
++std::string DescribeConnection(content::WebContents* contents) {
++  base::DictValue reply;
++  std::optional<url::Origin> origin = PageOriginOf(contents);
++  reply.Set("origin", origin ? origin->Serialize() : std::string());
++  if (!origin) {
++    return base::WriteJson(reply).value_or("{}");
++  }
++  base::ListValue certificates;
++  bool certificate_error = false;
++  content::NavigationEntry* entry =
++      contents->GetController().GetLastCommittedEntry();
++  if (entry && !entry->IsInitialEntry() &&
++      url::Origin::Create(entry->GetURL()) == *origin) {
++    const content::SSLStatus& ssl = entry->GetSSL();
++    if (ssl.certificate) {
++      certificate_error = net::IsCertStatusError(ssl.cert_status);
++      std::vector<base::span<const uint8_t>> chain;
++      chain.push_back(
++          net::x509_util::CryptoBufferAsSpan(ssl.certificate->cert_buffer()));
++      for (const auto& buffer : ssl.certificate->intermediate_buffers()) {
++        chain.push_back(net::x509_util::CryptoBufferAsSpan(buffer.get()));
++      }
++      bool fits = chain.size() <= kMaxCertificates;
++      for (const auto& der : chain) {
++        fits = fits && !der.empty() && der.size() <= kMaxCertificateBytes;
++      }
++      if (fits) {
++        for (const auto& der : chain) {
++          certificates.Append(base::Base64Encode(der));
++        }
++      }
++      const int version =
++          net::SSLConnectionStatusToVersion(ssl.connection_status);
++      if (version != net::SSL_CONNECTION_VERSION_UNKNOWN) {
++        const char* name = nullptr;
++        net::SSLVersionToString(&name, version);
++        if (name) {
++          reply.Set("protocol", name);
++        }
++      }
++    }
++  }
++  reply.Set("certificates", std::move(certificates));
++  reply.Set("certificate_error", certificate_error);
++  return base::WriteJson(reply).value_or("{}");
++}
++
++}  // namespace
++}  // namespace rearc
++
++ReArcStatus ReArcTabClearSiteData(uint64_t tab_id,
++                                  const char* origin,
++                                  uint32_t kind,
++                                  ReArcSiteDataClearedCallback completion,
++                                  void* context) {
++  rearc::TabSession* session;
++  if (auto status = rearc::ABICheckTab(tab_id, &session)) {
++    return status;
++  }
++  if (!origin || !completion ||
++      (kind != REARC_SITE_DATA_CACHE && kind != REARC_SITE_DATA_COOKIES)) {
++    return REARC_INVALID_ARGUMENT;
++  }
++  if (!session->web_contents()) {
++    return REARC_INVALID_STATE;
++  }
++  // The host's panel was drawn for one site. A page that has gone elsewhere
++  // since must not have its new site cleared by a click meant for the old
++  // one (as ReArcTabSetSitePermission).
++  std::optional<url::Origin> current =
++      rearc::PageOriginOf(session->web_contents());
++  if (!current) {
++    return REARC_UNSUPPORTED;
++  }
++  if (current->Serialize() != origin) {
++    return REARC_INVALID_STATE;
++  }
++  std::string site = rearc::SiteNameOf(*current);
++  if (site.empty()) {
++    return REARC_UNSUPPORTED;
++  }
++  content::StoragePartition* partition =
++      session->web_contents()->GetPrimaryMainFrame()->GetStoragePartition();
++  auto request = std::make_unique<rearc::ClearRequest>(
++      completion, context, tab_id, kind, std::move(site));
++  if (kind == REARC_SITE_DATA_CACHE) {
++    rearc::ClearCache(partition, std::move(request));
++  } else {
++    rearc::ClearCookies(partition, std::move(request), tab_id);
++  }
++  return REARC_OK;
++}
++
++ReArcStatus ReArcTabGetConnectionInfo(uint64_t tab_id, char** json) {
++  CHECK(pthread_main_np());
++  if (!json) {
++    return REARC_INVALID_ARGUMENT;
++  }
++  *json = nullptr;
++  rearc::TabSession* session;
++  if (auto status = rearc::ABICheckTab(tab_id, &session)) {
++    return status;
++  }
++  if (!session->web_contents()) {
++    return REARC_INVALID_STATE;
++  }
++  const std::string reply = rearc::DescribeConnection(session->web_contents());
++  char* copy = static_cast<char*>(malloc(reply.size() + 1));
++  if (!copy) {
++    return REARC_INTERNAL;
++  }
++  memcpy(copy, reply.c_str(), reply.size() + 1);
++  *json = copy;
++  return REARC_OK;
++}

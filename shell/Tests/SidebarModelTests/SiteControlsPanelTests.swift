@@ -136,34 +136,81 @@ final class SiteControlsPanelTests: XCTestCase {
         XCTAssertEqual(mutations, 2, "allowing a site that is already allowed changes nothing")
     }
 
-    func testMoreMenuHoldsZoomBoostsAndSiteData() {
-        let chromium = SiteControlCenter.moreMenu(zoomPercent: 100, boosts: [], shellClearsSiteData: false, siteSettingsAvailable: true)
-        XCTAssertEqual(chromium, [
-            [.zoomLevel(percent: 100), .zoomIn, .zoomOut, .actualSize(enabled: false)],
-            [.cookiesAndSiteData, .siteSettings],
-        ])
-        XCTAssertEqual(chromium.flatMap { $0 }.map(\.title),
-                       ["Zoom 100%", "Zoom In", "Zoom Out", "Actual Size", "Cookies and Site Data…", "Site Settings…"])
+    // MARK: Arc's ⋯ menu (the owner, 2026-12-07: "for now mirror Arc")
 
-        let boost = SiteControlCenter.BoostRow(id: UUID(), name: "Dark", isEnabled: true)
-        let webKit = SiteControlCenter.moreMenu(zoomPercent: 125, boosts: [boost], shellClearsSiteData: true, siteSettingsAvailable: false)
-        XCTAssertEqual(webKit, [
-            [.zoomLevel(percent: 125), .zoomIn, .zoomOut, .actualSize(enabled: true)],
-            [.boost(id: boost.id, name: "Dark", enabled: true), .editBoosts],
-            [.clearSiteData],
+    private typealias Entry = SiteControlCenter.MenuEntry
+    private let everything = SiteControlCenter.MenuAvailability(clearsSiteData: true, boostsEligible: true, extensions: true, siteSettings: true)
+
+    func testMoreMenuIsArcsSevenItemsInArcsFourGroups() {
+        let menu = SiteControlCenter.moreMenu(everything)
+        XCTAssertEqual(menu, [
+            [Entry(.clearCache), Entry(.clearCookies)],
+            [Entry(.manageBoosts), Entry(.newBoost)],
+            [Entry(.manageExtensions), Entry(.addExtension)],
+            [Entry(.allSiteSettings)],
         ])
+        // Arc's titles, letter for letter (the owner's screenshot of Arc's menu).
+        XCTAssertEqual(menu.map { $0.map(\.item.title) }, [
+            ["Clear Cache", "Clear Cookies"],
+            ["Manage Boosts…", "New Boost…"],
+            ["Manage Extensions…", "Add Extension…"],
+            ["All Site Settings…"],
+        ])
+        XCTAssertTrue(menu.joined().allSatisfy { $0.isEnabled && $0.help == nil })
+        XCTAssertEqual(menu.joined().map(\.item), SiteControlCenter.MenuItem.allCases, "every item once, in the enum's order")
     }
 
+    func testMoreMenuHasNoZoomAndNoSiteSettingsForTheOneSite() {
+        let titles = SiteControlCenter.MenuItem.allCases.map(\.title)
+        XCTAssertFalse(titles.contains { $0.localizedCaseInsensitiveContains("zoom") || $0 == "Actual Size" },
+                       "zoom has its own indicator in the address bar")
+        XCTAssertFalse(titles.contains("Site Settings…"))
+        XCTAssertFalse(titles.contains("Cookies and Site Data…"))
+        XCTAssertEqual(Set(titles).count, titles.count)
+    }
+
+    func testMoreMenuKeepsEveryRowAndSwitchesOffWhatCannotRunHere() {
+        let nothing = SiteControlCenter.moreMenu(.init(clearsSiteData: false, boostsEligible: false, extensions: false, siteSettings: false))
+        XCTAssertEqual(nothing.map { $0.map(\.item) }, SiteControlCenter.moreMenu(everything).map { $0.map(\.item) }, "the same rows in the same places")
+        let byItem = Dictionary(uniqueKeysWithValues: nothing.joined().map { ($0.item, $0) })
+        XCTAssertEqual(byItem[.clearCache], Entry(.clearCache, isEnabled: false, help: "This engine cannot clear one site’s data"))
+        XCTAssertEqual(byItem[.clearCookies]?.isEnabled, false)
+        XCTAssertEqual(byItem[.manageBoosts]?.isEnabled, true, "the library opens from any page")
+        XCTAssertEqual(byItem[.newBoost], Entry(.newBoost, isEnabled: false, help: "Boosts cannot change this page"))
+        XCTAssertEqual(byItem[.manageExtensions]?.isEnabled, false)
+        XCTAssertEqual(byItem[.addExtension]?.help, "This engine has no extensions")
+        XCTAssertEqual(byItem[.allSiteSettings], Entry(.allSiteSettings, isEnabled: false, help: "This engine has no site settings page"))
+        // A row that is on says nothing of why it would be off.
+        XCTAssertNil(Entry(.clearCache, isEnabled: true, help: "x").help)
+
+        // Each condition switches its own rows and no other.
+        func enabled(_ available: SiteControlCenter.MenuAvailability) -> Set<SiteControlCenter.MenuItem> {
+            Set(SiteControlCenter.moreMenu(available).joined().filter(\.isEnabled).map(\.item))
+        }
+        XCTAssertEqual(enabled(.init(clearsSiteData: true, boostsEligible: false, extensions: false, siteSettings: false)), [.clearCache, .clearCookies, .manageBoosts])
+        XCTAssertEqual(enabled(.init(clearsSiteData: false, boostsEligible: true, extensions: false, siteSettings: false)), [.manageBoosts, .newBoost])
+        XCTAssertEqual(enabled(.init(clearsSiteData: false, boostsEligible: false, extensions: true, siteSettings: false)), [.manageBoosts, .manageExtensions, .addExtension])
+        XCTAssertEqual(enabled(.init(clearsSiteData: false, boostsEligible: false, extensions: false, siteSettings: true)), [.manageBoosts, .allSiteSettings])
+    }
+
+    func testOnlyTheTwoClearItemsClearAndEachClearsItsOwnKind() {
+        XCTAssertEqual(SiteControlCenter.MenuItem.clearCache.siteDataKind, .cache)
+        XCTAssertEqual(SiteControlCenter.MenuItem.clearCookies.siteDataKind, .cookies)
+        for item in SiteControlCenter.MenuItem.allCases where item != .clearCache && item != .clearCookies {
+            XCTAssertNil(item.siteDataKind, item.title)
+        }
+    }
+
+    // MARK: The Secure button
+
     func testFooterFollowsTheConnection() {
-        let secure = SiteControlCenter.footer(.secure, certificateAvailable: false, siteSettingsAvailable: true)
-        XCTAssertEqual(secure, .init(title: "Secure", symbol: "lock.fill", isWarning: false, action: .openSiteSettings))
-        XCTAssertEqual(SiteControlCenter.footer(.secure, certificateAvailable: true, siteSettingsAvailable: false).action, .showCertificate)
-        let insecure = SiteControlCenter.footer(.insecure, certificateAvailable: false, siteSettingsAvailable: false)
+        XCTAssertEqual(SiteControlCenter.footer(.secure), .init(title: "Secure", symbol: "lock.fill", isWarning: false))
+        let insecure = SiteControlCenter.footer(.insecure)
         XCTAssertEqual(insecure.title, "Not Secure")
+        XCTAssertEqual(insecure.symbol, "lock.open.fill")
         XCTAssertTrue(insecure.isWarning)
-        XCTAssertNil(insecure.action)
-        XCTAssertEqual(SiteControlCenter.footer(.dangerous, certificateAvailable: false, siteSettingsAvailable: true).title, "Dangerous")
-        XCTAssertEqual(SiteControlCenter.footer(.unknown, certificateAvailable: true, siteSettingsAvailable: false).action, nil,
-                       "no certificate to show without a connection")
+        XCTAssertEqual(SiteControlCenter.footer(.dangerous), .init(title: "Dangerous", symbol: "exclamationmark.octagon.fill", isWarning: true))
+        XCTAssertEqual(SiteControlCenter.footer(.unknown), .init(title: "Site Info", symbol: "info.circle", isWarning: false))
+        XCTAssertNotEqual(SiteControlCenter.showConnectionTitle, SiteControlCenter.hideConnectionTitle)
     }
 }
