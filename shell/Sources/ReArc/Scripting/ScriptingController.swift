@@ -205,6 +205,7 @@ extension BrowserViewModel {
     /// cards, the command bar, or any window's sheet or modal panel.
     var holdsQuestionForOtherApps: Bool {
         if isCommandBarPresented || isAirTrafficControlPresented || isExtensionReinstallPresented || isCapturePreviewPresented
+            || pageCaptureResult != nil
             || pendingRename != nil || pendingDeletion != nil || browserQuestionIsPending
             || pendingLittleArcOpenIn != nil || pendingProfileRenameID != nil {
             return true

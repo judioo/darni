@@ -1,35 +1,8 @@
 import AppKit
-import SecurityInterface
 import SwiftUI
 import SidebarModel
 
-/// Engines that can count and clear a site's cookies and storage
-/// (WebKit's data store). Chromium's live in its Site Settings page.
-@MainActor
-protocol SiteDataManaging: AnyObject {
-    func siteDataKindCount(host: String) async -> Int
-    func clearSiteData(host: String) async
-}
-
-/// Engines that hand over the page's server certificate (WebKit's
-/// `serverTrust`). Chromium's engine ABI has none.
-@MainActor
-protocol ServerCertificateProviding: AnyObject {
-    var serverTrust: SecTrust? { get }
-}
-
 extension BrowserViewModel {
-    /// The site's boosts in the active profile, for the ⋯ menu's switches.
-    func siteControlBoostRows(for url: URL) -> [SiteControlCenter.BoostRow] {
-        guard BoostScopeMatcher.urlIsEligibleForBoosts(url) else { return [] }
-        return SiteControlCenter.boostRows(store.boostsMatchingPage(url))
-    }
-
-    /// Zoom for the panel's page, whichever window it is in.
-    func zoom(_ step: PageZoom.Step, engine: any WebEngine) {
-        engine.setZoomFactor(PageZoom.factor(after: step, from: engine.zoomFactor))
-    }
-
     /// The command bar's Site Controls: the key window's URL field opens its panel.
     func showSiteControlCenter() {
         siteControlCenterRequest += 1
@@ -75,13 +48,13 @@ extension BrowserViewModel {
             case .snoozeOneHour: store.snoozeAutoPiP(forHost: host)
             case .reset, .openSiteSettings, .turnOffBlockingForSite, .turnOnBlockingForSite, .openBlockingSettings,
                  .turnOffBlockingForSiteOnly, .removeDevice, .reloadPage,
-                 .darkModeOnForSite, .darkModeOffForSite, .darkModeDefaultForSite: break
+                 .darkModeOnForSite, .darkModeOffForSite: break
             }
         case .websiteDarkMode:
+            // The row is a switch: on, or off, and what is stored follows from the setting.
             switch action {
-            case .darkModeOnForSite: setWebsiteDarkMode(.on, forSiteOf: engine, site: site)
-            case .darkModeOffForSite: setWebsiteDarkMode(.off, forSiteOf: engine, site: site)
-            case .darkModeDefaultForSite: setWebsiteDarkMode(nil, forSiteOf: engine, site: site)
+            case .darkModeOnForSite: turnWebsiteDarkMode(on: true, forSiteOf: engine, site: site)
+            case .darkModeOffForSite: turnWebsiteDarkMode(on: false, forSiteOf: engine, site: site)
             case .allow, .block, .reset, .snoozeOneHour, .openSiteSettings, .turnOffBlockingForSite, .turnOnBlockingForSite,
                  .openBlockingSettings, .turnOffBlockingForSiteOnly, .removeDevice, .reloadPage: break
             }
@@ -92,7 +65,7 @@ extension BrowserViewModel {
             case .turnOffBlockingForSiteOnly: narrowContentBlockingException(forSiteOf: engine, site: site)
             case .openBlockingSettings: showSettings(.profiles)
             case .allow, .block, .reset, .snoozeOneHour, .openSiteSettings, .removeDevice, .reloadPage,
-                 .darkModeOnForSite, .darkModeOffForSite, .darkModeDefaultForSite: break
+                 .darkModeOnForSite, .darkModeOffForSite: break
             }
         case .sitePermission, .siteDevice:
             // The engine's own state: it checks that the page is still on the site the row was shown for.
@@ -113,51 +86,15 @@ extension BrowserViewModel {
             case .openSiteSettings:
                 openSiteSettings(origin: site.origin)
             case .snoozeOneHour, .turnOffBlockingForSite, .turnOnBlockingForSite, .openBlockingSettings, .turnOffBlockingForSiteOnly,
-                 .removeDevice, .reloadPage, .darkModeOnForSite, .darkModeOffForSite, .darkModeDefaultForSite:
+                 .removeDevice, .reloadPage, .darkModeOnForSite, .darkModeOffForSite:
                 break
             }
         }
     }
 
-    func siteControlsMenu(for engine: any WebEngine, site: SiteControlCenter.Site) -> [[SiteControlCenter.MenuItem]] {
-        SiteControlCenter.moreMenu(
-            zoomPercent: PageZoom.percent(engine.zoomFactor),
-            boosts: siteControlBoostRows(for: engine.currentURL ?? URL(string: site.origin)!),
-            shellClearsSiteData: engine is SiteDataManaging,
-            siteSettingsAvailable: sitePermissionsLiveInEngine
-        )
-    }
-
-    func performSiteControlsMenuItem(_ item: SiteControlCenter.MenuItem, engine: any WebEngine, site: SiteControlCenter.Site) {
-        switch item {
-        case .zoomLevel: break
-        case .zoomIn: zoom(.zoomIn, engine: engine)
-        case .zoomOut: zoom(.zoomOut, engine: engine)
-        case .actualSize: zoom(.reset, engine: engine)
-        case .boost(let id, _, let enabled): setBoostEnabled(id, enabled: !enabled)
-        case .editBoosts: editBoostFromTabContextMenu()
-        case .clearSiteData:
-            guard let manager = engine as? SiteDataManaging else { return }
-            Task { @MainActor in
-                await manager.clearSiteData(host: site.host)
-                engine.reload()
-            }
-        case .cookiesAndSiteData, .siteSettings:
-            openSiteSettings(origin: site.origin)
-        }
-    }
-
     @MainActor
     func siteControlsFooter(for engine: any WebEngine) -> SiteControlCenter.Footer {
-        let connection: SiteControlCenter.Connection
-        switch engine.securityState {
-        case .secure: connection = .secure
-        case .insecure: connection = .insecure
-        case .dangerous: connection = .dangerous
-        case .none, .unknown: connection = .unknown
-        }
-        let trust = (engine as? ServerCertificateProviding)?.serverTrust
-        return SiteControlCenter.footer(connection, certificateAvailable: trust != nil, siteSettingsAvailable: sitePermissionsLiveInEngine)
+        SiteControlCenter.footer(siteConnection(of: engine))
     }
 }
 
@@ -180,6 +117,8 @@ struct SiteControlCenterView: View {
     @State private var isOverExtensions = false
     /// The blocking row's list is open (spec §3 "Blocked on this page").
     @State private var showsBlockedList = false
+    /// The Secure button's connection details are open.
+    @State private var showsConnection = false
 
     static let tile = CGSize(width: 48, height: 32)
     static let spacing: CGFloat = 8
@@ -204,7 +143,7 @@ struct SiteControlCenterView: View {
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(.secondary)
                             .opacity(isOverExtensions || preview != nil ? 1 : 0)
-                            .help("Manage Extensions")
+                            .darniHelp("Manage Extensions")
                             .accessibilityLabel("Manage Extensions")
                     }
                     SiteControlsExtensionGrid(model: model, engine: engine, preview: preview, manage: manageExtensions) { id in
@@ -261,13 +200,13 @@ struct SiteControlCenterView: View {
                     // Share's own Copy gives the link as Copy URL does: without trackers.
                     ShareLink(item: model.linkForCopying(url).url) { squareLabel(item.action) }
                         .buttonStyle(.plain)
-                        .help(item.action.title)
+                        .darniHelp(item.action.title)
                 } else {
                     Button { run(item.action) } label: { squareLabel(item.action) }
                         .buttonStyle(.plain)
                         .disabled(!item.isEnabled)
                         .opacity(item.isEnabled ? 1 : 0.4)
-                        .help(item.action.title)
+                        .darniHelp(item.action.title)
                 }
             }
         }
@@ -305,38 +244,97 @@ struct SiteControlCenterView: View {
 
     // MARK: Secure and ⋯
 
+    /// "Secure" opens the connection and its certificate, here in the panel
+    /// (Arc's lock); ⋯ is Arc's menu.
     private var footer: some View {
         let footer = model.siteControlsFooter(for: engine)
-        return HStack {
-            Button { open(footer.action) } label: {
-                Label(footer.title, systemImage: footer.symbol)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(footer.isWarning ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.primary.opacity(0.85)))
-                    .padding(.horizontal, 9)
-                    .frame(height: 28)
-                    .background(SiteControlsTileBackground(raised: false))
-                    .contentShape(Rectangle())
+        return VStack(alignment: .leading, spacing: 8) {
+            if showsConnection {
+                SiteControlsConnectionView(info: model.siteConnectionInfo(for: engine, site: site)) {
+                    dismiss()
+                    // The certificate's sheet opens once the panel has closed.
+                    let window = anchor?.window
+                    DispatchQueue.main.async { model.showSiteCertificate(for: engine, site: site, in: window) }
+                }
             }
-            .buttonStyle(.plain)
-            .disabled(footer.action == nil)
-            .help(footer.action == .showCertificate ? "Show Certificate" : "Site Settings for \(site.host)")
-            Spacer(minLength: 8)
-            SiteControlsMoreButton(model: model, engine: engine, site: site, dismiss: dismiss)
+            HStack {
+                Button { showsConnection.toggle() } label: {
+                    Label(footer.title, systemImage: footer.symbol)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(footer.isWarning ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.primary.opacity(0.85)))
+                        .padding(.horizontal, 9)
+                        .frame(height: 28)
+                        .background(SiteControlsTileBackground(raised: showsConnection))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .darniHelp(showsConnection ? SiteControlCenter.hideConnectionTitle : SiteControlCenter.showConnectionTitle)
+                .accessibilityLabel("\(footer.title), \(showsConnection ? SiteControlCenter.hideConnectionTitle : SiteControlCenter.showConnectionTitle)")
+                .accessibilityIdentifier("site-controls-connection-button")
+                Spacer(minLength: 8)
+                SiteControlsMoreButton(model: model, engine: engine, site: site, dismiss: dismiss)
+            }
         }
     }
+}
 
-    private func open(_ action: SiteControlCenter.FooterAction?) {
-        switch action {
-        case .showCertificate:
-            guard let trust = (engine as? ServerCertificateProviding)?.serverTrust else { return }
-            dismiss()
-            DispatchQueue.main.async { SFCertificatePanel.shared()?.runModal(for: trust, showGroup: true) }
-        case .openSiteSettings:
-            dismiss()
-            model.openSiteSettings(origin: site.origin)
-        case nil:
-            break
+/// What the Secure button opens: the connection in a sentence, the
+/// certificate's lines when the engine handed one over, and the way to the
+/// whole certificate.
+struct SiteControlsConnectionView: View {
+    let info: SiteControlCenter.ConnectionInfo
+    let showCertificate: () -> Void
+
+    private static let labelWidth: CGFloat = 64
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label(info.title, systemImage: info.symbol)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(info.isWarning ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.primary.opacity(0.85)))
+            Text(info.detail)
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if !info.lines.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(info.lines) { line in
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text(line.label)
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.secondary)
+                                .frame(width: Self.labelWidth, alignment: .leading)
+                            Text(line.value)
+                                .font(.system(size: 11))
+                                .foregroundStyle(line.isWarning ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.primary.opacity(0.85)))
+                                .lineLimit(2)
+                                .truncationMode(.middle)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
+                }
+                .padding(.top, 2)
+            }
+            if info.hasCertificate {
+                Button(action: showCertificate) {
+                    Text(SiteControlCenter.showCertificateTitle)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.primary.opacity(0.85))
+                        .padding(.horizontal, 9)
+                        .frame(height: 24)
+                        .background(SiteControlsTileBackground(raised: true))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 2)
+                .accessibilityIdentifier("site-controls-show-certificate")
+            }
         }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(SiteControlsTileBackground(raised: false))
+        .accessibilityIdentifier("site-controls-connection")
     }
 }
 
@@ -605,7 +603,9 @@ enum SiteControlsPreview {
 }
 
 /// A Settings row: Arc's round taupe icon, the title and the site's state.
-/// One action is the click; more open a menu under the row.
+/// One action is the click; more open a Darni menu under the row. A row that
+/// is a switch (`row.isOn`, "Dark mode on this site") has one action, which
+/// turns it the other way, and its icon's disc is filled while it is on.
 struct SiteControlsSettingRowView: View {
     let row: SiteControlCenter.SettingRow
     let isDark: Bool
@@ -613,10 +613,21 @@ struct SiteControlsSettingRowView: View {
     /// closes it, apart from the row's own click.
     var disclosure: Binding<Bool>?
     let perform: (SiteControlCenter.SettingAction) -> Void
-    @State private var anchor: NSView?
+    @State private var opener = DarniMenuOpener()
     @State private var isHovering = false
 
     private static let disc = Color(.sRGB, red: 0.80, green: 0.76, blue: 0.72)
+
+    /// The icon's disc: the panel's blue (its pin button's) for a switch that is on.
+    static func discColor(isOn: Bool?, isDark: Bool) -> Color {
+        if isOn == true { return SiteControlsPinBadge.fill }
+        return isDark ? Color.white.opacity(0.22) : disc
+    }
+
+    /// The row's menu, for a row with more than one action.
+    static func menuItems(for row: SiteControlCenter.SettingRow, perform: @escaping (SiteControlCenter.SettingAction) -> Void) -> [DarniMenuItem] {
+        row.actions.map { action in DarniMenuItem(action.title) { perform(action) } }
+    }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -632,7 +643,7 @@ struct SiteControlsSettingRowView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(title)
+                .darniHelp(title)
                 .accessibilityLabel(title)
                 .accessibilityIdentifier("site-controls-blocked-list-disclosure")
             }
@@ -646,7 +657,7 @@ struct SiteControlsSettingRowView: View {
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.white)
                     .frame(width: 30, height: 30)
-                    .background(isDark ? Color.white.opacity(0.22) : Self.disc, in: Circle())
+                    .background(Self.discColor(isOn: row.isOn, isDark: isDark), in: Circle())
                 VStack(alignment: .leading, spacing: 0) {
                     Text(row.title)
                         .font(.system(size: 13, weight: .semibold))
@@ -668,19 +679,18 @@ struct SiteControlsSettingRowView: View {
         .buttonStyle(.plain)
         .padding(.horizontal, -4)
         .disabled(row.actions.isEmpty)
-        .background(AnchorReader { anchor = $0 })
+        .background(DarniMenuHost(opener: opener).accessibilityHidden(true))
         .onHover { isHovering = $0 }
-        .help(row.actions.count == 1 ? row.actions[0].title : "\(row.title): \(row.state)")
-        .accessibilityLabel("\(row.title), \(row.state)")
+        .darniHelp(row.actions.count == 1 ? row.actions[0].title : "\(row.title): \(row.state)")
+        .accessibilityLabel(row.isOn == nil ? "\(row.title), \(row.state)" : row.title)
+        .accessibilityValue(row.isOn == nil ? "" : row.state)
+        .accessibilityAddTraits(row.isOn == nil ? [] : .isToggle)
+        .accessibilityIdentifier(row.isOn == nil ? "site-controls-setting-row" : "site-controls-switch-row")
     }
 
     private func click() {
         if row.actions.count == 1 { return perform(row.actions[0]) }
-        let menu = NSMenu()
-        for action in row.actions {
-            menu.addItem(ClosureMenuItem(action.title) { perform(action) })
-        }
-        popUp(menu, under: anchor)
+        opener.view?.openBelow(Self.menuItems(for: row, perform: perform), label: "\(row.title), \(row.state)")
     }
 }
 
@@ -864,7 +874,7 @@ private struct SiteControlsBlockedLine: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(action.help)
+                .darniHelp(action.help)
                 .accessibilityLabel(action.help)
             } else {
                 report
@@ -900,13 +910,15 @@ private struct SiteControlsBlockedLine: View {
     }
 }
 
-/// Arc's ⋯ at the footer's right: zoom, the site's boosts, cookies and site data, Site Settings.
+/// Arc's ⋯ at the footer's right, with Arc's menu: Clear Cache and Clear
+/// Cookies for this site, the Boosts library and a new boost, the extensions
+/// page and the Web Store, and the engine's Site Settings.
 private struct SiteControlsMoreButton: View {
     let model: BrowserViewModel
     let engine: any WebEngine
     let site: SiteControlCenter.Site
     let dismiss: () -> Void
-    @State private var anchor: NSView?
+    @State private var opener = DarniMenuOpener()
 
     var body: some View {
         Button(action: showMenu) {
@@ -918,40 +930,39 @@ private struct SiteControlsMoreButton: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .background(AnchorReader { anchor = $0 })
-        .help("More Site Controls")
-        .accessibilityLabel("More Site Controls")
+        .background(DarniMenuHost(opener: opener).accessibilityHidden(true))
+        .darniHelp(SiteControlsMoreMenu.label)
+        .accessibilityLabel(SiteControlsMoreMenu.label)
+        .accessibilityAction(.showMenu, showMenu)
+        .accessibilityIdentifier("site-controls-more")
     }
 
     /// Built at the click, so the panel observes none of it.
     private func showMenu() {
-        let menu = NSMenu()
-        for (index, section) in model.siteControlsMenu(for: engine, site: site).enumerated() {
-            if index > 0 { menu.addItem(.separator()) }
-            for item in section {
-                let entry = ClosureMenuItem(item.title) { [model, engine, site, dismiss] in
-                    switch item {
-                    case .editBoosts, .cookiesAndSiteData, .siteSettings: dismiss()
-                    default: break
-                    }
-                    model.performSiteControlsMenuItem(item, engine: engine, site: site)
-                }
-                switch item {
-                case .zoomLevel: entry.isEnabled = false
-                case .actualSize(let enabled): entry.isEnabled = enabled
-                case .boost(_, _, let enabled): entry.state = enabled ? .on : .off
-                default: break
-                }
-                menu.addItem(entry)
-            }
-        }
-        menu.autoenablesItems = false
-        popUp(menu, under: anchor)
+        opener.view?.openBelow(SiteControlsMoreMenu.items(model: model, engine: engine, site: site, dismiss: dismiss),
+                               label: SiteControlsMoreMenu.label)
     }
 }
 
-/// Pops a menu just below `view`.
-private func popUp(_ menu: NSMenu, under view: NSView?) {
-    guard let view else { return }
-    menu.popUp(positioning: nil, at: NSPoint(x: 0, y: view.isFlipped ? view.bounds.maxY + 4 : -4), in: view)
+/// The ⋯ menu's rows, as a Darni menu: Arc's seven in Arc's four groups.
+@MainActor
+enum SiteControlsMoreMenu {
+    static let label = "More Site Controls"
+
+    /// Every row closes the panel first: what it opens, or the toast that
+    /// says what was cleared, shows where the panel hangs.
+    static func items(model: BrowserViewModel, engine: any WebEngine, site: SiteControlCenter.Site,
+                      dismiss: @escaping () -> Void) -> [DarniMenuItem] {
+        var items: [DarniMenuItem] = []
+        for (index, section) in model.siteControlsMenu(for: engine, site: site).enumerated() {
+            if index > 0 { items.append(.separator) }
+            for entry in section {
+                items.append(DarniMenuItem(entry.item.title, isEnabled: entry.isEnabled, help: entry.help) {
+                    dismiss()
+                    model.performSiteControlsMenuItem(entry.item, engine: engine, site: site)
+                })
+            }
+        }
+        return items
+    }
 }

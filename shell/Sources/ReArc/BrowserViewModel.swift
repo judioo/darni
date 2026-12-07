@@ -901,7 +901,12 @@ final class BrowserViewModel {
     var lastCapturePreview: CaptureRecord?
     /// Capture's drag-or-click overlay, while it is up.
     var pageCaptureSession: PageCaptureSession?
-    var captureErrorMessage: String?
+    /// An area or element capture on its page, with its menu beside it.
+    var pageCaptureResult: PageCaptureResult?
+    /// Where the capture menu's Copy writes; tests use a named pasteboard.
+    @ObservationIgnored var capturePasteboard: NSPasteboard = .general
+    @ObservationIgnored var captureSharing: CaptureSharing = SystemCaptureSharing()
+    @ObservationIgnored var captureDestinationChooser: CaptureDestinationChoosing = SavePanelCaptureChooser()
 
     /// Cmd+F bar; targets one page at a time.
     let findBar = FindBarModel()

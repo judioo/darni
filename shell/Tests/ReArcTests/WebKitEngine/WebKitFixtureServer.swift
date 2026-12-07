@@ -201,7 +201,10 @@ final class WebKitFixtureServer {
         var text = "HTTP/1.1 \(response.status) \(response.status == 200 ? "OK" : "Status")\r\n"
         text += "Content-Type: \(response.type)\r\n"
         text += "Content-Length: \(response.body.count)\r\n"
-        text += "Cache-Control: no-store\r\n"
+        // Nothing is cached, unless a route says how it may be (a cache test's file).
+        if !response.headers.keys.contains(where: { $0.caseInsensitiveCompare("Cache-Control") == .orderedSame }) {
+            text += "Cache-Control: no-store\r\n"
+        }
         text += "Connection: close\r\n"
         for (name, value) in response.headers.sorted(by: { $0.key < $1.key }) { text += "\(name): \(value)\r\n" }
         text += "\r\n"

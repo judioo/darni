@@ -169,10 +169,9 @@ final class StockSettingsRouteTests: XCTestCase {
             XCTAssertEqual(command?.action, .openBrowserPage(page), id)
             XCTAssertEqual(command?.isEnabled(in: context), true, id)
         }
-        // The site panel on Chromium: Cookies and Site Data… and Site Settings…, and the footer badge.
-        let menu = SiteControlCenter.moreMenu(zoomPercent: 100, boosts: [], shellClearsSiteData: false, siteSettingsAvailable: true)
-        XCTAssertEqual(menu.last, [.cookiesAndSiteData, .siteSettings])
-        XCTAssertEqual(SiteControlCenter.footer(.secure, certificateAvailable: false, siteSettingsAvailable: true).action, .openSiteSettings)
+        // The site panel's ⋯ menu ends with All Site Settings…; nothing else of it opens a settings page.
+        let menu = SiteControlCenter.moreMenu(.init(clearsSiteData: true, boostsEligible: true, extensions: true, siteSettings: true))
+        XCTAssertEqual(menu.last, [SiteControlCenter.MenuEntry(.allSiteSettings)])
     }
 
     /// The to-do document names every kept route, and the replaced ones.

@@ -80,7 +80,7 @@ before ownership changes. The header is authoritative for C signatures.
 | `ReArcEngineBridgeVersion()` | Static bridge implementation version string. |
 | `ReArcEngineVersion()` | Static compiled Chromium version string. |
 | `ReArcEngineHasFeature(feature)` | Exact capability-name lookup; unknown/null is false. |
-| `ReArcStatusName(status)` | Static IPC error spelling; unknown maps to `internal`. |
+| `ReArcStatusName(status)` | Static IPC error spelling; unknown maps to `internal`. It CHECKs the main thread like every other call, so off it the browser ends. The shell does not call it: an error's text is read on whatever thread caught the error, so the shell names a status from its own table (`EngineStatusName`), and its self-test compares the two. |
 | `ReArcEngineConfigure(version, callbacks, context)` | Copies callback table; one registration, before NSApplication. Requires ready callback. |
 | `ReArcEngineRun(argc, argv)` | Blocking single browser invocation; returns upstream exit code. Preflight failures return negative ReArcStatus. |
 | `ReArcEngineDefaultProfile()` | Current startup profile ID, or 0 before ready/after stopping. |
@@ -3841,3 +3841,73 @@ pane and allowed for a tab the host calls pinned, the texts' shape, and no callb
 added, no struct, the Swift adoption and the shell's symbol-lookup types. Neither has run on a
 built engine yet: the import check passes against the patched headers, and the host test passes a
 syntax check against them.
+
+## One site's cache or cookies, and the page's connection (ABI 1.83, bridge 0.97.0)
+
+Feature `site_data`, engine patch `tab/123-site-data-and-certificate`. The owner's report of
+2026-12-07: the site controls panel's ⋯ menu is now Arc's (Clear Cache, Clear Cookies, …), and its
+Secure button shows the connection. Before this the engine had no call for either, and every item
+opened the same Site Settings page. Not built yet: written and type-checked on 2026-12-07 onto
+159.0.8154.59 (after tab/122).
+
+```c
+enum { REARC_SITE_DATA_CACHE = 1, REARC_SITE_DATA_COOKIES = 2 };
+typedef void (*ReArcSiteDataClearedCallback)(void* context, ReArcStatus status, uint64_t tab_id,
+                                             uint32_t kind, const char* site, uint32_t removed);
+ReArcStatus ReArcTabClearSiteData(uint64_t tab_id, const char* origin, uint32_t kind,
+                                  ReArcSiteDataClearedCallback completion, void* context);
+ReArcStatus ReArcTabGetConnectionInfo(uint64_t tab_id, char** json);
+```
+
+**The site** is the registrable domain of the page's host, private registries included
+(`example.co.uk`, `someone.github.io`), with every host under it, or the host itself when it has
+none (an IP address, `localhost`). Both stores' filters match by that rule
+(`net::DoesUrlMatchFilter`, `net::CookieDeletionInfo`), and it is how cookies are kept: one for
+`.example.com` belongs to no one host.
+
+**What each kind deletes**, in the storage partition of the tab's page (its profile's, its
+container's or its private window's), and nothing else:
+
+| Kind | Deleted | Not touched |
+|---|---|---|
+| 1 cache | The HTTP cache's entries whose address is on the site (`NetworkContext::ClearHttpCache`, `DELETE_MATCHES` with the site as its one domain), whichever page loaded them. | Cookies; what the site stored itself (local storage, IndexedDB, Cache Storage, service workers); the shader and code caches; another site's files loaded by this site's pages; history, passwords, permissions. |
+| 2 cookies | The site's device-bound sessions (`DeviceBoundSessionManager::DeleteAllSessions`, same filter; with one left the site could mint its session cookie again without a sign-in), then every cookie whose domain is the site or a host under it, in every cookie partition (`CookieManager::DeleteCookies`, `including_domains = [site]`, no partition key collection = all partitions). | The cache; the site's other storage; another site's cookies, a third party's cookies on this site's pages included; history, passwords, permissions. |
+
+Not through `BrowsingDataRemover`: its embedder half (`ChromeBrowsingDataRemoverDelegate`) clears
+more than the one thing each call is for.
+
+| | |
+|---|---|
+| `origin` | The page's origin as the host showed it. A tab that is on another origin by now answers `invalid_state` and nothing is cleared (as `ReArcTabSetSitePermission`): a click meant for one site never clears another. |
+| Refusals | A page without a site (empty, a file, an internal or error page): `unsupported`. Another kind, a null origin or a null completion: `invalid_argument`. An unknown tab: `tab_not_found`. Any status but `REARC_OK` from the call: no completion comes. |
+| The completion | Deferred, exactly once, on main. `REARC_OK` with the site's name (borrowed for the call) and the number of cookies deleted (0 for the cache, which is not counted), or `cancelled` when the store never answered (the tab or the engine went first). |
+| The page | Not reloaded: the host reloads it. |
+| Kept | Nothing: no record of what was cleared, no switch, no network request of the engine's own. |
+
+`ReArcTabGetConnectionInfo` returns, to free with `ReArcBufferFree`, what the tab's committed page
+was served with, read from the last committed navigation entry and only when that entry is of the
+committed origin. Nothing is fetched and nothing is verified again.
+
+| Key | |
+|---|---|
+| `origin` | The page's origin, serialized; `""` for a page without a site, and then no other key. |
+| `certificates` | The server's chain as base64 DER, the site's own first; empty over http. At most 16 certificates of at most 64 KiB each; a longer chain is left out whole. |
+| `protocol` | `"TLS 1.3"`, …; absent when not known. |
+| `certificate_error` | Chromium found fault with the certificate (the person went on past its warning). |
+
+The shell reaches both functions by `dlsym` (`ChromiumSiteData.swift`), so it runs on an older
+engine: there Clear Cache and Clear Cookies are listed off and the Secure button shows the
+connection without a certificate.
+
+Tests: `engine/tests/c_abi_site_data_host.mm` (`run_c_abi.py site_data`), off screen: two sites
+(127.0.0.1 and localhost), each with a cookie and a cached resource the fixture numbers; the
+refusals clear nothing and never complete; Clear Cache takes the site's entry and leaves its
+cookie and the other site's entry and cookie; Clear Cookies takes the site's cookie and leaves its
+cache entry and the other site's cookie, and a second one counts none; the connection of a page
+over http has no certificate and a blank tab no origin; every accepted call completes once.
+`engine/tests/check_abi183_imports.py`: the 1.82 layouts kept, two functions and one callback type
+(returning void) added, no struct, the Swift adoption, the shell's symbol-lookup types and its kind
+numbers. The self-test step `siteDataChecks` (ChromiumSelfTest) clears both on a real tab through
+the shell. Neither engine test has run on a built engine yet: the import check passes against the
+patched headers (and fails on a wrong callback type), and the host test passes a syntax check
+against them (and fails against the 1.82 header).

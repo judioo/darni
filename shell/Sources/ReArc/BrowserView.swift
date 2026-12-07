@@ -215,14 +215,6 @@ struct BrowserView: View {
                 CapturePreviewSheet(record: record, model: model)
             }
         }
-        .alert("Capture failed", isPresented: Binding(
-            get: { model.captureErrorMessage != nil && isKeyWindowSheetOwner },
-            set: { if !$0 { model.captureErrorMessage = nil } }
-        )) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(model.captureErrorMessage ?? "")
-        }
         .alert("Default Browser", isPresented: Binding(
             get: { model.defaultBrowserMessage != nil && isKeyWindowSheetOwner },
             set: { if !$0 { model.defaultBrowserMessage = nil } }
@@ -506,6 +498,15 @@ struct BrowserView: View {
                        session.window == nil ? isKeyWindowSheetOwner : session.window == windowID {
                         PageCaptureOverlay(model: model)
                     }
+                }
+                .overlay {
+                    if let result = model.pageCaptureResult, model.captureResultShows(result, in: windowID) {
+                        CaptureResultLayer(model: model, result: result)
+                            .id(result.id)
+                    }
+                }
+                .onChange(of: model.selectedTab(in: windowID)?.id) { _, _ in
+                    model.dismissCaptureResultIfTabLeft(in: windowID)
                 }
                 .overlay {
                     // Only for a drag that began in this window: on another window's
