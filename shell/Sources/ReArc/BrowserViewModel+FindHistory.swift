@@ -51,7 +51,9 @@ extension BrowserViewModel {
     func recordVisit(tabID: Tab.ID, url: URL, title: String?, at date: Date = Date()) {
         guard let key = VisitHistory.key(for: url) else { return }
         if lastRecordedVisit[tabID] == key {
-            if let title, !title.isEmpty { visitHistory.updateTitle(url: url, title: title) }
+            // The page this tab recorded last, again (its load stop, a frame of it loading, a
+            // reload): the history changes only if the title did, and is saved only then.
+            guard let title, visitHistory.updateTitle(url: url, title: title) else { return }
         } else {
             lastRecordedVisit[tabID] = key
             let profile = store.tab(withID: tabID).map(profileID(for:))

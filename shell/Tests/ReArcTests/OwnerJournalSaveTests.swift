@@ -329,6 +329,16 @@ final class OwnerJournalSaveTests: XCTestCase {
             return XCTFail("a renamed tab was taken for a journal save")
         }
         XCTAssertTrue(why.contains("more than lastFlushedSequence"), why)
+
+        // And this Darni: the tab's own title and address journal nothing, so a save after it
+        // differs in nothing but bytes, which is no journal save either.
+        guard case .look(let renamed) = Save.read(fileAt: file.path) else { return XCTFail("not read") }
+        store.updateTab(background.id, title: "Tab 7, renamed", url: background.url)
+        persistence.flush()
+        guard case .look(let again) = Save.read(fileAt: file.path) else { return XCTFail("not read") }
+        XCTAssertEqual(again.restDigest, renamed.restDigest)
+        XCTAssertEqual(again.lastFlushedSequence, renamed.lastFlushedSequence)
+        XCTAssertEqual(again.tail, renamed.tail)
     }
 
     // MARK: The watch: whose save, and which files

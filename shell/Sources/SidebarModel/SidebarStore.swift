@@ -1033,14 +1033,24 @@ public final class SidebarStore {
         return moveItem(id, to: .favorites(profileID), index: favorites(in: profileID).count)
     }
 
+    /// A title or address that is the tab's already changes nothing: no journal entry, no
+    /// save, nothing for sync. A page says its address and title again whenever a load of
+    /// its ends (a frame of it loads, or it reloads itself), and each of those was an
+    /// `upsertItem` and a save of the sidebar every few minutes on an idle Mac.
     public func updateTab(_ id: Tab.ID, title: String? = nil, url: URL? = nil) {
-        guard updateTabInStore(id, { tab in
+        let change: (inout Tab) -> Void = { tab in
             if let title { tab.title = title }
             if let url {
                 tab.url = url
                 tab.faviconToken = Tab.makeFaviconToken(for: url)
             }
-        }) else { return }
+        }
+        if let current = tab(withID: id) {
+            var changed = current
+            change(&changed)
+            guard changed != current else { return }
+        }
+        guard updateTabInStore(id, change) else { return }
         notifyMutation(.upsertItem(id: id))
     }
 

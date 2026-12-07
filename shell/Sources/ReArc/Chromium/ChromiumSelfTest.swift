@@ -8642,6 +8642,7 @@ extension ChromiumSelfTest {
         model.selectTab(tab.id)
         loadShellTab(model, tab, engine, URL(string: "\(base)/a")!)
         try await wait("tab A after the wave 27 checks") { engine.pageTitle == Self.titleA && !engine.isLoading }
+        try await journalRealChangeChecks(model: model, store: store, tab: tab, engine: engine, base: base)
     }
 
     // MARK: P3.14: sidebar on the right
@@ -11599,6 +11600,78 @@ extension ChromiumSelfTest {
         try check(late == ReArcStatus(REARC_NOT_FOUND), "a second reply returned \(late.rearcName)")
         log("PASS HTTP auth (ABI 1.38): '\(first.title)' for \(first.challenger) realm '\(first.realm)' (\(first.scheme), not private) "
             + "-> Cancel showed the 401 page; again -> Sign In loaded 'auth-ok'; second reply -> \(late.rearcName); unknown -> \(unknown.rearcName)")
+    }
+
+    /// The journal and the history take a real change only (t3/journal-real-changes). The
+    /// engine says a tab's address and title again whenever a load of the page ends: a frame of
+    /// it loads, or it reloads itself. Until 2026-12-13 each of those journalled an `upsertItem`
+    /// of the unchanged tab and saved the sidebar and the history, every few minutes on an idle
+    /// Mac (it failed the owner-data watch of every release run on 12-07). Here tab A, on page
+    /// A, loads a frame and then reloads: the journal's sequence stays, and no history save
+    /// waits. A navigation to another address still journals the tab and records the visit.
+    @MainActor
+    private func journalRealChangeChecks(model: BrowserViewModel, store: SidebarStore, tab: Tab, engine: ChromiumEngine,
+                                         base: String) async throws {
+        let pageA = URL(string: "\(base)/a")!
+        try await wait("tab A saved on page A, and nothing loading") {
+            let saved = store.tab(withID: tab.id)
+            return saved?.url == pageA && saved?.title == Self.titleA && engine.pageTitle == Self.titleA && !engine.isLoading
+        }
+        try await wait("the history save of the visit before", timeout: 10) { model.historySaveWorkItem == nil }
+        let sequence = store.mutationJournal.allEntries().last?.sequence ?? 0
+        let visits = model.visitHistory.record(for: pageA)?.visitCount
+        // Every time the engine says the tab's address and title, before the model hears it.
+        var said = 0
+        let heard = engine.onNavigationCommit
+        engine.onNavigationCommit = { url, title in
+            said += 1
+            heard?(url, title)
+        }
+        defer { engine.onNavigationCommit = heard }
+
+        // A frame of the page loads.
+        let frame = try await engine.evaluate("""
+            new Promise(function (done) {
+              var frame = document.createElement('iframe');
+              frame.onload = function () { done('frame loaded'); };
+              frame.src = '\(base)/a?journal-frame=1';
+              document.body.appendChild(frame);
+            })
+            """, in: .page) as? String
+        try check(frame == "frame loaded", "the frame did not load: \(String(describing: frame))")
+        try await wait("the frame's load to end") { !engine.isLoading }
+        let afterFrame = said
+        // The page reloads: a commit of the address it has, and the end of that load.
+        engine.reload(ignoringCache: false)
+        try await wait("page A again after its reload", timeout: 20) { said >= afterFrame + 2 && engine.pageTitle == Self.titleA && !engine.isLoading }
+        // Anything late: the sidebar's save waits 0.35 s, the history's 1 s.
+        try await Task.sleep(nanoseconds: 1_500_000_000)
+        let still = store.mutationJournal.allEntries().last?.sequence ?? 0
+        let waiting = model.historySaveWorkItem != nil
+        let visitsNow = model.visitHistory.record(for: pageA)?.visitCount
+        let saved = store.tab(withID: tab.id)
+        try check(still == sequence, "the journal went from \(sequence) to \(still) while tab A's page loaded a frame and reloaded: "
+                  + "\(store.mutationJournal.allEntries().filter { $0.sequence > sequence }.map { String(describing: $0.mutation).prefix(24) })")
+        try check(!waiting, "a history save waits after loads that changed nothing")
+        try check(visitsNow == visits, "page A's visits went from \(String(describing: visits)) to \(String(describing: visitsNow)) on a reload")
+        try check(saved?.url == pageA && saved?.title == Self.titleA, "tab A is no longer saved on page A")
+        log("PASS journal real changes: the engine said tab A's own address and title \(said) times (\(afterFrame) for a frame's load, "
+            + "\(said - afterFrame) for a reload): the journal stayed at \(sequence), no history save waits, page A has its \(visits ?? 0) visit(s)")
+
+        // A real navigation still journals the tab and records the visit.
+        let other = URL(string: "\(base)/a?journal-real-change=1")!
+        engine.load(other)
+        try await wait("the other address committed and saved", timeout: 20) {
+            engine.pageTitle == Self.titleA && !engine.isLoading && store.tab(withID: tab.id)?.url == other
+        }
+        let journalled = store.mutationJournal.allEntries().filter { $0.sequence > sequence }.map(\.mutation)
+        let recorded = model.visitHistory.record(for: other)?.visitCount
+        try check(journalled.contains(.upsertItem(id: tab.id)), "a navigation to another address journalled \(journalled.count) entries and no upsertItem of the tab")
+        try check(recorded == 1, "the visit to the other address was recorded \(String(describing: recorded)) times")
+        log("PASS journal real changes: a navigation to another address journalled upsertItem of the tab (sequence \(sequence) -> "
+            + "\(store.mutationJournal.allEntries().last?.sequence ?? 0)) and recorded its visit")
+        loadShellTab(model, tab, engine, pageA)
+        try await wait("tab A after the journal checks") { engine.pageTitle == Self.titleA && !engine.isLoading && store.tab(withID: tab.id)?.url == pageA }
     }
 }
 

@@ -121,11 +121,14 @@ public struct VisitHistory: Codable, Equatable, Sendable {
         VisitHistory(records: records.values.filter { $0.isVisible(to: profileID, defaultProfileID: defaultProfileID) })
     }
 
-    /// The page's title arrived after its commit; not a new visit.
-    public mutating func updateTitle(url: URL, title: String) {
-        guard !title.isEmpty, let key = Self.key(for: url), records[key] != nil else { return }
+    /// The page's title arrived after its commit; not a new visit. True when the title is
+    /// another than the one the visit had: only then is there anything to save.
+    @discardableResult
+    public mutating func updateTitle(url: URL, title: String) -> Bool {
+        guard !title.isEmpty, let key = Self.key(for: url), let record = records[key], record.title != title else { return false }
         records[key]?.title = title
         searchIndex.update(records[key], for: key)
+        return true
     }
 
     public mutating func remove(url: URL) {
