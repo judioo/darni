@@ -60,6 +60,10 @@ extension BrowserViewModel {
         return NSImage(data: data)
     }
 
+    /// Capture Full Page and Capture Visible Area. On the main actor: it reads and changes the
+    /// model on both sides of the engine's answer. Without it the function ran on a concurrency
+    /// thread (this class has no actor), and so did everything after the `await`.
+    @MainActor
     func performCapture(scope: CaptureScope) async {
         guard let tab = store.selectedTab else { return }
         let engine = engineHost.engine(for: tab, profileID: profileID(for: tab))
@@ -75,8 +79,17 @@ extension BrowserViewModel {
             lastCapturePreview = record
             isCapturePreviewPresented = true
         } catch {
-            captureErrorMessage = error.localizedDescription
+            captureFailed(error, scope: scope)
         }
+    }
+
+    /// A capture that was not made: a toast that says why, in Darni's words.
+    func captureFailed(_ error: Error, scope: CaptureScope) {
+        showCaptureProblem(CaptureFailure(error).message(scope: scope))
+    }
+
+    func showCaptureProblem(_ message: String) {
+        showToast(message, systemImage: "exclamationmark.triangle")
     }
 
     func copyCaptureToClipboard(_ record: CaptureRecord) {

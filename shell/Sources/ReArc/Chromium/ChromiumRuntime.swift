@@ -25,7 +25,9 @@ enum ChromiumLog {
 extension ReArcStatus {
     static let rearcOK = ReArcStatus(REARC_OK)
 
-    var rearcName: String { String(cString: ReArcStatusName(self)) }
+    /// From the shell's own table (`EngineStatusName`), never the engine's `ReArcStatusName`:
+    /// that one CHECKs the main thread, and an error's text is read on whatever thread caught it.
+    var rearcName: String { EngineStatusName.name(self) }
 }
 
 /// Owned copy of `ReArcTabEvent`; the C struct and strings die with the callback.

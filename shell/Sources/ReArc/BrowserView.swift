@@ -215,14 +215,6 @@ struct BrowserView: View {
                 CapturePreviewSheet(record: record, model: model)
             }
         }
-        .alert("Capture failed", isPresented: Binding(
-            get: { model.captureErrorMessage != nil && isKeyWindowSheetOwner },
-            set: { if !$0 { model.captureErrorMessage = nil } }
-        )) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(model.captureErrorMessage ?? "")
-        }
         .alert("Default Browser", isPresented: Binding(
             get: { model.defaultBrowserMessage != nil && isKeyWindowSheetOwner },
             set: { if !$0 { model.defaultBrowserMessage = nil } }
