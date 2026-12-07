@@ -31,13 +31,11 @@ lines and this section starts empty again.
   click it for the percent, −, + and Reset. ⌘+, ⌘- and ⌘0 show the new percent beside it for a
   moment. It's in every address bar, a private window's too, and zoom is still kept for each site.
 - Always use Reader on a site. Reader's Aa menu ends with a switch, "Always use Reader on" and the
-  site's name. With it on, that site's articles open straight in Reader, with the look you chose
-  for that site. A reader you leave stays closed on that page. Settings › General lists the sites,
+  site's name, and the look you choose is kept for that site. Settings › General lists the sites,
   each with a remove button. The list stays on this Mac and isn't synced, and a private window
-  never adds to it.
-- The Reader button is easier to find. It's a little larger, it highlights under the pointer, and
-  its tooltip gives the shortcut (⌥⌘R). The first time a page that reads as an article is shown,
-  Darni says once that it can open in Reader.
+  never adds to it. Known issue: articles don't yet open in Reader by themselves (see below).
+- The Reader button is easier to find once it shows. It's a little larger, it highlights under the
+  pointer, and its tooltip gives the shortcut (⌥⌘R).
 
 **Changed**
 - Capturing an area works as it does in Arc. After a drag or a click in Capture (⇧⌘2), the capture
@@ -68,6 +66,12 @@ lines and this section starts empty again.
   waits for your click, so that what you were typing in the other app doesn't go to the page.
 - In a capture's Send To…, Return sends to the row you highlighted with the arrow keys, not to the
   first match.
+
+**Known issue**
+- The Reader button doesn't show by itself on a new page: Darni only checks whether a page is an
+  article after you've opened Reader there. So the Reader button, the one-time "open in Reader"
+  note and "Always use Reader" don't start on their own yet. View › Show Reader (⌥⌘R) works on any
+  article. This has been so since Reader first shipped; the fix is in the next release.
 
 ## Darni 2026.1207.2458 — 2026-12-07
 
