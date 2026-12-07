@@ -104,7 +104,8 @@ extension BrowserViewModel {
         store.removeCapture(id: record.id)
     }
 
-    func insertCapture(_ record: CaptureRecord, intoEasel documentID: UUID) {
+    /// `select: false` leaves the window where it is (the capture menu's Send To…).
+    func insertCapture(_ record: CaptureRecord, intoEasel documentID: UUID, select: Bool = true) {
         guard var document = easelStore.document(id: documentID) else { return }
         let block = EaselBlock(
             frame: EaselFrame(x: 80, y: 80, width: 320, height: 240),
@@ -113,7 +114,7 @@ extension BrowserViewModel {
         EaselDocumentOps.insertBlock(block, in: &document)
         easelStore.save(document)
         easelMutationRevision &+= 1
-        if let ref = store.easelRef(forDocumentID: documentID) {
+        if select, let ref = store.easelRef(forDocumentID: documentID) {
             store.selectEasel(ref.id)
         }
     }
