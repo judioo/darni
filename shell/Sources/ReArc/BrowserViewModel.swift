@@ -427,6 +427,11 @@ final class BrowserViewModel {
     @ObservationIgnored let pendingExtensionReinstallURL: URL
     /// Bumped by the Site Controls command; the key window's URL field opens its panel.
     var siteControlCenterRequest = 0
+    /// The zoom just asked of a page (⌘+ ⌘- ⌘0, the View menu, the zoom popover):
+    /// that page's zoom button shows its percent until this clears, after
+    /// `PageZoomIndicator.flashDuration` (`PageZoomAddressButton`).
+    var pageZoomChange: PageZoomChange?
+    @ObservationIgnored var pageZoomSerial = 0
     @ObservationIgnored var defaultBrowser: any DefaultBrowserSetting = SystemDefaultBrowser()
     /// Bumped when the default-browser state may have changed (menus re-read it).
     var defaultBrowserRevision = 0
@@ -895,7 +900,6 @@ final class BrowserViewModel {
     var lastCapturePreview: CaptureRecord?
     /// Capture's drag-or-click overlay, while it is up.
     var pageCaptureSession: PageCaptureSession?
-    var captureErrorMessage: String?
 
     /// Cmd+F bar; targets one page at a time.
     let findBar = FindBarModel()
@@ -2116,7 +2120,20 @@ final class BrowserViewModel {
     /// else the focused tab's.
     func zoom(_ step: PageZoom.Step) {
         guard let engine = keyPrivateWindow?.engine ?? focusedEngine else { return }
+        stepZoom(step, on: engine)
+    }
+
+    /// One zoom step on `engine`'s page, told to that page's zoom button.
+    /// Zoom stays per site: the engine keeps it for the page's host.
+    func stepZoom(_ step: PageZoom.Step, on engine: any WebEngine) {
         engine.setZoomFactor(PageZoom.factor(after: step, from: engine.zoomFactor))
+        pageZoomSerial += 1
+        let change = PageZoomChange(serial: pageZoomSerial, engine: ObjectIdentifier(engine))
+        pageZoomChange = change
+        // A later zoom keeps the percent up for its own full time.
+        DispatchQueue.main.asyncAfter(deadline: .now() + PageZoomIndicator.flashDuration) { [weak self] in
+            if self?.pageZoomChange == change { self?.pageZoomChange = nil }
+        }
     }
 
     // MARK: - Little Arc

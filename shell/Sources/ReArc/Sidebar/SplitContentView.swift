@@ -18,6 +18,9 @@ struct SplitContentView: View {
     var cardLayout = PageCardLayout(isNativeFullscreen: false, isPageFullscreen: false)
     /// The top-left row clears the traffic lights with the sidebar on the right.
     var trafficLightsClearance: CGFloat = 0
+    /// No address bar shows the focused pane (`PageZoomIndicator.floatsOverPage`):
+    /// its zoom floats over it. Otherwise the focused row or the sidebar's field has it.
+    var zoomFloatsOverPage = false
     @Environment(\.sidebarWindow) private var window
 
     @State private var liveFactors: [Tab.ID: Double] = [:]
@@ -149,9 +152,10 @@ struct SplitContentView: View {
         )
         // The focused pane's zoom, under its own row (QA 2026-11-08 #22): on
         // the whole card it sat under the last pane's row, whichever had focus.
+        // Only where no address bar shows it.
         .overlay(alignment: .topTrailing) {
-            if showsCards, row?.isActive == true {
-                PageZoomBadge(engine: engine, topInset: showsRows ? CardToolbarView.height : 0)
+            if showsCards, zoomFloatsOverPage, row?.isActive == true {
+                PageZoomBadge(model: model, engine: engine, topInset: showsRows ? CardToolbarView.height : 0)
             }
         }
         .background(PaneClickMonitor { model.focusSplitPane(tab.id, in: split.id) })

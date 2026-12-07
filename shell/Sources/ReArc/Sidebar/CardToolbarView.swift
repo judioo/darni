@@ -61,6 +61,8 @@ struct CardToolbarView: View {
                 .onHover { isHoveringURL = $0 }
                 .darniHelp(url.map { WelcomePageAddress.displayAddress(for: $0) } ?? "Open the command bar (⌘L)")
                 // The reader, at the end of the address, when the page looks like an article.
+                // The page's zoom, while it is not at 100% (Brave's zoom badge).
+                if let engine { PageZoomAddressButton(model: model, engine: engine, ink: quietInk) }
                 ReaderAddressButton(model: model, pageID: tab?.id, engine: engine, ink: quietInk)
             }
             .padding(.horizontal, 140)

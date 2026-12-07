@@ -80,7 +80,7 @@ before ownership changes. The header is authoritative for C signatures.
 | `ReArcEngineBridgeVersion()` | Static bridge implementation version string. |
 | `ReArcEngineVersion()` | Static compiled Chromium version string. |
 | `ReArcEngineHasFeature(feature)` | Exact capability-name lookup; unknown/null is false. |
-| `ReArcStatusName(status)` | Static IPC error spelling; unknown maps to `internal`. |
+| `ReArcStatusName(status)` | Static IPC error spelling; unknown maps to `internal`. It CHECKs the main thread like every other call, so off it the browser ends. The shell does not call it: an error's text is read on whatever thread caught the error, so the shell names a status from its own table (`EngineStatusName`), and its self-test compares the two. |
 | `ReArcEngineConfigure(version, callbacks, context)` | Copies callback table; one registration, before NSApplication. Requires ready callback. |
 | `ReArcEngineRun(argc, argv)` | Blocking single browser invocation; returns upstream exit code. Preflight failures return negative ReArcStatus. |
 | `ReArcEngineDefaultProfile()` | Current startup profile ID, or 0 before ready/after stopping. |
