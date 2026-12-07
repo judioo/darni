@@ -274,13 +274,7 @@ struct PrivateSidebarView: View {
                     if window.addressError == nil { addressFocused = false }
                 }
             ReaderAddressButton(model: model, pageID: tab.id, engine: engine, ink: chrome.secondaryText, size: 11)
-            if !PageZoom.isDefault(engine.zoomFactor) {
-                Button("\(PageZoom.percent(engine.zoomFactor))%") { engine.setZoomFactor(1.0) }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 11).monospacedDigit())
-                    .foregroundStyle(chrome.secondaryText)
-                    .darniHelp("Page zoom. Click to reset to 100% (⌘0)")
-            }
+            PageZoomAddressButton(model: model, engine: engine, ink: chrome.secondaryText, size: 11)
             // The main window's site controls button: here it opens the extensions
             // allowed in private windows and the site's settings, with or without a site.
             Button { showsSiteControls.toggle() } label: {

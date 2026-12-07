@@ -38,6 +38,18 @@ enum PageZoom {
         Int((factor * 100).rounded())
     }
 
+    /// There is a preset above `factor` (Zoom In does something).
+    static func canZoomIn(from factor: Double) -> Bool {
+        let base = isValid(factor) ? factor : 1.0
+        return base < range.upperBound - tolerance
+    }
+
+    /// There is a preset below `factor` (Zoom Out does something).
+    static func canZoomOut(from factor: Double) -> Bool {
+        let base = isValid(factor) ? factor : 1.0
+        return base > range.lowerBound + tolerance
+    }
+
     /// View points (DIPs, top-left origin) to the page's viewport CSS pixels.
     static func cssPoint(fromViewPoint point: CGPoint, zoom factor: Double) -> CGPoint {
         let zoom = isValid(factor) ? factor : 1.0

@@ -1901,9 +1901,19 @@ final class ChromiumSelfTest {
         try await wait("zoom in on tab A and its same-host sibling") {
             abs(engineA.zoomFactor - zoomed) < PageZoom.tolerance && abs(engineB.zoomFactor - zoomed) < PageZoom.tolerance
         }
+        // The address bar's zoom badge (owner 2026-12-07): told of the change, and shown on both tabs of the site.
+        try check(PageZoomIndicator.isFor(model.pageZoomChange, engine: engineA), "Zoom In was not told to tab A's zoom badge")
+        try check(!PageZoomIndicator.isFor(model.pageZoomChange, engine: engineB), "Zoom In on tab A was told to tab B's badge")
+        for (name, engine) in [("A", engineA), ("B", engineB)] {
+            try check(PageZoomIndicator.isShown(factor: engine.zoomFactor, controlsOpen: false, flashing: false),
+                      "tab \(name) at \(engine.zoomFactor) would show no zoom badge")
+        }
         model.zoom(.reset)
         try await wait("zoom reset on both") { PageZoom.isDefault(engineA.zoomFactor) && PageZoom.isDefault(engineB.zoomFactor) }
-        log(String(format: "PASS zoom command: Zoom In -> tab A %.2f and same-host tab B %.2f (zoom events); Actual Size -> 1.00", zoomed, zoomed))
+        try check(!PageZoomIndicator.isShown(factor: engineB.zoomFactor, controlsOpen: false, flashing: false),
+                  "tab B still shows a zoom badge at \(engineB.zoomFactor) after Actual Size")
+        log(String(format: "PASS zoom command: Zoom In -> tab A %.2f and same-host tab B %.2f (zoom events, both badges %@); Actual Size -> 1.00, no badge",
+                   zoomed, zoomed, PageZoomIndicator.percentText(zoomed)))
 
         try await sidebarNavigationChecks(model: model, store: store, tab: tabA, engine: engineA, base: base)
         try await shellFindAndHistoryChecks(model: model, engine: engineA, base: base)
