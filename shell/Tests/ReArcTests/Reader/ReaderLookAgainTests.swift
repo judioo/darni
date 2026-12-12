@@ -44,6 +44,8 @@ final class ReaderLookAgainTests: XCTestCase {
         let pagePrompts = PagePromptCenter()
         var isDiscarded = false
         var discardAnswer = DiscardOutcome.discarded
+        /// A load asked for that has not committed: the address is the new one, the document the old.
+        var hasPendingLoad = false
 
         var answers: [String?]
         var then: String?
@@ -128,6 +130,40 @@ final class ReaderLookAgainTests: XCTestCase {
             }
             try await Task.sleep(nanoseconds: 5_000_000)
         }
+    }
+
+    // MARK: An address asked for, before its page
+
+    /// The person asks for an address: the tab shows it at once, the document is still the
+    /// page before, and the engine does not say "loading" yet (Chromium gets the load on a
+    /// later turn). A look in that moment asks nothing, so the old document is never judged
+    /// under the new address; nothing opens by itself and no hint shows. Once the page has
+    /// come it is asked. (Found 2026-12-12 with the real views, docs/releases/next/reader-detect-fix.md.)
+    func testAPageWhoseLoadHasNotCommittedIsNotAsked() async throws {
+        let (model, tab, engine) = makeModel()
+        await model.keepLookingForReaderArticle(forPage: tab.id, engine: engine, pauses: [])
+        XCTAssertEqual(model.readerButtonState(for: tab, engine: engine), .available)
+        XCTAssertEqual(engine.asked, 1)
+        model.toast = nil
+
+        // The next address is asked for: shown at once, not loading yet, the old article still the document.
+        let next = URL(string: "https://news.example/about/")!
+        engine.currentURL = next
+        engine.hasPendingLoad = true
+        engine.then = saysArticle // what the old document would answer
+        await model.keepLookingForReaderArticle(forPage: tab.id, engine: engine, pauses: [])
+        XCTAssertEqual(engine.asked, 1, "the old document was asked under the new address")
+        XCTAssertEqual(model.reader.availability(for: tab.id, url: next), .unknown)
+        XCTAssertEqual(model.readerButtonState(for: tab, engine: engine), .hidden)
+        XCTAssertFalse(model.reader.isShowing(tab.id))
+        XCTAssertNil(model.toast)
+
+        // Its page has come, and is no article.
+        engine.hasPendingLoad = false
+        engine.then = Self.no
+        await model.keepLookingForReaderArticle(forPage: tab.id, engine: engine, pauses: [])
+        XCTAssertEqual(model.reader.availability(for: tab.id, url: next), .notArticle)
+        XCTAssertGreaterThan(engine.asked, 1)
     }
 
     // MARK: A reload
@@ -301,7 +337,7 @@ final class ReaderLookAgainTests: XCTestCase {
         XCTAssertEqual(engine.asked, ReaderScripts.detectionMaxAsks)
     }
 
-    /// The button's task restarts mid-look (its page's key changed: a commit flips the address or
+    /// The page view's task restarts mid-look (its page's key changed: a commit flips the address or
     /// the loading flag; 12-01, the 159 RC self-test). The cancelled look learns nothing, and the
     /// new task waits for it instead of finding the page "checking" and giving up, then asks the
     /// page itself: what a person sees is decided.

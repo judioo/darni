@@ -13,8 +13,9 @@ enum AddressBarGlyph {
 }
 
 /// The reader button in the address field: there only when the page looks
-/// like an article (or its reader is open). It also asks the page, once it
-/// has loaded, whether it is one.
+/// like an article (or its reader is open). It only shows what is known of
+/// the page: the page itself is asked from its own view (`ReaderLook`), which
+/// is there whether the button is or not.
 struct ReaderAddressButton: View {
     let model: BrowserViewModel
     /// The page the button is for: a tab's id, or a private window's tab's.
@@ -30,12 +31,6 @@ struct ReaderAddressButton: View {
 
     /// The button while its reader is being made: dimmed, and pulsing.
     static let openingOpacity = 0.6
-
-    private struct PageKey: Equatable {
-        var pageID: UUID?
-        var url: URL?
-        var isLoading: Bool
-    }
 
     var body: some View {
         let state = model.readerButtonState(forPage: pageID, engine: engine)
@@ -63,10 +58,34 @@ struct ReaderAddressButton: View {
                 .accessibilityIdentifier("reader-button")
             }
         }
-        // Every load is looked at afresh (a reload, a tab opened again after an unload), and a
-        // page too busy to answer is asked again while it is the page shown.
-        .task(id: PageKey(pageID: pageID, url: engine?.currentURL, isLoading: engine?.isLoading ?? true)) {
-            guard let pageID, let engine else { return }
+    }
+}
+
+/// The look at a shown page: is it an article? It starts by itself each time the page's
+/// load changes (its address, or whether it is on its way: a link, a reload, a tab opened
+/// again after an unload), and a page too busy to answer is asked again while it is the
+/// page shown (`BrowserViewModel.keepLookingForReaderArticle`).
+///
+/// It hangs on the page's own view, which is in the window for as long as the page is
+/// shown. Until 2501 it hung on the address field's button, a `Group` whose only child
+/// was the button: with no article known yet the `Group` was empty, an empty `Group`
+/// runs no task, and so no page was asked until its reader had been opened by hand
+/// (docs/releases/next/reader-detect-fix.md).
+struct ReaderLook: ViewModifier {
+    let model: BrowserViewModel
+    let pageID: UUID
+    let engine: any WebEngine
+
+    /// One load of one page.
+    struct PageKey: Equatable {
+        var pageID: UUID
+        var url: URL?
+        /// Loading, or asked for and not committed yet (`BrowserViewModel.pageIsOnItsWay`).
+        var isOnItsWay: Bool
+    }
+
+    func body(content: Content) -> some View {
+        content.task(id: PageKey(pageID: pageID, url: engine.currentURL, isOnItsWay: BrowserViewModel.pageIsOnItsWay(engine))) {
             await model.keepLookingForReaderArticle(forPage: pageID, engine: engine)
         }
     }
@@ -75,7 +94,8 @@ struct ReaderAddressButton: View {
 extension View {
     /// A page (a tab's, by the tab's id, or a private window's, by the window's)
     /// with its reader over it while one is open. The page stays where it is
-    /// underneath, so leaving the reader shows it as it was left.
+    /// underneath, so leaving the reader shows it as it was left. The page is
+    /// also asked from here whether it is an article (`ReaderLook`).
     func readerOverlay(_ model: BrowserViewModel, tabID: UUID, engine: any WebEngine) -> some View {
         modifier(ReaderOverlayModifier(model: model, tabID: tabID, engine: engine))
     }
@@ -98,6 +118,9 @@ private struct ReaderOverlayModifier: ViewModifier {
             }
             // The tab went somewhere else (a link, Back, a redirect): the reader was that page's.
             .onChange(of: engine.currentURL) { _, url in model.reader.pageChanged(tabID: tabID, url: url) }
+            // The one place a page is asked from: every shown page has this modifier (a tab's
+            // card, a split's pane, a private window's page), and no page not shown has it.
+            .modifier(ReaderLook(model: model, pageID: tabID, engine: engine))
     }
 }
 

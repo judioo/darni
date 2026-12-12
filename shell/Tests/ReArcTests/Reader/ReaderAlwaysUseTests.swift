@@ -114,15 +114,20 @@ final class ReaderAlwaysUseTests: XCTestCase {
     private func load(_ path: String, in engine: any WebEngine) async throws {
         let url = server.url(path)
         if engine.currentURL != url { engine.load(url) }
-        try await wait("\(path) to load") { !engine.isLoading && engine.currentURL == url && engine.pageTitle?.isEmpty == false }
+        // Not while the load is only asked for: the address is the new one at once, and the
+        // page before is still the document (a look then asks nothing, `pageIsOnItsWay`).
+        try await wait("\(path) to load") {
+            !engine.isLoading && !engine.hasPendingLoad && engine.currentURL == url && engine.pageTitle?.isEmpty == false
+        }
     }
 
-    /// The address field's look at the page it shows, as the button's task runs it.
+    /// The look at a shown page, as its view's task runs it (`ReaderLook`). That the view
+    /// starts it by itself is `ReaderLookTriggerTests`.
     private func look(_ model: BrowserViewModel, _ tab: Tab, _ engine: any WebEngine) async {
         await model.keepLookingForReaderArticle(forPage: tab.id, engine: engine, pauses: [])
     }
 
-    /// The button's task looks again each time the page's loading flag or address changes.
+    /// The page view's task looks again each time the page's loading flag or address changes.
     /// The fixture's next article has the first one's title, so "loaded" can be seen before
     /// its navigation starts: look, as the task does, until `done` or the time is up.
     private func lookUntil(_ what: String, _ model: BrowserViewModel, _ tab: Tab, _ engine: any WebEngine,
