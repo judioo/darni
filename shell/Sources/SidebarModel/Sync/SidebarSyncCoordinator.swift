@@ -890,14 +890,8 @@ public final class SidebarSyncCoordinator {
     public func removeStaleDevice(_ device: String) -> Bool {
         guard state.isActive, device != deviceID else { return false }
         let at = now()
-        let records = state.records.filter { name, record in
-            record.payload.kind == .deviceTabs && record.payload.isAlive && record.payload.values["device"]?.stringValue == device
-        }
-        guard !records.isEmpty else { return false }
-        for (name, record) in records {
-            // A record that doesn't read can't show its age: it is not removed by another device.
-            guard let tabs = DeviceTabs(recordName: name, payload: record.payload), tabs.isStale(now: at) else { return false }
-        }
+        let records = liveDeviceTabsRecords(of: device)
+        guard Self.staleness(of: records, at: at) != nil else { return false }
         for (name, record) in records {
             state.records[name] = deletedDeviceTabs(record, at: at)
         }
@@ -924,17 +918,34 @@ public final class SidebarSyncCoordinator {
     public func staleDevices() -> [StaleDevice] {
         guard state.isActive else { return [] }
         let at = now()
-        var byDevice: [String: [DeviceTabs?]] = [:]
-        for (name, record) in state.records where record.payload.kind == .deviceTabs && record.payload.isAlive {
-            guard let device = record.payload.values["device"]?.stringValue, device != deviceID else { continue }
-            byDevice[device, default: []].append(DeviceTabs(recordName: name, payload: record.payload))
+        var devices: Set<String> = []
+        for (_, record) in state.records where record.payload.kind == .deviceTabs && record.payload.isAlive {
+            if let device = record.payload.values["device"]?.stringValue, device != deviceID { devices.insert(device) }
         }
-        return byDevice.compactMap { device, records -> StaleDevice? in
-            let read = records.compactMap { $0 }
-            guard read.count == records.count, let newest = read.max(by: { $0.updatedAt < $1.updatedAt }),
-                  read.allSatisfy({ $0.isStale(now: at) }) else { return nil }
+        return devices.compactMap { device -> StaleDevice? in
+            guard let newest = Self.staleness(of: liveDeviceTabsRecords(of: device), at: at) else { return nil }
             return StaleDevice(device: device, kind: newest.deviceKind, lastUpdated: newest.updatedAt)
         }.sorted { ($0.lastUpdated, $0.device) > ($1.lastUpdated, $1.device) }
+    }
+
+    /// The device's live open tabs records, by name.
+    private func liveDeviceTabsRecords(of device: String) -> [String: SyncShadowRecord] {
+        state.records.filter { _, record in
+            record.payload.kind == .deviceTabs && record.payload.isAlive && record.payload.values["device"]?.stringValue == device
+        }
+    }
+
+    /// The one staleness rule for a device, for `removeStaleDevice` and `staleDevices`: it has
+    /// live open tabs records, every one reads, and every one is stale. Its newest record then,
+    /// else nil. A record that doesn't read can't show its age, so its device is never stale.
+    private static func staleness(of records: [String: SyncShadowRecord], at: Date) -> DeviceTabs? {
+        guard !records.isEmpty else { return nil }
+        var read: [DeviceTabs] = []
+        for (name, record) in records {
+            guard let tabs = DeviceTabs(recordName: name, payload: record.payload), tabs.isStale(now: at) else { return nil }
+            read.append(tabs)
+        }
+        return read.max(by: { $0.updatedAt < $1.updatedAt })
     }
 
     /// The open tabs other devices published, newest first: never this device's own, never a
