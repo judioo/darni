@@ -92,4 +92,44 @@ final class ProfileKeyedDefaultsTests: XCTestCase {
         XCTAssertNil(reloaded[one])
         XCTAssertNil(reloaded[two])
     }
+
+    /// The third shape: one JSON value, `{profile id: value}` (iOS 7e's sites' settings).
+    func testJSONIsOneValueOfProfileIDToValueAndReadsBackOnlyWhatIsAccepted() throws {
+        let one = UUID()
+        let two = UUID()
+        func store() -> ProfileKeyedDefaults<[String: Int]> {
+            .json(key: "json", defaults: defaults, accept: { saved in
+                let kept = saved.filter { $0.value > 0 }
+                return kept.isEmpty ? nil : kept
+            })
+        }
+        var first = store()
+        first.set(["a": 1], for: one)
+        first.set(["b": 2], for: two)
+        let data = try XCTUnwrap(defaults.data(forKey: "json"))
+        XCTAssertEqual(try JSONDecoder().decode([String: [String: Int]].self, from: data),
+                       [one.uuidString: ["a": 1], two.uuidString: ["b": 2]])
+        first.set(nil, for: two)
+        XCTAssertEqual(store().values, [one: ["a": 1]])
+        // A key that is not a profile, or a value refused, is left out.
+        let other = UUID()
+        defaults.set(try JSONEncoder().encode(["not-an-id": ["a": 1], other.uuidString: ["a": 0], one.uuidString: ["a": 1, "b": -1]]),
+                     forKey: "json")
+        XCTAssertEqual(store().values, [one: ["a": 1]])
+        // What is not JSON of that shape reads as empty.
+        defaults.set(Data("nonsense".utf8), forKey: "json")
+        XCTAssertEqual(store().values, [:])
+        defaults.set("a string", forKey: "json")
+        XCTAssertEqual(store().values, [:])
+        // Unchanged writes nothing; no defaults keeps it in memory.
+        var again = store()
+        again.set(["a": 1], for: one)
+        defaults.removeObject(forKey: "json")
+        again.set(["a": 1], for: one)
+        XCTAssertNil(defaults.object(forKey: "json"))
+        var memory = ProfileKeyedDefaults<[String: Int]>.json(key: "json", defaults: nil)
+        memory.set(["m": 1], for: one)
+        XCTAssertEqual(memory[one], ["m": 1])
+        XCTAssertNil(defaults.object(forKey: "json"))
+    }
 }
