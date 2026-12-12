@@ -2959,24 +2959,44 @@ final class ChromiumSelfTest {
         model.websiteDarkModeStateChanged()
         try check(model.websiteDarkMode.sites.choices(for: siteOwner) == ["localhost": .on],
                   "dark mode site key: the choice for www.localhost was kept as \(model.websiteDarkMode.sites.choices(for: siteOwner))")
-        var darkNames: [String] = []
-        for (name, query) in [("localhost", "bare"), ("www.localhost", "www")] {
-            guard let page = URL(string: base.replacingOccurrences(of: "127.0.0.1", with: name) + "/dark?\(query)") else { continue }
-            engine.load(page)
-            let loaded = await eventually(timeout: 20) { engine.currentURL == page && !engine.isLoading && engine.pageTitle == "dark-ready" }
-            guard loaded else { break }
-            try await Task.sleep(nanoseconds: 600_000_000)
-            let named = await state()
-            try check(named.hasPrefix("dark:true:"), "dark mode site key: \(name) is not dark with the site's choice on: \(named)")
-            darkNames.append(name)
+        //     Each name has to load (www.localhost through its own resolver rule,
+        //     `ChromiumLaunchArguments.selfTestSiteKeyHost`), and the page itself says which load it
+        //     is, by its host and query: the title "dark-ready" is also the page before's, and stood
+        //     in for a www.localhost that never loaded (2026-12-07).
+        func pageName() async -> String {
+            ((try? await engine.evaluate("location.hostname + location.search", in: .page)) as? String) ?? ""
         }
-        let siteKeyResult = darkNames.count == 2 ? "PASS dark mode site key: localhost and www.localhost dark from one choice"
-            : "SKIP dark mode site key: only \(darkNames) loaded here (the name did not resolve); the shell side is unit-tested"
+        func loadState() async -> String {
+            "page \(await pageName()), url \(engine.currentURL?.absoluteString ?? "nil"), title \(engine.pageTitle ?? "nil"), "
+                + "loading \(engine.isLoading), error \(engine.lastError ?? "none")"
+        }
+        for (name, query) in [("localhost", "bare"), (ChromiumLaunchArguments.selfTestSiteKeyHost, "www")] {
+            guard let page = URL(string: base.replacingOccurrences(of: "127.0.0.1", with: name) + "/dark?\(query)") else {
+                throw Failure(description: "dark mode site key: no URL for \(name)")
+            }
+            engine.load(page)
+            let loaded = await eventuallyAsync(timeout: 20) {
+                guard engine.currentURL == page, !engine.isLoading, engine.pageTitle == "dark-ready" else { return false }
+                return await pageName() == "\(name)?\(query)"
+            }
+            if !loaded {
+                throw Failure(description: "dark mode site key: \(name) did not load (\(await loadState()))")
+            }
+            // The engine reads the rule when the navigation has finished; the page has it a moment later.
+            let dark = await eventuallyAsync(timeout: 10) { await state().hasPrefix("dark:true:") }
+            if !dark {
+                throw Failure(description: "dark mode site key: \(name) is not dark with the site's choice on: \(await state()) (\(await loadState()))")
+            }
+        }
         _ = model.websiteDarkMode.change { $0.set(nil, forHost: "localhost", profile: siteOwner) }
         model.websiteDarkModeStateChanged()
         engine.load(url)
-        try await wait("the dark mode fixture again", timeout: 20) { engine.currentURL == url && !engine.isLoading && engine.pageTitle == "dark-ready" }
-        log(siteKeyResult)
+        try await waitAsync("the dark mode fixture again", timeout: 20) {
+            guard engine.currentURL == url, !engine.isLoading, engine.pageTitle == "dark-ready" else { return false }
+            return await pageName() == "127.0.0.1"
+        }
+        try await waitAsync("the fixture's own page is light again without the site's choice", timeout: 10) { await state().hasPrefix("light:") }
+        log("PASS dark mode site key: localhost and www.localhost dark from one choice")
 
         // 6. The sites and the history (security DM-1). A site keeps its choice only while the
         //    profile's history has it. The fixture's host has this step's visits; the other name
