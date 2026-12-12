@@ -335,10 +335,16 @@ struct DeviceTabsTests {
         _ = await phone.coordinator.sync()
         clock = clock.addingTimeInterval(15 * 24 * 3600)
         #expect(!phone.coordinator.removeStaleDevice(Self.macID), "one of its records is 15 days old")
+        #expect(phone.coordinator.staleDevices().isEmpty, "not listed while one record is fresh")
 
         // Every record stale: removed, and only that device's.
         clock = clock.addingTimeInterval(20 * 24 * 3600)
+        let listed = phone.coordinator.staleDevices()
+        #expect(listed.map(\.device) == [Self.macID], "listed once every record is stale, never the phone itself")
+        #expect(listed.first?.kind == .mac)
+        #expect(!mac.coordinator.staleDevices().contains { $0.device == Self.macID }, "the Mac never lists itself")
         #expect(phone.coordinator.removeStaleDevice(Self.macID))
+        #expect(phone.coordinator.staleDevices().isEmpty, "gone once removed")
         _ = await phone.coordinator.sync()
         #expect(server.records(account: "acct")[first.recordName]?.payload.isAlive == false)
         #expect(server.records(account: "acct")[second.recordName]?.payload.isAlive == false)
