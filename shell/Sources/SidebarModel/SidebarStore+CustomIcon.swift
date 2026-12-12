@@ -10,8 +10,8 @@ extension SidebarStore {
     public func setCustomIcon(_ icon: SidebarItemIcon?, for id: UUID) -> Bool {
         if tab(withID: id) != nil {
             let recordID = splitContaining(tabID: id)?.split.id ?? id
-            guard updateTabInStore(id, { $0.customIcon = icon }) else { return false }
-            notifyMutation(.upsertItem(id: recordID))
+            // The icon it has already is no change to journal.
+            if updateTabInStore(id, { $0.customIcon = icon }) { notifyMutation(.upsertItem(id: recordID)) }
             return true
         }
         guard let spaceID = spaceContaining(entryID: id) else { return false }

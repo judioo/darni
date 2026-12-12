@@ -27,7 +27,10 @@ import Foundation
 /// file 2026-12-07: `foldersByID`, `spaceContainers`, `splitsByID`, `topAppsContainersByProfileID`
 /// and `tabsByID` all moved between saves seconds apart). Those keys, at the top level only, are
 /// compared as what they are: the same keys with the same values. Spaces and line breaks between
-/// JSON's tokens are not data and are not compared.
+/// JSON's tokens are not data and are not compared. A number is compared as it is written
+/// (`1` is not `1.0`), and a file with a key twice in one object is not read at all. The
+/// script's look does the same in each of these, and one set of cases holds both to it
+/// (`scripts/release/tests/fixtures/owner-journal`).
 ///
 /// Of the three fields: no sequence may fall, at least one must rise, and an entry whose
 /// sequence rose must carry a time within the run (`slack` seconds either side).
@@ -50,6 +53,8 @@ enum OwnerJournalSave {
 
     /// A file over this size is not parsed: a change to it is then no known save.
     static let sizeLimit = 64 * 1024 * 1024
+    /// Nor is one with lists and objects inside one another deeper than this.
+    static let depthLimit = 512
     /// Seconds a journal entry's time may lie outside the run. An entry is stamped when the
     /// change is made, and the file is written a moment later.
     static let slack: TimeInterval = 5
@@ -97,28 +102,42 @@ enum OwnerJournalSave {
         var info = stat()
         guard fstat(descriptor, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { return .unreadable("it is no plain file") }
         guard info.st_size <= sizeLimit else { return .unreadable("it is over \(sizeLimit) bytes") }
-        guard let data = try? handle.readToEnd() else { return .unreadable("it is empty or cannot be read") }
-        return read(data)
+        // Nil at the end of the file is an empty file, which the rule itself judges (it is no
+        // JSON); a throw is a file that could not be read.
+        let data: Data?
+        do { data = try handle.readToEnd() } catch { return .unreadable("it cannot be read") }
+        return read(data ?? Data())
     }
 
     static func read(_ data: Data) -> Reading {
         guard data.count <= sizeLimit else { return .unreadable("it is over \(sizeLimit) bytes") }
-        guard let parsed = try? JSONSerialization.jsonObject(with: data) else { return .unreadable("it cannot be read as JSON") }
-        guard let root = parsed as? NSDictionary else { return .unreadable("its JSON is not an object") }
-        guard let flushed = sequence(root[lastFlushedKey]) else {
-            return .unreadable("it has no \(lastFlushedKey) that is a whole number")
-        }
-        guard let entries = root[tailKey] as? NSArray else { return .unreadable("it has no \(tailKey) list") }
-        var tail: [TailEntry] = []
-        for (index, entry) in entries.enumerated() {
-            guard let entry = entry as? NSDictionary, let sequence = sequence(entry[sequenceKey]), let timestamp = number(entry[timestampKey]) else {
-                return .unreadable("\(tailKey)[\(index)] has no \(sequenceKey) and \(timestampKey) that are numbers")
+        do {
+            var parser = Parser(data)
+            guard case .object(let root) = try parser.document() else { return .unreadable("its JSON is not an object") }
+            guard let flushed = sequence(root.first { $0.key == Array(lastFlushedKey.utf8) }?.value) else {
+                return .unreadable("it has no \(lastFlushedKey) that is a whole number")
             }
-            tail.append(TailEntry(sequence: sequence, timestamp: timestamp))
+            guard case .array(let entries)? = root.first(where: { $0.key == Array(tailKey.utf8) })?.value else {
+                return .unreadable("it has no \(tailKey) list")
+            }
+            var tail: [TailEntry] = []
+            for (index, entry) in entries.enumerated() {
+                guard case .object(let fields) = entry,
+                      let sequence = sequence(fields.first { $0.key == Array(sequenceKey.utf8) }?.value),
+                      let timestamp = number(fields.first { $0.key == Array(timestampKey.utf8) }?.value) else {
+                    return .unreadable("\(tailKey)[\(index)] has no \(sequenceKey) and \(timestampKey) that are numbers")
+                }
+                tail.append(TailEntry(sequence: sequence, timestamp: timestamp))
+            }
+            var rest = Canonical()
+            try rest.feedRoot(root)
+            return .look(Look(fileDigest: hex(SHA256.hash(data: data)), restDigest: hex(SHA256.hash(data: rest.bytes)),
+                              lastFlushedSequence: flushed, tail: tail))
+        } catch let problem as Problem {
+            return .unreadable(problem.why)
+        } catch {
+            return .unreadable(Problem.notJSON.why)
         }
-        var rest = Canonical()
-        do { try rest.feedRoot(root) } catch let problem as Canonical.Problem { return .unreadable(problem.why) } catch { return .unreadable("it cannot be read") }
-        return .look(Look(fileDigest: hex(SHA256.hash(data: data)), restDigest: rest.digest(), lastFlushedSequence: flushed, tail: tail))
     }
 
     // MARK: Two looks
@@ -167,21 +186,15 @@ enum OwnerJournalSave {
 
     // MARK: The three fields' values
 
-    /// A whole number that is not negative: a JSON number with no fraction or exponent.
-    static func sequence(_ value: Any?) -> UInt64? {
-        guard let number = plainNumber(value), !(number is NSDecimalNumber), !CFNumberIsFloatType(number as CFNumber) else { return nil }
-        return UInt64(number.stringValue)
+    /// A whole number that is not negative, written with no sign, fraction or exponent.
+    private static func sequence(_ value: Value?) -> UInt64? {
+        guard case .number(let text)? = value, text.allSatisfy({ $0.isASCII && $0.isNumber }), text == "0" || !text.hasPrefix("0") else { return nil }
+        return UInt64(text)
     }
 
-    /// Any JSON number.
-    static func number(_ value: Any?) -> Double? {
-        guard let number = plainNumber(value), number.doubleValue.isFinite else { return nil }
-        return number.doubleValue
-    }
-
-    /// A JSON number, and not `true` or `false` (which Foundation also gives as an NSNumber).
-    private static func plainNumber(_ value: Any?) -> NSNumber? {
-        guard let number = value as? NSNumber, CFGetTypeID(number as CFTypeRef) != CFBooleanGetTypeID() else { return nil }
+    /// Any JSON number that a Double holds.
+    private static func number(_ value: Value?) -> Double? {
+        guard case .number(let text)? = value, let number = Double(text), number.isFinite else { return nil }
         return number
     }
 
@@ -191,123 +204,329 @@ enum OwnerJournalSave {
         digest.map { String(format: "%02x", $0) }.joined()
     }
 
-    // MARK: The rest of the file, as one digest
+    // MARK: Reading JSON
 
-    /// Feeds a parsed file to SHA-256 in one fixed form: every value with its kind and length,
-    /// an object's keys in byte order, a list in its own order. Two files have the same digest
-    /// only when they hold the same data.
+    /// Why a file is not the sidebar file this rule knows. Never a value from the file.
+    private struct Problem: Error {
+        var why: String
+        static let notJSON = Problem(why: "it cannot be read as JSON")
+        static let keyTwice = Problem(why: "it has a key twice in one object")
+        static let notUnicode = Problem(why: "it holds text that is not Unicode")
+    }
+
+    /// A JSON value as it is written: a number keeps its text, and an object its keys in order.
+    private indirect enum Value {
+        case null
+        case bool(Bool)
+        case number(String)
+        /// The text's UTF-8, with its escapes resolved.
+        case string([UInt8])
+        case array([Value])
+        case object([(key: [UInt8], value: Value)])
+    }
+
+    /// JSON as RFC 8259 has it, and no more: UTF-8 with no byte-order mark, the four kinds of
+    /// white space, no comma before a closing bracket, no `NaN`. It also refuses what a JSON
+    /// parser may let through and the watch must not: a key twice in one object (a parser
+    /// keeps one of the two and says nothing), a `\u` escape that is half of a pair, and
+    /// nesting past `depthLimit`. The script's look refuses the same, so the two cannot differ
+    /// on what a file holds. (`JSONSerialization` takes a byte-order mark, UTF-16 and a comma
+    /// before `}`, and gives no sign of a key twice: it is not used here.)
+    private struct Parser {
+        private let bytes: [UInt8]
+        private var at = 0
+
+        init(_ data: Data) { bytes = [UInt8](data) }
+
+        mutating func document() throws -> Value {
+            guard Self.isUTF8(bytes) else { throw Problem.notJSON }
+            skipSpace()
+            let value = try value(depth: 1)
+            skipSpace()
+            guard at == bytes.count else { throw Problem.notJSON }
+            return value
+        }
+
+        private mutating func skipSpace() {
+            while at < bytes.count, bytes[at] == 0x20 || bytes[at] == 0x09 || bytes[at] == 0x0A || bytes[at] == 0x0D { at += 1 }
+        }
+
+        private func next() throws -> UInt8 {
+            guard at < bytes.count else { throw Problem.notJSON }
+            return bytes[at]
+        }
+
+        private mutating func take(_ word: String) throws {
+            let expected = Array(word.utf8)
+            guard at + expected.count <= bytes.count, Array(bytes[at..<(at + expected.count)]) == expected else { throw Problem.notJSON }
+            at += expected.count
+        }
+
+        private mutating func value(depth: Int) throws -> Value {
+            switch try next() {
+            case UInt8(ascii: "{"): return .object(try object(depth: depth))
+            case UInt8(ascii: "["): return .array(try array(depth: depth))
+            case UInt8(ascii: "\""): return .string(try string())
+            case UInt8(ascii: "t"): try take("true"); return .bool(true)
+            case UInt8(ascii: "f"): try take("false"); return .bool(false)
+            case UInt8(ascii: "n"): try take("null"); return .null
+            case UInt8(ascii: "-"), UInt8(ascii: "0")...UInt8(ascii: "9"): return .number(try number())
+            default: throw Problem.notJSON
+            }
+        }
+
+        private mutating func object(depth: Int) throws -> [(key: [UInt8], value: Value)] {
+            guard depth <= OwnerJournalSave.depthLimit else { throw Problem.notJSON }
+            at += 1
+            var members: [(key: [UInt8], value: Value)] = []
+            var seen = Set<[UInt8]>()
+            skipSpace()
+            if try next() == UInt8(ascii: "}") { at += 1; return members }
+            while true {
+                skipSpace()
+                guard try next() == UInt8(ascii: "\"") else { throw Problem.notJSON }
+                let key = try string()
+                guard seen.insert(key).inserted else { throw Problem.keyTwice }
+                skipSpace()
+                guard try next() == UInt8(ascii: ":") else { throw Problem.notJSON }
+                at += 1
+                skipSpace()
+                members.append((key, try value(depth: depth + 1)))
+                skipSpace()
+                switch try next() {
+                case UInt8(ascii: ","): at += 1
+                case UInt8(ascii: "}"): at += 1; return members
+                default: throw Problem.notJSON
+                }
+            }
+        }
+
+        private mutating func array(depth: Int) throws -> [Value] {
+            guard depth <= OwnerJournalSave.depthLimit else { throw Problem.notJSON }
+            at += 1
+            var elements: [Value] = []
+            skipSpace()
+            if try next() == UInt8(ascii: "]") { at += 1; return elements }
+            while true {
+                skipSpace()
+                elements.append(try value(depth: depth + 1))
+                skipSpace()
+                switch try next() {
+                case UInt8(ascii: ","): at += 1
+                case UInt8(ascii: "]"): at += 1; return elements
+                default: throw Problem.notJSON
+                }
+            }
+        }
+
+        /// `-? (0 | 1-9 digits) (. digits)? ((e|E) (+|-)? digits)?`, as its text.
+        private mutating func number() throws -> String {
+            let start = at
+            if bytes[at] == UInt8(ascii: "-") { at += 1 }
+            if try next() == UInt8(ascii: "0") {
+                at += 1
+            } else {
+                try digits()
+            }
+            if at < bytes.count, bytes[at] == UInt8(ascii: ".") {
+                at += 1
+                try digits()
+            }
+            if at < bytes.count, bytes[at] == UInt8(ascii: "e") || bytes[at] == UInt8(ascii: "E") {
+                at += 1
+                if at < bytes.count, bytes[at] == UInt8(ascii: "+") || bytes[at] == UInt8(ascii: "-") { at += 1 }
+                try digits()
+            }
+            // What follows a number is a comma, a closing bracket, white space or the end; a
+            // digit here is a number with a leading zero.
+            if at < bytes.count, (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(bytes[at]) { throw Problem.notJSON }
+            return String(decoding: bytes[start..<at], as: UTF8.self)
+        }
+
+        private mutating func digits() throws {
+            let start = at
+            while at < bytes.count, (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(bytes[at]) { at += 1 }
+            guard at > start else { throw Problem.notJSON }
+        }
+
+        /// From the opening quote to past the closing one; the text's UTF-8 with escapes resolved.
+        private mutating func string() throws -> [UInt8] {
+            at += 1
+            var text: [UInt8] = []
+            while true {
+                let byte = try next()
+                at += 1
+                switch byte {
+                case UInt8(ascii: "\""):
+                    return text
+                case 0x00..<0x20:
+                    throw Problem.notJSON
+                case UInt8(ascii: "\\"):
+                    let escape = try next()
+                    at += 1
+                    switch escape {
+                    case UInt8(ascii: "\""), UInt8(ascii: "\\"), UInt8(ascii: "/"): text.append(escape)
+                    case UInt8(ascii: "b"): text.append(0x08)
+                    case UInt8(ascii: "f"): text.append(0x0C)
+                    case UInt8(ascii: "n"): text.append(0x0A)
+                    case UInt8(ascii: "r"): text.append(0x0D)
+                    case UInt8(ascii: "t"): text.append(0x09)
+                    case UInt8(ascii: "u"):
+                        var scalar = try hexUnit()
+                        if (0xD800...0xDBFF).contains(scalar) {
+                            // The first half of a pair: the second must follow as its own escape.
+                            guard at + 1 < bytes.count, bytes[at] == UInt8(ascii: "\\"), bytes[at + 1] == UInt8(ascii: "u") else { throw Problem.notUnicode }
+                            at += 2
+                            let low = try hexUnit()
+                            guard (0xDC00...0xDFFF).contains(low) else { throw Problem.notUnicode }
+                            scalar = 0x10000 + ((scalar - 0xD800) << 10) + (low - 0xDC00)
+                        } else if (0xDC00...0xDFFF).contains(scalar) {
+                            throw Problem.notUnicode
+                        }
+                        guard let unicode = Unicode.Scalar(scalar) else { throw Problem.notUnicode }
+                        text.append(contentsOf: Array(String(Character(unicode)).utf8))
+                    default:
+                        throw Problem.notJSON
+                    }
+                default:
+                    text.append(byte)
+                }
+            }
+        }
+
+        /// Four hex digits.
+        private mutating func hexUnit() throws -> UInt32 {
+            guard at + 4 <= bytes.count else { throw Problem.notJSON }
+            var unit: UInt32 = 0
+            for byte in bytes[at..<(at + 4)] {
+                switch byte {
+                case UInt8(ascii: "0")...UInt8(ascii: "9"): unit = unit << 4 | UInt32(byte - UInt8(ascii: "0"))
+                case UInt8(ascii: "a")...UInt8(ascii: "f"): unit = unit << 4 | UInt32(byte - UInt8(ascii: "a") + 10)
+                case UInt8(ascii: "A")...UInt8(ascii: "F"): unit = unit << 4 | UInt32(byte - UInt8(ascii: "A") + 10)
+                default: throw Problem.notJSON
+                }
+            }
+            at += 4
+            return unit
+        }
+
+        /// Well-formed UTF-8: no stray or missing byte, no longer form of a shorter one, no
+        /// half of a UTF-16 pair, nothing past U+10FFFF.
+        static func isUTF8(_ bytes: [UInt8]) -> Bool {
+            var index = 0
+            while index < bytes.count {
+                let lead = bytes[index]
+                if lead < 0x80 { index += 1; continue }
+                let more: Int
+                var scalar: UInt32
+                let least: UInt32
+                switch lead {
+                case 0xC2...0xDF: (more, scalar, least) = (1, UInt32(lead & 0x1F), 0x80)
+                case 0xE0...0xEF: (more, scalar, least) = (2, UInt32(lead & 0x0F), 0x800)
+                case 0xF0...0xF4: (more, scalar, least) = (3, UInt32(lead & 0x07), 0x10000)
+                default: return false
+                }
+                guard index + more < bytes.count else { return false }
+                for offset in 1...more {
+                    let byte = bytes[index + offset]
+                    guard byte & 0xC0 == 0x80 else { return false }
+                    scalar = scalar << 6 | UInt32(byte & 0x3F)
+                }
+                guard scalar >= least, scalar <= 0x10FFFF, !(0xD800...0xDFFF).contains(scalar) else { return false }
+                index += more + 1
+            }
+            return true
+        }
+    }
+
+    // MARK: The rest of the file, in one fixed form
+
+    /// A parsed file written out in one fixed form: every value with its kind and length, an
+    /// object's keys in byte order, a list in its own order. Two files have the same form only
+    /// when they hold the same data. Its SHA-256 is what a look keeps.
     private struct Canonical {
-        struct Problem: Error { var why: String }
+        private(set) var bytes: [UInt8] = []
 
-        private var hash = SHA256()
+        private mutating func put(_ text: String) { bytes.append(contentsOf: Array(text.utf8)) }
 
-        mutating func digest() -> String { OwnerJournalSave.hex(hash.finalize()) }
-
-        private mutating func put(_ text: String) { hash.update(data: Data(text.utf8)) }
-
-        private mutating func put(string: NSString) {
-            let bytes = Data((string as String).utf8)
-            put("s\(bytes.count):")
-            hash.update(data: bytes)
+        private mutating func put(string: [UInt8]) {
+            put("s\(string.count):")
+            bytes.append(contentsOf: string)
         }
 
         /// The whole file without the three fields.
-        mutating func feedRoot(_ root: NSDictionary) throws {
-            let keys = try sortedKeys(of: root).filter { $0 as String != OwnerJournalSave.lastFlushedKey }
-            put("{\(keys.count):")
-            for key in keys {
-                put(string: key)
-                guard let value = root[key] else { throw Problem(why: "it cannot be read") }
-                if key as String == OwnerJournalSave.tailKey {
-                    try feedTail(value)
-                } else if OwnerJournalSave.dictionaryKeys.contains(key as String) {
-                    try feedDictionaryList(value, named: key as String)
+        mutating func feedRoot(_ root: [(key: [UInt8], value: Value)]) throws {
+            let members = Self.inKeyOrder(root.filter { $0.key != Array(OwnerJournalSave.lastFlushedKey.utf8) })
+            put("{\(members.count):")
+            for member in members {
+                put(string: member.key)
+                let name = String(decoding: member.key, as: UTF8.self)
+                if name == OwnerJournalSave.tailKey {
+                    try feedTail(member.value)
+                } else if OwnerJournalSave.dictionaryKeys.contains(name) {
+                    try feedDictionaryList(member.value, named: name)
                 } else {
-                    try feed(value)
+                    feed(member.value)
                 }
             }
             put("}")
         }
 
         /// The journal's entries, each without its sequence and timestamp.
-        private mutating func feedTail(_ value: Any) throws {
-            guard let entries = value as? NSArray else { throw Problem(why: "it has no \(OwnerJournalSave.tailKey) list") }
+        private mutating func feedTail(_ value: Value) throws {
+            guard case .array(let entries) = value else { throw Problem(why: "it has no \(OwnerJournalSave.tailKey) list") }
             put("[\(entries.count):")
             for entry in entries {
-                guard let entry = entry as? NSDictionary else { throw Problem(why: "an entry of \(OwnerJournalSave.tailKey) is no object") }
-                let keys = try sortedKeys(of: entry).filter { $0 as String != OwnerJournalSave.sequenceKey && $0 as String != OwnerJournalSave.timestampKey }
-                put("{\(keys.count):")
-                for key in keys {
-                    put(string: key)
-                    guard let value = entry[key] else { throw Problem(why: "it cannot be read") }
-                    try feed(value)
-                }
-                put("}")
+                guard case .object(let fields) = entry else { throw Problem(why: "an entry of \(OwnerJournalSave.tailKey) is no object") }
+                feed(.object(fields.filter {
+                    $0.key != Array(OwnerJournalSave.sequenceKey.utf8) && $0.key != Array(OwnerJournalSave.timestampKey.utf8)
+                }))
             }
             put("]")
         }
 
         /// A dictionary keyed by an id, written as `[key, value, key, value, …]`: its pairs in
         /// key order. Anything else under such a name is not the sidebar file this rule knows.
-        private mutating func feedDictionaryList(_ value: Any, named name: String) throws {
-            guard let list = value as? NSArray, list.count % 2 == 0 else { throw Problem(why: "\(name) is no list of keys and values") }
-            var pairs: [(key: NSString, value: Any)] = []
-            var seen = Set<NSString>()
+        private mutating func feedDictionaryList(_ value: Value, named name: String) throws {
+            guard case .array(let list) = value, list.count % 2 == 0 else { throw Problem(why: "\(name) is no list of keys and values") }
+            var pairs: [(key: [UInt8], value: Value)] = []
+            var seen = Set<[UInt8]>()
             for index in stride(from: 0, to: list.count, by: 2) {
-                guard let key = list[index] as? NSString, seen.insert(key).inserted else {
+                guard case .string(let key) = list[index], seen.insert(key).inserted else {
                     throw Problem(why: "\(name) is no list of keys and values, each key once")
                 }
                 pairs.append((key, list[index + 1]))
             }
-            pairs.sort { Self.inByteOrder($0.key, $1.key) }
             put("<\(pairs.count):")
-            for pair in pairs {
+            for pair in Self.inKeyOrder(pairs) {
                 put(string: pair.key)
-                try feed(pair.value)
+                feed(pair.value)
             }
             put(">")
         }
 
-        private mutating func feed(_ value: Any) throws {
-            if value is NSNull {
-                put("z")
-            } else if let number = value as? NSNumber {
-                if CFGetTypeID(number as CFTypeRef) == CFBooleanGetTypeID() {
-                    put(number.boolValue ? "t" : "f")
-                } else if number is NSDecimalNumber {
-                    put("d\(number.stringValue);")
-                } else if CFNumberIsFloatType(number as CFNumber) {
-                    put("r\(number.doubleValue.bitPattern);")
-                } else {
-                    put("i\(number.stringValue);")
-                }
-            } else if let string = value as? NSString {
-                put(string: string)
-            } else if let list = value as? NSArray {
+        private mutating func feed(_ value: Value) {
+            switch value {
+            case .null: put("z")
+            case .bool(let bool): put(bool ? "t" : "f")
+            case .number(let text): put("n\(text);")
+            case .string(let text): put(string: text)
+            case .array(let list):
                 put("[\(list.count):")
-                for element in list { try feed(element) }
+                for element in list { feed(element) }
                 put("]")
-            } else if let object = value as? NSDictionary {
-                let keys = try sortedKeys(of: object)
-                put("{\(keys.count):")
-                for key in keys {
-                    put(string: key)
-                    guard let value = object[key] else { throw Problem(why: "it cannot be read") }
-                    try feed(value)
+            case .object(let members):
+                put("{\(members.count):")
+                for member in Self.inKeyOrder(members) {
+                    put(string: member.key)
+                    feed(member.value)
                 }
                 put("}")
-            } else {
-                throw Problem(why: "it holds a value that is not JSON")
             }
         }
 
-        private func sortedKeys(of object: NSDictionary) throws -> [NSString] {
-            guard let keys = object.allKeys as? [NSString] else { throw Problem(why: "it has a key that is no string") }
-            return keys.sorted(by: Self.inByteOrder)
-        }
-
-        private static func inByteOrder(_ one: NSString, _ other: NSString) -> Bool {
-            (one as String).utf8.lexicographicallyPrecedes((other as String).utf8)
+        private static func inKeyOrder(_ members: [(key: [UInt8], value: Value)]) -> [(key: [UInt8], value: Value)] {
+            members.sorted { $0.key.lexicographicallyPrecedes($1.key) }
         }
     }
 }

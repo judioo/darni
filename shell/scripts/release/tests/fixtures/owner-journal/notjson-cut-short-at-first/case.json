@@ -1,0 +1,8 @@
+{
+  "began": 1765197400.25,
+  "ended": 1765197700.25,
+  "fields": null,
+  "reason": "at the first look it cannot be read as JSON",
+  "verdict": "other",
+  "what": "at the first look, the file's last byte is missing: the save does not make it right"
+}

@@ -33,7 +33,11 @@ that changed nothing. That save is reported and does not fail, only when all of 
   sidebar's top-level dictionaries keyed by an id (DICTIONARY_KEYS) are written as flat lists
   `[key, value, key, value, …]` in the order of the dictionary's storage, which changes from
   save to save with no change to the data; those are compared as the same keys with the same
-  values. Spaces and line breaks between JSON's tokens are not data.
+  values. Spaces and line breaks between JSON's tokens are not data. A number is compared as it
+  is written (`1` is not `1.0`). A file with a key twice in one object, an escaped half of a
+  UTF-16 pair, or nesting past DEPTH_LIMIT is not read at all. The self-test's look
+  (`OwnerJournalSave`) does the same in each of these, and one set of cases holds both to it
+  (`tests/fixtures/owner-journal`).
 - No sequence fell, at least one rose, and an entry whose sequence rose carries a time within
   the run (from the first look to the last, SLACK seconds either side).
 - `History.json` has the same bytes (it may have been written again).
@@ -97,6 +101,8 @@ DICTIONARY_KEYS = frozenset((
 ))
 # A sidebar.json over this size is not parsed: a change to it is then no known save.
 PARSE_LIMIT = 64 * 1024 * 1024
+# Nor is one with lists and objects inside one another deeper than this.
+DEPTH_LIMIT = 512
 # Seconds a journal entry's time may lie outside the run: an entry is stamped when the change is
 # made, and the file is written a moment later.
 SLACK = 5.0
@@ -175,17 +181,24 @@ def _object(pairs):
 
 
 def _no_constant(name):
-    raise NotTheSidebar("it holds a number that is not JSON")
+    raise ValueError(f"{name} is not JSON")      # NaN, Infinity: json reads them unless told not to
 
 
 def _text(update, text):
-    data = text.encode("utf-8", "surrogatepass")
+    try:
+        data = text.encode("utf-8")
+    except UnicodeEncodeError:
+        # An escaped half of a UTF-16 pair: json reads it, and it is no text.
+        raise NotTheSidebar("it holds text that is not Unicode")
     update(b"s%d:" % len(data))
     update(data)
 
 
-def _feed(update, value):
-    """One value in a fixed form: its kind and length, an object's keys in order, a list as it is."""
+def _feed(update, value, depth=1):
+    """One value in a fixed form: its kind and length, an object's keys in order, a list as it is.
+    `depth` is how many lists and objects the value is inside, itself counted."""
+    if isinstance(value, (list, dict)) and depth > DEPTH_LIMIT:
+        raise NotTheSidebar("it cannot be read as JSON")
     if value is None:
         update(b"z")
     elif value is True:
@@ -199,13 +212,13 @@ def _feed(update, value):
     elif isinstance(value, list):
         update(b"[%d:" % len(value))
         for element in value:
-            _feed(update, element)
+            _feed(update, element, depth + 1)
         update(b"]")
     elif isinstance(value, dict):
         update(b"{%d:" % len(value))
         for key in sorted(value):
             _text(update, key)
-            _feed(update, value[key])
+            _feed(update, value[key], depth + 1)
         update(b"}")
     else:
         raise NotTheSidebar("it holds a value that is not JSON")
@@ -221,13 +234,17 @@ def _feed_dictionary_list(update, name, value):
     update(b"<%d:" % len(keys))
     for key, element in sorted(zip(keys, value[1::2]), key=lambda pair: pair[0]):
         _text(update, key)
-        _feed(update, element)
+        _feed(update, element, 3)     # inside the file's object and this list
     update(b">")
 
 
 def _sequence(value):
-    """A whole number that is not negative, written with no fraction or exponent; else None."""
-    return int(value) if isinstance(value, Number) and WHOLE_NUMBER.match(value) else None
+    """A whole number that is not negative, written with no sign, fraction or exponent, and no
+    more than 64 bits hold; else None."""
+    if not isinstance(value, Number) or not WHOLE_NUMBER.match(value) or len(value) > 20:
+        return None
+    number = int(value)
+    return number if number <= 0xFFFFFFFFFFFFFFFF else None
 
 
 def _number(value):
@@ -275,12 +292,12 @@ def journal_look(data):
             if key == TAIL_KEY:
                 update(b"[%d:" % len(entries))
                 for entry in entries:
-                    _feed(update, {name: value for name, value in entry.items() if name not in (SEQUENCE_KEY, TIMESTAMP_KEY)})
+                    _feed(update, {name: value for name, value in entry.items() if name not in (SEQUENCE_KEY, TIMESTAMP_KEY)}, 3)
                 update(b"]")
             elif key in DICTIONARY_KEYS:
                 _feed_dictionary_list(update, key, root[key])
             else:
-                _feed(update, root[key])
+                _feed(update, root[key], 2)
         update(b"}")
         return {"file_sha256": hashlib.sha256(data).hexdigest(), "rest_sha256": rest.hexdigest(), "last_flushed": flushed, "tail": tail}
     except NotTheSidebar as problem:

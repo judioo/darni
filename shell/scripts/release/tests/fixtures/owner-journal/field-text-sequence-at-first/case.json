@@ -1,0 +1,8 @@
+{
+  "began": 1765197400.25,
+  "ended": 1765197700.25,
+  "fields": null,
+  "reason": "at the first look journalPersistedTail[0] has no sequence and timestamp that are numbers",
+  "verdict": "other",
+  "what": "the same at the first look: a file that was not right before is not made right by the save (text-sequence)"
+}

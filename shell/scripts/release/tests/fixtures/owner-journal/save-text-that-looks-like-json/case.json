@@ -1,0 +1,8 @@
+{
+  "began": 1765197400.25,
+  "ended": 1765197700.25,
+  "fields": "lastFlushedSequence 41 → 42, journalPersistedTail[0].sequence 42 → 43, journalPersistedTail[0].timestamp 786890000.5 → 786890300.25",
+  "reason": null,
+  "verdict": "journal-save",
+  "what": "a title whose text is JSON with a key twice: text, not structure"
+}
