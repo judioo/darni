@@ -133,6 +133,18 @@ final class ReaderCenter {
         applyLooks()
     }
 
+    /// Clear Browsing Data with its Reader tick on: every site and its look go,
+    /// and the open readers take the app's look. The number of sites it took.
+    @discardableResult
+    func forgetAllSiteRules() -> Int {
+        let count = siteRules.sites.count
+        guard count > 0 else { return 0 }
+        siteRules = ReaderSiteRules()
+        siteRuleStore.save(siteRules)
+        applyLooks()
+        return count
+    }
+
     /// Each open reader shows its own look.
     private func applyLooks() {
         for session in Array(sessions.values) + Array(staged.values) {

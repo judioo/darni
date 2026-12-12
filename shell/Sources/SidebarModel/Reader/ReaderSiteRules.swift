@@ -21,21 +21,16 @@ public struct ReaderSiteRules: Equatable, Sendable {
         self.looks = kept
     }
 
-    /// The site a page is on: its host in lower case, without `www.` and
-    /// without a port. Only http and https pages have one. A rule for
-    /// example.com covers www.example.com, not blog.example.com.
+    /// The site a page is on: Darni's one meaning of "this site" (`SiteKey`,
+    /// as iOS 7i): the exact host without `www.`, lower case, no port. Only
+    /// http and https pages have one. A rule for example.com covers
+    /// www.example.com, not blog.example.com.
     public static func siteKey(for url: URL?) -> String? {
-        guard let url, let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return nil }
-        return siteKey(forHost: url.host())
+        SiteKey.of(url)
     }
 
     static func siteKey(forHost host: String?) -> String? {
-        guard var host = host?.lowercased().trimmingCharacters(in: .whitespaces), !host.isEmpty else { return nil }
-        if host.hasPrefix("www.") { host.removeFirst(4) }
-        guard !host.isEmpty, host.count <= 253,
-              host.unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.contains($0) || ".-:[]".unicodeScalars.contains($0) })
-        else { return nil }
-        return host
+        host.flatMap(SiteKey.of(host:))
     }
 
     /// The sites with the rule on, in order for a list.
@@ -89,16 +84,9 @@ public struct ReaderSiteRuleStore {
     public func load() -> ReaderSiteRules {
         guard let stored = defaults.dictionary(forKey: Self.key) else { return ReaderSiteRules() }
         var looks: [String: ReaderAppearance] = [:]
-        let standard = ReaderAppearance()
         for (site, value) in stored {
             guard let fields = value as? [String: Any] else { continue }
-            let size = (fields["size"] as? Int).flatMap { ReaderAppearance.sizeRange.contains($0) ? $0 : nil }
-            looks[site] = ReaderAppearance(
-                font: (fields["font"] as? String).flatMap(ReaderAppearance.Font.init(rawValue:)) ?? standard.font,
-                size: size ?? standard.size,
-                width: (fields["width"] as? String).flatMap(ReaderAppearance.Width.init(rawValue:)) ?? standard.width,
-                theme: (fields["theme"] as? String).flatMap(ReaderAppearance.Theme.init(rawValue:)) ?? standard.theme
-            )
+            looks[site] = ReaderAppearance(stored: fields)
         }
         return ReaderSiteRules(looks: looks)
     }
@@ -109,9 +97,7 @@ public struct ReaderSiteRuleStore {
             return
         }
         var stored: [String: Any] = [:]
-        for (site, look) in rules.looks {
-            stored[site] = ["font": look.font.rawValue, "size": look.size, "width": look.width.rawValue, "theme": look.theme.rawValue]
-        }
+        for (site, look) in rules.looks { stored[site] = look.stored }
         defaults.set(stored, forKey: Self.key)
     }
 }

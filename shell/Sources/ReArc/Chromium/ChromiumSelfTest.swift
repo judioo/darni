@@ -1903,12 +1903,16 @@ final class ChromiumSelfTest {
         try await wait("sibling tab B loaded", timeout: 20) { engineB.currentURL?.path == "/boost" && !engineB.isLoading }
         model.zoom(.zoomIn)
         let zoomed = PageZoom.factor(after: .zoomIn, from: 1.0)
+        // The address bar's zoom badge (owner 2026-12-07): told of the change. The model sets the
+        // note as it zooms and clears it `PageZoomIndicator.flashDuration` later, so it is read
+        // here, at once: the wait below for the sibling tab can outlast the flash (the debug
+        // shell on the dev engine, 2026-12-07), and the note read after it had gone.
+        try check(PageZoomIndicator.isFor(model.pageZoomChange, engine: engineA), "Zoom In was not told to tab A's zoom badge")
+        try check(!PageZoomIndicator.isFor(model.pageZoomChange, engine: engineB), "Zoom In on tab A was told to tab B's badge")
         try await wait("zoom in on tab A and its same-host sibling") {
             abs(engineA.zoomFactor - zoomed) < PageZoom.tolerance && abs(engineB.zoomFactor - zoomed) < PageZoom.tolerance
         }
-        // The address bar's zoom badge (owner 2026-12-07): told of the change, and shown on both tabs of the site.
-        try check(PageZoomIndicator.isFor(model.pageZoomChange, engine: engineA), "Zoom In was not told to tab A's zoom badge")
-        try check(!PageZoomIndicator.isFor(model.pageZoomChange, engine: engineB), "Zoom In on tab A was told to tab B's badge")
+        // And the badge is shown on both tabs of the site.
         for (name, engine) in [("A", engineA), ("B", engineB)] {
             try check(PageZoomIndicator.isShown(factor: engine.zoomFactor, controlsOpen: false, flashing: false),
                       "tab \(name) at \(engine.zoomFactor) would show no zoom badge")
@@ -2951,6 +2955,53 @@ final class ChromiumSelfTest {
         try check(engineSaysDark() == false && model.websiteDarkMode.sites.choices(for: model.store.owningProfileID(of: model.profileID(for: tab))).isEmpty,
                   "dark mode off: engine \(String(describing: engineSaysDark())), sites left")
 
+        // 5b. One meaning of "this site" (SiteKey, 2026-12-07): a choice made on www.localhost is
+        //     the site localhost's, and the engine darkens both names (it matches hosts whole, so it
+        //     is told each site and its www. form). The setting stays off: only the choice darkens.
+        let siteOwner = store.owningProfileID(of: model.profileID(for: tab))
+        _ = model.websiteDarkMode.change { $0.set(.on, forHost: "www.localhost", profile: siteOwner) }
+        model.websiteDarkModeStateChanged()
+        try check(model.websiteDarkMode.sites.choices(for: siteOwner) == ["localhost": .on],
+                  "dark mode site key: the choice for www.localhost was kept as \(model.websiteDarkMode.sites.choices(for: siteOwner))")
+        //     Each name has to load (www.localhost through its own resolver rule,
+        //     `ChromiumLaunchArguments.selfTestSiteKeyHost`), and the page itself says which load it
+        //     is, by its host and query: the title "dark-ready" is also the page before's, and stood
+        //     in for a www.localhost that never loaded (2026-12-07).
+        func pageName() async -> String {
+            ((try? await engine.evaluate("location.hostname + location.search", in: .page)) as? String) ?? ""
+        }
+        func loadState() async -> String {
+            "page \(await pageName()), url \(engine.currentURL?.absoluteString ?? "nil"), title \(engine.pageTitle ?? "nil"), "
+                + "loading \(engine.isLoading), error \(engine.lastError ?? "none")"
+        }
+        for (name, query) in [("localhost", "bare"), (ChromiumLaunchArguments.selfTestSiteKeyHost, "www")] {
+            guard let page = URL(string: base.replacingOccurrences(of: "127.0.0.1", with: name) + "/dark?\(query)") else {
+                throw Failure(description: "dark mode site key: no URL for \(name)")
+            }
+            engine.load(page)
+            let loaded = await eventuallyAsync(timeout: 20) {
+                guard engine.currentURL == page, !engine.isLoading, engine.pageTitle == "dark-ready" else { return false }
+                return await pageName() == "\(name)?\(query)"
+            }
+            if !loaded {
+                throw Failure(description: "dark mode site key: \(name) did not load (\(await loadState()))")
+            }
+            // The engine reads the rule when the navigation has finished; the page has it a moment later.
+            let dark = await eventuallyAsync(timeout: 10) { await state().hasPrefix("dark:true:") }
+            if !dark {
+                throw Failure(description: "dark mode site key: \(name) is not dark with the site's choice on: \(await state()) (\(await loadState()))")
+            }
+        }
+        _ = model.websiteDarkMode.change { $0.set(nil, forHost: "localhost", profile: siteOwner) }
+        model.websiteDarkModeStateChanged()
+        engine.load(url)
+        try await waitAsync("the dark mode fixture again", timeout: 20) {
+            guard engine.currentURL == url, !engine.isLoading, engine.pageTitle == "dark-ready" else { return false }
+            return await pageName() == "127.0.0.1"
+        }
+        try await waitAsync("the fixture's own page is light again without the site's choice", timeout: 10) { await state().hasPrefix("light:") }
+        log("PASS dark mode site key: localhost and www.localhost dark from one choice")
+
         // 6. The sites and the history (security DM-1). A site keeps its choice only while the
         //    profile's history has it. The fixture's host has this step's visits; the other name
         //    was never visited. With Chromium's Clear Browsing Data page open the sites are
@@ -2965,7 +3016,18 @@ final class ChromiumSelfTest {
                       && model.websiteDarkMode.sites.choice(forHost: fixtureHost, profile: owner) == .on,
                   "dark mode: the two sites' choices were not kept")
         if model.websiteDarkMode.historyQuery != nil, model.canOpenBrowserPage(.clearBrowsingData) {
+            // Clear Browsing Data also forgets the Always use Reader sites (its tick is on by default).
+            // The reader's sites are in this run's scratch defaults (shellChecks).
+            let readerPage = UUID()
+            model.reader.show(ReaderArticle(sourceURL: URL(string: "https://reader-clear.example/story")!, title: "Clear",
+                                            siteName: "Clear", body: []), tabID: readerPage) { _, _ in }
+            model.reader.setAlwaysUseReader(true, forReaderOf: readerPage)
+            model.reader.close(tabID: readerPage)
+            try check(!model.reader.siteRules.isEmpty, "reader clear: the scratch rule was not kept")
             model.openBrowserPage(.clearBrowsingData)
+            try check(model.reader.siteRules.isEmpty && (model.lastBrowsingDataClear?.readerSites ?? 0) >= 1,
+                      "reader clear: Clear Browsing Data left the Always use Reader sites \(model.reader.siteRules.sites)")
+            log("PASS reader clear: opening Clear Browsing Data forgot the Always use Reader sites")
             try await wait("Clear Browsing Data starts the checks of the sites against the history", timeout: 20) {
                 model.websiteDarkMode.historyPagesForTesting.values.contains(owner) && model.websiteDarkMode.historyTimerIsRunning
             }

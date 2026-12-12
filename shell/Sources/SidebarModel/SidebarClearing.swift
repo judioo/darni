@@ -184,4 +184,13 @@ public enum ClearBrowsingDataText {
     public static func keeps(clearingArchive: Bool) -> String {
         clearingArchive ? keepsWithoutArchive : keeps
     }
+
+    /// The second tick, on unless the person turns it off (iOS's "Also clear site settings", 7e).
+    public static let alsoClearReaderSites = "Also clear Always use Reader sites"
+    /// Added to the line while that tick is on. The list is the Mac's, not the profile's.
+    public static let readerSitesCleared = "Sites set to Always use Reader, and their Reader looks, are cleared too, for every profile on this Mac."
+
+    public static func keeps(clearingArchive: Bool, clearingReaderSites: Bool) -> String {
+        keeps(clearingArchive: clearingArchive) + (clearingReaderSites ? " " + readerSitesCleared : "")
+    }
 }

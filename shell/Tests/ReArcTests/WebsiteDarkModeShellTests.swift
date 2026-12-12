@@ -130,7 +130,7 @@ final class WebsiteDarkModeShellTests: XCTestCase {
         XCTAssertEqual(row.state, "Off")
         XCTAssertEqual(row.actions, [.darkModeOnForSite])
         model.performSiteSetting(.darkModeOnForSite, on: row, engine: news.engine, site: news.site)
-        XCTAssertEqual(engine.take(), ["4 light on[www.news.example] off[]"], "the engine has it before the next navigation")
+        XCTAssertEqual(engine.take(), ["4 light on[news.example,www.news.example] off[]"], "the engine has it before the next navigation")
         XCTAssertEqual(model.websiteDarkMode.sites.choice(forHost: "www.news.example", profile: profile), .on)
 
         // One more click and the site is off again: no choice left, the row reads what it read, no file.
@@ -151,16 +151,19 @@ final class WebsiteDarkModeShellTests: XCTestCase {
         row = try darkRow(model, news)
         XCTAssertEqual(row.state, "On")
         model.performSiteSetting(.darkModeOffForSite, on: row, engine: news.engine, site: news.site)
-        XCTAssertEqual(engine.take(), ["4 dark on[] off[www.news.example]"])
+        XCTAssertEqual(engine.take(), ["4 dark on[] off[news.example,www.news.example]"])
         XCTAssertEqual(try darkRow(model, news).state, "Off")
         model.websiteDarkModeSetting = .off
-        XCTAssertEqual(engine.take(), ["4 light on[] off[www.news.example]"])
+        XCTAssertEqual(engine.take(), ["4 light on[] off[news.example,www.news.example]"])
         XCTAssertEqual(try darkRow(model, news).state, "Off", "the site's choice holds when the setting changes")
         model.websiteDarkModeSetting = .always
         _ = engine.take()
 
-        // Another site of the profile follows the setting; another host of the same name is another site.
-        let other = try page(model, "https://news.example/")
+        // The name without www. is the same site (SiteKey, as iOS 7i): its choice is the same.
+        // A subdomain is another site, and follows the setting.
+        let bare = try page(model, "https://news.example/")
+        XCTAssertEqual(try darkRow(model, bare).state, "Off", "news.example is www.news.example's site")
+        let other = try page(model, "https://blog.news.example/")
         XCTAssertEqual(try darkRow(model, other).state, "On")
 
         row = try darkRow(model, news)
@@ -272,7 +275,7 @@ final class WebsiteDarkModeShellTests: XCTestCase {
         let engine = RecordingEngine()
         model.attachWebsiteDarkMode(engine: engine)
         model.websiteDarkModeProfileOpened(engineProfile: 7, profile: profile)
-        XCTAssertEqual(engine.take(), ["7 light on[] off[news.example]"], "before any of the profile's tabs exist")
+        XCTAssertEqual(engine.take(), ["7 light on[] off[news.example,www.news.example]"], "before any of the profile's tabs exist")
     }
 
     /// Migration: a `WebsiteDarkMode.json` written by a build whose row had the menu
@@ -292,7 +295,7 @@ final class WebsiteDarkModeShellTests: XCTestCase {
         let engine = RecordingEngine()
         model.attachWebsiteDarkMode(engine: engine)
         model.websiteDarkModeProfileOpened(engineProfile: 9, profile: profile)
-        XCTAssertEqual(engine.take(), ["9 light on[news.example] off[theguardian.com]"], "what the older build told the engine")
+        XCTAssertEqual(engine.take(), ["9 light on[news.example,www.news.example] off[theguardian.com,www.theguardian.com]"], "what the older build told the engine")
         XCTAssertEqual(try String(contentsOf: sitesFile, encoding: .utf8), old, "reading rewrites nothing")
 
         let news = try page(model, "https://news.example/story")
@@ -304,14 +307,15 @@ final class WebsiteDarkModeShellTests: XCTestCase {
 
         // "On for this site", one click: off, and the site follows the setting again.
         model.performSiteSetting(.darkModeOffForSite, on: try darkRow(model, news), engine: news.engine, site: news.site)
-        XCTAssertEqual(engine.take(), ["9 light on[] off[theguardian.com]"])
+        XCTAssertEqual(engine.take(), ["9 light on[] off[theguardian.com,www.theguardian.com]"])
         XCTAssertEqual(try darkRow(model, news).state, "Off")
         XCTAssertEqual(try String(contentsOf: sitesFile, encoding: .utf8),
-                       #"{"scopes":{"\#(profile.uuidString)":{"theguardian.com":"off"}},"version":1}"#, "the other site's choice is kept")
+                       #"{"scopes":{"\#(profile.uuidString)":{"theguardian.com":"off"}},"version":2}"#,
+                       "the other site's choice is kept; the file is written as version 2 (SiteKey)")
 
         // The old "off" that says what the setting says: on with one click, off with one more, and then no file.
         model.performSiteSetting(.darkModeOnForSite, on: try darkRow(model, guardian), engine: guardian.engine, site: guardian.site)
-        XCTAssertEqual(engine.take(), ["9 light on[theguardian.com] off[]"])
+        XCTAssertEqual(engine.take(), ["9 light on[theguardian.com,www.theguardian.com] off[]"])
         XCTAssertEqual(try darkRow(model, guardian).state, "On")
         model.performSiteSetting(.darkModeOffForSite, on: try darkRow(model, guardian), engine: guardian.engine, site: guardian.site)
         XCTAssertEqual(engine.take(), ["9 light on[] off[]"])
@@ -434,7 +438,7 @@ final class WebsiteDarkModeShellTests: XCTestCase {
         history.visited[profile] = ["bank.example"]
         model.websiteDarkModeHistoryTick()
         XCTAssertEqual(model.websiteDarkMode.sites.choices(for: profile), ["bank.example": .on])
-        XCTAssertEqual(engine.take(), ["4 light on[bank.example] off[]"], "the engine is told at once")
+        XCTAssertEqual(engine.take(), ["4 light on[bank.example,www.bank.example] off[]"], "the engine is told at once")
         XCTAssertEqual(WebsiteDarkModeSites.load(from: sitesFile).choices(for: profile), ["bank.example": .on], "and the file")
 
         // "All time", and the tab goes on to another page: checked a last time, without waiting for the timer.
@@ -532,7 +536,7 @@ final class WebsiteDarkModeShellTests: XCTestCase {
         XCTAssertEqual(model.websiteDarkMode.sites.choices(for: profile).count, 2, "not before the engine's profile can answer")
         model.websiteDarkModeProfileOpened(engineProfile: 9, profile: profile)
         XCTAssertEqual(model.websiteDarkMode.sites.choices(for: profile), ["bank.example": .on])
-        XCTAssertEqual(engine.take(), ["9 light on[bank.example,news.example] off[]", "9 light on[bank.example] off[]"],
+        XCTAssertEqual(engine.take(), ["9 light on[bank.example,www.bank.example,news.example,www.news.example] off[]", "9 light on[bank.example,www.bank.example] off[]"],
                        "the profile is told its sites, then the one that is left")
     }
 
@@ -651,7 +655,7 @@ final class WebsiteDarkModeShellTests: XCTestCase {
         services.answer = true
         model.deleteFromHistory(page)
         XCTAssertEqual(model.websiteDarkMode.sites.choices(for: profile), ["bank.example": .on])
-        XCTAssertEqual(engine.take(), ["4 light on[bank.example] off[]"])
+        XCTAssertEqual(engine.take(), ["4 light on[bank.example,www.bank.example] off[]"])
     }
 }
 
