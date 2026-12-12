@@ -907,6 +907,36 @@ public final class SidebarSyncCoordinator {
         return true
     }
 
+    /// A device whose every open tabs record is stale: what Settings offers to Remove
+    /// (`removeStaleDevice`). Named by its kind and when it last wrote, never by a name.
+    public struct StaleDevice: Equatable, Sendable, Identifiable {
+        /// The device's random sync id, as `removeStaleDevice` takes it.
+        public let device: String
+        public let kind: SyncDevice
+        /// When its newest record was written.
+        public let lastUpdated: Date
+        public var id: String { device }
+    }
+
+    /// The other devices that `removeStaleDevice` would remove now, the most recently seen
+    /// first: every one of their live open tabs records reads and is stale. Never this device,
+    /// and never a device with a fresh record or a record that doesn't read.
+    public func staleDevices() -> [StaleDevice] {
+        guard state.isActive else { return [] }
+        let at = now()
+        var byDevice: [String: [DeviceTabs?]] = [:]
+        for (name, record) in state.records where record.payload.kind == .deviceTabs && record.payload.isAlive {
+            guard let device = record.payload.values["device"]?.stringValue, device != deviceID else { continue }
+            byDevice[device, default: []].append(DeviceTabs(recordName: name, payload: record.payload))
+        }
+        return byDevice.compactMap { device, records -> StaleDevice? in
+            let read = records.compactMap { $0 }
+            guard read.count == records.count, let newest = read.max(by: { $0.updatedAt < $1.updatedAt }),
+                  read.allSatisfy({ $0.isStale(now: at) }) else { return nil }
+            return StaleDevice(device: device, kind: newest.deviceKind, lastUpdated: newest.updatedAt)
+        }.sorted { ($0.lastUpdated, $0.device) > ($1.lastUpdated, $1.device) }
+    }
+
     /// The open tabs other devices published, newest first: never this device's own, never a
     /// stale one, never one of a version this build doesn't know.
     public func otherDevicesTabs() -> [DeviceTabs] {
