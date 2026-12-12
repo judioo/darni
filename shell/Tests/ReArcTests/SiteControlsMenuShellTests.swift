@@ -344,6 +344,33 @@ final class SiteControlsMenuShellTests: XCTestCase {
         XCTAssertEqual(model.siteControlsFooter(for: engine).title, "Not Secure")
     }
 
+    /// Security C2: the engine said the certificate is at fault; the security state still says
+    /// secure (a page past the warning). Darni never says Secure: not the footer, not the address
+    /// badge, not the details, which say why above Show Certificate….
+    func testAPagePastACertificateWarningIsNeverCalledSecure() throws {
+        let model = makeModel()
+        let engine = page(model)
+        engine.securityState = .secure
+        engine.details = SiteConnectionDetails(origin: site.origin, certificates: [Self.leaf, Self.root],
+                                               protocolName: "TLS 1.3", hasCertificateError: true)
+        XCTAssertEqual(model.siteConnection(of: engine), .dangerous)
+        let footer = model.siteControlsFooter(for: engine)
+        XCTAssertEqual(footer.title, "Dangerous")
+        XCTAssertTrue(footer.isWarning)
+        let badge = model.siteInfoBadge(for: engine, site: site)
+        XCTAssertTrue(badge.isWarning)
+        XCTAssertFalse(badge.help.localizedCaseInsensitiveContains("secure"), badge.help)
+        let info = model.siteConnectionInfo(for: engine, site: site)
+        XCTAssertEqual(info.title, "This site is not safe")
+        XCTAssertEqual(info.certificateWarning, SiteControlCenter.certificateErrorWarning)
+        XCTAssertTrue(info.hasCertificate)
+
+        // The same page without the error reads secure again: the rule is the error, not the page.
+        engine.details?.hasCertificateError = false
+        XCTAssertEqual(model.siteControlsFooter(for: engine).title, "Secure")
+        XCTAssertNil(model.siteConnectionInfo(for: engine, site: site).certificateWarning)
+    }
+
     func testACertificateOfAnotherSiteOrOfNoEngineIsNotShown() {
         let model = makeModel()
         let engine = page(model)
@@ -369,15 +396,28 @@ final class SiteControlsMenuShellTests: XCTestCase {
         let engine = page(model)
         engine.details = SiteConnectionDetails(origin: site.origin, certificates: [Self.leaf, Self.root])
         var shown: [SecTrust] = []
-        let present = presentCertificate
-        presentCertificate = { trust, _ in shown.append(trust) }
-        defer { presentCertificate = present }
+        model.presentCertificate = { trust, _ in shown.append(trust) }
         let tabs = model.store.displayTabs().count
         XCTAssertTrue(model.showSiteCertificate(for: engine, site: site, in: nil))
         XCTAssertEqual(shown.count, 1)
         XCTAssertEqual(SiteCertificate.chain(of: try XCTUnwrap(shown.first)), [Self.leaf, Self.root], "the engine's chain, the site's own first")
         XCTAssertEqual(model.store.displayTabs().count, tabs, "no settings tab")
         XCTAssertEqual(model.store.selectedTab?.url, url)
+    }
+
+    /// The viewer seam is the model's own (consistency, 2026-12-07): one model's stand-in never
+    /// reaches another model, so a test's never reaches the next test.
+    func testTheCertificateViewerSeamIsEachModelsOwn() {
+        let first = makeModel(), second = makeModel()
+        var shownByFirst = 0
+        first.presentCertificate = { _, _ in shownByFirst += 1 }
+        let engine = page(second)
+        engine.details = SiteConnectionDetails(origin: site.origin, certificates: [Self.leaf, Self.root])
+        var shownBySecond = 0
+        second.presentCertificate = { _, _ in shownBySecond += 1 }
+        XCTAssertTrue(second.showSiteCertificate(for: engine, site: site, in: nil))
+        XCTAssertEqual(shownBySecond, 1)
+        XCTAssertEqual(shownByFirst, 0, "the other model's viewer was used")
     }
 
     func testACertificateIsReadForWhoWhomAndUntilWhen() throws {

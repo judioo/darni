@@ -82,6 +82,9 @@ final class VisibleStringsBrandTests: XCTestCase {
              note: "the same step"),
         Kept(file: "SelfTestApplicationsWatch.swift", text: "Chromium Apps.localized", why: .diagnostic,
              note: "the folder an engine without tab/121 makes in Applications (security WA-01): looked for on disk and named in the self-test's log"),
+        Kept(file: "SelfTestOwnerDataWatch.swift", text: "/Applications/ReArc.app", why: .diagnostic,
+             note: "where the person's own Darni is installed (the bundle kept its first name): the owner-data watch looks for the process "
+                 + "that runs from it and names the path in the self-test's log"),
         Kept(file: "ShellDataLocation.swift", text: "a shipped ReArc ignores", why: .diagnostic, note: "a refused launch, stderr"),
         Kept(file: "ShellDataLocation.swift", text: "a shipped ReArc takes no --user-data-dir", why: .diagnostic, note: "a refused launch, stderr"),
         Kept(file: "ImportPrivacyAccess.swift", text: "ReArc's Relaunch helper", why: .diagnostic, note: "the relaunch helper's log line"),

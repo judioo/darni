@@ -1,0 +1,8 @@
+{
+  "began": 1765197400.25,
+  "ended": 1765197700.25,
+  "fields": null,
+  "reason": "at the last look splitsByID is no list of keys and values, each key once",
+  "verdict": "other",
+  "what": "splitsByID is not a dictionary written as a flat list"
+}

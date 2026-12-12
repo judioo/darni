@@ -3,25 +3,26 @@ import Foundation
 /// One value for each profile, kept in a `UserDefaults` under one key: the shared way to write
 /// the per-profile choices both apps keep (consistency's should 2 on iOS 7i).
 ///
-/// Two stored shapes, so a caller that adopts it keeps the shape it already had and nothing
+/// Three stored shapes, so a caller that adopts it keeps the shape it already had and nothing
 /// saved by earlier builds is read differently:
 /// - `dictionary`: `[profile id: encoded value]`;
-/// - `ids`: a sorted list of the profile ids whose value is true.
+/// - `ids`: a sorted list of the profile ids whose value is true;
+/// - `json`: one JSON value, `{profile id: value}`, for a `Codable` value.
 ///
 /// Only a profile's id and a value `decode` accepts are read back. With no defaults (a test,
 /// a private tab) the values live in memory only.
 ///
-/// Callers: in iOS's `DarniSettings`, the search engine, the app link sites, and four lists
-/// of ids (the profiles that keep their Archive when cleared, that delete their downloads, that
-/// keep their site settings, and that turned on "Summaries from Google"); on the Mac,
-/// `ClearBrowsingDataPreferences`' two lists of ids (the profiles that keep their Archive, and
-/// their Always use Reader sites, when cleared), byte for byte as earlier builds wrote them.
-/// Still to adopt it: iOS 7e's sites' settings, which are kept as one JSON value and need a
-/// third shape here.
+/// Callers: in iOS's `DarniSettings`, the search engine, the app link sites, the sites' own
+/// settings (7e, the JSON shape), and four lists of ids (the profiles that keep their Archive
+/// when cleared, that delete their downloads, that keep their site settings, and that turned on
+/// "Summaries from Google"); on the Mac, `ClearBrowsingDataPreferences`' two lists of ids (the
+/// profiles that keep their Archive, and their Always use Reader sites, when cleared), byte for
+/// byte as earlier builds wrote them.
 public struct ProfileKeyedDefaults<Value: Equatable> {
     private enum Shape {
         case dictionary(encode: (Value) -> Any)
         case ids
+        case json(encode: ([String: Value]) -> Data?)
     }
 
     public let key: String
@@ -62,6 +63,8 @@ public struct ProfileKeyedDefaults<Value: Equatable> {
             // Only the true ones, whatever is held.
             let ids = values.filter { ($0.value as? Bool) == true }.keys
             defaults?.set(ids.map(\.uuidString).sorted(), forKey: key)
+        case .json(let encode):
+            defaults?.set(encode(values.reduce(into: [String: Value]()) { $0[$1.key.uuidString] = $1.value }), forKey: key)
         }
     }
 
@@ -87,5 +90,19 @@ extension ProfileKeyedDefaults where Value == Bool {
     /// True puts the profile in the list, false takes it out.
     public mutating func set(_ isOn: Bool, for profile: Profile.ID) {
         set(isOn ? true : nil, for: profile)
+    }
+}
+
+extension ProfileKeyedDefaults where Value: Codable {
+    /// One JSON value, `{profile id: value}`. A key that is not a profile id, or a value
+    /// `accept` turns down (nil), is left out; a value that is not JSON of that shape reads as
+    /// empty.
+    public static func json(key: String, defaults: UserDefaults?, accept: (Value) -> Value? = { $0 }) -> Self {
+        let saved = defaults?.data(forKey: key).flatMap { try? JSONDecoder().decode([String: Value].self, from: $0) } ?? [:]
+        let values = saved.reduce(into: [Profile.ID: Value]()) { all, entry in
+            guard let profile = UUID(uuidString: entry.key), let value = accept(entry.value) else { return }
+            all[profile] = value
+        }
+        return Self(key: key, defaults: defaults, shape: .json(encode: { try? JSONEncoder().encode($0) }), values: values)
     }
 }

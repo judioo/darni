@@ -12,8 +12,11 @@
 //   that does not exist, a blank tab);
 //   Clear Cache for A: A's entry is gone; A's cookie, B's entry and B's
 //   cookie are kept; the completion names the site and counts nothing;
-//   Clear Cookies for A: A's cookie is gone; A's cache entry and B's cookie
-//   are kept; the completion counts the cookie; a second one counts none;
+//   Clear Cookies for A: A's cookie is gone, and so is the partitioned
+//   (CHIPS) cookie localhost's frame keeps under A's site (security C1);
+//   localhost's partitioned cookie under B's site, B's own cookie and A's
+//   cache entry are kept; the completion counts exactly those two; a second
+//   one counts none;
 //   the connection of a page over http (no certificate), of a blank tab, and
 //   what the call refuses;
 //   every accepted call completed exactly once.
@@ -75,6 +78,34 @@ static void eval(uint64_t tab_id, const char* source, Reply reply) {
 // it now (from the cache, or a new one).
 static void state(uint64_t tab_id, Reply reply) {
   eval(tab_id, "state()", reply);
+}
+
+// Waits until the page's localhost frame has said what it sees of its
+// cookies, and that it sees the partitioned cookie (or not).
+static void frame_chips(uint64_t tab_id, bool want, const char* step,
+                        dispatch_block_t then, int tries = 0) {
+  eval(tab_id, "chipsState()", ^(NSDictionary* chips) {
+    if ([chips[@"ready"] boolValue] && [chips[@"chips"] boolValue] == want) {
+      return then();
+    }
+    if (tries >= 50) {
+      printf("FAILED %s: the frame's partitioned cookie is %s (ready=%d)\n", step,
+             [chips[@"chips"] boolValue] ? "there" : "not there",
+             [chips[@"ready"] boolValue]);
+      assert(false);
+    }
+    after(200, ^{
+      frame_chips(tab_id, want, step, then, tries + 1);
+    });
+  });
+}
+
+static void tell_frame(uint64_t tab_id, const char* what, bool want,
+                       const char* step, dispatch_block_t then) {
+  const std::string script = std::string("tellFrame('") + what + "')";
+  eval(tab_id, script.c_str(), ^(NSDictionary*) {
+    frame_chips(tab_id, want, step, then);
+  });
 }
 
 static void load(uint64_t tab_id, const char* host, dispatch_block_t then) {
@@ -183,18 +214,25 @@ static void clear_cookies(NSString* a_serial, NSString* b_serial) {
         ^(ReArcStatus status, uint32_t kind, NSString* site, uint32_t removed) {
           printf("CLEARED cookies status=%d kind=%u site=%s removed=%u\n",
                  status, kind, site.UTF8String, removed);
+          // Exactly two: A's own "sd", and localhost's partitioned "chips"
+          // under A's site.
           assert(status == REARC_OK && kind == REARC_SITE_DATA_COOKIES &&
-                 [site isEqual:@"127.0.0.1"] && removed >= 1);
+                 [site isEqual:@"127.0.0.1"] && removed == 2);
           // A fresh document reads the cookie store again.
           load(tab_a, "127.0.0.1", ^{
+            frame_chips(tab_a, false, "Clear Cookies, A's frame", ^{
             state(tab_a, ^(NSDictionary* a) {
               assert(![a[@"cookie"] boolValue]);
               assert([a[@"serial"] isEqual:a_serial]);
               state(tab_b, ^(NSDictionary* b) {
                 assert([b[@"cookie"] boolValue] &&
                        [b[@"serial"] isEqual:b_serial]);
-                puts("SITE DATA Clear Cookies: the site's cookie is gone; its "
-                     "cache entry and the other site's cookie are kept PASS");
+                tell_frame(tab_b, "read", true, "Clear Cookies, B's frame", ^{
+                puts("SITE DATA Clear Cookies: the site's cookie and the third "
+                     "party's partitioned cookie under it are gone (2 counted); "
+                     "the same third party's partitioned cookie under the other "
+                     "site, the other site's cookie and the cache entry are "
+                     "kept PASS");
                 clear(tab_a, "127.0.0.1", REARC_SITE_DATA_COOKIES,
                       ^(ReArcStatus status, uint32_t, NSString*,
                         uint32_t removed) {
@@ -203,7 +241,9 @@ static void clear_cookies(NSString* a_serial, NSString* b_serial) {
                              "PASS");
                         connection();
                       });
+                });
               });
+            });
             });
           });
         });
@@ -271,6 +311,10 @@ static void refusals(NSString* a_serial, NSString* b_serial) {
 static void start() {
   eval(tab_a, "setCookie()", ^(NSDictionary*) {
   eval(tab_b, "setCookie()", ^(NSDictionary*) {
+  // localhost's frame sets its partitioned cookie on each page: under
+  // 127.0.0.1 as top-level site in A, under localhost in B.
+  tell_frame(tab_a, "set", true, "set, A's frame", ^{
+  tell_frame(tab_b, "set", true, "set, B's frame", ^{
   state(tab_a, ^(NSDictionary* a) {
     state(tab_b, ^(NSDictionary* b) {
       printf("START A cookie=%d serial=%s B cookie=%d serial=%s\n",
@@ -283,6 +327,8 @@ static void start() {
       assert(![a[@"serial"] isEqual:b[@"serial"]]);
       refusals(a[@"serial"], b[@"serial"]);
     });
+  });
+  });
   });
   });
   });

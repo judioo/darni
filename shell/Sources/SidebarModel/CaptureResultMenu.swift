@@ -180,10 +180,20 @@ public struct CaptureResultMenuState: Equatable {
     }
 
     /// Typing replaces the rows; the first match is highlighted, as a search is.
+    /// The same text again is not typing: the field writes its text back on
+    /// Return, before Return picks, and that must not move the highlight off
+    /// the row ↓ put it on. The highlight then stays on its row (nothing
+    /// highlighted stays nothing); only a row no longer listed gives it up.
     public mutating func setQuery(_ text: String, targets: [CaptureSendTarget]) {
+        let kept = text == query ? submittedRow : nil
+        let keepsNone = text == query && highlighted == nil
         query = text
         self.targets = targets
-        highlighted = isSearching && !targets.isEmpty ? 0 : nil
+        if let kept, let index = rows.firstIndex(of: kept) {
+            highlighted = index
+        } else if !keepsNone {
+            highlighted = isSearching && !targets.isEmpty ? 0 : nil
+        }
     }
 
     /// ↓ (`by: 1`) and ↑ (`by: -1`), round from one end to the other.

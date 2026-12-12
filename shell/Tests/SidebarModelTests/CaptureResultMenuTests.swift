@@ -126,6 +126,86 @@ final class CaptureResultMenuTests: XCTestCase {
         XCTAssertNil(menu.submittedRow)
     }
 
+    // Found on screen 2026-12-07: "alp", ↓, Return sent the capture to the
+    // first match, not the highlighted one. The field writes its unchanged
+    // text back on Return, and every write put the highlight on row 0.
+
+    private var alphaOne: CaptureSendTarget { .easel(documentID: recipes, title: "Alpha One") }
+    private var alphaTwo: CaptureSendTarget { .easel(documentID: travel, title: "Alpha Two") }
+    private var alphaThree: CaptureSendTarget { .space(id: kitchen, name: "Alpha Three") }
+
+    func testTypeDownReturnCommitsTheHighlightedRow() {
+        var menu = CaptureResultMenuState()
+        menu.setQuery("alp", targets: [alphaOne, alphaTwo, alphaThree])
+        menu.move(by: 1)
+        XCTAssertEqual(menu.submittedRow, .target(alphaTwo))
+        // Return: the field's write of the text it already has, then the pick.
+        menu.setQuery("alp", targets: [alphaOne, alphaTwo, alphaThree])
+        XCTAssertEqual(menu.submittedRow, .target(alphaTwo), "Return sends to the highlighted row, not the first")
+    }
+
+    func testTheSameTextAgainKeepsTheHighlight() {
+        var menu = CaptureResultMenuState()
+        menu.setQuery("alp", targets: [alphaOne, alphaTwo, alphaThree])
+        menu.move(by: 2)
+        menu.setQuery("alp", targets: [alphaOne, alphaTwo, alphaThree])
+        XCTAssertEqual(menu.highlighted, 2)
+        menu.setQuery("alp", targets: [alphaOne, alphaTwo, alphaThree])
+        XCTAssertEqual(menu.highlighted, 2, "however many times it is written")
+
+        // The list changed under the same text: the highlight follows its row.
+        menu.setQuery("alp", targets: [alphaThree, alphaOne, alphaTwo])
+        XCTAssertEqual(menu.submittedRow, .target(alphaThree))
+        XCTAssertEqual(menu.highlighted, 0)
+        // Its row is gone: the first match, as after typing.
+        menu.move(by: 2)
+        XCTAssertEqual(menu.submittedRow, .target(alphaTwo))
+        menu.setQuery("alp", targets: [alphaThree, alphaOne])
+        XCTAssertEqual(menu.submittedRow, .target(alphaThree))
+        menu.setQuery("alp", targets: [])
+        XCTAssertNil(menu.highlighted)
+
+        // Nothing highlighted (the pointer left the list) stays nothing:
+        // Return never picks a row that is not shown highlighted.
+        menu.setQuery("alp", targets: [alphaOne, alphaTwo])
+        menu.setQuery("alpha", targets: [alphaOne, alphaTwo])
+        menu.highlight(nil)
+        menu.setQuery("alpha", targets: [alphaOne, alphaTwo])
+        XCTAssertNil(menu.submittedRow)
+    }
+
+    func testTheSameEmptyTextAgainKeepsTheHighlightedAction() {
+        var menu = CaptureResultMenuState()
+        menu.move(by: 1)
+        menu.move(by: 1)
+        XCTAssertEqual(menu.submittedRow, .action(.copy))
+        menu.setQuery("", targets: [alphaOne])
+        XCTAssertEqual(menu.submittedRow, .action(.copy), "Return on an action row the arrows chose runs it")
+        var untouched = CaptureResultMenuState()
+        untouched.setQuery("", targets: [alphaOne])
+        XCTAssertNil(untouched.submittedRow, "Return with nothing highlighted still picks nothing")
+    }
+
+    func testChangedTextStillPutsTheHighlightOnTheFirstMatch() {
+        var menu = CaptureResultMenuState()
+        menu.setQuery("alp", targets: [alphaOne, alphaTwo, alphaThree])
+        menu.move(by: 2)
+        menu.setQuery("alph", targets: [alphaOne, alphaTwo, alphaThree])
+        XCTAssertEqual(menu.highlighted, 0, "one more letter, the same matches: the first is highlighted")
+        menu.move(by: 1)
+        menu.setQuery("alp", targets: [alphaOne, alphaTwo, alphaThree])
+        XCTAssertEqual(menu.highlighted, 0, "a letter deleted")
+        menu.move(by: 1)
+        menu.setQuery("alp ", targets: [alphaOne, alphaTwo, alphaThree])
+        XCTAssertEqual(menu.highlighted, 0, "a space is a change too")
+        menu.move(by: 1)
+        menu.setQuery("", targets: [])
+        XCTAssertNil(menu.highlighted, "cleared: the actions, none highlighted")
+        menu.move(by: 1)
+        menu.setQuery("a", targets: [alphaOne])
+        XCTAssertEqual(menu.submittedRow, .target(alphaOne), "from an action row to the first match")
+    }
+
     func testHiddenRowsAreLeftOutAndAnEmptyGroupGoes() {
         let menu = CaptureResultMenuState(hiddenActions: [.sendViaMessages, .edit, .retake])
         XCTAssertEqual(menu.actionGroups, [[.saveToLibrary, .copy, .save], [.newEasel]])

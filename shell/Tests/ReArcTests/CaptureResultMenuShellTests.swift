@@ -379,6 +379,115 @@ final class CaptureResultMenuShellTests: XCTestCase {
         f.model.store.captures.forEach(f.model.captureFileStore.deletePNG(for:))
     }
 
+    // MARK: Return on the row the arrows chose
+
+    // Found on screen 2026-12-07 (2 of 2): "alp", ↓, Return sent the capture
+    // to the first match, not the highlighted one. The field writes its
+    // unchanged text back on Return, and every write put the highlight on
+    // row 0 (the command bar's fault of 2026-11-08,
+    // `CommandBarHighlightReturnTests`). The menu is in a borderless window
+    // far off screen, never ordered in, and gets its keys through the window
+    // as AppKit delivers them.
+
+    private func spin(_ seconds: TimeInterval = 0.1) {
+        RunLoop.main.run(until: Date().addingTimeInterval(seconds))
+    }
+
+    private func key(_ code: UInt16, _ characters: String, in window: NSWindow) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                       windowNumber: window.windowNumber, context: nil, characters: characters,
+                                       charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code))
+    }
+
+    private func downArrow(in window: NSWindow) throws -> NSEvent {
+        try key(125, String(UnicodeScalar(NSDownArrowFunctionKey)!), in: window)
+    }
+
+    /// The capture's layer in a window nobody sees, its "Send To…" field holding the keyboard of that window.
+    private func hostedMenu(_ f: Fixture, _ result: PageCaptureResult) throws -> (window: NSWindow, editor: NSTextView) {
+        let window = NSWindow(contentRect: NSRect(x: -30000, y: -30000, width: 900, height: 700),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: CaptureResultLayer(model: f.model, result: result))
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        spin()
+        let field = try XCTUnwrap(CommandBarOverlay.field(in: window, placeholder: CaptureResultAction.sendToPlaceholder))
+        window.makeFirstResponder(field)
+        return (window, try XCTUnwrap(field.currentEditor() as? NSTextView))
+    }
+
+    func testTypeDownReturnSendsToTheHighlightedRowNotTheFirst() async throws {
+        let f = try makeFixture()
+        _ = f.model.createEasel(title: "Alpha One")
+        _ = f.model.createEasel(title: "Alpha Two")
+        _ = f.model.createEasel(title: "Alpha Three")
+        f.model.store.selectTab(f.tab.id)
+        let listed = f.model.captureSendTargets(matching: "alp")
+        XCTAssertEqual(Set(listed.map(\.title)), ["Alpha One", "Alpha Two", "Alpha Three"])
+        guard listed.count == 3, case .easel(let firstID, _) = listed[0], case .easel(let secondID, let secondTitle) = listed[1] else {
+            return XCTFail("three Easels match")
+        }
+
+        let result = try await captureArea(f)
+        defer { f.model.store.captures.forEach(f.model.captureFileStore.deletePNG(for:)) }
+        let (window, editor) = try hostedMenu(f, result)
+        defer { window.close() }
+        editor.insertText("alp", replacementRange: NSRange(location: NSNotFound, length: 0))
+        spin()
+        window.sendEvent(try downArrow(in: window))
+        spin()
+        XCTAssertNotNil(f.model.pageCaptureResult, "↓ only moves the highlight")
+        window.sendEvent(try key(36, "\r", in: window))
+        spin()
+
+        XCTAssertNil(f.model.pageCaptureResult, "Return sent it")
+        XCTAssertEqual(f.model.toast?.message, "Sent to \(secondTitle)", "to the highlighted row")
+        XCTAssertEqual(f.model.easelStore.document(id: secondID)?.blocks.map(\.payload), [.image(captureID: result.record.id)])
+        XCTAssertEqual(f.model.easelStore.document(id: firstID)?.blocks.map(\.payload), [], "the first match got nothing")
+    }
+
+    func testTypeReturnStillSendsToTheFirstMatch() async throws {
+        let f = try makeFixture()
+        _ = f.model.createEasel(title: "Alpha One")
+        _ = f.model.createEasel(title: "Alpha Two")
+        f.model.store.selectTab(f.tab.id)
+        guard case .easel(let firstID, let firstTitle)? = f.model.captureSendTargets(matching: "alp").first else {
+            return XCTFail("the Easels match")
+        }
+
+        let result = try await captureArea(f)
+        defer { f.model.store.captures.forEach(f.model.captureFileStore.deletePNG(for:)) }
+        let (window, editor) = try hostedMenu(f, result)
+        defer { window.close() }
+        editor.insertText("alp", replacementRange: NSRange(location: NSNotFound, length: 0))
+        spin()
+        window.sendEvent(try key(36, "\r", in: window))
+        spin()
+
+        XCTAssertEqual(f.model.toast?.message, "Sent to \(firstTitle)")
+        XCTAssertEqual(f.model.easelStore.document(id: firstID)?.blocks.map(\.payload), [.image(captureID: result.record.id)])
+    }
+
+    func testDownReturnWithNothingTypedRunsTheHighlightedAction() async throws {
+        let f = try makeFixture()
+        let result = try await captureArea(f)
+        let (window, _) = try hostedMenu(f, result)
+        defer { window.close() }
+        window.sendEvent(try downArrow(in: window))
+        spin()
+        window.sendEvent(try downArrow(in: window))
+        spin()
+        XCTAssertNotNil(f.model.pageCaptureResult, "the arrows only move the highlight")
+        window.sendEvent(try key(36, "\r", in: window))
+        spin()
+
+        XCTAssertEqual(f.model.toast?.message, "Copied", "the second row, Copy")
+        XCTAssertEqual(f.pasteboard.data(forType: .png), result.png)
+        XCTAssertNil(f.model.pageCaptureResult)
+        XCTAssertTrue(f.model.store.captures.isEmpty, "not the first row, Save to Library")
+    }
+
     func testEscClickOutsideOrAnotherTabDismissesAndDropsTheCapture() async throws {
         let f = try makeFixture()
         var result = try await captureArea(f)

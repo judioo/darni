@@ -216,6 +216,20 @@ extension SiteControlCenter {
         public var lines: [Line]
         /// There is a certificate to show (Show Certificate…).
         public var hasCertificate: Bool
+        /// The engine found fault with the certificate: said above Show
+        /// Certificate…, whose viewer shows macOS's own check (security C2).
+        public var certificateWarning: String?
+    }
+
+    public static let certificateErrorWarning = "Darni did not accept this site’s certificate, and you went on past its warning. "
+        + "The certificate viewer shows macOS’s own check, which can say otherwise."
+
+    /// The connection as Darni shows it: the engine's verdict, and never
+    /// better than Dangerous when the engine found fault with the
+    /// certificate (security C2, 2026-12-07: Chromium's verdict first, so a
+    /// page past a certificate warning is never called Secure).
+    public static func connection(_ engineVerdict: Connection, certificateError: Bool) -> Connection {
+        certificateError ? .dangerous : engineVerdict
     }
 
     public static let showCertificateTitle = "Show Certificate…"
@@ -225,6 +239,7 @@ extension SiteControlCenter {
     public static func connectionInfo(_ connection: Connection, host: String, certificate: SiteCertificateSummary? = nil,
                                       protocolName: String? = nil, hasCertificateError: Bool = false,
                                       now: Date = Date(), locale: Locale = .current, timeZone: TimeZone = .current) -> ConnectionInfo {
+        let connection = self.connection(connection, certificateError: hasCertificateError)
         let title: String
         let detail: String
         let symbol = footer(connection).symbol
@@ -260,6 +275,7 @@ extension SiteControlCenter {
         }
         if let protocolName, !protocolName.isEmpty { lines.append(.init(label: "Protocol", value: protocolName)) }
         return ConnectionInfo(title: title, detail: detail, symbol: symbol, isWarning: footer(connection).isWarning,
-                              lines: lines, hasCertificate: certificate != nil)
+                              lines: lines, hasCertificate: certificate != nil,
+                              certificateWarning: hasCertificateError ? certificateErrorWarning : nil)
     }
 }

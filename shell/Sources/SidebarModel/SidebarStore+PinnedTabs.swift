@@ -34,12 +34,12 @@ extension SidebarStore {
     public func resetTabToSavedURL(_ id: Tab.ID) -> Bool {
         guard let tab = tab(withID: id), tab.isAwayFromSavedURL, let saved = tab.savedURL else { return false }
         let title = tab.savedTitle ?? tab.title
-        updateTabInStore(id) { tab in
+        let changed = updateTabInStore(id) { tab in
             tab.url = saved
             tab.title = title
             tab.faviconToken = Tab.makeFaviconToken(for: saved)
         }
-        notifyMutation(.upsertItem(id: id))
+        if changed { notifyMutation(.upsertItem(id: id)) }
         return true
     }
 
@@ -56,11 +56,11 @@ extension SidebarStore {
     @discardableResult
     public func updateSavedURLToCurrent(_ id: Tab.ID) -> Bool {
         guard let tab = tab(withID: id), tab.isAwayFromSavedURL else { return false }
-        updateTabInStore(id) { tab in
+        let changed = updateTabInStore(id) { tab in
             tab.savedURL = tab.url
             tab.savedTitle = tab.title
         }
-        notifyMutation(.upsertItem(id: id))
+        if changed { notifyMutation(.upsertItem(id: id)) }
         return true
     }
 

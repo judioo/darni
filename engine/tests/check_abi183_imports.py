@@ -11,7 +11,9 @@ to are checked against the header's here.
 
 The header that is checked is the one of this patch's own overlay commit, read with `git show`,
 so the check stays true when later patches land on top. REARC_TEST_ABI_HEADER_DIR names another
-directory with the patched headers and module map (a patch not applied yet)."""
+directory with the patched headers and module map (a patch not applied yet). REARC_TEST_ABI_OVERLAY
+names the overlay commit when it is not under HEAD yet (a dev build from its own ref): its headers
+and export lists are then read from that commit."""
 import os
 import re
 import subprocess
@@ -25,7 +27,7 @@ overlay = None
 if "REARC_TEST_ABI_HEADER_DIR" not in os.environ:
     import abi_import_check
     headers = Path(tempfile.mkdtemp(prefix="rearc-abi183-headers-"))
-    overlay = overlay_commit("tab/123-site-data-and-certificate.patch")  # ABI 1.83
+    overlay = os.environ.get("REARC_TEST_ABI_OVERLAY") or overlay_commit("tab/123-site-data-and-certificate.patch")  # ABI 1.83
     for name in ("rearc_engine_abi.h", "rearc_engine_entry_mac.h", "module.modulemap"):
         (headers / name).write_bytes(subprocess.check_output(
             ["git", "-C", str(SRC), "show", f"{overlay}:chrome/browser/rearc_bridge/{name}"]))

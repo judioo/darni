@@ -1,6 +1,8 @@
 """owner-data-watch.py (security QD-01) on folders of the test's own that look like a person's
 Darni folder. The real folder is never read here: every run names its folder."""
+import contextlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -189,8 +191,9 @@ class NothingUnderTheEngineProfileIsOpenedTests(Folder):
         self.held_by(4242)
         with mock.patch.object(watch.os, "open", side_effect=AssertionError("opened a file")), \
                 mock.patch("builtins.open", side_effect=AssertionError("opened a file")):
-            self.assertEqual(watch.owner_process(str(self.folder), started=lambda pid: "Fri Dec  4 04:15:29 2026"),
-                             {"pid": 4242, "started": "Fri Dec  4 04:15:29 2026"})
+            self.assertEqual(watch.owner_process(str(self.folder), started=lambda pid: "Fri Dec  4 04:15:29 2026",
+                                                 executable=lambda pid: "/Applications/ReArc.app/Contents/MacOS/ReArc"),
+                             {"pid": 4242, "started": "Fri Dec  4 04:15:29 2026", "executable": "/Applications/ReArc.app/Contents/MacOS/ReArc"})
             self.assertIsNone(watch.owner_process(str(self.folder), started=lambda pid: None), "no such process")
         self.held_by(None)
         self.assertIsNone(watch.owner_process(str(self.folder)))
@@ -244,6 +247,325 @@ class AfterTheCopyHasGoneTests(Folder):
         gone = self.compare("--gone", str(self.root / "Darni.app"), "--timeout", "5")
         self.assertEqual(gone.returncode, 0, gone.stdout + gone.stderr)
         self.assertIn("before and after the copy had gone", gone.stdout)
+
+
+# The journal save (security ruling 2026-12-07). The cases of the rule itself are files, read by
+# this suite and by OwnerJournalSaveTests (swift test): fixtures/owner-journal, one folder a case.
+CASES = Path(__file__).resolve().parent / "fixtures" / "owner-journal"
+spec = importlib.util.spec_from_file_location("owner_journal_cases", CASES / "make-cases.py")
+make_cases = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(make_cases)
+
+SECRETS = (make_cases.SECRET_TITLE, make_cases.SECRET_ADDRESS, "private.example", make_cases.TAB1, make_cases.TAB3, make_cases.DEVICE, "Personal")
+PERSONS_EXECUTABLE = "/Applications/ReArc.app/Contents/MacOS/ReArc"
+DARNI = {"pid": 5374, "started": "Mon Dec  7 15:36:33 2026", "executable": PERSONS_EXECUTABLE}
+
+
+def case_folders():
+    return sorted(folder for folder in CASES.iterdir() if (folder / "case.json").is_file())
+
+
+def case_file(name, which):
+    """`before` or `after` of the case `name`, as bytes."""
+    return (CASES / name / f"{which}.json").read_bytes()
+
+
+def case_of(name):
+    return json.loads((CASES / name / "case.json").read_text(encoding="utf-8"))
+
+
+SAVE = "save-three-fields"
+BEGAN, ENDED = case_of(SAVE)["began"], case_of(SAVE)["ended"]
+
+
+class SharedCaseTests(Folder):
+    """Every case folder, through this script's rule. The Swift rule reads the same folders."""
+
+    def test_the_folders_are_what_the_script_beside_them_writes(self):
+        written = Path(self.temp.name) / "cases"
+        self.assertEqual(make_cases.write(written), len(case_folders()))
+        self.assertEqual(sorted(folder.name for folder in written.iterdir()), [folder.name for folder in case_folders()])
+        for folder in case_folders():
+            for name in ("before.json", "after.json", "case.json"):
+                self.assertEqual((written / folder.name / name).read_bytes(), (folder / name).read_bytes(),
+                                 f"{folder.name}/{name}: run fixtures/owner-journal/make-cases.py")
+            self.assertEqual(sorted(entry.name for entry in folder.iterdir()), ["after.json", "before.json", "case.json"])
+
+    def test_there_are_cases_of_both_kinds(self):
+        verdicts = [json.loads((folder / "case.json").read_text(encoding="utf-8"))["verdict"] for folder in case_folders()]
+        self.assertGreater(verdicts.count("journal-save"), 10)
+        self.assertGreater(verdicts.count("other"), 100)
+        self.assertEqual(set(verdicts), {"journal-save", "other"})
+
+    def test_every_case_through_the_rule(self):
+        for folder in case_folders():
+            with self.subTest(folder.name):
+                case = case_of(folder.name)
+                fields, why = watch.journal_verdict(watch.journal_look(case_file(folder.name, "before")),
+                                                    watch.journal_look(case_file(folder.name, "after")), case["began"], case["ended"])
+                if case["verdict"] == "journal-save":
+                    self.assertEqual((fields, why), (case["fields"], None))
+                else:
+                    self.assertIsNone(fields)
+                    self.assertIn(case["reason"], why)
+                for secret in SECRETS:
+                    self.assertNotIn(secret, fields or why, "never a value from the file")
+
+    def test_every_case_through_the_watch_beside_the_persons_darni(self):
+        """The same cases as files in a folder, looked at twice: a journal save is reported, and
+        anything else fails with its reason."""
+        for folder in case_folders():
+            with self.subTest(folder.name):
+                case = case_of(folder.name)
+                (self.folder / "sidebar.json").write_bytes(case_file(folder.name, "before"))
+                first = watch.entries(str(self.folder))
+                sidebar_first = watch.read_journal_look(str(self.folder), first)
+                new = self.folder / "sidebar.json.new"
+                new.write_bytes(case_file(folder.name, "after"))
+                os.replace(new, self.folder / "sidebar.json")
+                last = watch.entries(str(self.folder))
+                journal = {"before": sidebar_first, "after": watch.read_journal_look(str(self.folder), last), "began": case["began"],
+                           "ended": case["ended"], "not_the_persons_app": None}
+                failures, reported = watch.judge(first, last, DARNI, DARNI, journal)
+                if case["verdict"] == "journal-save":
+                    self.assertEqual(failures, [])
+                    self.assertEqual(len(reported), 1)
+                    self.assertTrue(reported[0].startswith('"sidebar.json" has other contents ('), reported[0])
+                    self.assertTrue(reported[0].endswith(f", in its journal's numbers only ({case['fields']})"), reported[0])
+                else:
+                    self.assertEqual(reported, [])
+                    self.assertEqual(len(failures), 1)
+                    self.assertTrue(failures[0].startswith('"sidebar.json" has other contents ('), failures[0])
+                    self.assertIn("; not the journal save of the person's Darni: ", failures[0])
+                    self.assertIn(case["reason"], failures[0])
+                for secret in SECRETS:
+                    self.assertNotIn(secret, " ".join(failures + reported), "never a value from the file")
+
+    def test_the_rules_numbers_are_the_cases_numbers(self):
+        self.assertEqual((watch.SLACK, watch.TIMESTAMP_EPOCH), (make_cases.SLACK, make_cases.EPOCH))
+
+
+class JournalSaveTests(Folder):
+    """Whose save it is, and which files: the journal save is reported only beside the person's
+    own Darni, running throughout; History.json only with the same bytes; nothing else."""
+
+    def setUp(self):
+        super().setUp()
+        (self.folder / "sidebar.json").write_bytes(case_file(SAVE, "before"))
+        (self.folder / "History.json").write_text('[{"url":"' + make_cases.SECRET_ADDRESS + '","visits":3}]')
+
+    def judged(self, after=None, change=None, owner_before=DARNI, owner_after=DARNI, not_the_persons_app=None, began=BEGAN, ended=ENDED):
+        """(failures, reported) of a run: the first look at the case's `before`, then sidebar.json
+        written as `after` and `change()`, then the last look."""
+        (self.folder / "sidebar.json").write_bytes(case_file(SAVE, "before"))
+        first = watch.entries(str(self.folder))
+        sidebar_first = watch.read_journal_look(str(self.folder), first)
+        if after is not None:
+            self.rewrite("sidebar.json", after)
+        if change:
+            change()
+        last = watch.entries(str(self.folder))
+        journal = {"before": sidebar_first, "after": watch.read_journal_look(str(self.folder), last), "began": began, "ended": ended,
+                   "not_the_persons_app": not_the_persons_app}
+        return watch.judge(first, last, owner_before, owner_after, journal)
+
+    def rewrite(self, name, data):
+        """As Darni saves: a new file moved into place."""
+        new = self.folder / (name + ".new")
+        new.write_bytes(data.encode() if isinstance(data, str) else data)
+        os.replace(new, self.folder / name)
+
+    def assertNoContents(self, text):
+        for secret in SECRETS:
+            self.assertNotIn(secret, text, "never a value from the file")
+
+    # Which files
+
+    def test_history_written_again_with_the_same_bytes_is_a_note_too(self):
+        history = (self.folder / "History.json").read_bytes()
+        failures, reported = self.judged(case_file(SAVE, "after"), change=lambda: self.rewrite("History.json", history))
+        self.assertEqual(failures, [])
+        self.assertEqual(len(reported), 2)
+        self.assertIn('"History.json" was written again with the same contents', reported[0])
+        self.assertTrue(reported[1].endswith(f"in its journal's numbers only ({case_of(SAVE)['fields']})"), reported[1])
+        self.assertNoContents(" ".join(reported))
+        # The two files are saved by two writers, in either order: History alone is the same save.
+        failures, reported = self.judged(change=lambda: self.rewrite("History.json", history))
+        self.assertEqual(failures, [])
+        self.assertEqual(len(reported), 1)
+
+    def test_nothing_changed_is_no_note_and_no_failure(self):
+        self.assertEqual(self.judged(), ([], []))
+
+    def test_history_with_other_bytes_fails(self):
+        failures, reported = self.judged(case_file(SAVE, "after"), change=lambda: self.rewrite("History.json", "[]"))
+        self.assertEqual(len(failures), 1)
+        self.assertIn('"History.json" has other contents', failures[0])
+        self.assertEqual(len(reported), 1, "the sidebar's own save is still only said")
+        # The same length, other bytes.
+        self.rewrite("History.json", '[{"visits":3}]')
+        failures, _ = self.judged(case_file(SAVE, "after"), change=lambda: self.rewrite("History.json", '[{"visits":4}]'))
+        self.assertIn('"History.json" has other contents', failures[0])
+
+    def test_another_file_changed_fails(self):
+        def log():
+            with open(self.folder / "debugger.log", "a") as handle:
+                handle.write("x\n")
+        failures, reported = self.judged(case_file(SAVE, "after"), change=log)
+        self.assertEqual(len(failures), 1)
+        self.assertIn('"debugger.log" has other contents', failures[0])
+        failures, _ = self.judged(case_file(SAVE, "after"), change=lambda: (self.folder / "scripting.log").write_text("x"))
+        self.assertIn('"scripting.log" is new', failures[0])
+        # sidebar.json itself written again with the same bytes is not the journal save.
+        failures, reported = self.judged(change=lambda: self.rewrite("sidebar.json", case_file(SAVE, "before")))
+        self.assertIn('"sidebar.json" was written again with the same contents', failures[0])
+        self.assertEqual(reported, [])
+
+    # Whose save
+
+    def test_the_same_save_with_no_darni_of_the_persons_fails(self):
+        again = dict(DARNI, started="Mon Dec  7 16:00:00 2026")
+        other = dict(DARNI, pid=4711)
+        for before, after in ((None, None), (DARNI, None), (None, DARNI), (DARNI, again), (DARNI, other)):
+            with self.subTest(str((before, after))):
+                history = (self.folder / "History.json").read_bytes()
+                failures, reported = self.judged(case_file(SAVE, "after"), change=lambda: self.rewrite("History.json", history),
+                                                 owner_before=before, owner_after=after)
+                self.assertEqual(reported, [])
+                self.assertEqual(len(failures), 2)
+                self.assertIn('"History.json" was written again with the same contents', failures[0])
+                self.assertIn("no Darni of the person's ran from before the run to after it", failures[1])
+
+    def test_the_same_save_beside_a_process_that_is_not_the_persons_app_fails(self):
+        history = (self.folder / "History.json").read_bytes()
+        why = "the process that holds the person's engine profile (pid 5374) does not run from /Applications/ReArc.app"
+        failures, reported = self.judged(case_file(SAVE, "after"), change=lambda: self.rewrite("History.json", history), not_the_persons_app=why)
+        self.assertEqual(reported, [])
+        self.assertEqual(len(failures), 2)
+        self.assertIn(why, failures[1])
+
+    def test_the_persons_app_is_the_one_in_applications_and_not_the_copy(self):
+        is_darni = lambda app: "com.rearc.browser"
+        why = lambda owner, **more: watch.why_not_the_persons_app(owner, bundle_identifier=is_darni, **more)
+        self.assertIsNone(why(DARNI))
+        self.assertIsNone(why(DARNI, copy="/tmp/qa/Darni.app"))
+        self.assertIn("no process holds", why(None))
+        self.assertIn("does not say what it runs", why(dict(DARNI, executable=None)))
+        for path in ("/tmp/qa/Darni.app/Contents/MacOS/ReArc", "/Applications/ReArc.app.old/Contents/MacOS/ReArc",
+                     "/Applications/ReArc.app/Contents/Frameworks/Helper", "/Users/x/Applications/ReArc.app/Contents/MacOS/ReArc",
+                     "/Applications/Darni.app/Contents/MacOS/ReArc", "/usr/bin/python3"):
+            self.assertIn("does not run from /Applications/ReArc.app", why(dict(DARNI, executable=path)), path)
+        self.assertIn("is one of the copy's", why(DARNI, copy="/Applications/ReArc.app"))
+        self.assertIn("is one of the copy's", why(DARNI, copy="/Applications/ReArc.app/"))
+        self.assertIn("does not call itself com.rearc.browser",
+                      watch.why_not_the_persons_app(DARNI, bundle_identifier=lambda app: "com.example.other"))
+        self.assertIn("does not call itself com.rearc.browser", watch.why_not_the_persons_app(DARNI, bundle_identifier=lambda app: None))
+        self.assertEqual((watch.PERSONS_APP, watch.PERSONS_BUNDLE_ID), ("/Applications/ReArc.app", "com.rearc.browser"))
+        self.assertIsNone(watch.bundle_identifier(str(self.root / "none.app")))
+        child = subprocess.Popen(["/bin/sleep", "30"])
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        self.assertEqual(watch.executable(child.pid), "/bin/sleep", "the file it runs, as the system says it")
+        self.assertIsNone(watch.executable(0x3FFFFFF0))
+
+    def test_a_file_that_changed_while_a_look_read_it_fails(self):
+        first = watch.entries(str(self.folder))
+        sidebar_first = watch.read_journal_look(str(self.folder), first)
+        self.rewrite("sidebar.json", case_file(SAVE, "after"))
+        last = watch.entries(str(self.folder))
+        self.rewrite("sidebar.json", case_file("save-two-in-one-run", "after"))        # between the look's two reads
+        journal = {"before": sidebar_first, "after": watch.read_journal_look(str(self.folder), last), "began": BEGAN, "ended": ENDED,
+                   "not_the_persons_app": None}
+        failures, reported = watch.judge(first, last, DARNI, DARNI, journal)
+        self.assertEqual(reported, [])
+        self.assertTrue(failures[0].endswith("it changed while the last look read it"), failures[0])
+        failures, _ = watch.judge(first, last, DARNI, DARNI, None)
+        self.assertTrue(failures[0].endswith("the file was not read as JSON"), failures[0])
+
+    # The whole of it, as release.sh runs it
+
+    def in_process(self, *arguments, at):
+        """The script's own main, with the clock at `at`."""
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out), mock.patch.object(watch.time, "time", return_value=at):
+            status = watch.main(list(arguments))
+        return status, out.getvalue()
+
+    def test_the_run_passes_with_a_note_that_names_fields_and_numbers_only(self):
+        history = (self.folder / "History.json").read_bytes()
+        with mock.patch.object(watch, "owner_process", return_value=DARNI), mock.patch.object(watch, "why_not_the_persons_app", return_value=None):
+            status, _ = self.in_process("snapshot", "--out", str(self.before), "--folder", str(self.folder), at=BEGAN)
+            self.assertEqual(status, 0)
+            kept = self.before.read_text()
+            self.assertNoContents(kept)
+            self.assertEqual(json.loads(kept)["sidebar"]["tail"], [[42, make_cases.STAMP_BEFORE]])
+            self.assertEqual(sorted(json.loads(kept)["sidebar"]), ["file_sha256", "last_flushed", "rest_sha256", "tail"],
+                             "the first look keeps digests and the three numbers, never contents")
+            self.rewrite("sidebar.json", case_file(SAVE, "after"))
+            self.rewrite("History.json", history)
+            status, said = self.in_process("compare", "--before", str(self.before), at=ENDED)
+        self.assertEqual(status, 0, said)
+        lines = said.splitlines()
+        self.assertEqual(len(lines), 3, said)
+        self.assertTrue(lines[0].startswith('owner data: NOTE "History.json" was written again with the same contents ('), lines[0])
+        self.assertTrue(lines[1].startswith('owner data: NOTE "sidebar.json" has other contents ('), lines[1])
+        self.assertIn(f"in its journal's numbers only ({case_of(SAVE)['fields']})", lines[1])
+        self.assertTrue(lines[1].endswith(": the person's Darni (pid 5374) ran from before the run to after it, which saves that file by itself"), lines[1])
+        self.assertTrue(lines[2].startswith("owner data: PASS "), lines[2])
+        self.assertIn("5 file(s), 3 of them with the same contents", lines[2])
+        self.assertNoContents(said)
+
+    def test_the_run_fails_on_one_changed_title_and_says_no_contents(self):
+        with mock.patch.object(watch, "owner_process", return_value=DARNI), mock.patch.object(watch, "why_not_the_persons_app", return_value=None):
+            self.in_process("snapshot", "--out", str(self.before), "--folder", str(self.folder), at=BEGAN)
+            self.rewrite("sidebar.json", case_file("more-title", "after"))
+            status, said = self.in_process("compare", "--before", str(self.before), at=ENDED)
+        self.assertEqual(status, 1, said)
+        self.assertIn("owner data: FAIL", said)
+        self.assertIn("more than lastFlushedSequence and journalPersistedTail's sequence and timestamp differs in its data", said)
+        self.assertIn("and the sidebar's journal numbers (lastFlushedSequence, journalPersistedTail sequence and timestamp) "
+                      "with the history file written again unchanged", said)
+        self.assertNotIn("PASS", said)
+        self.assertNotIn("Another", said)
+        self.assertNoContents(said)
+
+    def test_the_run_fails_when_the_save_is_stamped_outside_it(self):
+        """The window is the run's own: from the first look to the last."""
+        with mock.patch.object(watch, "owner_process", return_value=DARNI), mock.patch.object(watch, "why_not_the_persons_app", return_value=None):
+            self.in_process("snapshot", "--out", str(self.before), "--folder", str(self.folder), at=ENDED + 60)
+            self.rewrite("sidebar.json", case_file(SAVE, "after"))
+            status, said = self.in_process("compare", "--before", str(self.before), at=ENDED + 400)
+        self.assertEqual(status, 1, said)
+        self.assertIn("s before the run began", said)
+
+    def test_the_script_itself_fails_the_save_beside_a_process_that_is_not_the_persons_app(self):
+        """Nothing put in by a test: the profile's lock names this test's own process, which runs
+        throughout and is not /Applications/ReArc.app."""
+        self.held_by(os.getpid())
+        self.snapshot()
+        self.rewrite("sidebar.json", case_file(SAVE, "after"))
+        result = self.compare()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("owner data: FAIL", result.stdout)
+        self.assertIn(f"(pid {os.getpid()}) does not run from /Applications/ReArc.app", result.stdout)
+        self.assertNoContents(result.stdout)
+        # And with no process holding the profile at all.
+        self.held_by(None)
+        self.snapshot()
+        self.rewrite("sidebar.json", case_file("save-two-in-one-run", "after"))
+        result = self.compare()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no Darni of the person's ran from before the run to after it", result.stdout)
+
+    def test_a_first_look_of_another_version_cannot_be_compared(self):
+        self.snapshot()
+        look = json.loads(self.before.read_text())
+        self.assertEqual(look["version"], 2)
+        look["version"] = 1
+        self.before.write_text(json.dumps(look))
+        result = self.compare()
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("another version", result.stderr)
 
 
 if __name__ == "__main__":

@@ -24,6 +24,31 @@ final class KeyRepeatGate {
     private(set) var pressed: UInt16?
     private var observer: NSObjectProtocol?
 
+    /// The time now, in seconds; a test puts its own clock here (as `DarniConfirmKeyView.clock`).
+    static var clock: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+    /// Seconds since a key last went down in any app, by the system's own count. It needs no
+    /// permission and reads no key. A test puts its own answer here.
+    static var secondsSinceAnyKeyDown: () -> TimeInterval = {
+        CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown)
+    }
+    /// Whether a key, a modifier among them, is held down now, in any app. Caps Lock is left
+    /// out: it counts as down for as long as it is on. A test puts its own answer here.
+    static var anyKeyHeld: () -> Bool = {
+        (0 ..< 128).contains { $0 != capsLockKey && CGEventSource.keyState(.combinedSessionState, key: CGKeyCode($0)) }
+    }
+    private static let capsLockKey = 57
+    /// When a key last went down toward a window of Darni's, a press or a repeat, passed on or not.
+    private(set) var lastKeyDownAt: TimeInterval?
+
+    /// A key went down after `time`: one this gate saw on its way to a window of Darni's, or
+    /// one the system counted in any app (the person typing somewhere else as Darni came
+    /// forward). What the keyboard guard of a page another app opened goes by
+    /// (`BrowserViewModel.littleDarniPageTakesKeyboardNobodyHas`, security LDK-01).
+    func keyWentDown(since time: TimeInterval) -> Bool {
+        if let lastKeyDownAt, lastKeyDownAt > time { return true }
+        return Self.secondsSinceAnyKeyDown() < Self.clock() - time
+    }
+
     /// Listens from now for every stock menu: a context menu, a pop-up's, the menu bar's.
     /// Called when the shell's key monitor is installed (`installTabSwitcherMonitor`), so the
     /// gate hears menus from the moment it is asked about keys. A second call does nothing.
@@ -41,6 +66,7 @@ final class KeyRepeatGate {
     /// only if its press was the last one noted.
     func passes(_ event: NSEvent) -> Bool {
         guard event.type == .keyDown else { return true }
+        lastKeyDownAt = Self.clock()
         guard event.isARepeat else {
             pressed = event.keyCode
             return true
@@ -52,7 +78,10 @@ final class KeyRepeatGate {
     var isListening: Bool { observer != nil }
 
     /// For a test: no press noted, as at launch. It keeps listening once started.
-    func reset() { pressed = nil }
+    func reset() {
+        pressed = nil
+        lastKeyDownAt = nil
+    }
 
     /// For a test: as before `start`, so a test can see what starts it.
     func stop() {

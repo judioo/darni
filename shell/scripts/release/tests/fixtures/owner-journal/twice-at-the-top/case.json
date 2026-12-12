@@ -1,0 +1,8 @@
+{
+  "began": 1765197400.25,
+  "ended": 1765197700.25,
+  "fields": null,
+  "reason": "at the last look it has a key twice in one object",
+  "verdict": "other",
+  "what": "at the last look, a key twice in the file's object"
+}

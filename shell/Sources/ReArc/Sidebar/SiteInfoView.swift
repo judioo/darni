@@ -3,13 +3,20 @@ import SwiftUI
 import SidebarModel
 
 extension BrowserViewModel {
+    /// The page's connection as the badge, the panel's footer and its
+    /// details show it: the engine's security state, and Dangerous whenever
+    /// the engine found fault with the page's certificate (security C2).
+    @MainActor
     func siteConnection(of engine: any WebEngine) -> SiteControlCenter.Connection {
+        let state: SiteControlCenter.Connection
         switch engine.securityState {
-        case .secure: return .secure
-        case .insecure: return .insecure
-        case .dangerous: return .dangerous
-        case .none, .unknown: return .unknown
+        case .secure: state = .secure
+        case .insecure: state = .insecure
+        case .dangerous: state = .dangerous
+        case .none, .unknown: state = .unknown
         }
+        let certificateError = (engine as? ConnectionDetailsProviding)?.connectionDetails()?.hasCertificateError ?? false
+        return SiteControlCenter.connection(state, certificateError: certificateError)
     }
 
     /// The engine's answer for `site`, when it reports one and the answer is for this site.
@@ -18,6 +25,7 @@ extension BrowserViewModel {
     }
 
     /// The site information entry at the start of the address.
+    @MainActor
     func siteInfoBadge(for engine: any WebEngine, site: SiteControlCenter.Site) -> SiteInfoBadge {
         SiteInfoBadge.make(host: site.host, connection: siteConnection(of: engine), access: siteAccess(for: engine, site: site))
     }
