@@ -166,21 +166,42 @@ struct SettingsFootnote: View {
     }
 }
 
-/// "Also clear the Archive" under Clear Browsing Data: a tick, as the
-/// content-blocking lists have, for this profile's (or container's) Archive.
-struct ClearArchiveTick: View {
-    let model: BrowserViewModel
-    let profileID: Profile.ID
+/// One tick under Clear Browsing Data, as the content-blocking lists have.
+struct ClearTick: View {
+    let title: String
+    let isOn: Bool
+    let set: (Bool) -> Void
 
     var body: some View {
-        Toggle(ClearBrowsingDataText.alsoClearArchive, isOn: Binding(
-            get: { model.clearPreferences.clearsArchive(for: profileID) },
-            set: { model.clearPreferences.setClearsArchive($0, for: profileID) }
-        ))
-        .toggleStyle(.checkbox)
-        .font(.system(size: 13))
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, SettingsMetrics.rowInset)
+        Toggle(title, isOn: Binding(get: { isOn }, set: set))
+            .toggleStyle(.checkbox)
+            .font(.system(size: 13))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, SettingsMetrics.rowInset)
+    }
+}
+
+/// The ticks under Clear Browsing Data for a profile (or container), in
+/// order (`ClearBrowsingDataPreferences.ticks`), as iOS lists its own. Each is
+/// a row of the box it sits in; `lastPadding` goes under the last one only.
+struct ClearTicks: View {
+    let model: BrowserViewModel
+    let profileID: Profile.ID
+    var lastPadding: CGFloat = 0
+
+    var body: some View {
+        let ticks = model.clearPreferences.ticks(for: profileID)
+        ForEach(ticks) { tick in
+            ClearTick(title: tick.title, isOn: tick.isOn) { model.clearPreferences.set(tick.kind, $0, for: profileID) }
+                .padding(.bottom, tick.kind == ticks.last?.kind ? lastPadding : 0)
+        }
+    }
+}
+
+extension ClearBrowsingDataPreferences {
+    /// The line under Clear Browsing Data for a profile's ticks.
+    func keepsText(for profileID: Profile.ID) -> String {
+        ClearBrowsingDataText.keeps(clearingArchive: clearsArchive(for: profileID), clearingReaderSites: clearsReaderSites(for: profileID))
     }
 }
 

@@ -12,11 +12,12 @@ import Foundation
 /// Only a profile's id and a value `decode` accepts are read back. With no defaults (a test,
 /// a private tab) the values live in memory only.
 ///
-/// Callers, all in iOS's `DarniSettings`: the search engine, the app link sites, the sites'
-/// own settings (7e, the JSON shape), and four lists of ids (the profiles that keep their
-/// Archive when cleared, that delete their downloads, that keep their site settings, and that
-/// turned on "Summaries from Google"). Still to adopt it: the Mac's
-/// `ClearBrowsingDataPreferences`.
+/// Callers: in iOS's `DarniSettings`, the search engine, the app link sites, the sites' own
+/// settings (7e, the JSON shape), and four lists of ids (the profiles that keep their Archive
+/// when cleared, that delete their downloads, that keep their site settings, and that turned on
+/// "Summaries from Google"); on the Mac, `ClearBrowsingDataPreferences`' two lists of ids (the
+/// profiles that keep their Archive, and their Always use Reader sites, when cleared), byte for
+/// byte as earlier builds wrote them.
 public struct ProfileKeyedDefaults<Value: Equatable> {
     private enum Shape {
         case dictionary(encode: (Value) -> Any)

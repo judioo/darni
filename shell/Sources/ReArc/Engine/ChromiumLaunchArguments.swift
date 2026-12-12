@@ -417,13 +417,20 @@ enum ChromiumLaunchArguments {
     /// fixture's page is also loaded from. Chromium takes the first rule that matches,
     /// so they go before the rule for every other name. So do the two hosts of
     /// the closed-tab step's pages (`SelfTestClosedTabFixture`): names under
-    /// `.localhost`, which "EXCLUDE localhost" does not cover.
+    /// `.localhost`, which "EXCLUDE localhost" does not cover. And so does
+    /// `selfTestSiteKeyHost`, for the same reason.
     static let selfTestNoOutsideNetworkSwitches = [
         "--disable-background-networking",
         "--disable-component-update",
         "--host-resolver-rules=\(SelfTestBlockingFixture.resolverRules), \(SelfTestClosedTabFixture.resolverRules), "
-            + "MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost",
+            + "MAP \(selfTestSiteKeyHost) 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost",
     ]
+
+    /// Self-test only: the `www.` name of the site `localhost`, which the dark mode step loads
+    /// to see one choice darken both names of a site (`SiteKey`, step 5b). Without a rule of
+    /// its own the name fails to resolve like every other, and the step's page never loads
+    /// (2 of 2 runs on 2026-12-07).
+    static let selfTestSiteKeyHost = "www.localhost"
 
     /// Self-test only: Chromium shows autofill suggestions only while the
     /// tab's view has focus in a key window; a run from a terminal often

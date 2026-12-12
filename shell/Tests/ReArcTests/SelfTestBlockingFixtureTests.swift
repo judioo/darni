@@ -102,7 +102,11 @@ final class SelfTestBlockingFixtureTests: XCTestCase {
                                  "MAP \(SelfTestBlockingFixture.siteHost) 127.0.0.1",
                                  // The closed-tab step's two pages (`SelfTestClosedTabFixture`).
                                  "MAP closed-tab-plain.localhost 127.0.0.1", "MAP closed-tab-worker.localhost 127.0.0.1",
+                                 // The dark mode step's www. name of the site localhost (`selfTestSiteKeyHost`).
+                                 "MAP www.localhost 127.0.0.1",
                                  "MAP * ~NOTFOUND", "EXCLUDE 127.0.0.1", "EXCLUDE localhost"])
+        // "EXCLUDE localhost" is that one name only, and the site key rule gives both names of the site localhost.
+        XCTAssertEqual(SiteKey.pageHosts(of: "localhost"), ["localhost", ChromiumLaunchArguments.selfTestSiteKeyHost])
         // The page's own site sits under a suffix the shell's guess does not know: the guess is the suffix.
         XCTAssertEqual(SelfTestBlockingFixture.siteHost, "rearc_selftest.azurewebsites.net")
         // A label nobody can register there: should the resolver switches be lost, no stranger's page loads.

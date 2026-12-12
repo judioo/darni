@@ -61,15 +61,25 @@ public enum WebsiteDarkModeSiteChoice: String, Codable, Sendable {
 /// in the app's defaults and never synced. A private window reads its
 /// profile's choices and writes none.
 ///
-/// A site is a page's host as its address has it, whole: `example.com` is
-/// not `www.example.com`. That is how the engine matches a page
-/// (`ReArcProfileSetWebsiteDarkMode`), and how zoom is kept.
+/// A site is Darni's one meaning of "this site" (`SiteKey`, 2026-12-07): the
+/// page's exact host without `www.`, as "Always use Reader" and iOS have it.
+/// The engine matches a page's host whole (`ReArcProfileSetWebsiteDarkMode`),
+/// so it is told each site and its `www.` form (`WebsiteDarkMode.engineState`).
+///
+/// Version 1 files kept hosts whole, `www.` included. They are read into
+/// sites (`init(from:)`): `www.example.com`'s choice becomes example.com's,
+/// so every page it matched still matches. Where a profile had both hosts
+/// with different choices, the one kept without `www.` wins.
 public struct WebsiteDarkModeSites: Equatable, Sendable {
     public static let fileName = "WebsiteDarkMode.json"
     /// The engine takes this many hosts in each of its two lists.
-    public static let maxHostsPerChoice = 10_000
+    public static let maxEngineHostsPerChoice = 10_000
+    /// Each site is sent as two hosts (`SiteKey.pageHosts`): half the engine's.
+    public static let maxHostsPerChoice = maxEngineHostsPerChoice / 2
+    /// The file's version: 2 keeps sites (`SiteKey`), 1 kept whole hosts.
+    public static let currentVersion = 2
 
-    public var version = 1
+    public var version = WebsiteDarkModeSites.currentVersion
     /// Profile (its UUID) → host → choice.
     public private(set) var scopes: [String: [String: WebsiteDarkModeSiteChoice]] = [:]
 
@@ -78,10 +88,7 @@ public struct WebsiteDarkModeSites: Equatable, Sendable {
     /// The host a page's choice is kept under; nil for a page that is not a
     /// website (about:, file:, the engine's own pages, an extension's).
     public static func host(for url: URL?) -> String? {
-        guard let url, let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
-              let host = URLComponents(url: url, resolvingAgainstBaseURL: false)?.encodedHost?.lowercased(),
-              isHost(host) else { return nil }
-        return host
+        SiteKey.of(url).flatMap { isHost($0) ? $0 : nil }
     }
 
     /// What the engine accepts as a host: lower-case letters, digits, "-",
@@ -92,8 +99,9 @@ public struct WebsiteDarkModeSites: Equatable, Sendable {
         }
     }
 
+    /// The choice for a site, by any of its names (`www.` or not).
     public func choice(forHost host: String, profile: Profile.ID) -> WebsiteDarkModeSiteChoice? {
-        scopes[profile.uuidString]?[host]
+        scopes[profile.uuidString]?[SiteKey.of(host: host) ?? host]
     }
 
     public func choices(for profile: Profile.ID) -> [String: WebsiteDarkModeSiteChoice] {
@@ -104,9 +112,9 @@ public struct WebsiteDarkModeSites: Equatable, Sendable {
     /// changed: the same choice, a name that is not a host, or a profile
     /// that already has as many sites with that choice as the engine takes.
     @discardableResult
-    public mutating func set(_ choice: WebsiteDarkModeSiteChoice?, forHost host: String, profile: Profile.ID) -> Bool {
+    public mutating func set(_ choice: WebsiteDarkModeSiteChoice?, forHost name: String, profile: Profile.ID) -> Bool {
         let scope = profile.uuidString
-        guard Self.isHost(host), scopes[scope]?[host] != choice else { return false }
+        guard let host = SiteKey.of(host: name), Self.isHost(host), scopes[scope]?[host] != choice else { return false }
         if let choice {
             let count = scopes[scope]?.values.filter { $0 == choice }.count ?? 0
             guard count < Self.maxHostsPerChoice else { return false }
@@ -125,7 +133,7 @@ public struct WebsiteDarkModeSites: Equatable, Sendable {
         let scope = profile.uuidString
         guard var sites = scopes[scope] else { return false }
         let before = sites.count
-        for host in hosts { sites[host] = nil }
+        for host in hosts { sites[SiteKey.of(host: host) ?? host] = nil }
         guard sites.count != before else { return false }
         scopes[scope] = sites.isEmpty ? nil : sites
         return true
@@ -157,15 +165,24 @@ extension WebsiteDarkModeSites: Codable {
     /// A choice it does not know and a name that is not a host are dropped,
     /// and nothing else in the file is lost by that alone (the next save
     /// writes what was read).
+    ///
+    /// Every name is read as a site (`SiteKey.of(host:)`), whatever the
+    /// file's version: a version 1 file's whole hosts become sites (see the
+    /// type's note), and the file is written as version 2 at the next save.
+    /// A name stored without `www.` is read last, so its choice wins over its
+    /// `www.` form's. A later version's number is kept.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        version = (try? c.decode(Int.self, forKey: .version)) ?? 1
+        version = max((try? c.decode(Int.self, forKey: .version)) ?? 1, Self.currentVersion)
         let raw = (try? c.decode([String: [String: String]].self, forKey: .scopes)) ?? [:]
         for (scope, sites) in raw where UUID(uuidString: scope) != nil {
             var kept: [String: WebsiteDarkModeSiteChoice] = [:]
-            for (host, value) in sites {
-                guard Self.isHost(host), let choice = WebsiteDarkModeSiteChoice(rawValue: value) else { continue }
-                kept[host] = choice
+            // `www.` names first, sorted, so the bare name's choice is the one left.
+            let ordered = sites.keys.sorted { ($0.hasPrefix("www.") ? 0 : 1, $0) < ($1.hasPrefix("www.") ? 0 : 1, $1) }
+            for name in ordered {
+                guard let site = SiteKey.of(host: name), Self.isHost(site),
+                      let choice = sites[name].flatMap(WebsiteDarkModeSiteChoice.init(rawValue:)) else { continue }
+                kept[site] = choice
             }
             if !kept.isEmpty { scopes[scope] = kept }
         }
@@ -233,13 +250,16 @@ public enum WebsiteDarkMode {
         }
     }
 
+    /// Each site goes to the engine as its hosts (`SiteKey.pageHosts`): the
+    /// engine matches a page's host whole. A list never passes the engine's
+    /// limit (a file from before the limit was halved is cut, by name).
     public static func engineState(setting: WebsiteDarkModeSetting, appIsDark: Bool,
                                    sites: [String: WebsiteDarkModeSiteChoice]) -> EngineState {
-        EngineState(
-            dark: setting.isDark(appIsDark: appIsDark),
-            darkHosts: sites.filter { $0.value == .on }.keys.sorted(),
-            lightHosts: sites.filter { $0.value == .off }.keys.sorted()
-        )
+        func hosts(_ choice: WebsiteDarkModeSiteChoice) -> [String] {
+            let all = sites.filter { $0.value == choice }.keys.sorted().flatMap(SiteKey.pageHosts(of:))
+            return Array(all.prefix(WebsiteDarkModeSites.maxEngineHostsPerChoice))
+        }
+        return EngineState(dark: setting.isDark(appIsDark: appIsDark), darkHosts: hosts(.on), lightHosts: hosts(.off))
     }
 }
 
