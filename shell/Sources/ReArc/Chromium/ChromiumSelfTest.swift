@@ -5959,6 +5959,9 @@ extension ChromiumSelfTest {
     /// reader fixture's pages (`SelfTestReaderFixture`), each through the model's own commands:
     ///
     /// - On the article the address field's button shows, and View > Show Reader is on.
+    ///   Nothing here asks the page whether it is an article: its own view does, by itself
+    ///   (`ReaderLook`), on each load. Until 2501 this step asked the page itself, and so it
+    ///   passed while no page was ever asked in the app (docs/releases/next/reader-detect-fix.md).
     /// - The reader opens with the article's title, byline, site, text and its picture.
     ///   Readability ran in the reader's isolated world: the page's own world has no trace of it.
     /// - Leaving the reader shows the page as it was left, with no history entry added.
@@ -5991,19 +5994,34 @@ extension ChromiumSelfTest {
         try await withFixtureTab(model, store, title: "Reader", path: Fixture.articlePath) { tab, engine in
             try await wait("the reader fixture's article") { engine.pageTitle?.contains(Fixture.articleTitle) == true && !engine.isLoading }
             try check(model.readerButtonState(for: tab, engine: engine) != .showing, "reader: a reader is open before it was asked for")
-            model.detectReaderArticle(for: tab, engine: engine)
-            try await wait("the reader button on an article") { model.readerButtonState(for: tab, engine: engine) == .available }
+            // The page is asked by its own view, with no call from here: a look's first ask and
+            // its one "no" retry fit well inside 20 s.
+            @MainActor func asked() -> Int { model.reader.asks[tab.id] ?? 0 }
+            @MainActor func judgedArticle() -> Bool {
+                model.readerButtonState(for: tab, engine: engine) == .available && !model.reader.wantsLook(for: tab.id, url: engine.currentURL)
+            }
+            do {
+                try await wait("the reader button on an article, with nobody asking but the page's own view", timeout: 20) { judgedArticle() }
+            } catch let failure as Failure {
+                throw Failure(description: "\(failure.description); the page was asked \(asked()) times, "
+                    + "known as \(model.reader.availability(for: tab.id, url: engine.currentURL))")
+            }
+            let askedAtFirst = asked()
+            try check(askedAtFirst >= 1, "reader: the button shows on a page that was never asked")
+            // The look ran in the reader's isolated world: the page's own world has no trace of it.
+            let lookTrace = try await engine.evaluate("typeof isProbablyReaderable + '/' + typeof module", in: .page) as? String
+            try check(lookTrace == "undefined/undefined", "reader: the look left names in the page's own world: \(lookTrace ?? "?")")
             // The button after ⌘R, and after an unload and a reopening (1615 clips: it was
             // missing until View › Show Reader was chosen): every load is asked afresh, and
             // the button stays while the page loads.
             engine.reload()
             let sawReload = await eventually(timeout: 3) { engine.isLoading }
-            await model.lookForReaderArticle(forPage: tab.id, engine: engine)
             try check(model.readerButtonState(for: tab, engine: engine) == .available, "reader: the button went away while the article reloaded")
             try await wait("the article reloaded") { !engine.isLoading && engine.pageTitle?.contains(Fixture.articleTitle) == true }
-            await model.keepLookingForReaderArticle(forPage: tab.id, engine: engine)
+            try await wait("the reloaded article to be asked again by its own view", timeout: 20) { asked() > askedAtFirst && judgedArticle() }
             try check(model.readerButtonState(for: tab, engine: engine) == .available && !model.reader.wantsLook(for: tab.id, url: engine.currentURL),
                       "reader: no button after a reload (\(model.reader.availability(for: tab.id, url: engine.currentURL)))")
+            let askedAfterReload = asked()
             var reopened = "not exercised (no tab_discard)"
             if runtime.capabilities.tabDiscard {
                 model.unloadTab(tab.id)
@@ -6013,12 +6031,13 @@ extension ChromiumSelfTest {
                 try await wait("the article loaded again", timeout: 20) {
                     !engine.isDiscarded && !engine.isLoading && !model.isTabUnloaded(tab.id) && engine.pageTitle?.contains(Fixture.articleTitle) == true
                 }
-                await model.keepLookingForReaderArticle(forPage: tab.id, engine: engine)
+                try await wait("the reopened article to be asked again by its own view", timeout: 20) { asked() > askedAfterReload && judgedArticle() }
                 try check(model.readerButtonState(for: tab, engine: engine) == .available && !model.reader.wantsLook(for: tab.id, url: engine.currentURL),
                           "reader: no button after an unload and a reopening (\(model.reader.availability(for: tab.id, url: engine.currentURL)))")
                 reopened = "there"
             }
-            log("PASS reader button: there after a reload (reload seen loading: \(sawReload)), and after an unload and a reopening: \(reopened)")
+            log("PASS reader button: shown by the page's own look, with no call from the self-test (asked \(askedAtFirst) at first, \(asked()) in all); "
+                + "there after a reload (reload seen loading: \(sawReload)), and after an unload and a reopening: \(reopened)")
             try check(menuItem?.shownTitle == "Show Reader" && menuItem?.isEnabledNow == true,
                       "reader: View > Show Reader is \(menuItem?.shownTitle ?? "missing"), enabled \(menuItem?.isEnabledNow ?? false)")
             try check(model.readerImageMode(for: tab, engine: engine) == .loadedByPage, "reader: an ordinary tab's reader has pictures off")
@@ -6079,15 +6098,13 @@ extension ChromiumSelfTest {
             model.openReaderLink(plain, fromTab: tab.id, inNewTab: false)
             try await wait("the reader's link to load in the tab") { engine.currentURL?.path == Fixture.plainPath && engine.pageTitle == "About" && !engine.isLoading }
             try check(!model.reader.isShowing(tab.id), "reader: it stayed open over another page")
-            // The address field's own look, which asks again while nothing is learned: one look
+            // The page view's own look, which asks again while nothing is learned: one look
             // can land while the engine reports one more load event after the commit (12-01, on
-            // 156), and then it only notes the page as reloading.
+            // 156), and then it only notes the page as reloading. Nothing is asked from here.
             // Bound: the look's first ask plus its one "no" retry (`lookRetry`, 2 s) and the first pause
             // (`ReaderScripts.lookAgainAfter`, 4 s) fit well inside 15 s; a look that never settles fails.
             let judging = Date()
-            let look = Task { @MainActor in await model.keepLookingForReaderArticle(forPage: tab.id, engine: engine) }
-            defer { look.cancel() }
-            try await wait("the page that is no article to be judged", timeout: 15) {
+            try await wait("the page that is no article to be judged by its own view's look", timeout: 15) {
                 model.reader.availability(for: tab.id, url: engine.currentURL) == .notArticle
             }
             let judged = Date().timeIntervalSince(judging)
@@ -6135,15 +6152,20 @@ extension ChromiumSelfTest {
     // MARK: Reader view: Always use Reader on a site
 
     /// "Always use Reader on <site>" on the engine (orchestrator 2026-12-07): with the rule
-    /// on, the site's next article opens in Reader with no click once the address field's
+    /// on, the site's next article opens in Reader with no click once the page view's own
     /// look finds it; a reader the person left stays closed on that page. The rule is in
-    /// the run's scratch defaults, and taken off at the end.
+    /// the run's scratch defaults, and taken off at the end. No look is asked for from here:
+    /// each is the page view's own (`ReaderLook`).
     @MainActor
     private func readerAlwaysUseChecks(model: BrowserViewModel, store: SidebarStore) async throws {
         typealias Fixture = SelfTestReaderFixture
         try await withFixtureTab(model, store, title: "Reader always", path: Fixture.articlePath) { tab, engine in
             try await wait("the reader fixture's article") { engine.pageTitle?.contains(Fixture.articleTitle) == true && !engine.isLoading }
-            await model.keepLookingForReaderArticle(forPage: tab.id, engine: engine)
+            try await wait("the article to be judged by its own view's look", timeout: 20) {
+                model.readerButtonState(for: tab, engine: engine) == .available && !model.reader.wantsLook(for: tab.id, url: engine.currentURL)
+            }
+            // A moment for what follows a look (an opening by itself would start here).
+            try await Task.sleep(for: .milliseconds(500))
             try check(model.readerButtonState(for: tab, engine: engine) == .available && !model.reader.isShowing(tab.id),
                       "reader always: with no rule the article was not left as it is (\(model.readerButtonState(for: tab, engine: engine)))")
             model.toggleReader(tabID: tab.id)
@@ -6153,25 +6175,30 @@ extension ChromiumSelfTest {
             }
             model.setAlwaysUseReader(true, forPage: tab.id)
             defer { model.reader.removeAlwaysUseReader(site: site) }
-            // The person leaves Reader: the same page stays as it is.
+            // The person leaves Reader: the same page stays as it is. Its reload is looked at
+            // by the page's view, and the rule still does not open the reader the person left.
             model.closeReader(tabID: tab.id)
-            await model.keepLookingForReaderArticle(forPage: tab.id, engine: engine)
+            let askedBeforeReload = model.reader.asks[tab.id] ?? 0
+            engine.reload()
+            _ = await eventually(timeout: 3) { engine.isLoading }
+            try await wait("the article reloaded with the rule on") { !engine.isLoading && engine.pageTitle?.contains(Fixture.articleTitle) == true }
+            try await wait("the reloaded article to be asked again by its own view", timeout: 20) {
+                (model.reader.asks[tab.id] ?? 0) > askedBeforeReload && !model.reader.wantsLook(for: tab.id, url: engine.currentURL)
+            }
+            try await Task.sleep(for: .milliseconds(500))
             try check(!model.reader.isShowing(tab.id) && !model.reader.opening.contains(tab.id),
                       "reader always: the reader the person left opened again on the same page")
-            // The site's next article opens in Reader by itself.
+            // The site's next article opens in Reader by itself: the page view's look finds it
+            // once it has loaded, and the rule opens it. Nothing here asks the page.
             // The same article at another address: the fixture server answers by path.
             let next = URL(string: "\(serverBase)\(Fixture.articlePath)?next=1")!
-            engine.load(next)
-            // As the address field's task: a look each time the page stops loading, until Reader is open.
-            // The next article has the first one's title, so a settled page alone is not proof it arrived.
-            let deadline = Date().addingTimeInterval(20)
-            while !model.reader.isShowing(tab.id), Date() < deadline {
-                if engine.currentURL == next, !engine.isLoading {
-                    await model.keepLookingForReaderArticle(forPage: tab.id, engine: engine, pauses: [])
-                }
-                try await Task.sleep(for: .milliseconds(100))
+            loadShellTab(model, tab, engine, next)
+            do {
+                try await wait("Always use Reader opened the next article by itself", timeout: 25) { model.reader.isShowing(tab.id) }
+            } catch let failure as Failure {
+                throw Failure(description: "\(failure.description); the tab shows \(engine.currentURL?.absoluteString ?? "nil"), loading \(engine.isLoading), "
+                    + "asked \(model.reader.asks[tab.id] ?? 0) times, known as \(model.reader.availability(for: tab.id, url: engine.currentURL))")
             }
-            try await wait("Always use Reader opened the next article", timeout: 5) { model.reader.isShowing(tab.id) }
             try check(model.reader.session(for: tab.id)?.article.sourceURL == next, "reader always: the reader is not the next article's")
             model.closeReader(tabID: tab.id)
             log("PASS reader always: rule on \(site) from the quick menu; left by the person -> stays closed; "
@@ -7333,6 +7360,8 @@ extension ChromiumSelfTest {
         if let settingsDefaults = UserDefaults(suiteName: coldSettingsDomain) {
             model.externalLinkDefaults = settingsDefaults
             model.reader = ReaderCenter(defaults: settingsDefaults)
+            // A shown page is looked at by itself now (`ReaderLook`): no one-time hint over this run's steps.
+            model.reader.buttonHint.markShown()
         }
         defer { UserDefaults(suiteName: coldSettingsDomain)?.removePersistentDomain(forName: coldSettingsDomain) }
         let shell = ChromiumShell(runtime: runtime, autosavesFrames: false, sessionFile: scratch.appendingPathComponent("window-session.json"))

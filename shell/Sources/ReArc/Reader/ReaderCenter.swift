@@ -51,6 +51,10 @@ final class ReaderCenter {
     /// One number for each look at a tab's page. A look that is no longer the tab's latest
     /// (its page loaded again, was unloaded or went meanwhile) notes nothing.
     @ObservationIgnored private var looks: [UUID: Int] = [:]
+    /// Times each tab's page has been asked whether it is an article (tests and the
+    /// self-test: "the page was asked, and nobody but its own view asked it"). In memory
+    /// only, and gone with the tab (`forget`).
+    @ObservationIgnored private(set) var asks: [UUID: Int] = [:]
     /// Tabs whose article is being extracted now.
     private(set) var opening: Set<UUID> = []
     @ObservationIgnored private let store: ReaderAppearanceStore
@@ -214,6 +218,7 @@ final class ReaderCenter {
         if !known { answers[tabID] = (url, .checking) }
         // Still the tab's latest look, at the address it was begun for.
         @MainActor func current() -> Bool { looks[tabID] == look && answers[tabID]?.url == url }
+        asks[tabID, default: 0] += 1
         var answer = await probe(engine, timeoutMS: ReaderScripts.detectionTimeoutMS)
         var asked = 1
         // A "no" is asked once more; a page that did not answer, up to twice more.
@@ -221,6 +226,7 @@ final class ReaderCenter {
               asked < (answer == .noAnswer ? ReaderScripts.detectionMaxAsks : 2) {
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled, current() else { break }
+            asks[tabID, default: 0] += 1
             answer = await probe(engine, timeoutMS: ReaderScripts.detectionRetryTimeoutMS)
             asked += 1
         }
@@ -448,6 +454,7 @@ final class ReaderCenter {
         answers[tabID] = nil
         stale.remove(tabID)
         leftByPerson[tabID] = nil
+        asks[tabID] = nil
         // Not reset: a look still running must not match a later one's number.
         looks[tabID, default: 0] += 1
         opening.remove(tabID)

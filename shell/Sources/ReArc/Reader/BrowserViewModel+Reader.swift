@@ -66,26 +66,35 @@ extension BrowserViewModel {
         Task { @MainActor [weak self] in await self?.lookForReaderArticle(forPage: id, engine: engine) }
     }
 
-    /// One look at a page. A page that is loading, or was unloaded, is not asked: what is
+    /// A page is on its way: it is loading, or a load was asked for and has not committed.
+    /// An address the person asked for shows at once (`WebEngine.load`), while the document
+    /// is still the page before, and the engine may not say "loading" yet (Chromium is
+    /// handed the load on a later turn). A look in that moment would judge the old
+    /// document under the new address.
+    static func pageIsOnItsWay(_ engine: any WebEngine) -> Bool {
+        engine.isLoading || engine.hasPendingLoad
+    }
+
+    /// One look at a page. A page that is on its way, or was unloaded, is not asked: what is
     /// known of it was the document before (`ReaderCenter.pageReloading`), and the page is
     /// asked when it has loaded. So every load is looked at afresh: a reload, and a tab
     /// opened again after an unload.
     @MainActor
     func lookForReaderArticle(forPage id: UUID, engine: any WebEngine) async {
         guard let evaluator = engine as? any ReaderScriptEvaluating else { return }
-        if engine.isLoading || (engine as? TabDiscarding)?.isDiscarded == true { return reader.pageReloading(tabID: id) }
+        if Self.pageIsOnItsWay(engine) || (engine as? TabDiscarding)?.isDiscarded == true { return reader.pageReloading(tabID: id) }
         guard !engine.isCrashed, let url = engine.currentURL, reader.wantsLook(for: id, url: url) else { return }
         await reader.detect(tabID: id, url: url, engine: evaluator, retryAfter: reader.lookRetry)
     }
 
-    /// The address field's look, for the page it shows: `lookForReaderArticle`, and again
-    /// after each of `pauses` while nothing has been learned (the page answered none of a
-    /// look's asks). Before, a page too busy to say was never asked again: it had no button
-    /// until its tab went somewhere else, though View › Show Reader opened its reader.
-    /// It ends when the page has answered, loads again, or its task is cancelled (the
-    /// button's page changed).
+    /// The look at a shown page, started by the page's own view (`ReaderLook`):
+    /// `lookForReaderArticle`, and again after each of `pauses` while nothing has been
+    /// learned (the page answered none of a look's asks). Before, a page too busy to say
+    /// was never asked again: it had no button until its tab went somewhere else, though
+    /// View › Show Reader opened its reader. It ends when the page has answered, loads
+    /// again, or its task is cancelled (the view shows another page, or is gone).
     ///
-    /// The button's task restarts when its page's key changes (a commit flips the address or the
+    /// The view's task restarts when its page's key changes (a commit flips the address or the
     /// loading flag), which cancels a look still asking the page. That look then learns nothing,
     /// and before, the new task found the page "checking" and gave up at once: the page stayed
     /// unknown, with no button decided, until its key changed again (12-01, the 159 RC
@@ -98,7 +107,7 @@ extension BrowserViewModel {
         await lookForReaderArticle(forPage: id, engine: engine)
         readerLookEnded(forShownPage: id, engine: engine)
         for pause in pauses {
-            guard !Task.isCancelled, !engine.isLoading, reader.wantsLook(for: id, url: engine.currentURL) else { return }
+            guard !Task.isCancelled, !Self.pageIsOnItsWay(engine), reader.wantsLook(for: id, url: engine.currentURL) else { return }
             try? await Task.sleep(for: pause)
             guard !Task.isCancelled else { return }
             await lookForReaderArticle(forPage: id, engine: engine)
@@ -106,13 +115,18 @@ extension BrowserViewModel {
         }
     }
 
-    /// After a look at the page the address field shows (only a shown page's
-    /// field looks): an article on a site with "Always use Reader" opens in
-    /// Reader; any other article may show the one-time hint.
+    /// After a look at a shown page (only a shown page is looked at): an
+    /// article on a site with "Always use Reader" opens in Reader; any other
+    /// article may show the one-time hint.
+    ///
+    /// A private page shows no hint. The hint is shown once, and "once" is a
+    /// mark in the app's settings: nothing is written down because of a page
+    /// in a private window or tab, not even that one was an article.
     @MainActor
     func readerLookEnded(forShownPage id: UUID, engine: any WebEngine) {
-        guard !Task.isCancelled, !engine.isLoading, readerButtonState(forPage: id, engine: engine) == .available else { return }
+        guard !Task.isCancelled, !Self.pageIsOnItsWay(engine), readerButtonState(forPage: id, engine: engine) == .available else { return }
         if openReaderByItselfIfAlways(forPage: id, engine: engine) { return }
+        guard !isPrivatePage(id, engine: engine) else { return }
         showReaderButtonHintIfFirst()
     }
 
@@ -152,6 +166,11 @@ extension BrowserViewModel {
     private func isPrivatePage(_ id: UUID) -> Bool {
         if privateTab(withID: id) != nil { return true }
         return readerEngine(forPage: id)?.pagePrompts.privateSession != nil
+    }
+
+    /// The same question of a page whose engine is in hand (the one its view shows).
+    private func isPrivatePage(_ id: UUID, engine: any WebEngine) -> Bool {
+        engine.pagePrompts.privateSession != nil || isPrivatePage(id)
     }
 
     // MARK: The one-time hint
