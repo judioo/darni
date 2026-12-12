@@ -1903,12 +1903,16 @@ final class ChromiumSelfTest {
         try await wait("sibling tab B loaded", timeout: 20) { engineB.currentURL?.path == "/boost" && !engineB.isLoading }
         model.zoom(.zoomIn)
         let zoomed = PageZoom.factor(after: .zoomIn, from: 1.0)
+        // The address bar's zoom badge (owner 2026-12-07): told of the change. The model sets the
+        // note as it zooms and clears it `PageZoomIndicator.flashDuration` later, so it is read
+        // here, at once: the wait below for the sibling tab can outlast the flash (the debug
+        // shell on the dev engine, 2026-12-07), and the note read after it had gone.
+        try check(PageZoomIndicator.isFor(model.pageZoomChange, engine: engineA), "Zoom In was not told to tab A's zoom badge")
+        try check(!PageZoomIndicator.isFor(model.pageZoomChange, engine: engineB), "Zoom In on tab A was told to tab B's badge")
         try await wait("zoom in on tab A and its same-host sibling") {
             abs(engineA.zoomFactor - zoomed) < PageZoom.tolerance && abs(engineB.zoomFactor - zoomed) < PageZoom.tolerance
         }
-        // The address bar's zoom badge (owner 2026-12-07): told of the change, and shown on both tabs of the site.
-        try check(PageZoomIndicator.isFor(model.pageZoomChange, engine: engineA), "Zoom In was not told to tab A's zoom badge")
-        try check(!PageZoomIndicator.isFor(model.pageZoomChange, engine: engineB), "Zoom In on tab A was told to tab B's badge")
+        // And the badge is shown on both tabs of the site.
         for (name, engine) in [("A", engineA), ("B", engineB)] {
             try check(PageZoomIndicator.isShown(factor: engine.zoomFactor, controlsOpen: false, flashing: false),
                       "tab \(name) at \(engine.zoomFactor) would show no zoom badge")
