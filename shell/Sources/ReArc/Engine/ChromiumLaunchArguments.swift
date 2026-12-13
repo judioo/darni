@@ -159,6 +159,24 @@ enum ChromiumLaunchArguments {
     ///     the testing config turned it on, so it ran in Darni from the first 159 build),
     ///     `PrivateInsightsUploadTaskPipeline` and `PrivateInsightsStorageAccess`: a service that
     ///     uploads on a ten-minute timer.
+    /// - `AutofillServerCommunication` (on by default in Chromium; security EG-02, ruled
+    ///   2026-12-13 in security/RC-2026.1214-160-nightly.md, for the nightly after that RC). With it,
+    ///   Chromium's Autofill asks Google for field predictions for every form a page shows: a
+    ///   request to `https://content-autofill.googleapis.com` with the form's signature (hashes
+    ///   of its field names and structure) and the build's API key, traffic annotation
+    ///   `autofill_query`; after a form is submitted it can upload what it learnt
+    ///   (`autofill_upload`). Google saw, from each Mac's address, which forms that Mac met, page
+    ///   after page, though not the page's address. Darni has no Google account and never told
+    ///   the person so; every release before this entry did it (seen headless with main's lists
+    ///   of 2026-12-13: five queries in 25 s for one page with two forms). The
+    ///   one feature gates both requests (`AutofillCrowdsourcingManager::IsEnabled`); no other
+    ///   switch or preference is needed. Off, Autofill fills from what is on the Mac, as before:
+    ///   saved addresses and cards, and field types found by Chromium's own local rules and the
+    ///   page's `autocomplete` attributes, which is all it ever had in the self-test (its
+    ///   launches resolve no outside name). A field only Google's server could name is no longer
+    ///   recognised. Nothing on disk changes; an older build asks again.
+    ///   Checks: `scripts/check-autofill-server-egress.py` (headless) and
+    ///   `engine/tests/run_c_abi.py autofill_local` (the bridge's own tabs, with the fill).
     /// - The engine's AI features, `noAIEngineFeatureNames` (security NA-01).
     static let disabledEngineFeatureNames: [String] = ["SafeBrowsingLocalListsUseSBv5", "LazyBrowserInterfaceBroker", "PreemptiveSodaDownload",
                                                        "RemoveOldDownloadsFromHistory", "TriggerNetworkDataMigration",
@@ -175,7 +193,8 @@ enum ChromiumLaunchArguments {
                                                        "AutofillShowGmailOtpSuggestions", "AutofillOtpCoordinator",
                                                        "SiteTokenProviderEnabled",
                                                        "PrivateInsightsFeature", "PrivateInsightsUploadTaskPipeline",
-                                                       "PrivateInsightsStorageAccess"]
+                                                       "PrivateInsightsStorageAccess",
+                                                       "AutofillServerCommunication"]
         + noAIEngineFeatureNames
     /// Darni ships no AI, so every launch, shipped or not, turns off the engine's AI features:
     /// the list and the ruling are security's, `security/NA-01-no-ai-engine-features.md`

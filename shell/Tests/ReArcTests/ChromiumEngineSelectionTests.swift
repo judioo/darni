@@ -274,6 +274,7 @@ final class ReleaseLaunchSecurityTests: XCTestCase {
             + "SearchEnginePrewarmDictionaryOnPreconnect,AutofillOnTypingIgnoresAutocompleteOff,"
             + "AutofillShowGmailOtpSuggestions,AutofillOtpCoordinator,SiteTokenProviderEnabled,"
             + "PrivateInsightsFeature,PrivateInsightsUploadTaskPipeline,PrivateInsightsStorageAccess,"
+            + "AutofillServerCommunication,"
             + ChromiumLaunchArguments.noAIEngineFeatureNames.joined(separator: ",")
         XCTAssertTrue(feature.contains("PrepopulatedEnginesMigration") && feature.contains("ApplySearchEngineTypeMigration"))
         XCTAssertEqual(ChromiumLaunchArguments.disabledEngineFeatures, shipped)
@@ -820,6 +821,49 @@ final class ReleaseLaunchSecurityTests: XCTestCase {
         }
         // The self-test's own switch is built apart from the launch's: it names both too.
         XCTAssertTrue(names.allSatisfy { ChromiumLaunchArguments.selfTestAutofillFocusSwitch.contains($0) })
+    }
+
+    /// Security EG-02 (security/RC-2026.1214-160-nightly.md, 2026-12-13): Chromium's Autofill told
+    /// Google's server the signature of every form a page showed (`autofill_query` to
+    /// content-autofill.googleapis.com, and `autofill_upload` after a submit). One feature gates
+    /// both, `AutofillServerCommunication`: it is in the last `--disable-features` of every
+    /// launch (shipped, verification and development, the bench, and the self-test, whose own
+    /// switch replaces the launch's), whatever argv carried, and no `--enable-features` names
+    /// it. Local autofill is not turned off with it. The engine side is
+    /// `shell/scripts/check-autofill-server-egress.py` and `engine/tests/run_c_abi.py autofill_local`.
+    func testNoLaunchTellsGooglesAutofillServerWhichFormsAPageHas() throws {
+        let feature = "AutofillServerCommunication"
+        for isShipped in [true, false] {
+            XCTAssertTrue(ChromiumLaunchArguments.disabledEngineFeatureNames(isShipped: isShipped).contains(feature))
+        }
+        XCTAssertFalse((ChromiumLaunchArguments.persistedProfileFeatureNames + ChromiumLaunchArguments.enabledEngineFeatureNames).contains(feature))
+        for argv in [["ReArc"], ["ReArc", "--disable-features=Other"], ["ReArc", "--enable-features=\(feature)"],
+                     ["ReArc", "--enable-features=\(feature):autofill-server-url/https%3A%2F%2Fexample.com%2F"],
+                     ["ReArc", "--autofill-server-url=https://example.com/", "--autofill-api-key=key"]] {
+            for (isRelease, isShipped) in [(false, false), (true, false), (true, true)] {
+                let launch = ChromiumLaunchArguments.engineArguments(argv, defaultUserDataDir: { "/data" },
+                                                                     keychain: .system, isRelease: isRelease, isShipped: isShipped)
+                for (kind, arguments) in [("launch", launch), ("bench", ChromiumLaunchArguments.benchArguments(launch)),
+                                          ("self-test", ChromiumLaunchArguments.selfTestArguments(launch)),
+                                          ("self-test with extensions", ChromiumLaunchArguments.selfTestArguments(launch, extensionDirs: ["/tmp/a"]))] {
+                    let last = try XCTUnwrap(arguments.last { $0.hasPrefix("--disable-features=") })
+                    let off = last.dropFirst("--disable-features=".count).split(separator: ",").map(String.init)
+                    XCTAssertTrue(off.contains(feature), "\(kind): argv \(argv), release \(isRelease), shipped \(isShipped): \(last)")
+                    let on = try XCTUnwrap(arguments.last { $0.hasPrefix("--enable-features=") })
+                    XCTAssertFalse(on.contains(feature), "\(kind): argv \(argv), release \(isRelease), shipped \(isShipped): \(on)")
+                }
+                // A release launch takes no Autofill server address or key from argv.
+                if isRelease {
+                    XCTAssertFalse(launch.contains { $0.contains("autofill-server-url") || $0.hasPrefix("--autofill-api-key") }, "\(launch)")
+                }
+            }
+        }
+        // Only the server is off. The Autofill names in the off list are these six, each with its
+        // own ruling; a seventh is looked at for what it does to filling from the Mac's own data
+        // (engine/tests/run_c_abi.py autofill_local shows that filling with the list as it is).
+        let autofillNames = ChromiumLaunchArguments.disabledEngineFeatureNames(isShipped: false).filter { $0.hasPrefix("Autofill") }
+        XCTAssertEqual(Set(autofillNames), ["AutofillAmbientAutofill", "AutofillOnTypingIgnoresAutocompleteOff", "AutofillShowGmailOtpSuggestions",
+                                            "AutofillOtpCoordinator", "AutofillAiWalletPrivatePasses", feature])
     }
 
     /// The self-test adds its own `--disable-features` after the launch's, which replaces it
