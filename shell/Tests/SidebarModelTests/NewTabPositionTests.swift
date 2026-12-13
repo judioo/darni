@@ -113,7 +113,6 @@ final class NewTabPositionTests: XCTestCase {
             XCTAssertEqual(oldEntries.count, 1)
             XCTAssertEqual(newEntries, [.insertItem(id: now.id, spaceID: new.activeSpaceID, container: .unpinned, sortRank: now.sortRank)])
         }
-        XCTAssertTrue(new.pinnedTabsAwaitingAddress.isEmpty)
     }
 
     func testAtTheTopStaysAtTheTopForTwoHundredTabs() {
@@ -265,25 +264,59 @@ final class NewTabPositionTests: XCTestCase {
 
     // MARK: - Pinned, folder, tab group, split
 
-    func testBelowAndAboveAPinnedTabMakeAPinnedTabNextToIt() {
+    /// What `addTab(kind: .today)` would have done in `store`: the top of Today, one insert.
+    private func assertOpenedAtTheTopOfToday(_ tab: Tab, in store: SidebarStore, journalFrom before: Int, _ note: String,
+                                             file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(store.content(for: store.activeSpaceID).today.first?.id, tab.id, "the top of Today: \(note)", file: file, line: line)
+        XCTAssertEqual(store.kind(of: tab.id), .today, note, file: file, line: line)
+        XCTAssertEqual(store.parent(of: tab.id), .section(spaceID: store.activeSpaceID, section: .unpinned), note, file: file, line: line)
+        XCTAssertNil(store.tab(withID: tab.id)?.savedURL, "nothing is pinned: \(note)", file: file, line: line)
+        XCTAssertNil(store.tabGroupID(holding: tab.id), note, file: file, line: line)
+        XCTAssertEqual(store.mutationJournal.allEntries().dropFirst(before).map(\.mutation),
+                       [.insertItem(id: tab.id, spaceID: store.activeSpaceID, container: .unpinned, sortRank: tab.sortRank)],
+                       "one insert into Today, nothing for sync's Pinned list: \(note)", file: file, line: line)
+    }
+
+    private func pinnedTabs(_ store: SidebarStore) -> [Tab] {
+        SidebarTree.tabs(store.content(for: store.activeSpaceID).pinned)
+    }
+
+    func testFromAPinnedTabBelowAndAboveOpenAtTheTopOfTodayNeverPinned() {
         for position in [NewTabPosition.belowCurrent, .aboveCurrent] {
             let f = makeStore(position)
             let p1 = f.store.addTab(kind: .pinned, title: "P1", url: url("p1"))
             _ = f.store.addTab(kind: .pinned, title: "P2", url: url("p2"))
             f.store.selectTab(p1.id)
-            let before = f.store.mutationJournal.allEntries().count
+            // The pinned tab on show (⌘T).
+            var before = f.store.mutationJournal.allEntries().count
             let tab = f.store.addNewTab(title: "N", url: url("n"))
-            XCTAssertEqual(pinned(f.store), position == .belowCurrent ? ["P1", "N", "P2"] : ["N", "P1", "P2"])
-            XCTAssertEqual(today(f.store), ["A", "B", "C"])
-            XCTAssertEqual(f.store.kind(of: tab.id), .pinned)
-            XCTAssertEqual(f.store.tab(withID: tab.id)?.savedURL, url("n"), "pinned at the address it opened with")
-            XCTAssertEqual(f.store.mutationJournal.allEntries().dropFirst(before).map(\.mutation),
-                           [.insertItem(id: tab.id, spaceID: f.store.activeSpaceID, container: .pinned, sortRank: tab.sortRank)])
-            assertRanksSayTheOrder(f.store.content(for: f.store.activeSpaceID).pinned, f.store)
+            assertOpenedAtTheTopOfToday(tab, in: f.store, journalFrom: before, "\(position), a pinned tab on show")
+            XCTAssertEqual(today(f.store), ["N", "A", "B", "C"])
+            XCTAssertEqual(pinned(f.store), ["P1", "P2"], "the Pinned section is as the person left it")
+            // A pinned tab's page opens a tab while a Today tab is on show: still the top of
+            // Today, not next to the tab on show (the opener is the current tab).
+            f.store.selectTab(f.b.id)
+            before = f.store.mutationJournal.allEntries().count
+            let link = f.store.addNewTab(title: "L", url: url("l"), opener: p1.id)
+            assertOpenedAtTheTopOfToday(link, in: f.store, journalFrom: before, "\(position), a pinned tab's link")
+            XCTAssertEqual(today(f.store), ["L", "N", "A", "B", "C"])
+            // With no page yet (a link on its way): a Today tab too.
+            before = f.store.mutationJournal.allEntries().count
+            let blank = f.store.addNewTab(title: BlankTab.title, url: BlankTab.url, opener: p1.id)
+            assertOpenedAtTheTopOfToday(blank, in: f.store, journalFrom: before, "\(position), a blank tab")
+            XCTAssertEqual(pinnedTabs(f.store).map(\.title), ["P1", "P2"])
         }
+        // At the bottom is the bottom of Today from a pinned tab too.
+        let bottom = makeStore(.bottom)
+        let pin = bottom.store.addTab(kind: .pinned, title: "P", url: url("p"))
+        bottom.store.selectTab(pin.id)
+        let last = bottom.store.addNewTab(title: "N", url: url("n"))
+        XCTAssertEqual(today(bottom.store), ["A", "B", "C", "N"])
+        XCTAssertEqual(bottom.store.kind(of: last.id), .today)
+        XCTAssertEqual(pinned(bottom.store), ["P"])
     }
 
-    func testBelowAndAboveATabInAFolderGoIntoTheFolder() throws {
+    func testFromATabInAFolderBelowAndAboveOpenAtTheTopOfTodayNeverInTheFolder() throws {
         for position in [NewTabPosition.belowCurrent, .aboveCurrent] {
             let f = makeStore(position)
             let f1 = f.store.addTab(kind: .pinned, title: "F1", url: url("f1"))
@@ -291,20 +324,70 @@ final class NewTabPositionTests: XCTestCase {
             let folder = try XCTUnwrap(f.store.createFolder(title: "Folder", containing: [f1.id, f2.id]))
             _ = f.store.addTab(kind: .pinned, title: "P", url: url("p"))
             f.store.selectTab(f1.id)
-            let before = f.store.mutationJournal.allEntries().count
+            var before = f.store.mutationJournal.allEntries().count
             let tab = f.store.addNewTab(title: "N", url: url("n"))
-            XCTAssertEqual(pinned(f.store), position == .belowCurrent ? ["Folder{F1,N,F2}", "P"] : ["Folder{N,F1,F2}", "P"])
-            XCTAssertEqual(f.store.parent(of: tab.id), .folder(folder.id))
-            XCTAssertEqual(f.store.kind(of: tab.id), .pinned)
-            XCTAssertEqual(f.store.mutationJournal.allEntries().dropFirst(before).map(\.mutation),
-                           [.placeItemInFolder(id: tab.id, folderID: folder.id, sortRank: tab.sortRank)])
-            XCTAssertEqual(today(f.store), ["A", "B", "C"])
-            // A folder inside a folder: the innermost one.
+            assertOpenedAtTheTopOfToday(tab, in: f.store, journalFrom: before, "\(position), a folder's tab on show")
+            XCTAssertEqual(pinned(f.store), ["Folder{F1,F2}", "P"], "the folder is as the person left it")
+            // A folder inside a folder, and a collapsed one.
             let inner = try XCTUnwrap(f.store.createFolder(title: "Inner", parentFolderID: folder.id, containing: [f2.id]))
+            f.store.setFolderExpanded(inner.id, false)
             f.store.selectTab(f2.id)
+            before = f.store.mutationJournal.allEntries().count
             let deep = f.store.addNewTab(title: "D", url: url("d"))
-            XCTAssertEqual(f.store.parent(of: deep.id), .folder(inner.id))
-            XCTAssertEqual(f.store.folder(withID: inner.id)?.children.map(title), position == .belowCurrent ? ["F2", "D"] : ["D", "F2"])
+            assertOpenedAtTheTopOfToday(deep, in: f.store, journalFrom: before, "\(position), a tab two folders deep")
+            XCTAssertEqual(f.store.folder(withID: inner.id)?.children.map(title), ["F2"])
+            XCTAssertEqual(today(f.store), ["D", "N", "A", "B", "C"])
+            XCTAssertEqual(pinnedTabs(f.store).map(\.title), ["F1", "F2", "P"])
+        }
+    }
+
+    func testNoChoiceEverMakesAPinnedTab() throws {
+        // Every choice, from every kind of row the Pinned section holds, as the tab on show and
+        // as the opener: the Pinned section never gains a row and the new tab is never pinned.
+        for position in NewTabPosition.allCases {
+            let f = makeStore(position)
+            let pin = f.store.addTab(kind: .pinned, title: "Pin", url: url("pin"))
+            let inFolder = f.store.addTab(kind: .pinned, title: "In folder", url: url("in-folder"))
+            _ = try XCTUnwrap(f.store.createFolder(title: "Folder", containing: [inFolder.id]))
+            let left = f.store.addTab(kind: .pinned, title: "Left", url: url("left"))
+            let right = f.store.addTab(kind: .pinned, title: "Right", url: url("right"))
+            _ = try XCTUnwrap(f.store.createSplit(tabIDs: [left.id, right.id], orientation: .horizontal))
+            let grouped = f.store.addTab(kind: .today, title: "Grouped", url: url("grouped"))
+            let row = try XCTUnwrap(f.store.createTabGroup(name: "Pinned group", containing: [grouped.id]))
+            XCTAssertTrue(f.store.moveItem(row.id, to: .section(spaceID: f.store.activeSpaceID, section: .pinned), index: 0))
+            let pinnedBefore = pinned(f.store)
+            let pinnedTabsBefore = pinnedTabs(f.store).map(\.id)
+            let journalBefore = f.store.mutationJournal.allEntries().count
+            for (index, current) in [pin, inFolder, left, right, grouped].enumerated() {
+                XCTAssertTrue(f.store.focusTab(current.id))
+                let shown = f.store.addNewTab(title: "S\(index)", url: url("s\(index)"))
+                f.store.selectTab(f.a.id)
+                let opened = f.store.addNewTab(title: "O\(index)", url: BlankTab.url, opener: current.id)
+                for tab in [shown, opened] {
+                    XCTAssertEqual(f.store.kind(of: tab.id), .today, "\(position), from \(current.title)")
+                    XCTAssertEqual(f.store.parent(of: tab.id), .section(spaceID: f.store.activeSpaceID, section: .unpinned),
+                                   "\(position), from \(current.title)")
+                    XCTAssertNil(f.store.tab(withID: tab.id)?.savedURL)
+                }
+                let todayRows = f.store.content(for: f.store.activeSpaceID).today.map(\.id)
+                if position == .bottom {
+                    XCTAssertEqual(Array(todayRows.suffix(1)), [opened.id], "\(position), from \(current.title)")
+                } else {
+                    XCTAssertEqual(Array(todayRows.prefix(1)), [opened.id], "the top of Today (\(position), from \(current.title))")
+                }
+            }
+            XCTAssertEqual(pinned(f.store), pinnedBefore, "\(position)")
+            XCTAssertEqual(pinnedTabs(f.store).map(\.id), pinnedTabsBefore, "\(position)")
+            XCTAssertEqual(f.store.tabGroup(withID: row.groupID)?.tabs.map(\.title), ["Grouped"], "a pinned group takes no new tab by itself")
+            // Nothing was journalled for the Pinned list, a folder or the group: ten inserts into Today.
+            let journal = f.store.mutationJournal.allEntries().dropFirst(journalBefore).map(\.mutation)
+            XCTAssertEqual(journal.count, 10, "\(position): \(journal)")
+            for mutation in journal {
+                guard case .insertItem(_, _, .unpinned?, _) = mutation else {
+                    XCTFail("\(position): \(mutation) is not an insert into Today")
+                    continue
+                }
+            }
         }
     }
 
@@ -374,14 +457,31 @@ final class NewTabPositionTests: XCTestCase {
         }
     }
 
-    func testAPinnedGroupsTabKeepsTheNewTabInTheGroup() throws {
-        let f = makeStore(.belowCurrent)
-        let row = try XCTUnwrap(f.store.createTabGroup(name: "Group", containing: [f.b.id]))
-        XCTAssertTrue(f.store.moveItem(row.id, to: .section(spaceID: f.store.activeSpaceID, section: .pinned), index: 0))
-        f.store.selectTab(f.b.id)
-        let tab = f.store.addNewTab(title: "N", url: url("n"))
-        XCTAssertEqual(pinned(f.store), ["(B,N)"])
-        XCTAssertEqual(f.store.kind(of: tab.id), .today, "a group's tab, pinned row or not")
+    func testFromATabOfAPinnedGroupBelowAndAboveOpenAtTheTopOfToday() throws {
+        for position in [NewTabPosition.belowCurrent, .aboveCurrent] {
+            // The person's own group, its row pinned in this space: the Pinned section takes no
+            // new tab by itself, the group's tab on show or not.
+            let f = makeStore(position)
+            let row = try XCTUnwrap(f.store.createTabGroup(name: "Group", containing: [f.b.id]))
+            XCTAssertTrue(f.store.moveItem(row.id, to: .section(spaceID: f.store.activeSpaceID, section: .pinned), index: 0))
+            f.store.selectTab(f.b.id)
+            let before = f.store.mutationJournal.allEntries().count
+            let tab = f.store.addNewTab(title: "N", url: url("n"))
+            assertOpenedAtTheTopOfToday(tab, in: f.store, journalFrom: before, "\(position), a pinned group's tab on show")
+            XCTAssertEqual(pinned(f.store), ["(B)"])
+            XCTAssertEqual(today(f.store), ["N", "A", "C"])
+
+            // A closed pinned group, with its tab as the opener: not next to its row either,
+            // which is a row of the Pinned section.
+            let closed = makeStore(position)
+            let own = try XCTUnwrap(closed.store.createTabGroup(name: "Mine", containing: [closed.b.id]))
+            XCTAssertTrue(closed.store.moveItem(own.id, to: .section(spaceID: closed.store.activeSpaceID, section: .pinned), index: 0))
+            closed.store.setTabGroupExpanded(own.id, false)
+            let count = closed.store.mutationJournal.allEntries().count
+            let link = closed.store.addNewTab(title: "L", url: url("l"), opener: closed.b.id)
+            assertOpenedAtTheTopOfToday(link, in: closed.store, journalFrom: count, "\(position), a closed pinned group's tab as the opener")
+            XCTAssertEqual(pinned(closed.store), ["(B)"])
+        }
     }
 
     func testNextToASplitNeverIntoIt() throws {
@@ -399,7 +499,7 @@ final class NewTabPositionTests: XCTestCase {
             _ = f.store.addNewTab(title: "L", url: url("l"), opener: f.b.id)
             XCTAssertEqual(today(f.store), position == .belowCurrent ? ["A", "[B|C]", "L", "N"] : ["A", "N", "L", "[B|C]"])
 
-            // In a folder: next to the split, in the folder.
+            // A split in a folder, and one in the Pinned section: the top of Today.
             let inFolder = makeStore(position)
             let p1 = inFolder.store.addTab(kind: .pinned, title: "P1", url: url("p1"))
             let p2 = inFolder.store.addTab(kind: .pinned, title: "P2", url: url("p2"))
@@ -408,9 +508,18 @@ final class NewTabPositionTests: XCTestCase {
             let folderSplit = try XCTUnwrap(inFolder.store.createSplit(tabIDs: [p1.id, p2.id], orientation: .horizontal))
             XCTAssertEqual(inFolder.store.parent(of: folderSplit.id), .folder(folder.id))
             inFolder.store.selectSplit(folderSplit.id, focusTabID: p1.id)
+            var count = inFolder.store.mutationJournal.allEntries().count
             let folded = inFolder.store.addNewTab(title: "N", url: url("n"))
-            XCTAssertEqual(pinned(inFolder.store), position == .belowCurrent ? ["Folder{[P1|P2],N,P3}"] : ["Folder{N,[P1|P2],P3}"])
-            XCTAssertEqual(inFolder.store.kind(of: folded.id), .pinned)
+            assertOpenedAtTheTopOfToday(folded, in: inFolder.store, journalFrom: count, "\(position), a folder's split on show")
+            XCTAssertEqual(pinned(inFolder.store), ["Folder{[P1|P2],P3}"])
+            let q1 = inFolder.store.addTab(kind: .pinned, title: "Q1", url: url("q1"))
+            let q2 = inFolder.store.addTab(kind: .pinned, title: "Q2", url: url("q2"))
+            let pinnedSplit = try XCTUnwrap(inFolder.store.createSplit(tabIDs: [q1.id, q2.id], orientation: .horizontal))
+            XCTAssertEqual(inFolder.store.parent(of: pinnedSplit.id), .section(spaceID: inFolder.store.activeSpaceID, section: .pinned))
+            count = inFolder.store.mutationJournal.allEntries().count
+            let fromPane = inFolder.store.addNewTab(title: "M", url: url("m"), opener: q2.id)
+            assertOpenedAtTheTopOfToday(fromPane, in: inFolder.store, journalFrom: count, "\(position), a pinned split's pane as the opener")
+            XCTAssertEqual(pinned(inFolder.store), ["Folder{[P1|P2],P3}", "[Q1|Q2]"])
 
             // In a tab group: a member next to the split.
             let inGroup = makeStore(position)
@@ -430,36 +539,25 @@ final class NewTabPositionTests: XCTestCase {
         }
     }
 
-    // MARK: - A pinned tab opened with no page yet
+    // MARK: - A tab's saved address
 
-    func testAPinnedTabOpenedBlankIsPinnedAtTheFirstPageItTakes() {
+    func testANewTabsPagesSaveNoPinnedAddressAndAPinsStays() {
+        // `updateTab` is as it was before the setting: a tab's pages never change what is pinned.
         let f = makeStore(.belowCurrent)
         let pin = f.store.addTab(kind: .pinned, title: "Pin", url: url("pin"))
         f.store.selectTab(pin.id)
-        // A link on its way: the tab has no page of its own yet.
         let tab = f.store.addNewTab(title: BlankTab.title, url: BlankTab.url)
-        XCTAssertEqual(f.store.kind(of: tab.id), .pinned)
-        f.store.updateTab(tab.id, title: "Still nothing")
-        f.store.updateTab(tab.id, url: BlankTab.url)
-        XCTAssertEqual(f.store.tab(withID: tab.id)?.savedURL, BlankTab.url, "no page yet")
         f.store.updateTab(tab.id, title: "Article", url: url("article"))
-        XCTAssertEqual(f.store.tab(withID: tab.id)?.savedURL, url("article"))
-        XCTAssertEqual(f.store.tab(withID: tab.id)?.savedTitle, "Article")
-        XCTAssertEqual(f.store.tab(withID: tab.id)?.isAwayFromSavedURL, false, "not shown as away from a blank page")
-        // From then on it is a pinned tab like any other: a later page does not move its pin.
-        f.store.updateTab(tab.id, title: "Elsewhere", url: url("elsewhere"))
-        XCTAssertEqual(f.store.tab(withID: tab.id)?.savedURL, url("article"))
-        XCTAssertEqual(f.store.tab(withID: tab.id)?.isAwayFromSavedURL, true)
-        XCTAssertTrue(f.store.pinnedTabsAwaitingAddress.isEmpty)
-
-        // Dragged out to Today before its page came: nothing is saved for a Today tab.
-        let moved = f.store.addNewTab(title: BlankTab.title, url: BlankTab.url, opener: pin.id)
-        XCTAssertTrue(f.store.moveItem(moved.id, to: .section(spaceID: f.store.activeSpaceID, section: .unpinned), index: 0))
-        f.store.updateTab(moved.id, title: "Page", url: url("page"))
-        XCTAssertNil(f.store.tab(withID: moved.id)?.savedURL)
-        // A pinned tab pinned the usual way is untouched by its pages.
+        XCTAssertEqual(f.store.kind(of: tab.id), .today)
+        XCTAssertNil(f.store.tab(withID: tab.id)?.savedURL)
+        XCTAssertNil(f.store.tab(withID: tab.id)?.savedTitle)
         f.store.updateTab(pin.id, title: "Away", url: url("away"))
         XCTAssertEqual(f.store.tab(withID: pin.id)?.savedURL, url("pin"))
+        XCTAssertEqual(f.store.tab(withID: pin.id)?.savedTitle, "Pin")
+        // A tab pinned with the blank page keeps it, as before (a blank pane added to a pinned split).
+        let blankPin = f.store.addTab(kind: .pinned, title: BlankTab.title, url: BlankTab.url)
+        f.store.updateTab(blankPin.id, title: "Page", url: url("page"))
+        XCTAssertEqual(f.store.tab(withID: blankPin.id)?.savedURL, BlankTab.url)
     }
 
     // MARK: - Rows that share a rank
@@ -542,21 +640,17 @@ final class NewTabPositionTests: XCTestCase {
         assertRanksSayTheOrder(store.content(for: store.activeSpaceID).today, store)
     }
 
-    func testSharedRanksInPinnedAndInAFolder() throws {
+    func testSharedRanksInPinnedAndInAFolderAreLeftAlone() throws {
+        // No new tab goes there, so nothing there is re-ranked or journalled for sync.
         for position in [NewTabPosition.belowCurrent, .aboveCurrent] {
-            // Pinned: a list sync writes.
             let (store, _) = tied([("P1", "U"), ("P2", "U"), ("P3", "U")], current: "P2", section: .pinned)
             store.newTabPosition = position
             let before = store.mutationJournal.allEntries().count
             let tab = store.addNewTab(title: "N", url: url("n"))
-            XCTAssertEqual(pinned(store), position == .belowCurrent ? ["P1", "P2", "N", "P3"] : ["P1", "N", "P2", "P3"])
-            assertRanksSayTheOrder(store.content(for: store.activeSpaceID).pinned, store)
-            let journal = store.mutationJournal.allEntries().dropFirst(before).map(\.mutation)
-            XCTAssertEqual(journal.last, .insertItem(id: tab.id, spaceID: store.activeSpaceID, container: .pinned, sortRank: tab.sortRank))
-            XCTAssertTrue(journal.dropLast().allSatisfy { if case .moveItem(_, _, .pinned?, _) = $0 { return true } else { return false } },
-                          "\(journal)")
+            assertOpenedAtTheTopOfToday(tab, in: store, journalFrom: before, "\(position), tied pinned rows")
+            XCTAssertEqual(pinned(store), ["P1", "P2", "P3"])
+            XCTAssertEqual(store.content(for: store.activeSpaceID).pinned.map(store.rank(of:)), ["U", "U", "U"])
 
-            // A folder's children.
             let folders = SidebarStore(spaces: [Space(name: "Home", sortRank: "a")])
             var folder = SidebarFolder(title: "Folder")
             folder.sortRank = "U"
@@ -568,14 +662,26 @@ final class NewTabPositionTests: XCTestCase {
             folders.newTabPosition = position
             let count = folders.mutationJournal.allEntries().count
             let child = folders.addNewTab(title: "N", url: url("n"))
-            XCTAssertEqual(pinned(folders), position == .belowCurrent ? ["Folder{F1,F2,N,F3}"] : ["Folder{F1,N,F2,F3}"])
-            assertRanksSayTheOrder(try XCTUnwrap(folders.folder(withID: folder.id)).children, folders)
-            let folderJournal = folders.mutationJournal.allEntries().dropFirst(count).map(\.mutation)
-            XCTAssertEqual(folderJournal.last, .placeItemInFolder(id: child.id, folderID: folder.id, sortRank: child.sortRank))
-            XCTAssertTrue(folderJournal.dropLast().allSatisfy {
-                if case .placeItemInFolder(_, folder.id, _) = $0 { return true } else { return false }
-            }, "\(folderJournal)")
-            XCTAssertFalse(folderJournal.dropLast().isEmpty)
+            assertOpenedAtTheTopOfToday(child, in: folders, journalFrom: count, "\(position), tied rows of a folder")
+            XCTAssertEqual(pinned(folders), ["Folder{F1,F2,F3}"])
+            XCTAssertEqual(try XCTUnwrap(folders.folder(withID: folder.id)).children.map(folders.rank(of:)), ["U", "U", "U"])
+        }
+    }
+
+    func testARankBetweenTwoMembersOfATabGroupOfToday() throws {
+        // A group gives its members ranks of their own each time it is written, so two of
+        // them never share one: the slot between two members always has room.
+        for position in [NewTabPosition.belowCurrent, .aboveCurrent] {
+            let f = makeStore(position)
+            let row = try XCTUnwrap(f.store.createTabGroup(name: "Group", containing: [f.a.id, f.b.id, f.c.id]))
+            f.store.selectTab(f.b.id)
+            let slot = try XCTUnwrap(f.store.newTabSlot(position, opener: nil, in: f.store.activeSpaceID))
+            XCTAssertEqual(slot, SidebarStore.NewTabSlot(parent: .tabGroup(row.groupID), index: position == .belowCurrent ? 2 : 1))
+            let rank = f.store.rankMakingRoom(at: slot.index, in: slot.parent)
+            let members = try XCTUnwrap(f.store.tabGroup(withID: row.groupID)).tabs.map(\.sortRank)
+            XCTAssertTrue(members[slot.index - 1] < rank && rank < members[slot.index], "\(members) and \(rank)")
+            _ = f.store.addNewTab(title: "N", url: url("n"))
+            XCTAssertEqual(today(f.store), position == .belowCurrent ? ["(A,B,N,C)"] : ["(A,N,B,C)"])
         }
     }
 

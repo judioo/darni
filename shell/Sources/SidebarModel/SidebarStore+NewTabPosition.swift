@@ -11,7 +11,7 @@ extension SidebarStore {
     }
 
     /// A new tab of `spaceID` (the active space when nil), placed where `newTabPosition` says.
-    /// Not selected.
+    /// Not selected. It is always an unpinned tab: a Today tab or a tab group's.
     ///
     /// `opener` is the tab the new one is placed by, for "below" and "above the current tab": the
     /// tab whose page opened it. Without one, or when it is not in `spaceID`, it is the tab that
@@ -19,16 +19,20 @@ extension SidebarStore {
     ///
     /// - `top` is `addTab(kind: .today, …)`, unchanged: the first row of Today.
     /// - `bottom`: after the last row of Today.
-    /// - `belowCurrent`, `aboveCurrent`: next to the current tab's row, in the container that
-    ///   row is in, so the new tab is of that container's kind. In the Pinned section or a
-    ///   folder it is a pinned tab. In a tab group it joins the group. A pane of a split counts
-    ///   as its split's row. A new tab never joins an extension's own group, a group of another
+    /// - `belowCurrent`, `aboveCurrent`: next to the current tab's row, when that row is in
+    ///   Today. In a tab group of Today it joins the group. A pane of a split counts as its
+    ///   split's row. A new tab never joins an extension's own group, a group of another
     ///   profile than the space's, or a group that is closed in the space: it then goes next
-    ///   to the group's row. With no current tab, or one that has no row in the space (a
-    ///   Favorite, an easel on show), it goes to the top of Today.
+    ///   to the group's row.
     ///
-    /// A pinned tab made with no page yet (the blank page) keeps the first address it takes as
-    /// its pinned address (`updateTab`), not the blank page.
+    ///   It goes to the top of Today, as at the default, when the current tab is in the Pinned
+    ///   section (a pinned tab, a tab in a folder, a tab of a pinned tab group, a split there),
+    ///   and when there is no current tab with a row in the space (nothing, an easel or a
+    ///   Favorite on show).
+    ///
+    /// A new tab never becomes pinned by itself (the orchestrator's ruling, 2026-12-13): the
+    /// Pinned section is the person's own list. Its tabs sync, are not auto-archived, and ⌘W
+    /// only unloads them, so a tab a page opens must never land there.
     @discardableResult
     public func addNewTab(title: String, url: URL, in spaceID: Space.ID? = nil, tabID: Tab.ID = UUID(),
                           opener: Tab.ID? = nil) -> Tab {
@@ -40,7 +44,8 @@ extension SidebarStore {
         return tab
     }
 
-    /// The slot `position` gives a new tab of `spaceID`; nil for the top of Today.
+    /// The slot `position` gives a new tab of `spaceID`; nil for the top of Today. A slot is
+    /// in Today or in a tab group whose row is in Today, never in the Pinned section.
     func newTabSlot(_ position: NewTabPosition, opener: Tab.ID?, in spaceID: Space.ID) -> NewTabSlot? {
         switch position {
         case .top:
@@ -55,35 +60,42 @@ extension SidebarStore {
         }
     }
 
-    /// The row a new tab of `spaceID` goes next to, and the container it is in.
+    /// The row a new tab of `spaceID` goes next to, and the container it is in: Today, or a
+    /// tab group of Today. The opener decides when it is a tab of the space, also when its
+    /// answer is "the top of Today" (it is pinned): the tab on show is asked only without one.
     private func newTabAnchor(opener: Tab.ID?, in spaceID: Space.ID) -> (row: UUID, parent: ItemParent)? {
-        opener.flatMap { newTabAnchor(by: $0, in: spaceID) }
-            ?? selectedTab(inSpace: spaceID).flatMap { newTabAnchor(by: $0.id, in: spaceID) }
+        if let opener, isRow(opener, ofSpace: spaceID) { return newTabAnchor(by: opener, in: spaceID) }
+        return selectedTab(inSpace: spaceID).flatMap { newTabAnchor(by: $0.id, in: spaceID) }
+    }
+
+    /// Whether `tabID` is a tab with a row among `spaceID`'s sections (not a Favorite, not a
+    /// tab of another space, not a tab of a group this space does not show).
+    private func isRow(_ tabID: Tab.ID, ofSpace spaceID: Space.ID) -> Bool {
+        guard lookupIndex()[tabID] != nil else { return false }
+        switch parent(of: paneSplitID(of: tabID) ?? tabID) {
+        case .section(let space, _): return space == spaceID
+        case .folder(let folderID): return spaceContaining(entryID: folderID) == spaceID
+        case .tabGroup(let groupID): return tabGroupReference(ofGroup: groupID, in: spaceID) != nil
+        case .favorites, nil: return false
+        }
     }
 
     private func newTabAnchor(by tabID: Tab.ID, in spaceID: Space.ID) -> (row: UUID, parent: ItemParent)? {
         guard lookupIndex()[tabID] != nil else { return nil }
         // A split is one row: the new tab goes next to it, never into it.
-        var row = paneSplitID(of: tabID) ?? tabID
-        guard var parent = parent(of: row) else { return nil }
-        if case .tabGroup(let groupID) = parent {
-            // Only where this space shows the group.
-            guard let reference = tabGroupReference(ofGroup: groupID, in: spaceID) else { return nil }
-            if !newTabJoins(groupID, shownBy: reference, in: spaceID) {
-                row = reference.id
-                guard let section = self.parent(of: row) else { return nil }
-                parent = section
-            }
-        }
-        switch parent {
-        case .favorites:
+        let row = paneSplitID(of: tabID) ?? tabID
+        let today = ItemParent.section(spaceID: spaceID, section: .unpinned)
+        switch parent(of: row) {
+        case .section(let space, .unpinned):
+            return space == spaceID ? (row, today) : nil
+        case .tabGroup(let groupID):
+            // Only where this space shows the group, and only a group whose row is in Today:
+            // a pinned group is in the Pinned section, which no new tab joins by itself.
+            guard let reference = tabGroupReference(ofGroup: groupID, in: spaceID), parent(of: reference.id) == today else { return nil }
+            return newTabJoins(groupID, shownBy: reference, in: spaceID) ? (row, .tabGroup(groupID)) : (reference.id, today)
+        case .section(_, .pinned), .folder, .favorites, nil:
+            // Pinned, a folder (folders are in the Pinned section), a Favorite: the top of Today.
             return nil
-        case .section(let space, _):
-            return space == spaceID ? (row, parent) : nil
-        case .folder(let folderID):
-            return spaceContaining(entryID: folderID) == spaceID ? (row, parent) : nil
-        case .tabGroup:
-            return (row, parent)
         }
     }
 
@@ -100,45 +112,36 @@ extension SidebarStore {
     }
 
     private func insertNewTab(id: Tab.ID, title: String, url: URL, at slot: NewTabSlot) -> Tab? {
-        if case .favorites = slot.parent { return nil }
-        let rank = rankMakingRoom(at: slot.index, in: slot.parent)
         switch slot.parent {
-        case .favorites:
-            return nil
-        case .section(let spaceID, let section):
-            let tab = Tab(id: id, kind: section == .pinned ? .pinned : .today, title: title, url: url, sortRank: rank, lastActiveAt: now())
-            var entries = sectionEntries(for: section, spaceID: spaceID)
+        case .section(let spaceID, .unpinned):
+            let rank = rankMakingRoom(at: slot.index, in: slot.parent)
+            let tab = Tab(id: id, kind: .today, title: title, url: url, sortRank: rank, lastActiveAt: now())
+            var entries = sectionEntries(for: .unpinned, spaceID: spaceID)
             entries.insert(.tab(tab), at: max(0, min(slot.index, entries.count)))
-            setSectionEntries(entries, for: section, spaceID: spaceID)
-            awaitFirstAddress(of: tab)
-            notifyMutation(.insertItem(id: tab.id, spaceID: spaceID, container: section == .pinned ? .pinned : .unpinned, sortRank: rank))
-            return tab
-        case .folder(let folderID):
-            let tab = Tab(id: id, kind: .pinned, title: title, url: url, sortRank: rank, lastActiveAt: now())
-            insertIntoFolder(.tab(tab), folderID: folderID)
-            awaitFirstAddress(of: tab)
-            notifyMutation(.placeItemInFolder(id: tab.id, folderID: folderID, sortRank: rank))
+            setSectionEntries(entries, for: .unpinned, spaceID: spaceID)
+            notifyMutation(.insertItem(id: tab.id, spaceID: spaceID, container: .unpinned, sortRank: rank))
             return tab
         case .tabGroup(let groupID):
+            let rank = rankMakingRoom(at: slot.index, in: slot.parent)
             let tab = Tab(id: id, kind: .today, title: title, url: url, sortRank: rank, lastActiveAt: now())
             insertIntoTabGroup(tab, groupID: groupID)
             notifyMutation(.upsertItem(id: groupID))
             return tab
+        case .section(_, .pinned), .folder, .favorites:
+            // No slot is made there (`newTabSlot`): were one asked for, the caller's top of Today.
+            return nil
         }
     }
 
-    private func awaitFirstAddress(of tab: Tab) {
-        if tab.kind == .pinned, BlankTab.isBlank(tab.url) { pinnedTabsAwaitingAddress.insert(tab.id) }
-    }
-
-    /// A rank for a new row that is row `index` of `parent`'s rows as they are shown.
+    /// A rank for a new row that is row `index` of Today's rows, or of a tab group's, as they
+    /// are shown.
     ///
     /// When the two rows it goes between leave no room (they share a rank, or the first row's
-    /// rank has nothing before it: a list sync wrote, or one from a build up to 1807), the
-    /// list's rows first get ranks that say the order shown (`LexoRank.repaired`, as when the
-    /// sidebar loads), and each row that changed is journalled as a move to where it already
-    /// is. Without that the new row would take the rank after its upper neighbour's and land
-    /// below every row that shares it.
+    /// rank has nothing before it: a list from a build up to 1807), the list's rows first get
+    /// ranks that say the order shown (`LexoRank.repaired`, as when the sidebar loads), and in
+    /// Today each row that changed is journalled as a move to where it already is. Without
+    /// that the new row would take the rank after its upper neighbour's and land below every
+    /// row that shares it. A slot with room re-ranks nothing.
     func rankMakingRoom(at index: Int, in parent: ItemParent) -> String {
         var siblings = entries(in: parent)
         let index = max(0, min(index, siblings.count))
@@ -148,18 +151,10 @@ extension SidebarStore {
         if let rank = LexoRank.strictlyBetween(bounds().before, bounds().after) { return rank }
 
         let ranks = siblings.map(rank(of:))
-        let list: SidebarRankLog.List?
-        // Pinned and its folders are the lists sync writes: their rows take the ranks sync
-        // uploads for a tie (an easel is not one of its rows).
-        let rows = siblings
-        let syncedRows: (Int) -> Bool = { index in if case .easel = rows[index] { return false } else { return true } }
-        switch parent {
-        case .section(_, .unpinned): list = .today
-        case .section(_, .pinned): list = .pinned
-        case .folder: list = .folder
-        case .tabGroup, .favorites: list = nil
-        }
-        let repaired = LexoRank.repaired(ranks, syncedRows: list == .pinned || list == .folder ? syncedRows : nil, list: list)
+        // Today is not a list sync writes, and a group's rows are written with the group.
+        let section: Space.ID?
+        if case .section(let spaceID, .unpinned) = parent { section = spaceID } else { section = nil }
+        let repaired = LexoRank.repaired(ranks, list: section == nil ? nil : .today)
         var moved: [(id: UUID, rank: String)] = []
         for (row, rank) in repaired.enumerated() where rank != ranks[row] {
             let id = siblings[row].id
@@ -168,18 +163,12 @@ extension SidebarStore {
         }
         guard !moved.isEmpty else { return LexoRank.between(bounds().before, bounds().after) }
         setEntries(siblings, in: parent)
-        for row in moved {
-            switch parent {
-            case .section(let spaceID, let section):
-                mutationJournal.record(.moveItem(id: row.id, spaceID: spaceID, container: section == .pinned ? .pinned : .unpinned, sortRank: row.rank))
-            case .folder(let folderID):
-                mutationJournal.record(.placeItemInFolder(id: row.id, folderID: folderID, sortRank: row.rank))
-            case .tabGroup, .favorites:
-                // A tab group's rows are written with the group, which the insert journals.
-                break
+        if let section {
+            for row in moved {
+                mutationJournal.record(.moveItem(id: row.id, spaceID: section, container: .unpinned, sortRank: row.rank))
             }
         }
-        // A group ranks its members itself as it is written: read what it kept.
+        // A group ranks its members itself as it is written (the insert journals the group): read what it kept.
         siblings = entries(in: parent)
         return LexoRank.between(bounds().before, bounds().after)
     }

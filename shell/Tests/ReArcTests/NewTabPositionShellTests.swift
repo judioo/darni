@@ -111,26 +111,28 @@ final class NewTabPositionShellTests: XCTestCase {
     func testCommandTFromAPinnedTabAFolderAGroupAndASplit() throws {
         for position in [NewTabPosition.belowCurrent, .aboveCurrent] {
             let below = position == .belowCurrent
-            // Pinned.
+            // Pinned: the top of Today, as at the default. A new tab is never pinned by itself.
             let pin = try make(position)
             let p = pin.store.addTab(kind: .pinned, title: "P", url: url("p"))
             pin.model.selectTab(p.id)
-            let pinnedTab = try openFromCommandBar(pin, "n")
-            XCTAssertEqual(pinned(pin), below ? ["P", "N"] : ["N", "P"], "\(position)")
-            XCTAssertEqual(pin.store.kind(of: pinnedTab.id), .pinned)
-            XCTAssertEqual(pin.store.tab(withID: pinnedTab.id)?.savedURL, url("n"))
-            XCTAssertEqual(today(pin), ["A", "B", "C"])
+            let fromPin = try openFromCommandBar(pin, "n")
+            XCTAssertEqual(today(pin), ["N", "A", "B", "C"], "\(position)")
+            XCTAssertEqual(pinned(pin), ["P"], "\(position)")
+            XCTAssertEqual(pin.store.kind(of: fromPin.id), .today)
+            XCTAssertNil(pin.store.tab(withID: fromPin.id)?.savedURL)
+            XCTAssertEqual(pin.model.closeKind(of: fromPin.id), .archive, "⌘W closes it, as any Today tab")
 
-            // In a folder.
+            // In a folder (folders are in the Pinned section): the top of Today too.
             let folder = try make(position)
             let inFolder = folder.store.addTab(kind: .pinned, title: "F", url: url("f"))
-            let made = try XCTUnwrap(folder.store.createFolder(title: "Folder", containing: [inFolder.id]))
+            _ = try XCTUnwrap(folder.store.createFolder(title: "Folder", containing: [inFolder.id]))
             folder.model.selectTab(inFolder.id)
-            let folderTab = try openFromCommandBar(folder, "n")
-            XCTAssertEqual(pinned(folder), below ? ["Folder{F,N}"] : ["Folder{N,F}"], "\(position)")
-            XCTAssertEqual(folder.store.parent(of: folderTab.id), .folder(made.id))
+            let fromFolder = try openFromCommandBar(folder, "n")
+            XCTAssertEqual(today(folder), ["N", "A", "B", "C"], "\(position)")
+            XCTAssertEqual(pinned(folder), ["Folder{F}"], "\(position)")
+            XCTAssertEqual(folder.store.kind(of: fromFolder.id), .today)
 
-            // In a tab group.
+            // In a tab group of Today: it joins the group.
             let group = try make(position)
             let row = try XCTUnwrap(group.store.createTabGroup(name: "Group", containing: [group.b.id, group.c.id]))
             group.model.selectTab(group.b.id)
@@ -138,7 +140,17 @@ final class NewTabPositionShellTests: XCTestCase {
             XCTAssertEqual(today(group), below ? ["A", "(B,N,C)"] : ["A", "(N,B,C)"], "\(position)")
             XCTAssertEqual(group.store.tabGroupID(holding: member.id), row.groupID)
 
-            // In a split: next to it.
+            // The same group pinned: the top of Today.
+            let pinnedGroup = try make(position)
+            let pinnedRow = try XCTUnwrap(pinnedGroup.store.createTabGroup(name: "Group", containing: [pinnedGroup.b.id]))
+            XCTAssertTrue(pinnedGroup.store.moveItem(pinnedRow.id, to: .section(spaceID: pinnedGroup.store.activeSpaceID, section: .pinned), index: 0))
+            pinnedGroup.model.selectTab(pinnedGroup.b.id)
+            let outside = try openFromCommandBar(pinnedGroup, "n")
+            XCTAssertEqual(today(pinnedGroup), ["N", "A", "C"], "\(position)")
+            XCTAssertEqual(pinned(pinnedGroup), ["(B)"], "\(position)")
+            XCTAssertNil(pinnedGroup.store.tabGroupID(holding: outside.id))
+
+            // In a split of Today: next to it.
             let split = try make(position)
             let made2 = try XCTUnwrap(split.store.createSplit(tabIDs: [split.a.id, split.b.id], orientation: .horizontal))
             split.model.selectSplit(made2.id, focusTabID: split.a.id)
@@ -146,6 +158,14 @@ final class NewTabPositionShellTests: XCTestCase {
             XCTAssertEqual(today(split), below ? ["[A|B]", "N", "C"] : ["N", "[A|B]", "C"], "\(position)")
             XCTAssertNil(split.store.paneSplitID(of: beside.id))
         }
+        // At the bottom, from a pinned tab: the bottom of Today.
+        let bottom = try make(.bottom)
+        let p = bottom.store.addTab(kind: .pinned, title: "P", url: url("p"))
+        bottom.model.selectTab(p.id)
+        let last = try openFromCommandBar(bottom, "n")
+        XCTAssertEqual(today(bottom), ["A", "B", "C", "N"])
+        XCTAssertEqual(pinned(bottom), ["P"])
+        XCTAssertEqual(bottom.store.kind(of: last.id), .today)
     }
 
     func testCommandTWithNothingOnShowOpensAtTheTop() throws {
@@ -257,23 +277,33 @@ final class NewTabPositionShellTests: XCTestCase {
             func open(_ f: Fixture, from tab: Tab) {
                 f.model.openLinkInNewTab(url("l"), from: f.model.engineHost.engine(for: tab, profileID: f.model.profileID(for: tab)).pagePrompts)
             }
-            let pin = try make(position)
-            let p = pin.store.addTab(kind: .pinned, title: "P", url: url("p"))
-            open(pin, from: p)
-            XCTAssertEqual(pinned(pin), below ? ["P", "L"] : ["L", "P"], "\(position)")
+            func link(_ f: Fixture) throws -> Tab { try XCTUnwrap(f.store.displayTabs().first { $0.url == url("l") }) }
+            // A pinned tab's page opens a link, on show or behind another tab: a Today tab at
+            // the top, never a pinned one (a page must not add to the list sync keeps).
+            for onShow in [true, false] {
+                let pin = try make(position)
+                let p = pin.store.addTab(kind: .pinned, title: "P", url: url("p"))
+                if onShow { pin.model.selectTab(p.id) }
+                open(pin, from: p)
+                XCTAssertEqual(today(pin), ["L", "A", "B", "C"], "\(position), on show \(onShow)")
+                XCTAssertEqual(pinned(pin), ["P"], "\(position), on show \(onShow)")
+                XCTAssertEqual(pin.store.kind(of: try link(pin).id), .today)
+                XCTAssertNil(try link(pin).savedURL)
+            }
 
             let folder = try make(position)
             let inFolder = folder.store.addTab(kind: .pinned, title: "F", url: url("f"))
             _ = try XCTUnwrap(folder.store.createFolder(title: "Folder", containing: [inFolder.id]))
             open(folder, from: inFolder)
-            XCTAssertEqual(pinned(folder), below ? ["Folder{F,L}"] : ["Folder{L,F}"], "\(position)")
+            XCTAssertEqual(today(folder), ["L", "A", "B", "C"], "\(position)")
+            XCTAssertEqual(pinned(folder), ["Folder{F}"], "\(position)")
+            XCTAssertEqual(folder.store.kind(of: try link(folder).id), .today)
 
             let group = try make(position)
             _ = try XCTUnwrap(group.store.createTabGroup(name: "Group", containing: [group.b.id]))
             open(group, from: group.b)
             XCTAssertEqual(today(group), below ? ["A", "(B,L)", "C"] : ["A", "(L,B)", "C"], "\(position)")
-            let link = try XCTUnwrap(group.store.displayTabs().first { $0.url == url("l") })
-            XCTAssertEqual(group.model.profileID(for: link), group.store.activeProfileID)
+            XCTAssertEqual(group.model.profileID(for: try link(group)), group.store.activeProfileID)
 
             let split = try make(position)
             _ = try XCTUnwrap(split.store.createSplit(tabIDs: [split.b.id, split.c.id], orientation: .horizontal))
@@ -296,15 +326,17 @@ final class NewTabPositionShellTests: XCTestCase {
         let last = bottom.model.openIncomingLinkTab(url("l"), in: bottom.store.activeSpaceID)
         XCTAssertEqual(bottom.store.content(for: bottom.store.activeSpaceID).today.last?.id, last.id)
 
-        // From a pinned tab the link's tab is pinned with no page yet: its pin is the page that comes.
+        // With a pinned tab on show the link's tab is a Today tab at the top, and stays one when its page comes.
         let pin = try make(.belowCurrent)
         let p = pin.store.addTab(kind: .pinned, title: "P", url: url("p"))
         pin.model.selectTab(p.id)
-        let pinnedLink = pin.model.openIncomingLinkTab(url("l"), in: pin.store.activeSpaceID)
-        XCTAssertEqual(pin.store.kind(of: pinnedLink.id), .pinned)
-        pin.model.handleTabNavigationCommit(tabID: pinnedLink.id, url: url("l"), title: "Link")
-        XCTAssertEqual(pin.store.tab(withID: pinnedLink.id)?.savedURL, url("l"))
-        XCTAssertEqual(pin.store.tab(withID: pinnedLink.id)?.isAwayFromSavedURL, false)
+        let fromPin = pin.model.openIncomingLinkTab(url("l"), in: pin.store.activeSpaceID)
+        XCTAssertEqual(pin.store.content(for: pin.store.activeSpaceID).today.first?.id, fromPin.id)
+        XCTAssertEqual(pin.store.kind(of: fromPin.id), .today)
+        pin.model.handleTabNavigationCommit(tabID: fromPin.id, url: url("l"), title: "Link")
+        XCTAssertEqual(pin.store.kind(of: fromPin.id), .today)
+        XCTAssertNil(pin.store.tab(withID: fromPin.id)?.savedURL)
+        XCTAssertEqual(pinned(pin), ["P"])
     }
 
     // MARK: - The setting

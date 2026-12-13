@@ -146,9 +146,6 @@ public final class SidebarStore {
     /// Where `addNewTab` puts a new tab's row (Settings › General › New tabs open). The app
     /// sets it from its own defaults: not persisted here, not in the snapshot, not synced.
     @ObservationIgnored public var newTabPosition: NewTabPosition = .top
-    /// Pinned tabs `addNewTab` made with no page yet: the first address one takes is the one it
-    /// keeps as a pinned tab (`updateTab`), not the blank page it was made with. In memory only.
-    @ObservationIgnored var pinnedTabsAwaitingAddress: Set<Tab.ID> = []
     /// Ad and tracker blocking per profile; a profile without an entry is Off
     /// (`SidebarStore+ContentBlocking.swift`).
     public internal(set) var contentBlockingByProfile: [Profile.ID: ContentBlockingSettings] = [:]
@@ -1045,18 +1042,11 @@ public final class SidebarStore {
     /// and each of those was an `upsertItem` and a save of the sidebar every few minutes on
     /// an idle Mac.
     public func updateTab(_ id: Tab.ID, title: String? = nil, url: URL? = nil) {
-        // A new tab that opened as a pinned tab with no page yet (`addNewTab`): its first page
-        // is the one it is pinned at.
-        let isFirstAddress = url.map { !BlankTab.isBlank($0) && pinnedTabsAwaitingAddress.remove(id) != nil } ?? false
         guard updateTabInStore(id, { tab in
             if let title { tab.title = title }
             if let url {
                 tab.url = url
                 tab.faviconToken = Tab.makeFaviconToken(for: url)
-            }
-            if isFirstAddress, tab.kind == .pinned {
-                tab.savedURL = tab.url
-                tab.savedTitle = tab.title
             }
         }) else { return }
         notifyMutation(.upsertItem(id: id))
