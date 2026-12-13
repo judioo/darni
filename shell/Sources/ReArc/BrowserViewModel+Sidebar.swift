@@ -538,6 +538,15 @@ extension BrowserViewModel {
         return showDroppedTabs(tabs)
     }
 
+    /// Links dropped at a container's first place (the list's own drop area:
+    /// New Tab, the room above a section's first row).
+    @discardableResult
+    func openDroppedURLs(_ urls: [URL], toStartOf destination: SidebarStore.ItemDestination) -> [Tab.ID] {
+        let tabs = makeDroppedTabs(urls)
+        for (index, tab) in tabs.enumerated() { _ = store.moveItem(tab.id, to: destination, index: index) }
+        return showDroppedTabs(tabs)
+    }
+
     private func makeDroppedTabs(_ urls: [URL]) -> [Tab] {
         SidebarURLDrop.tabURLs(from: urls, engine: engineHost.navigationSchemes).map {
             store.addTab(kind: .today, title: SidebarURLDrop.placeholderTitle(for: $0), url: $0)

@@ -13385,6 +13385,79 @@ extension ChromiumSelfTest {
         results.append("(2) the tab \(dragged ? "dragged" : "moved (drag NOTE)") into Pinned saved \(saved.path)?\(saved.query ?? "") "
             + "and shows \"Double-click to rename\"")
 
+        // (2b) + New Tab is a place to drop (owner, 2026-12-13): it is no row's drop target, and a
+        // Today row dragged onto it lands beside it. Heading Today, that is Today's first place;
+        // with New tabs open › At the bottom it sits under Today's rows and that is the last place.
+        do {
+            let positionBefore = model.newTabPosition
+            defer { model.newTabPosition = positionBefore }
+            let one = store.addTab(kind: .today, title: "Lifecycle One", url: URL(string: "\(serverBase)/a")!)
+            let two = store.addTab(kind: .today, title: "Lifecycle Two", url: URL(string: "\(serverBase)/a")!)
+            func todayOrder() -> [UUID] { store.content(for: homeSpace).today.map(\.id) }
+            // The pointer goes down on the row, moves enough for the drag to begin, and only then is
+            // + New Tab looked for: the sidebar's drop areas open as the drag begins and move the rows.
+            func dragOntoNewTab(_ id: UUID) async throws {
+                let row = try XCTUnwrapSelfTest(sidebarRowFrame(id, in: window), "the Today row to drag")
+                let start = NSPoint(x: row.midX, y: row.midY)
+                for _ in 0..<2 {
+                    try postSessionMouse(.mouseMoved, atScreen: start)
+                    try await Task.sleep(nanoseconds: 250_000_000)
+                }
+                try postSessionMouse(.leftMouseDown, atScreen: start)
+                try await Task.sleep(nanoseconds: 150_000_000)
+                var at = start
+                func move(to end: NSPoint, steps: Int) async throws {
+                    for step in 1...steps {
+                        let t = CGFloat(step) / CGFloat(steps)
+                        try postSessionMouse(.leftMouseDragged, atScreen: NSPoint(x: at.x + (end.x - at.x) * t, y: at.y + (end.y - at.y) * t))
+                        try await Task.sleep(nanoseconds: 30_000_000)
+                    }
+                    at = end
+                }
+                try await move(to: NSPoint(x: start.x + 4, y: start.y - 14), steps: 6)
+                try await Task.sleep(nanoseconds: 600_000_000)
+                // Twice: the rows from the drop line on move down as the pointer comes over them.
+                for _ in 0..<2 {
+                    let found = await eventually(timeout: 3) { self.sidebarNewTabRowFrame(in: window) != nil }
+                    guard found, let newTab = sidebarNewTabRowFrame(in: window) else { break }
+                    try await move(to: NSPoint(x: newTab.midX, y: newTab.midY), steps: 16)
+                    try await Task.sleep(nanoseconds: 400_000_000)
+                }
+                try postSessionMouse(.leftMouseUp, atScreen: at)
+                try await Task.sleep(nanoseconds: 300_000_000)
+            }
+            for place in [NewTabPosition.top, .bottom] {
+                model.newTabPosition = place
+                let last = place.showsNewTabRowLast
+                try await wait("both Today rows and + New Tab on screen (\(place.title))", timeout: 5) {
+                    self.sidebarRowFrame(one.id, in: window) != nil && self.sidebarRowFrame(two.id, in: window) != nil
+                        && self.sidebarNewTabRowFrame(in: window) != nil
+                }
+                try await Task.sleep(nanoseconds: 500_000_000)
+                // The one of the two rows that is not already at that end.
+                let before = todayOrder()
+                let dragged = (last ? before.last : before.first) == one.id ? two : one
+                func landed() -> Bool { (last ? todayOrder().last : todayOrder().first) == dragged.id }
+                try await dragOntoNewTab(dragged.id)
+                let byDrag = await eventually(timeout: 3) { landed() }
+                if !byDrag {
+                    // Moved, and somewhere else: the drop went to the wrong place. Not moved: the drag never began.
+                    try check(todayOrder() == before && store.kind(of: dragged.id) == .today,
+                              "a row dropped on + New Tab (\(place.title)) landed elsewhere: Today \(todayOrder().map { store.tab(withID: $0)?.displayTitle ?? "?" }), "
+                                  + "its kind \(String(describing: store.kind(of: dragged.id)))")
+                    log("NOTE the window-server drag onto + New Tab (\(place.title)) did not move the row; making the same drop through the list's own model call")
+                    model.dropDraggedRows(from: dragged.id, at: last ? .sectionEnd(.unpinned) : .sectionStart(.unpinned), in: homeSpace)
+                }
+                try check(landed(), "a row dropped on + New Tab (\(place.title)) is not \(last ? "last" : "first") in Today")
+                let ranks = (last ? Array(todayOrder().suffix(2)) : Array(todayOrder().prefix(2))).compactMap { store.tab(withID: $0)?.sortRank }
+                try check(ranks.count == 2 && ranks[0] < ranks[1], "the ranks beside the dropped row do not say its place: \(ranks)")
+                try check(model.sidebarDrag == nil, "the drag did not end with the drop")
+                results.append("(2b) \(place.title): a Today row \(byDrag ? "dragged" : "moved (drag NOTE)") onto + New Tab landed \(last ? "last" : "first") in Today")
+            }
+            model.deleteTab(one.id)
+            model.deleteTab(two.id)
+        }
+
         // (3) ✕ on the pinned row: it stays, unloaded and dimmed.
         model.selectTab(second.id)
         try await wait("pinned row on screen", timeout: 5) { self.sidebarRowFrame(second.id, in: window) != nil }

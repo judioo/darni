@@ -463,16 +463,24 @@ final class SidebarPlainRowCell: NSView {
     // MARK: Links dragged in from pages and other apps, rows from other windows
 
     /// A drag that reaches a plain row makes every visible row live, so the
-    /// SwiftUI rows' drop targets take the drag from the next move on.
+    /// SwiftUI rows' drop targets take the drag from the next move on. Until
+    /// then, and in the row's margins beside that target, the row is part of
+    /// the list's own drop area: the drag is aimed before or after it by the
+    /// row's midpoint (`SidebarListController.listDragUpdated`).
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
         controller?.noteExternalDrag(sender.draggingPasteboard)
-        return []
+        return controller?.listDragUpdated(sender) ?? []
     }
 
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
         controller?.noteExternalDrag(sender.draggingPasteboard)
-        return []
+        return controller?.listDragUpdated(sender) ?? []
     }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) { controller?.listDragExited() }
+    override func draggingEnded(_ sender: NSDraggingInfo) { controller?.listDragExited() }
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool { controller != nil }
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool { controller?.listDragPerform(sender) ?? false }
 
     // MARK: Accessibility
 

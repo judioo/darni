@@ -74,7 +74,10 @@ struct SidebarListTable: NSViewRepresentable {
         cells.writeDragged = { dragged.wrappedValue = $0 }
         cells.writeDropState = { drop.wrappedValue = $0 }
         if cells.draggedItemID != draggedItemID { cells.draggedItemID = draggedItemID }
-        if cells.dropState != dropState { cells.dropState = dropState }
+        if cells.dropState != dropState {
+            cells.dropState = dropState
+            controller.dropAimChanged()
+        }
         controller.reduceMotion = reduceMotion
         controller.update(spaceID: spaceID, isDragging: draggedItemID != nil, opensDropAreas: opensDropAreas)
     }
@@ -94,10 +97,17 @@ final class SidebarListCellContext {
     var isMini = false
     var draggedItemID: UUID?
     var dropState: SidebarDropState?
+    /// The aim the list's own drop areas gave the drag: a section's end row,
+    /// and every part of the list that is no row's drop target
+    /// (`SidebarListDropArea`). A row's drop target writes `dropState`
+    /// instead; whichever wrote last is the drag's aim.
+    var listAim: SidebarDropAim?
     /// The sidebar's own bindings; the mirrors above follow at once so a
     /// cell sees its write before SwiftUI updates the table.
     @ObservationIgnored var writeDragged: (UUID?) -> Void = { _ in }
     @ObservationIgnored var writeDropState: (SidebarDropState?) -> Void = { _ in }
+    /// The list moves its drop line (`SidebarListController.dropAimChanged`).
+    @ObservationIgnored var onDropAimChange: () -> Void = {}
 
     init(chrome: ThemeChromeColors, window: SidebarWindowID?, pager: SpacePagerController?, colorScheme: ColorScheme, tint: Color) {
         self.chrome = chrome
@@ -117,7 +127,47 @@ final class SidebarListCellContext {
     var dropStateBinding: Binding<SidebarDropState?> {
         Binding(get: { self.dropState }, set: { value in
             self.dropState = value
+            // A row's drop target has the drag now.
+            if value != nil, self.listAim != nil { self.listAim = nil }
             self.writeDropState(value)
+            self.onDropAimChange()
+        })
+    }
+
+    /// The place between two rows the drag is aimed at, if it is aimed at
+    /// one: the list's drop line is there. A drop into a row (a folder, a
+    /// tab group, a split) is the row's own highlight, and no line.
+    var dropAim: SidebarDropAim? {
+        if let listAim { return listAim }
+        guard let dropState else { return nil }
+        switch dropState.position {
+        case .before: return .before(dropState.targetID)
+        case .after: return .after(dropState.targetID)
+        case .atStart: return .firstChild(dropState.targetID)
+        case .into: return nil
+        }
+    }
+
+    /// From the list's own drop areas. No row is the drag's target then.
+    func setListAim(_ aim: SidebarDropAim?) {
+        if listAim != aim { listAim = aim }
+        if aim != nil, dropState != nil {
+            dropState = nil
+            writeDropState(nil)
+        }
+        onDropAimChange()
+    }
+
+    /// Whether a section's end row is the drag's aim, for that row
+    /// (`SectionEndDropZone`). A drag aimed at an empty section's first
+    /// place is aimed at its "Drop here" row too.
+    func sectionEndBinding(_ section: ItemContainerKind.SpaceSection) -> Binding<Bool> {
+        Binding(get: { self.listAim == .sectionEnd(section) || self.listAim == .sectionStart(section) }, set: { targeted in
+            if targeted {
+                self.setListAim(.sectionEnd(section))
+            } else if self.listAim == .sectionEnd(section) {
+                self.setListAim(nil)
+            }
         })
     }
 }
@@ -130,6 +180,15 @@ final class SidebarListController: NSObject, NSTableViewDataSource, NSTableViewD
     let context: SidebarListCellContext
     var reduceMotion = false
     private(set) var rows: [SidebarListRow] = []
+    /// The drop line on show: the place between two rows where the dragged
+    /// rows will land (`SidebarDropLine`); nil when the drag is not aimed at
+    /// one in this list. Kept by `dropAimChanged` (SidebarDropLineView.swift).
+    var dropLine: SidebarDropLine?
+    let dropLineView = SidebarDropLineView()
+    var dropAimPending = false
+    var dropAimGeneration = 0
+    /// For tests: Reduce Motion as if the Mac had it on (or off).
+    var reduceMotionForTesting: Bool?
     private var isDragging = false
     /// The section drop rows are in the list (`SidebarDragLayout`).
     private var opensDropAreas = false
@@ -233,6 +292,11 @@ final class SidebarListController: NSObject, NSTableViewDataSource, NSTableViewD
         emptySpaceClick.delegate = self
         scroll.addGestureRecognizer(emptySpaceClick)
         scroll.emptySpaceMenu = { [weak self] event in self?.emptySpaceMenu(for: event) }
+        // The list's own drop area: every part of it that is no row's drop target.
+        scroll.dropArea = self
+        scroll.registerForDraggedTypes([.string, .URL, .fileURL, SidebarDragPayload.pasteboardType])
+        table.addSubview(dropLineView)
+        context.onDropAimChange = { [weak self] in self?.dropAimChanged() }
         rebuild(animated: false, reloadAll: true)
         trackSelection()
         observeInteraction(scroll)
@@ -482,6 +546,8 @@ final class SidebarListController: NSObject, NSTableViewDataSource, NSTableViewD
                 self.externalDragTimer = nil
                 self.externalDrag = false
                 self.syncPlainCells()
+                // The drag is over: no drop line stays.
+                self.dropAimChanged()
             }
         }
     }
@@ -527,8 +593,21 @@ final class SidebarListController: NSObject, NSTableViewDataSource, NSTableViewD
         self.isDragging = isDragging
         self.opensDropAreas = opensDropAreas
         if spaceChanged { measured = [:] }
+        // The drag is over: whatever it was aimed at last, no line stays. A row's drop
+        // target that was never told the drag ended (let go over nothing, Esc) would
+        // otherwise still name its row when the next drag begins. On the next turn:
+        // this runs inside SwiftUI's own update, which may not write its state.
+        if dragChanged, !isDragging {
+            if context.listAim != nil { context.setListAim(nil) }
+            DispatchQueue.main.async { [context] in
+                if context.draggedItemID == nil, context.dropState != nil { context.dropStateBinding.wrappedValue = nil }
+            }
+        }
         rebuild(animated: false, reloadAll: spaceChanged)
-        if dragChanged { syncPlainCells() }
+        if dragChanged {
+            syncPlainCells()
+            dropAimChanged()
+        }
     }
 
     // MARK: Rows
@@ -570,6 +649,8 @@ final class SidebarListController: NSObject, NSTableViewDataSource, NSTableViewD
             return
         }
         guard !diff.isEmpty || reloadAll else { return }
+        // The line's place is a row index: it is worked out again for the new rows.
+        defer { rowsChangedUnderDropLine() }
         let ids = Set(new.map(\.id))
         measured = measured.filter { ids.contains($0.key) }
         guard !reloadAll, !old.isEmpty, diff.structuralCount <= Self.animatedChangeLimit else {
@@ -681,6 +762,12 @@ final class SidebarListController: NSObject, NSTableViewDataSource, NSTableViewD
         let view = SidebarTableRowView()
         view.identifier = Self.rowViewID
         return view
+    }
+
+    /// A row view comes on show (scrolled in, inserted, reused from another
+    /// row): it takes its place beside the drop line, or none.
+    func tableView(_ tableView: NSTableView, didAdd rowView: NSTableRowView, forRow row: Int) {
+        (rowView as? SidebarTableRowView)?.setGapOffset(dropGapOffset(forRowAt: row), animated: false)
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
@@ -890,6 +977,23 @@ private final class SidebarScrollView: NSScrollView {
     override func menu(for event: NSEvent) -> NSMenu? {
         emptySpaceMenu?(event) ?? super.menu(for: event)
     }
+
+    // MARK: The list's own drop area
+
+    /// AppKit offers a drag to the deepest view registered for it, so a
+    /// row's own drop target, which is inside this view, comes first. What
+    /// reaches here is over the rest of the list: the space header, the
+    /// Today divider, New Tab, the rows' margins, the room under the last
+    /// row. The list aims the drag by where the pointer is
+    /// (`SidebarListController.listDragUpdated`).
+    weak var dropArea: SidebarListController?
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { dropArea?.listDragUpdated(sender) ?? [] }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { dropArea?.listDragUpdated(sender) ?? [] }
+    override func draggingExited(_ sender: NSDraggingInfo?) { dropArea?.listDragExited() }
+    override func draggingEnded(_ sender: NSDraggingInfo) { dropArea?.listDragExited() }
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool { dropArea != nil }
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool { dropArea?.listDragPerform(sender) ?? false }
 }
 
 private final class SidebarTableView: NSTableView {
@@ -900,12 +1004,61 @@ private final class SidebarTableView: NSTableView {
 
 /// A row view with nothing of its own to draw: the SwiftUI row draws its
 /// hover and selected states.
-private final class SidebarTableRowView: NSTableRowView {
+///
+/// While a drag's drop line is above the row, the row's cell is drawn
+/// `gapOffset` lower to make room for the line. The row view itself stays
+/// where the table put it, so the table's own layout, its row rectangles and
+/// the pointer's place among them are the same with and without the line.
+final class SidebarTableRowView: NSTableRowView {
+    /// How far down the row's cell is drawn (`SidebarDropLineMetrics.gap`, or 0).
+    private(set) var gapOffset: CGFloat = 0
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        // The cell is drawn past the row's lower edge while the line is above it.
+        clipsToBounds = false
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
     override func drawSelection(in dirtyRect: NSRect) {}
     override func drawBackground(in dirtyRect: NSRect) {}
     override var isEmphasized: Bool {
         get { false }
         set {}
+    }
+
+    private var cell: NSView? { numberOfColumns > 0 ? view(atColumn: 0) as? NSView : nil }
+
+    /// The cell's place in the row for `gapOffset`.
+    private func cellOrigin(_ cell: NSView) -> NSPoint {
+        NSPoint(x: cell.frame.origin.x, y: isFlipped ? gapOffset : -gapOffset)
+    }
+
+    /// Animated: the cell goes to its new place on the sidebar's spring. Not
+    /// animated: it is there at once, and a move still running ends.
+    func setGapOffset(_ offset: CGFloat, animated: Bool) {
+        guard offset != gapOffset || !animated else { return }
+        gapOffset = offset
+        guard let cell else { return }
+        SidebarDropSpring.move(cell, to: cellOrigin(cell), animated: animated)
+    }
+
+    /// A row that comes on show under the line gets its cell after its offset.
+    override func didAddSubview(_ subview: NSView) {
+        super.didAddSubview(subview)
+        if gapOffset != 0 { needsLayout = true }
+    }
+
+    /// The table lays the cell out at the row's top: it goes back to its
+    /// place beside the line. A move still running goes on, since it is
+    /// drawn relative to that place.
+    override func layout() {
+        super.layout()
+        guard let cell else { return }
+        let origin = cellOrigin(cell)
+        if cell.frame.origin != origin { cell.setFrameOrigin(origin) }
     }
 }
 
@@ -1014,7 +1167,8 @@ struct SidebarListCell: View {
                 model: model,
                 draggedItemID: context.draggedBinding,
                 dropState: context.dropStateBinding,
-                miniSymbol: section == .pinned ? "pin" : "pin.slash"
+                miniSymbol: section == .pinned ? "pin" : "pin.slash",
+                listAim: context.sectionEndBinding(section)
             )
         }
     }
