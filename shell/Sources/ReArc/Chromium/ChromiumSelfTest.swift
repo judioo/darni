@@ -7589,10 +7589,31 @@ extension ChromiumSelfTest {
         let kept = manager.rows.filter { $0.stackID == TaskManagerRows.browserStackID && $0.title.hasPrefix("Renderer kept after unload: ") }
         log("task manager: renderers kept after unload in Darni's stack: \(kept.map(\.title))")
         // The blank pages kept for Peek and Little Darni are Darni's: no tab row without a State.
+        // A blank page has a process only when Chromium had a warm renderer to give it. Chromium
+        // 159's test settings kept two extra ones (MultipleSpareRPHs); Chromium 160 has no such
+        // setting, and the first self-test on it found both pages without a process (2026-12-13).
+        // With a process the page is listed in Darni's stack as "Spare page: …"; with none there
+        // is nothing to list. Either way it is never a tab's row (the State check below).
         model.engineHost.prepareTransientEngines(profileID: store.activeProfileID)
-        try await wait("the spare pages listed in Darni's stack", timeout: 10) {
-            manager.rows.contains { $0.stackID == TaskManagerRows.browserStackID && $0.title.hasPrefix("Spare page: ") }
+        let spareTabIDs = Set(model.engineHost.spareEngines.compactMap { ($0.engine as? ChromiumEngine)?.tabID })
+        try check(spareTabIDs.count == 2 && !spareTabIDs.contains(0), "the spare pages' engine tabs: \(spareTabIDs) of \(model.engineHost.spares)")
+        func spareProcesses() -> [Int32] { manager.groups.filter { !spareTabIDs.isDisjoint(with: $0.tabIDs) }.map(\.pid) }
+        func spareRows() -> [TaskManagerRow] {
+            manager.rows.filter { $0.stackID == TaskManagerRows.browserStackID && $0.title.hasPrefix("Spare page: ") }
         }
+        // The window reads once a second: three readings with no process holding a spare page settle it.
+        let sparesLookedFrom = Date()
+        try await wait("the spare pages listed in Darni's stack, or no process holding one", timeout: 10) {
+            !spareRows().isEmpty || (spareProcesses().isEmpty && Date().timeIntervalSince(sparesLookedFrom) > 3)
+        }
+        if spareProcesses().isEmpty {
+            try check(spareRows().isEmpty, "a Spare page row with no process holding a spare page: \(rows())")
+            log("task manager: the spare pages (engine tabs \(spareTabIDs.sorted())) have no process yet, so Darni's stack lists none")
+        } else {
+            log("task manager: spare pages in Darni's stack: \(spareRows().map { "\($0.pids) \($0.title)" })")
+        }
+        try check(!manager.rows.contains { row in row.stackID != TaskManagerRows.browserStackID && row.engineTabID.map(spareTabIDs.contains) == true },
+                  "a spare page is listed outside Darni's stack: \(rows())")
         // A page nothing of Darni's holds any more (this run keeps some engines of its own alive: the
         // engine-only steps' page, a dismissed Peek's, a closed Little Darni window's) is Darni's too.
         let leftovers = manager.rows.filter { $0.stackID == TaskManagerRows.browserStackID && $0.title.hasPrefix("Leftover page: ") }
