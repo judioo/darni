@@ -3,6 +3,17 @@ import XCTest
 @testable import ReArc
 @testable import SidebarModel
 
+/// Stands in for the network a suggest request would use: it records the
+/// address asked for and answers nothing.
+private final class RecordingSuggestFetcher: SuggestFetching {
+    private final class Fetch: SuggestFetch { func cancel() {} }
+    var urls: [URL] = []
+    func fetch(_ url: URL, completion: @escaping (SuggestAnswer?) -> Void) -> SuggestFetch {
+        urls.append(url)
+        return Fetch()
+    }
+}
+
 /// Return acts on exactly what was typed (owner's report, 2026-12-13): the
 /// shell's side of `CommandBarSearchFirstTests`. The field holds the typed
 /// text and nothing else, the first row is the highlighted one, and Return
@@ -26,7 +37,8 @@ final class CommandBarSearchFirstShellTests: XCTestCase {
 
     /// The owner's sidebar: a tab on screen, a tab on Instagram in another
     /// space ("Imara"), and Instagram visited often.
-    private func make() -> Made {
+    /// With `fetcher`, the profile's "Search suggestions" switch is on and suggest requests go to it.
+    private func make(suggestionsTo fetcher: RecordingSuggestFetcher? = nil) -> Made {
         let store = SidebarStore(spaces: [Space(name: "Main", sortRank: "a")])
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("darni-search-first-\(UUID().uuidString)")
         let model = BrowserViewModel(store: store, persistence: SidebarFilePersistence(fileURL: directory.appendingPathComponent("sidebar.json")),
@@ -37,10 +49,19 @@ final class CommandBarSearchFirstShellTests: XCTestCase {
             engines.append(engine)
             return engine
         }
-        let services = WebKitCommandBarServices(defaults: UserDefaults(suiteName: "darni-search-first-\(UUID())")!)
-        model.commandBarServices = services
-        // Nobody is asked for suggestions: nothing typed here leaves the process.
-        model.searchSuggestionsHeld = true
+        let defaults = UserDefaults(suiteName: "darni-search-first-\(UUID())")!
+        model.externalLinkDefaults = defaults
+        if let fetcher {
+            // As shipped: the shell's own address rules, and suggestions asked of the stand-in.
+            model.engineHost.navigationSchemesForTesting = NavigationURLPolicy.EngineSchemes.chromium.union([.dailyWebUI, .creditsWebUI])
+            model.commandBarServices = WebKitCommandBarServices(defaults: defaults, fetcher: fetcher, debounce: 0)
+            model.searchSuggestionsPreference = SearchSuggestionsPreference()
+            model.setAsksForSearchSuggestions(true, in: store.activeProfileID)
+        } else {
+            model.commandBarServices = WebKitCommandBarServices(defaults: defaults)
+            // Nobody is asked for suggestions: nothing typed here leaves the process.
+            model.searchSuggestionsHeld = true
+        }
         // The tabs come after the stand-in engines are in place: none of them gets a real one.
         let imara = store.addSpace(name: "Imara", profileID: store.activeProfileID)
         let elsewhere = store.addTab(kind: .pinned, title: "SANNE Official", url: URL(string: "https://www.instagram.com/sanne.official/")!, in: imara.id)
@@ -171,6 +192,163 @@ final class CommandBarSearchFirstShellTests: XCTestCase {
         XCTAssertEqual(model.store.selectedTabID, made.shown.id, "⌘L's search opens in the tab")
         XCTAssertEqual(model.store.selectedTab?.url, search)
         XCTAssertEqual(loads(made), before + [search], "one more page asked for: the search")
+    }
+
+    // MARK: An address Darni does not open (security CB-01)
+
+    /// Addresses with a scheme Darni refuses. They can carry a local path, a
+    /// user name or a page's content, so they are never searched for unless
+    /// the person picks the search.
+    private let refused = [
+        "chrome://flags",
+        "javascript:alert(document.cookie)",
+        "view-source:javascript:alert(1)",
+        "about:config",
+        "mailto:someone@example.com",
+        "ftp://files.example/Users/someone/Documents/contract.pdf",
+        "smb://nas/Users/someone/Documents",
+    ]
+
+    func testReturnOnARefusedAddressOpensNothingAndAsksNobody() throws {
+        let fetcher = RecordingSuggestFetcher()
+        let made = make(suggestionsTo: fetcher)
+        let model = made.model
+        let tabs = model.store.displayTabs().map(\.id)
+
+        // The stand-in does record a request: typed words are asked for suggestions.
+        model.newTab()
+        model.commandBarText = "red pandas"
+        model.commandBarAfterCommit.flush()
+        XCTAssertEqual(fetcher.urls.map(\.absoluteString), ["https://duckduckgo.com/ac/?q=red%20pandas&type=list"])
+        model.dismissCommandBar()
+        fetcher.urls = []
+
+        for typed in refused {
+            for route in CommandBarRoute.allCases {
+                model.newTab()
+                model.commandBarText = typed
+                model.commandBarAfterCommit.flush()
+                XCTAssertEqual(model.commandBarHighlightedIndex, 0)
+                let first = try XCTUnwrap(model.commandBarResults.first, typed)
+                XCTAssertEqual(first.kind, .refused, "\(typed): the selected row is not a search")
+                XCTAssertNil(first.destinationURL, typed)
+
+                model.submitCommandBar(route: route)
+
+                XCTAssertEqual(loads(made), made.loadedAtStart, "\(typed) \(route): no page was asked for")
+                XCTAssertEqual(model.store.displayTabs().map(\.id), tabs, "\(typed) \(route): no tab was opened")
+                XCTAssertEqual(model.store.selectedTabID, made.shown.id, typed)
+                XCTAssertTrue(model.store.littleArcWindows.isEmpty, "\(typed) \(route): no Little Darni window")
+                XCTAssertNil(model.peekSession, typed)
+                XCTAssertTrue(fetcher.urls.isEmpty, "\(typed) \(route): the text was sent for suggestions: \(fetcher.urls)")
+                XCTAssertTrue(model.isCommandBarPresented, "\(typed): the bar stays, for the text to be changed")
+                XCTAssertEqual(model.commandBarText, typed)
+                model.dismissCommandBar()
+            }
+        }
+    }
+
+    func testPickingTheSearchUnderARefusedAddressDoesSearch() throws {
+        for typed in refused {
+            let made = make(suggestionsTo: RecordingSuggestFetcher())
+            let model = made.model
+            model.newTab()
+            model.commandBarText = typed
+            let rows = model.commandBarResults
+            XCTAssertEqual(rows.prefix(2).map(\.kind), [.refused, .search], typed)
+            let search = try XCTUnwrap(model.searchProvider.searchURL(for: typed))
+            XCTAssertEqual(rows[1].destinationURL, search)
+            XCTAssertEqual(rows[1].title, "Search \(model.searchProvider.name) for “\(typed)”")
+
+            // ↓ is the person's choice; Return then searches.
+            model.moveCommandBarHighlight(by: 1)
+            XCTAssertEqual(model.commandBarHighlightedIndex, 1)
+            model.submitCommandBar()
+            XCTAssertFalse(model.isCommandBarPresented)
+            XCTAssertEqual(loads(made), made.loadedAtStart + [search], "\(typed): the search, because it was picked")
+            XCTAssertEqual(model.store.selectedTab?.url, search)
+        }
+    }
+
+    /// The same schemes where Darni does open the address: Return opens it
+    /// in the tab, as it always did, and it is not sent anywhere else. So is
+    /// a path on this Mac.
+    func testAnAddressDarniOpensIsOpenedAndNeverSearchedFor() throws {
+        let cases = [
+            ("file:///Users/someone/Documents/contract.pdf", "file:///Users/someone/Documents/contract.pdf"),
+            ("/Users/someone/Documents/contract.pdf", "file:///Users/someone/Documents/contract.pdf"),
+            ("data:text/html,private-note", "data:text/html,private-note"),
+            ("view-source:https://bank.example/account?id=42", "view-source:https://bank.example/account?id=42"),
+            ("chrome://settings/privacy", "chrome://settings/privacy"),
+        ]
+        for (typed, opens) in cases {
+            let fetcher = RecordingSuggestFetcher()
+            let made = make(suggestionsTo: fetcher)
+            let model = made.model
+            model.newTab()
+            model.commandBarText = typed
+            model.commandBarAfterCommit.flush()
+            let rows = model.commandBarResults
+            XCTAssertEqual(rows.first?.kind, .openURL, typed)
+            XCTAssertFalse(rows.contains { $0.kind == .search || $0.kind == .refused }, "\(typed): no search is offered")
+            model.submitCommandBar()
+            XCTAssertEqual(loads(made).map(\.absoluteString), made.loadedAtStart.map(\.absoluteString) + [opens], "\(typed): its own address, once")
+            XCTAssertTrue(fetcher.urls.isEmpty, "\(typed): nothing was sent for suggestions: \(fetcher.urls)")
+        }
+    }
+
+    func testAPrivateWindowAndLittleDarniKeepTheirRefusal() throws {
+        for typed in refused {
+            let engine = Engine(url: URL(string: "about:blank")!)
+            let window = PrivateWindowModel(session: UUID(), parentProfileID: UUID(), engine: engine)
+            window.addressText = typed
+            window.submitAddress(schemes: NavigationURLPolicy.EngineSchemes.chromium.union(.dailyWebUI), provider: .google)
+            XCTAssertNotNil(window.addressError, "\(typed): the field says so")
+            XCTAssertEqual(engine.loads, [], "\(typed): nothing is loaded and nothing is searched")
+        }
+        let made = make(suggestionsTo: RecordingSuggestFetcher())
+        let record = made.model.openBlankLittleArc()
+        for typed in refused {
+            XCTAssertFalse(made.model.navigateLittleArc(record.id, to: typed), typed)
+            XCTAssertEqual(made.model.store.littleArcWindow(withID: record.id)?.url.absoluteString, "about:blank", typed)
+        }
+        XCTAssertEqual(loads(made), made.loadedAtStart, "nothing was loaded and nothing was searched")
+    }
+
+    // MARK: Return with no rows
+
+    /// The bar has no rows for a ">" command nothing matches. Return then
+    /// asks the same rule the first row asks (`commandBarTypedDestination`),
+    /// so a refused address is refused there too.
+    func testReturnWithNoRowsAsksTheSameRuleAsTheFirstRow() throws {
+        let made = make(suggestionsTo: RecordingSuggestFetcher())
+        let model = made.model
+        model.newTab()
+
+        model.commandBarText = "inst"
+        XCTAssertEqual(model.commandBarTypedDestination, .search(try XCTUnwrap(model.searchProvider.searchURL(for: "inst"))))
+        XCTAssertEqual(model.commandBarTypedDestination.destinationURL, model.commandBarResults.first?.destinationURL, "the row's own answer")
+        model.commandBarLive = CommandBarLiveResults(query: "inst", classification: .url(URL(string: "https://www.instagram.com/")!))
+        XCTAssertEqual(model.commandBarTypedDestination.destinationURL, model.searchProvider.searchURL(for: "inst"), "the engine's completion is not taken")
+        model.commandBarText = "instagram.com"
+        XCTAssertEqual(model.commandBarTypedDestination, .address(URL(string: "https://instagram.com")!))
+        model.commandBarText = ""
+        XCTAssertEqual(model.commandBarTypedDestination, .nothing)
+        for typed in refused {
+            model.commandBarText = typed
+            XCTAssertEqual(model.commandBarTypedDestination.refusedScheme, URLEntry.scheme(of: typed), "\(typed) is refused, never a search")
+            XCTAssertNil(model.commandBarTypedDestination.destinationURL, typed)
+            // An engine that called it a search changes nothing.
+            model.commandBarLive = CommandBarLiveResults(query: typed, classification: model.searchProvider.searchURL(for: typed).map(InputClassification.search))
+            XCTAssertNil(model.commandBarTypedDestination.destinationURL, typed)
+        }
+
+        // A command nothing matches: no rows, and Return searches for the text, as before.
+        model.commandBarText = ">zzqqxx no such command"
+        XCTAssertTrue(model.commandBarResults.isEmpty)
+        let search = try XCTUnwrap(model.searchProvider.searchURL(for: ">zzqqxx no such command"))
+        model.submitCommandBar()
+        XCTAssertEqual(loads(made), made.loadedAtStart + [search])
     }
 
     // MARK: The engine's answer

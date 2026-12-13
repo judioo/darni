@@ -157,14 +157,107 @@ final class CommandBarSearchFirstTests: XCTestCase {
         XCTAssertFalse(URLEntry.isTyped(url("about:blank"), as: "about"))
     }
 
-    func testAnAddressDarniRefusesIsSearchedForNotReplaced() {
+    // MARK: An address Darni does not open (security CB-01)
+
+    /// Text with a scheme is an address. One Darni refuses is never a search
+    /// by default: it can carry a local path, a user name or a page's
+    /// content. Its first row says so and has nowhere to go; the search is
+    /// the row under it, for the person to choose.
+    func testARefusedAddressLeadsWithARowThatGoesNowhere() {
         let (store, _, history) = ownerStore()
-        for typed in ["chrome://flags", "javascript:alert(1)", "chrome://glic"] {
-            XCTAssertNil(URLEntry.resolve(typed, engine: .chromium), "\(typed) opens nothing")
-            let results = CommandBarSearch.results(for: typed, in: store, navigationSchemes: .chromium, history: history, now: now)
-            XCTAssertEqual(results.first?.kind, .search, "\(typed): the typed text still has the first row")
-            XCTAssertEqual(results.first?.destinationURL?.host(), "duckduckgo.com")
-            XCTAssertFalse(results.contains { $0.destinationURL?.scheme == "chrome" || $0.destinationURL?.scheme == "javascript" })
+        let refused: [(typed: String, engine: NavigationURLPolicy.EngineSchemes, says: String)] = [
+            ("chrome://flags", .chromium, "Darni doesn't open this chrome address"),
+            ("chrome://glic", .chromium, "Darni doesn't open this chrome address"),
+            ("chrome://settings", [], "Darni doesn't open this chrome address"),
+            ("javascript:alert(document.cookie)", .chromium, "Darni doesn't open javascript addresses"),
+            ("JavaScript:void(0)", [], "Darni doesn't open javascript addresses"),
+            ("view-source:https://bank.example/account?id=42", [], "Darni doesn't open this view-source address"),
+            ("view-source:javascript:alert(1)", .chromium, "Darni doesn't open this view-source address"),
+            ("about:config", .chromium, "Darni doesn't open this about address"),
+            ("mailto:someone@example.com", .chromium, "Darni doesn't open mailto addresses"),
+            ("tel:+971501234567", .chromium, "Darni doesn't open tel addresses"),
+            ("ftp://files.example/Users/someone/contract.pdf", .chromium, "Darni doesn't open ftp addresses"),
+            ("chrome-untrusted://glic/", .chromium, "Darni doesn't open chrome-untrusted addresses"),
+            ("smb://nas/Users/someone/Documents", .chromium, "Darni doesn't open smb addresses"),
+        ]
+        for (typed, engine, says) in refused {
+            XCTAssertNil(URLEntry.resolve(typed, engine: engine), "\(typed) opens nothing")
+            let search = SearchProvider.duckDuckGo.searchURL(for: typed)
+            // Whatever the engine says of it, a search or an address the shell refuses.
+            let lives: [CommandBarLiveResults?] = [nil, CommandBarLiveResults(query: typed, classification: search.map(InputClassification.search)),
+                                                   CommandBarLiveResults(query: typed, classification: URL(string: typed).map(InputClassification.url))]
+            for live in lives {
+                let results = CommandBarSearch.results(for: typed, in: store, navigationSchemes: engine, history: history, live: live, now: now)
+                let first = results.first
+                XCTAssertEqual(first?.kind, .refused, "\(typed): the first row is not a search")
+                XCTAssertEqual(first?.title, says, typed)
+                XCTAssertNil(first?.destinationURL, "\(typed): Return on it has nowhere to go")
+                XCTAssertNil(first?.tabID)
+                XCTAssertNil(first?.commandAction)
+                XCTAssertEqual(CommandBarSearch.rowActions(for: first!), [], "and nothing to copy")
+                XCTAssertEqual(results.dropFirst().first?.kind, .search, "\(typed): the search is the row below")
+                XCTAssertEqual(results.dropFirst().first?.destinationURL, search, "for the person to choose")
+                XCTAssertEqual(results.filter { $0.kind == .search || $0.kind == .refused }.count, 2)
+                XCTAssertFalse(results.contains { $0.destinationURL.map { !NavigationURLPolicy.allows($0, engine: engine) } == true },
+                               "\(typed): no row opens a refused address")
+            }
+        }
+    }
+
+    func testAnAddressWithASchemeDarniOpensIsNeverASearch() {
+        let (store, _, history) = ownerStore()
+        for typed in ["file:///Users/someone/Documents/contract.pdf", "file:/Users/someone/Documents/contract.pdf",
+                      "data:text/html,private-note", "https:/intranet.example/payroll?id=7", "about:blank",
+                      "view-source:https://bank.example/account?id=42", "chrome://settings/privacy"] {
+            // The engine calling it a search changes nothing: text with a scheme is the shell's to open or refuse.
+            let search = SearchProvider.duckDuckGo.searchURL(for: typed)
+            for live in [nil, CommandBarLiveResults(query: typed, classification: search.map(InputClassification.search))] {
+                let results = CommandBarSearch.results(for: typed, in: store, navigationSchemes: .chromium, history: history, live: live, now: now)
+                XCTAssertEqual(results.first?.kind, .openURL, typed)
+                XCTAssertEqual(results.first?.destinationURL?.scheme, URLEntry.scheme(of: typed), typed)
+                XCTAssertFalse(results.contains { $0.kind == .search || $0.kind == .refused }, "\(typed): no search is offered for an address")
+            }
+        }
+    }
+
+    func testAPathOnThisMacIsItsFileAddressAndNeverASearch() {
+        let store = SidebarStore(spaces: [Space(name: "Main", sortRank: "a")])
+        let cases: [(typed: String, opens: String)] = [
+            ("/Users/someone/Documents/contract.pdf", "file:///Users/someone/Documents/contract.pdf"),
+            ("/Users/someone/Documents/", "file:///Users/someone/Documents/"),
+            ("/Users/someone/My Notes/plan 2027.txt", "file:///Users/someone/My%20Notes/plan%202027.txt"),
+            ("/etc/hosts", "file:///etc/hosts"),
+        ]
+        for (typed, opens) in cases {
+            XCTAssertEqual(URLEntry.resolve(typed)?.absoluteString, opens, typed)
+            let results = CommandBarSearch.results(for: typed, in: store, now: now)
+            XCTAssertEqual(results.first?.kind, .openURL, typed)
+            XCTAssertEqual(results.first?.destinationURL?.absoluteString, opens, typed)
+            XCTAssertFalse(results.contains { $0.kind == .search }, "\(typed): a path is not words for a search engine")
+        }
+        XCTAssertEqual(CommandBarSearch.results(for: "/etc/hosts", in: store, now: now).first?.title, "Open /etc/hosts")
+        let home = URLEntry.resolve("~/Documents/contract.pdf")
+        XCTAssertEqual(home?.scheme, "file")
+        XCTAssertEqual(home?.path, NSHomeDirectory() + "/Documents/contract.pdf")
+        XCTAssertEqual(URLEntry.resolve("~")?.path, NSHomeDirectory())
+        // And it is not sent for suggestions as it is typed, dotted or not.
+        for typed in ["/Users/someone/Documents", "/Users/someone/Documents/contract.pdf", "~/Desktop/plans", "/Us"] {
+            XCTAssertFalse(SearchSuggestionRules.isSendable(typed), typed)
+        }
+        XCTAssertTrue(SearchSuggestionRules.isSendable("users and documents"))
+        // A tilde or a slash inside words is still words.
+        XCTAssertEqual(URLEntry.resolve("~approx 5")?.host(), "duckduckgo.com")
+        XCTAssertEqual(URLEntry.resolve("either/or")?.host(), "duckduckgo.com")
+    }
+
+    func testWhatCountsAsAScheme() {
+        for (typed, scheme) in [("https://example.com", "https"), ("HTTPS:/example.com", "https"), ("  file:///a  ", "file"),
+                                ("javascript:1", "javascript"), ("x-custom://thing", "x-custom"), ("tel:5551234", "tel")] {
+            XCTAssertEqual(URLEntry.scheme(of: typed), scheme, typed)
+        }
+        for typed in ["localhost:3000", "nas:8080/files", "note: buy milk", "site:example.com swift", "define:serendipity", "C:\\Users\\x",
+                      "example.com", ":colon", "3:30 pm", "inst", ""] {
+            XCTAssertNil(URLEntry.scheme(of: typed), typed)
         }
     }
 
@@ -250,10 +343,15 @@ final class CommandBarSearchFirstTests: XCTestCase {
         XCTAssertEqual(kind("localhost:99999"), "search")
         XCTAssertEqual(kind("256.1.1.1"), "search")
         XCTAssertEqual(kind("nas:port"), "search")
-        // Addresses the shell refuses are nothing here (the command bar searches for them).
+        // Addresses the shell refuses are nothing here, never a search (the command bar's first row says so).
         XCTAssertEqual(kind("chrome://settings"), "nothing")
         XCTAssertEqual(kind("chrome://flags", engine: .chromium), "nothing")
         XCTAssertEqual(kind("javascript:alert(1)"), "nothing")
+        XCTAssertEqual(kind("tel:5551234"), "nothing")
+        XCTAssertEqual(kind("ftp://files.example/a"), "nothing")
+        // A known scheme written without its slashes is still that scheme, and a path is a file.
+        XCTAssertEqual(kind("https:/example.com/a"), "open https:/example.com/a")
+        XCTAssertEqual(kind("/etc/hosts"), "open file:///etc/hosts")
         XCTAssertEqual(kind(""), "nothing")
         XCTAssertEqual(kind("   "), "nothing")
         // `resolve` is the same rule's address.

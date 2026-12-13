@@ -56,6 +56,22 @@ extension BrowserViewModel {
         return commandBarCompletion.map(CommandBarSearch.completionID)
     }
 
+    // MARK: - The typed text
+
+    /// What the typed text is, by the first row's own rule and the engine's
+    /// answer for this text (`CommandBarSearch.typedDestination`): what
+    /// Return does when the bar has no rows, and what Instant Links asks.
+    /// A refused address is `refused` here too, never a search (security CB-01).
+    ///
+    /// The URL prompts (Peek at URL…, a Little Darni window) do not ask
+    /// here. They want an address or "Enter a valid URL", so they stay on
+    /// `URLEntry.resolve`.
+    var commandBarTypedDestination: CommandBarSearch.TypedText {
+        let live = commandBarLive.flatMap { $0.applies(to: commandBarText) ? $0 : nil }
+        return CommandBarSearch.typedDestination(commandBarText, classification: live?.classification,
+                                                 engine: engineHost.navigationSchemes, provider: searchProvider)
+    }
+
     // MARK: - Routing
 
     /// Opens a command-bar page where `route` says, then closes the bar.

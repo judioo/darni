@@ -420,7 +420,7 @@ struct CommandBarResultRow: View, Equatable {
     /// The row's tooltip: what each modifier with Return does. With Instant
     /// Links, ⇧↩ on a search opens its top result instead of Little ReArc.
     static func modifierHelp(for kind: CommandBarSearch.ResultKind, instantLinks: Bool) -> String {
-        guard kind != .command else { return "" }
+        guard kind != .command, kind != .refused else { return "" }
         let shift = instantLinks && (kind == .search || kind == .suggestion) ? "⇧↩ Top Result" : "⇧↩ Little Darni"
         return "↩ Open · ⌘↩ New Tab · ⌥↩ Split View · \(shift)"
     }
@@ -461,11 +461,7 @@ struct CommandBarResultRow: View, Equatable {
             }
             if tabCompletes {
                 // The field's own Tab keycap ("Search …  Tab"), on the row Tab takes.
-                Text("Tab")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(isHighlighted ? primary : secondary)
-                    .frame(width: 31, height: 24)
-                    .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(keycapFill))
+                CommandBarKeycap(title: "Tab", size: .tab, ink: isHighlighted ? primary : secondary, fill: keycapFill)
                     .padding(.leading, 8)
                     .accessibilityLabel("Press Tab to put \(result.title) in the field")
             }
@@ -517,13 +513,7 @@ struct CommandBarResultRow: View, Equatable {
     private func shortcutHint(_ hint: CommandBarShortcutHint, primary: Color, secondary: Color) -> some View {
         switch hint {
         case .keys(let keys):
-            Text(keys)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(isHighlighted ? primary : secondary)
-                .padding(.horizontal, 7)
-                .frame(minWidth: 24, minHeight: 22)
-                .background(RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .fill(keycapFill))
+            CommandBarKeycap(title: keys, size: .keys, ink: isHighlighted ? primary : secondary, fill: keycapFill)
                 .padding(.leading, 8)
                 .fixedSize()
                 .accessibilityLabel(hint.accessibilityText)
@@ -581,6 +571,7 @@ struct CommandBarResultRow: View, Equatable {
         case .suggestion: return "magnifyingglass"
         case .search: return "magnifyingglass"
         case .command: return "command"
+        case .refused: return "nosign"
         }
     }
 }
@@ -669,11 +660,8 @@ private struct TabToSearchHint: View {
                 .font(.system(size: CommandBarOverlay.rowFontSize))
                 .foregroundStyle(Color(CommandBarInk.secondaryText(dark: dark)))
                 .lineLimit(1)
-            Text("Tab")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(Color(CommandBarInk.primaryText(dark: dark)).opacity(0.75))
-                .frame(width: 31, height: 24)
-                .background(Color(CommandBarInk.keycap(dark: dark)), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+            CommandBarKeycap(title: "Tab", size: .tab, ink: CommandBarKeycap.restingInk(dark: dark),
+                             fill: Color(CommandBarInk.keycap(dark: dark)))
         }
         .fixedSize()
         .contentShape(Rectangle())

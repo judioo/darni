@@ -23,12 +23,6 @@ public enum InputClassification: Equatable, Sendable {
         case .url(let url), .search(let url): return url
         }
     }
-
-    /// The address, when the text is one; nil for a search.
-    public var address: URL? {
-        if case .url(let url) = self { return url }
-        return nil
-    }
 }
 
 /// Engine or network results for one command-bar query, merged into the
@@ -145,7 +139,7 @@ extension CommandBarSearch {
             return result.destinationURL == nil ? [] : [.copyURL]
         case .command:
             return result.shortcutID == nil ? [] : [.setShortcut]
-        case .search:
+        case .search, .refused:
             return []
         }
     }

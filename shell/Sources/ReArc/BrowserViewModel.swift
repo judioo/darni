@@ -2389,6 +2389,7 @@ final class BrowserViewModel {
         }
         if commandBarURLIntent == .peek, submitCopiedLinkPeek() { return }
         if let intent = commandBarURLIntent {
+            // A prompt wants an address, or to say there is none: `resolve`, not `commandBarTypedDestination`.
             guard let url = URLEntry.resolve(commandBarText, engine: engineHost.navigationSchemes, provider: searchProvider) else {
                 commandBarError = "Enter a valid URL"
                 return
@@ -2443,15 +2444,26 @@ final class BrowserViewModel {
                     routeCommandBar(to: url, route)
                     return
                 }
+            case .refused:
+                // An address Darni does not open, and the row says so: nothing is opened and
+                // nothing is sent anywhere (security CB-01). The search for the text is the
+                // row below, for the person to move to. The bar stays, for the text to be changed.
+                return
             }
         }
 
-        guard let url = URLEntry.resolve(commandBarText, engine: engineHost.navigationSchemes, provider: searchProvider) else {
-            dismissCommandBar()
+        // No rows (nothing typed, or a ">" command nothing matches): the typed text itself,
+        // by the rule its row would have had.
+        switch commandBarTypedDestination {
+        case .address(let url), .search(let url):
+            routeCommandBar(to: url, route)
+            if route == .current { loadSelectedIfNeeded() }
+        case .refused:
+            // Never a search (security CB-01). The bar stays, for the text to be changed.
             return
+        case .nothing:
+            dismissCommandBar()
         }
-        routeCommandBar(to: url, route)
-        if route == .current { loadSelectedIfNeeded() }
     }
 
     /// Opens a Chromium-owned page (settings, version, history, downloads,

@@ -130,28 +130,14 @@ struct CommandBarTabGroupsSection: View {
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(secondary)
             }
-            CommandBarKeycap(title: choosing ? "↩" : "Tab", dark: dark)
+            CommandBarKeycap(title: choosing ? "↩" : "Tab", size: .hint, fontSize: 11, cornerRadius: 4,
+                             ink: CommandBarKeycap.restingInk(dark: dark), fill: Color(CommandBarInk.keycap(dark: dark)))
                 .darniHelp(choosing ? "Return adds the group. The arrow keys move between groups, Esc goes back to the field."
                                : "Press Tab to choose a group with the keyboard")
                 .accessibilityHidden(true)
         }
         .padding(.horizontal, CommandBarTabGroupsMetrics.sideInset + 2)
         .frame(height: CommandBarTabGroupsMetrics.headerHeight, alignment: .bottom)
-    }
-}
-
-/// A key's cap in the bar's hints ("Tab", "↩").
-private struct CommandBarKeycap: View {
-    let title: String
-    let dark: Bool
-
-    var body: some View {
-        Text(title)
-            .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(Color(CommandBarInk.primaryText(dark: dark)).opacity(0.75))
-            .padding(.horizontal, 6)
-            .frame(minWidth: 22, minHeight: 18)
-            .background(Color(CommandBarInk.keycap(dark: dark)), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
     }
 }
 

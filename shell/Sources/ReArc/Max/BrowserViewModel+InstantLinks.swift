@@ -17,14 +17,14 @@ extension BrowserViewModel {
         let results = commandBarResults
         guard !results.isEmpty else {
             // No rows: what Return would open is a search, not an address.
-            return URLEntry.resolve(typed, engine: engineHost.navigationSchemes, provider: searchProvider) == searchProvider.searchURL(for: typed)
-                ? typed : nil
+            if case .search = commandBarTypedDestination { return typed }
+            return nil
         }
         let choice = results[min(max(commandBarHighlightedIndex, 0), results.count - 1)]
         switch choice.kind {
         case .search: return typed
         case .suggestion: return choice.title
-        case .openTab, .openURL, .history, .command: return nil
+        case .openTab, .openURL, .history, .command, .refused: return nil
         }
     }
 

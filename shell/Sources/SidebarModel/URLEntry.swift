@@ -8,7 +8,11 @@ import Foundation
 /// An address is one of:
 /// - text with a scheme (`https://…`, `about:blank`, `data:…`, `chrome://…`),
 ///   when the shell may open it (`NavigationURLPolicy`). One it refuses is
-///   nothing: `classify` gives nil, and the command bar offers a search;
+///   nothing: `classify` gives nil. It is never a search: such text can
+///   carry a local path, a user name or a page's content, meant as an
+///   address (security CB-01). The fields say so, and the command bar's
+///   first row does (`CommandBarSearch.ResultKind.refused`);
+/// - a path on this Mac (`/Users/…`, `~/Documents/…`), as its `file:` address;
 /// - a host with a port (`localhost:3000`, `nas:8080/files`, `[::1]:9000`);
 /// - `localhost`, an IPv4 address or a bracketed IPv6 address;
 /// - a dotted name whose last label reads as a top-level domain
@@ -18,6 +22,9 @@ import Foundation
 /// Anything else is a search with `provider` (the engine's default search on
 /// Chromium, the shell preference on WebKit): words with a space, one word
 /// ("inst"), an email address, "note: buy milk".
+///
+/// `SearchSuggestionRules.looksLikeAddress` is wider on purpose and is not
+/// this rule: anything that might be an address stays on the device.
 ///
 /// On Chromium the engine's own answer for the same text replaces this one
 /// when it arrives (`CommandBarLiveResults.classification`); `isTyped` is
@@ -31,11 +38,11 @@ public enum URLEntry {
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
 
-        if hasScheme(trimmed) {
+        if scheme(of: trimmed) != nil {
             guard let url = URL(string: trimmed), NavigationURLPolicy.allows(url, engine: engine) else { return nil }
             return .url(url)
         }
-        if let url = bareAddress(trimmed) { return .url(url) }
+        if let url = localPath(trimmed) ?? bareAddress(trimmed) { return .url(url) }
         return searchURL(for: trimmed, provider: provider).map(InputClassification.search)
     }
 
@@ -71,18 +78,36 @@ public enum URLEntry {
 
     // MARK: - The rule's parts
 
-    /// Schemes written without `//` that are still schemes.
-    private static let plainSchemes: Set<String> = ["about", "data", "view-source", "javascript", "file", "blob", "mailto"]
+    /// Names that are schemes with or without `//` after the colon
+    /// ("https:/host/path" mistyped, `javascript:…`, `tel:…`). Any other
+    /// name needs the `//`: "note: buy milk" and "site:example.com swift"
+    /// are words.
+    private static let knownSchemes: Set<String> = [
+        "http", "https", "file", "data", "about", "blob", "view-source", "javascript", "mailto", "tel", "sms", "ftp",
+        "ws", "wss", "chrome", "chrome-untrusted", "chrome-extension", "devtools",
+    ]
 
-    /// `text` starts with a scheme: `name://`, or one of `plainSchemes` and a
-    /// colon. "localhost:3000" has a port, and "note: buy milk" has a word.
-    static func hasScheme(_ text: String) -> Bool {
-        guard let colon = text.firstIndex(of: ":"), colon != text.startIndex else { return false }
-        let name = text[..<colon].lowercased()
+    /// The scheme `text` starts with, in lower case: `name://…`, or one of
+    /// `knownSchemes` and a colon. nil for text with none: "localhost:3000"
+    /// has a port, and "note: buy milk" has a word.
+    public static func scheme(of text: String) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let colon = trimmed.firstIndex(of: ":"), colon != trimmed.startIndex else { return nil }
+        let name = trimmed[..<colon].lowercased()
         guard name.first?.isLetter == true, name.unicodeScalars.allSatisfy({
             $0.isASCII && (CharacterSet.alphanumerics.contains($0) || "+-.".unicodeScalars.contains($0))
-        }) else { return false }
-        return text[text.index(after: colon)...].hasPrefix("//") || plainSchemes.contains(name)
+        }) else { return nil }
+        return trimmed[trimmed.index(after: colon)...].hasPrefix("//") || knownSchemes.contains(name) ? name : nil
+    }
+
+    /// A path on this Mac typed as one ("/Users/…", "~/Documents/a b.pdf"),
+    /// as its `file:` address. It is an address, as the engine reads it too,
+    /// and never words for a search engine: a path names folders and people.
+    /// The disk is not looked at.
+    static func localPath(_ text: String) -> URL? {
+        guard text.hasPrefix("/") || text == "~" || text.hasPrefix("~/") else { return nil }
+        let path = text.hasPrefix("~") ? NSHomeDirectory() + String(text.dropFirst()) : text
+        return URL(fileURLWithPath: path, isDirectory: path.hasSuffix("/"))
     }
 
     /// A host typed without a scheme, as the address it opens: https for a

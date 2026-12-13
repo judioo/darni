@@ -2440,8 +2440,30 @@ final class ChromiumSelfTest {
                         && model.commandBarResults.dropFirst().contains { $0.id == CommandBarSearch.completionID("instagram.com") },
                       "the site 'inst' begins is not a row below: \(model.commandBarResults.map(\.title))")
 
+            // An address Darni does not open is never the default search (security CB-01): its first
+            // row says so and Return on it opens nothing, before the engine's answer and after it.
+            let shownBefore = model.store.selectedTabID
+            let tabsBefore = model.store.displayTabs().map(\.id)
+            for refusedAddress in ["javascript:void(0)", "chrome://flags"] {
+                model.commandBarText = refusedAddress
+                for look in ["at once", "after the engine's answer"] {
+                    if look != "at once" { try await Task.sleep(nanoseconds: 700_000_000) }
+                    let rows = model.commandBarResults
+                    try check(rows.first?.kind == .refused && rows.first?.destinationURL == nil,
+                              "'\(refusedAddress)' \(look): the first row is \(String(describing: rows.first))")
+                    try check(rows.dropFirst().first?.kind == .search, "'\(refusedAddress)' \(look): its search is not the row below")
+                }
+                model.commandBarHighlightedIndex = 0
+                model.submitCommandBar()
+                try check(model.isCommandBarPresented && model.commandBarText == refusedAddress,
+                          "Return on '\(refusedAddress)' did something: bar \(model.isCommandBarPresented), text '\(model.commandBarText)'")
+                try check(model.store.selectedTabID == shownBefore && model.store.displayTabs().map(\.id) == tabsBefore,
+                          "Return on '\(refusedAddress)' opened or chose a tab")
+            }
+
             notes.append("search: \(provider.searchTemplate); 'panda selftest words' -> search, first row and highlighted; "
                 + "'inst' -> search first, instagram.com a row below, the field unchanged; "
+                + "'javascript:void(0)' and 'chrome://flags' -> a row that says Darni does not open them, Return does nothing; "
                 + "no request to the default search's suggest address with Search suggestions on (the engine's suggest is unused); "
                 + "'\(address)' -> URL; deliveries \(services.deliveries)")
         } else {

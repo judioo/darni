@@ -117,6 +117,18 @@ final class PeekAtURLShortcutTests: XCTestCase {
         XCTAssertNil(link("ftp://a.test/x"))
         XCTAssertNil(link("readme"))
         XCTAssertNil(link(".hidden"))
+        // What a bare address is, is the address field's rule (`URLEntry`): copied text is a
+        // link only when typing it would open it.
+        XCTAssertNil(link("3.5"), "a number is words")
+        XCTAssertNil(link("v1.2"), "a version is words")
+        XCTAssertNil(link("e.g."))
+        XCTAssertEqual(link("localhost:3000"), "http://localhost:3000")
+        XCTAssertEqual(link("localhost:3000/admin?x=1"), "http://localhost:3000/admin?x=1")
+        XCTAssertEqual(link("example.org:8443/a"), "http://example.org:8443/a", "a port is asked for over http, as when typed")
+        XCTAssertEqual(link("192.168.1.10"), "http://192.168.1.10")
+        XCTAssertEqual(link("https:/a.test/x"), nil, "a scheme with no host is no web address")
+        XCTAssertNil(link("/Users/someone/Documents/contract.pdf"), "a path on this Mac is no web link")
+        XCTAssertNil(link("nas:8080"), "a name with no dot is not offered")
         XCTAssertNil(link("https://" + String(repeating: "a", count: 9_000) + ".test/"), "too long to be a copied link")
     }
 
