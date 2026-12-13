@@ -462,6 +462,76 @@ final class SidebarDropLineShellTests: XCTestCase, SidebarDropHarness {
         }
     }
 
+    // MARK: - Tab groups and splits
+
+    func testInsideATabGroupTheLineFollowsTheIndentAndUnderItsRowIsItsFirstPlace() throws {
+        let f = try makeFixture()
+        // Today: Maps, the group Trip holding Docs and Mail, Notes.
+        let group = try XCTUnwrap(f.store.createTabGroup(name: "Trip", color: .green, in: f.engage, containing: [f.docs.id, f.mail.id]))
+        f.store.setTabGroupExpanded(group.id, true)
+        func members() -> [UUID] { f.store.entries(in: .tabGroup(group.groupID)).map(\.id) }
+        XCTAssertEqual(today(f), [f.maps.id, group.id, f.notes.id])
+        XCTAssertEqual(members(), [f.docs.id, f.mail.id])
+        try withSidebar(f) { s in
+            let board = beginDrag([f.notes.id], f, s)
+            // Between the group's two tabs: one level in.
+            XCTAssertEqual(try hover(board, at: point(0.2, of: .item(f.mail.id), f, s), s), .move)
+            try assertLine(s, above: .item(f.mail.id), depth: 1, section: .unpinned, "between the group's tabs")
+            XCTAssertEqual(offsets(s)[.item(f.docs.id)], 0)
+            XCTAssertEqual(offsets(s)[.item(f.mail.id)], SidebarDropLineMetrics.gap)
+            // The lower edge of the group's row: its first place, between the row and its first tab.
+            XCTAssertEqual(try hover(board, at: point(0.9, of: .item(group.id), f, s), s), .move)
+            try assertLine(s, above: .item(f.docs.id), depth: 1, section: .unpinned, "under the group's row")
+            XCTAssertEqual(s.controller.context.dropState, SidebarDropState(targetID: group.id, position: .atStart))
+            // The upper edge: before the group, at its own depth.
+            XCTAssertEqual(try hover(board, at: point(0.1, of: .item(group.id), f, s), s), .move)
+            try assertLine(s, above: .item(group.id), depth: 0, section: .unpinned, "before the group")
+
+            XCTAssertTrue(try drop(board, at: point(0.9, of: .item(group.id), f, s), host: s.host, window: s.window).performed)
+            XCTAssertEqual(members(), [f.notes.id, f.docs.id, f.mail.id], "where the line was: first in the group")
+            XCTAssertEqual(today(f), [f.maps.id, group.id])
+
+            // Closed, the group is one row: under it is after it.
+            f.store.setTabGroupExpanded(group.id, false)
+            settle(s.host)
+            let again = beginDrag([f.maps.id], f, s)
+            XCTAssertEqual(try hover(again, at: point(0.9, of: .item(group.id), f, s), s), .move)
+            try assertLine(s, above: .sectionEnd(.unpinned), depth: 0, section: .unpinned, "after the closed group")
+            XCTAssertEqual(s.controller.context.dropState, SidebarDropState(targetID: group.id, position: .after))
+            XCTAssertTrue(try drop(again, at: point(0.9, of: .item(group.id), f, s), host: s.host, window: s.window).performed)
+            XCTAssertEqual(today(f), [group.id, f.maps.id])
+            XCTAssertEqual(members(), [f.notes.id, f.docs.id, f.mail.id])
+        }
+    }
+
+    func testASplitsRowHasAPlaceBeforeAndAfterItAndMakesRoomLikeAnyRow() throws {
+        let f = try makeFixture()
+        // Today: Maps, the split of Docs and Mail, Notes.
+        let split = try XCTUnwrap(f.store.split(selection: [f.docs.id, f.mail.id]))
+        XCTAssertEqual(today(f), [f.maps.id, split.id, f.notes.id])
+        try withSidebar(f) { s in
+            let board = beginDrag([f.notes.id], f, s)
+            XCTAssertEqual(try hover(board, at: point(0.1, of: .item(split.id), f, s), s), .move)
+            try assertLine(s, above: .item(split.id), depth: 0, section: .unpinned, "before the split")
+            XCTAssertEqual(offsets(s)[.item(f.maps.id)], 0)
+            XCTAssertEqual(offsets(s)[.item(split.id)], SidebarDropLineMetrics.gap, "the split's row makes room too")
+            XCTAssertEqual(try hover(board, at: point(0.9, of: .item(split.id), f, s), s), .move)
+            try assertLine(s, above: .item(f.notes.id), depth: 0, section: .unpinned, "after the split")
+            XCTAssertEqual(offsets(s)[.item(split.id)], 0)
+            XCTAssertTrue(try drop(board, at: point(0.1, of: .item(split.id), f, s), host: s.host, window: s.window).performed)
+            XCTAssertEqual(today(f), [f.maps.id, f.notes.id, split.id])
+            XCTAssertEqual(f.store.split(withID: split.id)?.tabs.map(\.id), [f.docs.id, f.mail.id], "the split is whole")
+
+            // The split's own row dragged to the first place, under New Tab.
+            let again = beginDrag([split.id], f, s)
+            XCTAssertEqual(try hover(again, at: point(0.5, of: .newTab, f, s), s), .move)
+            try assertLine(s, above: .item(f.maps.id), depth: 0, section: .unpinned)
+            XCTAssertTrue(try drop(again, at: point(0.5, of: .newTab, f, s), host: s.host, window: s.window).performed)
+            XCTAssertEqual(today(f), [split.id, f.maps.id, f.notes.id])
+            XCTAssertEqual(f.store.split(withID: split.id)?.tabs.map(\.id), [f.docs.id, f.mail.id])
+        }
+    }
+
     // MARK: - Ranks
 
     func testTiedRanksAtTheTopStillTakeADropAtTheFirstPlace() throws {

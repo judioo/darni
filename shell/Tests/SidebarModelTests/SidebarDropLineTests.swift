@@ -96,6 +96,28 @@ final class SidebarDropLineTests: XCTestCase {
         XCTAssertEqual(SidebarDropLine.line(for: .firstChild(b.folder), in: rows), SidebarDropLine.line(for: .before(b.f1), in: rows))
     }
 
+    func testATabGroupsTabsAreOneLevelInLikeAFoldersRows() throws {
+        let b = board()
+        // Today: T1, the group Trip holding T2 and T3.
+        let group = try XCTUnwrap(b.store.createTabGroup(name: "Trip", in: b.space, containing: [b.today[1], b.today[2]]))
+        b.store.setTabGroupExpanded(group.id, true)
+        let rows = b.rows()
+        XCTAssertEqual(Array(rows.map(\.id).suffix(5)), [.item(b.today[0]), .item(group.id), .item(b.today[1]), .item(b.today[2]), .sectionEnd(.unpinned)])
+        XCTAssertEqual(SidebarDropLine.line(for: .before(b.today[2]), in: rows),
+                       SidebarDropLine(boundary: b.index(b.today[2], in: rows), depth: 1, section: .unpinned))
+        XCTAssertEqual(SidebarDropLine.line(for: .firstChild(group.id), in: rows),
+                       SidebarDropLine(boundary: b.index(b.today[1], in: rows), depth: 1, section: .unpinned))
+        // After the open group: under its last tab, at the group's own depth.
+        XCTAssertEqual(SidebarDropLine.line(for: .after(group.id), in: rows),
+                       SidebarDropLine(boundary: rows.count - 1, depth: 0, section: .unpinned))
+        // Closed, it shows none of its tabs: after it is under its row.
+        b.store.setTabGroupExpanded(group.id, false)
+        let closed = b.rows()
+        XCTAssertEqual(SidebarDropLine.line(for: .after(group.id), in: closed),
+                       SidebarDropLine(boundary: b.index(group.id, in: closed) + 1, depth: 0, section: .unpinned))
+        XCTAssertNil(SidebarDropLine.line(for: .before(b.today[1]), in: closed), "a tab that is not on show has no line")
+    }
+
     func testASectionsFirstAndLastPlace() {
         let b = board(), rows = b.rows()
         XCTAssertEqual(SidebarDropLine.line(for: .sectionStart(.unpinned), in: rows),
