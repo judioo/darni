@@ -361,6 +361,19 @@ final class Wave26ShellTests: XCTestCase {
         XCTAssertEqual(LinkRoutingState.load(from: model.externalLinkDefaults).rules.first?.pattern, "github.com", "saved")
         XCTAssertEqual(model.describeExternalRoute("github.com/rearc"), "New tab in Work")
         XCTAssertNil(model.describeExternalRoute("  "))
+        // The tester reads the text by the command bar's rule (`URLEntry.classify`): a host with a
+        // port is http, as the bar opens it, and text that is no address is no link.
+        // A rule only the http address matches.
+        model.linkRouting.rules[0].matchType = .contains
+        model.linkRouting.rules[0].pattern = "http://localhost:3000"
+        XCTAssertEqual(model.describeExternalRoute("localhost:3000/admin"), "New tab in Work", "http, as the command bar opens it")
+        XCTAssertEqual(model.describeExternalRoute("http://localhost:3000/admin"), "New tab in Work")
+        let noLink = ExternalLinkRouting.describe(.rejected, in: model.store)
+        for typed in ["red pandas", "javascript:alert(1)", "java\tscript:alert(1)", "facetime:+15550100", "someapp:x"] {
+            XCTAssertEqual(model.describeExternalRoute(typed), noLink, typed)
+        }
+        model.linkRouting.rules[0].matchType = .domain
+        model.linkRouting.rules[0].pattern = "github.com"
 
         model.openExternalURL(URL(string: "https://github.com/rearc")!)
         XCTAssertEqual(model.store.activeSpaceID, work.id, "the rule's space comes to the front")

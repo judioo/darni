@@ -149,10 +149,14 @@ extension BrowserViewModel {
     }
 
     /// The link tester: where `text` would go now, or nil for an empty field.
+    /// What address the text is comes from the command bar's rule
+    /// (`URLEntry.classify`), so "localhost:3000" is `http://localhost:3000`
+    /// here too. Text that is no address (words, or a scheme Darni refuses)
+    /// is no link.
     func describeExternalRoute(_ text: String) -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        guard let url = URL(string: trimmed.contains("://") ? trimmed : "https://\(trimmed)") else {
+        guard case .url(let url) = URLEntry.classify(trimmed, engine: engineHost.navigationSchemes, provider: searchProvider) else {
             return ExternalLinkRouting.describe(.rejected, in: store)
         }
         let route = ExternalLinkRouting.route(url, destination: externalLinkDestination, in: store,

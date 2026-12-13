@@ -96,6 +96,37 @@ final class SchemeRuleParityTests: XCTestCase {
         }
     }
 
+    /// The text is read without the tabs and line breaks in it, as a browser reads an
+    /// address: a scheme they hide is still a scheme, never a search, and an address Darni
+    /// opens is the address without them.
+    func testTabsAndLineBreaksHideNoScheme() {
+        let refused = [("java\tscript:alert(1)", "javascript"), ("\tjava\nscript:alert(1)\r\n", "javascript"),
+                       ("mailto:a@b.c\n?subject=x", "mailto"), ("mail\r\nto:a@b.c", "mailto"), ("some\tapp:x", "someapp"),
+                       ("some\napp://open", "someapp"), ("face\ttime:+15550100", "facetime"), ("chrome:\n//flags", "chrome")]
+        for (typed, scheme) in refused {
+            XCTAssertEqual(URLEntry.scheme(of: typed), scheme, typed.debugDescription)
+            XCTAssertEqual(URLEntry.typed(typed, provider: provider), .refused(scheme: scheme), typed.debugDescription)
+            XCTAssertNil(URLEntry.classify(typed, provider: provider), "\(typed.debugDescription) is nothing, never a search")
+            XCTAssertNil(URLEntry.resolve(typed, provider: provider), typed.debugDescription)
+            // Whatever the engine says of it.
+            let asSearch = provider.searchURL(for: typed).map(InputClassification.search)
+            XCTAssertEqual(CommandBarSearch.typedDestination(typed, classification: asSearch, engine: [], provider: provider),
+                           .refused(scheme: scheme), typed.debugDescription)
+            XCTAssertFalse(SearchSuggestionRules.isSendable(typed), typed.debugDescription)
+        }
+        // An address Darni opens is the text without them.
+        XCTAssertEqual(URLEntry.typed("https://exam\tple.com/a\nb", provider: provider), .address(URL(string: "https://example.com/ab")!))
+        XCTAssertEqual(URLEntry.typed("about:\tblank", provider: provider), .address(URL(string: "about:blank")!))
+        // With a space as well, an unknown name is still words (step 5): the search is for the text as typed.
+        for typed in ["note:\tbuy milk", "todo:\ncall mum"] where typed.contains(" ") {
+            XCTAssertNil(URLEntry.scheme(of: typed), typed.debugDescription)
+            XCTAssertEqual(URLEntry.typed(typed, provider: provider), .search(provider.searchURL(for: typed)!), typed.debugDescription)
+        }
+        // Without a scheme nothing changes: a host with a tab in it is words, as before.
+        XCTAssertEqual(URLEntry.typed("exam\tple.com", provider: provider), .search(provider.searchURL(for: "exam\tple.com")!))
+        XCTAssertEqual(URLEntry.typed("localhost:\t3000", provider: provider), .search(provider.searchURL(for: "localhost:\t3000")!))
+    }
+
     // MARK: The command bar's rows
 
     /// The first row is the table's answer. A refused scheme leads with the row that goes

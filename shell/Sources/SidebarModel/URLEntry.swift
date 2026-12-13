@@ -43,7 +43,8 @@ public enum URLEntry {
         guard !trimmed.isEmpty else { return nil }
 
         if scheme(of: trimmed) != nil {
-            guard let url = URL(string: trimmed), NavigationURLPolicy.allows(url, engine: engine) else { return nil }
+            // The address is the text as a browser reads it: without the tabs and line breaks in it.
+            guard let url = URL(string: withoutTabsAndLineBreaks(trimmed)), NavigationURLPolicy.allows(url, engine: engine) else { return nil }
             return .url(url)
         }
         if let url = localPath(trimmed) ?? bareAddress(trimmed) { return .url(url) }
@@ -166,8 +167,13 @@ public enum URLEntry {
     ///    and words when it has ("note: buy milk", "todo:call mum tomorrow").
     ///
     /// A name is a letter, then letters, digits, `+`, `-` or `.`, all ASCII.
+    ///
+    /// The text is read without the tabs and line breaks in it
+    /// (`withoutTabsAndLineBreaks`), on both apps: "java<tab>script:alert(1)"
+    /// is `javascript:`, and a `mailto:` pasted over two lines is `mailto:`.
+    /// Neither is a search (security CB-01).
     public static func scheme(of text: String) -> String? {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = withoutTabsAndLineBreaks(text.trimmingCharacters(in: .whitespacesAndNewlines))
         guard let colon = trimmed.firstIndex(of: ":"), colon != trimmed.startIndex else { return nil }
         let name = trimmed[..<colon].lowercased()
         guard name.first?.isLetter == true, name.unicodeScalars.allSatisfy({
@@ -183,9 +189,10 @@ public enum URLEntry {
 
     /// `text` without the tabs and line breaks in it. A browser drops them
     /// inside an address, so "java<tab>script:…" is `javascript:` to one.
-    /// iOS reads the scheme of the text this way (`AddressText.typed`), and
-    /// the suggestion rules do (`SearchSuggestionRules.looksLikeAddress`).
-    public static func withoutTabsAndLineBreaks(_ text: String) -> String {
+    /// `scheme(of:)` reads the text this way, `classify` makes the address
+    /// of it, and the suggestion rules look at it too
+    /// (`SearchSuggestionRules.looksLikeAddress`).
+    static func withoutTabsAndLineBreaks(_ text: String) -> String {
         String(String.UnicodeScalarView(text.unicodeScalars.filter { !"\t\n\r".unicodeScalars.contains($0) }))
     }
 

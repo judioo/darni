@@ -67,6 +67,10 @@ enum SchemeRuleParity {
         Case("javascript:alert(document.cookie) // test", rule: 2, scheme: "javascript", .refused("javascript")),
         Case("tel:+1555", rule: 2, scheme: "tel", .refused("tel")),
         Case("tel: 555 1234", rule: 2, scheme: "tel", .refused("tel")),
+        // A tab or a line break inside the text hides no scheme: both apps read the text
+        // without them, as a browser reads an address (consistency's should 1, 2026-12-14).
+        Case("java\tscript:alert(1)", rule: 2, scheme: "javascript", .refused("javascript")),
+        Case("mailto:a@b.c\n?subject=x", rule: 2, scheme: "mailto", .refused("mailto")),
         // Step 2 comes before step 4: a known scheme and digits is not a host and a port.
         Case("tel:5551234", rule: 2, scheme: "tel", .refused("tel")),
         Case("sms:5551234", rule: 2, scheme: "sms", .refused("sms")),
