@@ -169,6 +169,17 @@ if [[ $DMG == 1 ]]; then
   # and loopback only (engine/tests/c_abi_no_suggest_host.mm).
   REARC_CHROMIUM_OUT="$OUT" python3 -I -B "$REPO/engine/tests/run_c_abi.py" no_suggest \
     || die "the release engine asked a search engine's suggest address while the command bar was typed in, or the check could not run (security MS-01, MS-02, MS-06); see the output above"
+  # Autofill asks Google's server nothing (security EG-02, 2026-12-13). Chromium's Autofill sends
+  # the signature of every form a page shows to content-autofill.googleapis.com, and its votes
+  # after a submit; the shell turns that off with one feature, AutofillServerCommunication. The
+  # check starts this engine headless twice on a loopback page with two forms and reads the net
+  # logs: with the shell's lists there must be no such request, and in the control, the same
+  # launch with that feature left on, there must be one (failed at the name lookup), so a check
+  # that sees nothing fails too. Its other exits stop the release as well: the page did not
+  # load, something reached outside this Mac, or it was not launched. Off-screen and loopback
+  # only; it takes no option here, so neither launch can be skipped.
+  python3 -I -B "$SHELL_DIR/scripts/check-autofill-server-egress.py" --out-dir "$OUT" \
+    || die "the release engine asked Google's Autofill server about a page's forms, or the check could not show that it does not (security EG-02); see the output above"
   # Every feature named on a command line (the shell's, the test runner's, the bridge's) and its
   # parameters, on the same tree. The floor stops a reader that quietly reads fewer names
   # (engine/tests/test_check_feature_names.py keeps it honest).

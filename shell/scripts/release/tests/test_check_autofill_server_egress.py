@@ -8,6 +8,9 @@ positive control of the "no probe" verdicts here and in engine/tests/run_c_abi.p
 import importlib.util
 import json
 from pathlib import Path
+import re
+import shlex
+import subprocess
 import tempfile
 import unittest
 
@@ -202,6 +205,125 @@ class WiringTests(unittest.TestCase):
         self.assertIn("check-autofill-server-egress.py", runner)
         for name in ("autofill_egress.autofill_server_requests", "autofill_egress.dns_probe_signs", "autofill_egress.url_requests"):
             self.assertIn(name, runner)
+
+
+class GateStatusTests(unittest.TestCase):
+    """The exit status release.sh stops on (security, 2026-12-14): 0 only when "darni" asked the
+    server nothing AND the control asked it."""
+
+    def status(self, darni, control, **options):
+        launches = []
+
+        def launch(name, drop_disabled):
+            launches.append((name, list(drop_disabled)))
+            return {"darni": darni, "control": control}[name]
+
+        return check.gate_status(launch, **options), launches
+
+    def test_both_verdicts_as_expected_pass(self):
+        status, launches = self.status(([], []), ([], []))
+        self.assertEqual(status, 0)
+        self.assertEqual(launches, [("darni", []), ("control", ["AutofillServerCommunication"])],
+                         "darni with the shell's lists, then the control with the one feature left on")
+
+    def test_a_request_from_darni_fails_and_no_control_is_made(self):
+        status, launches = self.status((["the engine asked the Autofill server 5 time(s)"], []), ([], []))
+        self.assertEqual((status, launches), (1, [("darni", [])]))
+
+    def test_a_control_that_shows_no_request_fails(self):
+        """A check that cannot see the request (a renamed feature, a changed annotation, a page
+        whose forms are no longer read) must not pass because it sees nothing."""
+        status, launches = self.status(([], []), (["the control made no request to the Autofill server"], []))
+        self.assertEqual(status, 4)
+        self.assertEqual([name for name, _ in launches], ["darni", "control"])
+
+    def test_a_method_failure_fails_whichever_launch_has_it(self):
+        self.assertEqual(self.status(([], ["the net log shows no load of the form page"]), ([], [])), (3, [("darni", [])]))
+        self.assertEqual(self.status(([], []), ([], ["a socket connected outside this Mac: 8.8.8.8:53"]))[0], 3)
+        # The method counts first: a launch that proved nothing is not reported as a clean "asked".
+        self.assertEqual(self.status((["asked"], ["a name was resolved"]), ([], []))[0], 3)
+
+    def test_no_pair_of_verdicts_but_the_expected_one_passes(self):
+        outcomes = [([], []), (["verdict"], []), ([], ["method"]), (["verdict"], ["method"])]
+        passing = [(darni, control) for darni in outcomes for control in outcomes if self.status(darni, control)[0] == 0]
+        self.assertEqual(passing, [(([], []), ([], []))])
+
+    def test_one_launch_alone_is_only_by_hand(self):
+        """--only and --lists skip a launch; release.sh passes neither (ReleaseGateTests)."""
+        self.assertEqual(self.status(([], []), (["no request"], []), only="darni"), (0, [("darni", [])]))
+        self.assertEqual(self.status((["asked"], []), ([], []), only="control"), (0, [("control", ["AutofillServerCommunication"])]))
+        self.assertEqual(self.status(([], []), (["no request"], []), older_lists=True), (0, [("darni", [])]))
+
+    def test_main_takes_its_status_from_it(self):
+        text = SCRIPT.read_text()
+        self.assertEqual(text.count("status = gate_status("), 1)
+        self.assertNotIn("status = 3 if method else 1 if verdict else 0\n        if options", text)
+
+
+class ReleaseGateTests(unittest.TestCase):
+    """release.sh runs the check on the release engine with its other engine gates, and any exit
+    status but 0 stops the release."""
+    RELEASE = SCRIPTS / "release.sh"
+
+    def gate(self):
+        """The gate's own lines of release.sh: the command and what follows a failure."""
+        lines = self.RELEASE.read_text().split("\n")
+        start = [index for index, line in enumerate(lines) if "check-autofill-server-egress.py" in line]
+        self.assertEqual(len(start), 1, "release.sh runs the check once")
+        self.assertTrue(lines[start[0]].rstrip().endswith("\\"), lines[start[0]])
+        return lines[start[0]], lines[start[0] + 1]
+
+    def test_it_runs_on_the_release_engine_with_no_option_that_skips_a_launch(self):
+        command, failure = self.gate()
+        self.assertEqual(command.strip(), 'python3 -I -B "$SHELL_DIR/scripts/check-autofill-server-egress.py" --out-dir "$OUT" \\')
+        for option in ("--only", "--lists", "--seconds", "--scratch"):
+            self.assertNotIn(option, command)
+        self.assertTrue(failure.strip().startswith('|| die "'), failure)
+        self.assertIn("security EG-02", failure)
+        self.assertNotIn("|| true", command + failure)
+
+    def test_it_stands_with_the_engine_gates_of_a_dmg_build(self):
+        release = self.RELEASE.read_text()
+        at = release.index("check-autofill-server-egress.py")
+        dmg_block = release.index("if [[ $DMG == 1 ]]; then")
+        self.assertLess(dmg_block, at)
+        self.assertLess(release.index('run_c_abi.py" no_suggest'), at, "after the command bar's egress gate")
+        self.assertLess(at, release.index("check_feature_names.py"), "before the feature-name gate")
+        self.assertLess(at, release.index("bundle-chromium.sh\" --release"), "before anything is bundled")
+        # No allow-switch of release.sh turns it off.
+        before = release[release.rindex("\n", 0, release.rindex("\n", 0, at)):at]
+        self.assertNotIn("ALLOW_", before)
+        self.assertNotIn("VERIFY", before)
+
+    def run_gate(self, exit_status):
+        """The gate's lines in bash, with release.sh's own die and a stand-in for the script."""
+        release = self.RELEASE.read_text()
+        die = re.search(r"^die\(\) \{.*?\}$", release, re.M | re.S)
+        self.assertIsNotNone(die, "release.sh's die")
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        shell = Path(temp.name) / "shell"
+        (shell / "scripts").mkdir(parents=True)
+        (shell / "scripts/check-autofill-server-egress.py").write_text(
+            "import sys\nprint('stand-in ran with', sys.argv[1:])\nsys.exit(%d)\n" % exit_status)
+        script = "set -euo pipefail\n%s\nSHELL_DIR=%s\nOUT=/engine/out\n%s\necho AFTER-THE-GATE\n" % (
+            die.group(0), shlex.quote(str(shell)), "\n".join(self.gate()))
+        return subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+
+    def test_a_pass_lets_the_release_go_on(self):
+        result = self.run_gate(0)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("stand-in ran with ['--out-dir', '/engine/out']", result.stdout)
+        self.assertIn("AFTER-THE-GATE", result.stdout)
+
+    def test_every_failure_stops_the_release(self):
+        # 1 darni asked; 2 usage or no engine; 3 the method; 4 the control saw nothing; 143 stopped.
+        for exit_status in (1, 2, 3, 4, 143):
+            result = self.run_gate(exit_status)
+            self.assertNotEqual(result.returncode, 0, exit_status)
+            self.assertNotIn("AFTER-THE-GATE", result.stdout, exit_status)
+            self.assertIn("Autofill server", result.stderr, exit_status)
+            self.assertIn("security EG-02", result.stderr, exit_status)
 
 
 if __name__ == "__main__":

@@ -36,6 +36,9 @@ engine starts through the shared launcher (engine_probe.py): a QA copy with its 
 identifier under ~/Library/Caches/rearc-qa/, mock keychain, basic password store, a scratch
 profile and home folder.
 
+scripts/release.sh runs it on the release engine before a DMG is made, with --out-dir only, and
+stops on any exit status but 0 (security, 2026-12-14).
+
 Usage: python3 scripts/check-autofill-server-egress.py [options]
   --out-dir DIR   default: <main checkout>/engine/chromium/src/out/ReArc-codecs-arm64, the
                   release engine. REARC_ENGINE_OUT names another.
@@ -341,6 +344,22 @@ def run(name, copy, scratch, port, seconds, source=None, drop_disabled=()):
     return result
 
 
+def gate_status(launch, only=None, older_lists=False):
+    """The exit status from the launches' verdicts. `launch(name, drop_disabled)` makes one launch
+    and returns (verdict failures, method failures). With no option it is 0 only when "darni"
+    asked the server nothing AND the control asked it: the control runs only after "darni"
+    passed, and a control that shows no request is a failure of its own (4), so a check that
+    cannot see the request never passes. A method failure (3) is a failure whichever launch."""
+    status = 0
+    if only != "control":
+        verdict, method = launch("darni", ())
+        status = 3 if method else 1 if verdict else 0
+    if only != "darni" and status == 0 and not older_lists:
+        verdict, method = launch("control", [FEATURE])
+        status = 3 if method else 4 if verdict else 0
+    return status
+
+
 def main():
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--out-dir", default=os.environ.get("REARC_ENGINE_OUT"))
@@ -391,12 +410,8 @@ def main():
                                         "the file named by --lists" if options.lists else "this checkout's ChromiumLaunchArguments.swift"))
     status = 0
     try:
-        if options.only != "control":
-            verdict, method = run("darni", copy, scratch, server.server_address[1], options.seconds, source)
-            status = 3 if method else 1 if verdict else 0
-        if options.only != "darni" and status == 0 and not options.lists:
-            verdict, method = run("control", copy, scratch, server.server_address[1], options.seconds, source, [FEATURE])
-            status = 3 if method else 4 if verdict else 0
+        status = gate_status(lambda name, drop: run(name, copy, scratch, server.server_address[1], options.seconds, source, drop),
+                             options.only, bool(options.lists))
         if "/form" not in Fixture.served:
             print("%s: FAIL (method): the fixture never served the form page" % NAME)
             status = status or 3
