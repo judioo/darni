@@ -316,32 +316,18 @@ struct LittleArcWindowView: View {
     }
 
     /// The command-bar placeholder: the site's host; click (or ⌘L) to type
-    /// a URL or search, which loads in this window. A domain completes inline.
+    /// a URL or search, which loads in this window. Return opens exactly
+    /// what was typed (`URLEntry.classify`): nothing is filled in after it.
     @ViewBuilder
     private func address(for record: LittleArcWindow, engine: any WebEngine) -> some View {
         Group {
             if isEditingAddress {
-                let suffix = DomainCompletion.complete(addressText, candidates: DomainCompletion.candidates(history: model.visitHistory(for: record.profileID)))
-                    .flatMap { DomainCompletion.suffix(typed: addressText, completion: $0) }
                 TextField(AddressFieldCopy.littleArcPlaceholder, text: $addressText)
                     .textFieldStyle(.plain)
                     .addressFieldInput()
                     .focused($addressFocused)
-                    .overlay(alignment: .leading) {
-                        if let suffix {
-                            (Text(addressText).foregroundColor(.clear) + Text(suffix).foregroundColor(.secondary.opacity(0.7)))
-                                .lineLimit(1)
-                                .allowsHitTesting(false)
-                        }
-                    }
-                    .onKeyPress(.rightArrow, phases: .down) { press in
-                        guard press.modifiers.isEmpty, let suffix else { return .ignored }
-                        addressText += suffix
-                        return .handled
-                    }
                     .onSubmit {
-                        let text = addressText + (suffix ?? "")
-                        if model.navigateLittleArc(windowID, to: text) { isEditingAddress = false }
+                        if model.navigateLittleArc(windowID, to: addressText) { isEditingAddress = false }
                     }
                     .onExitCommand { isEditingAddress = false }
                     .onChange(of: addressFocused) { _, focused in if !focused { isEditingAddress = false } }
