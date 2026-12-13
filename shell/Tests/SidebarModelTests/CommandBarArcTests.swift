@@ -21,11 +21,11 @@ final class CommandBarArcTests: XCTestCase {
         store.addTab(kind: .today, title: "Team chat", url: url("https://slack.com/messages"))
         let history = VisitHistory(records: [VisitRecord(url: url("https://chat.example/"), title: "Chat example", firstVisit: now)])
         let results = CommandBarSearch.results(for: "chat", in: store, history: history, now: now)
-        XCTAssertEqual(results.first?.title, "Team chat", "a word of the title starts with the text")
+        XCTAssertEqual(results.first?.kind, .search, "the typed words first")
+        XCTAssertEqual(results[1].title, "Team chat", "a word of the title starts with the text")
         let kinds = results.map(\.kind)
         let claude = results.firstIndex { $0.title == "Claude" }!
         XCTAssertGreaterThan(claude, kinds.firstIndex(of: .history)!, "found only in the path: after history")
-        XCTAssertLessThan(kinds.firstIndex(of: .search)!, kinds.firstIndex(of: .history)!, "the plain search before pages")
     }
 
     func testBookmarkImportSpacesNeitherLeadNorCrowd() {
@@ -38,11 +38,11 @@ final class CommandBarArcTests: XCTestCase {
         store.addTab(kind: .pinned, title: "Claude", url: url("https://claude.ai/chat/9"), in: imported.id)
         store.addTab(kind: .today, title: "ChatGPT", url: url("https://chatgpt.com/"))
         let results = CommandBarSearch.results(for: "chat", in: store, now: now)
-        XCTAssertEqual(results.first?.title, "ChatGPT", "the person's own tab first")
+        XCTAssertEqual(results.first { $0.kind == .openTab }?.title, "ChatGPT", "the person's own tab is the first tab")
         let importedRows = results.filter { $0.spaceID == imported.id }
         XCTAssertEqual(importedRows.count, CommandBarSearch.laterTabLimit, "a bookmark-import space adds two rows at most")
         XCTAssertFalse(results.contains { $0.title == "Claude" }, "its weak matches are dropped")
-        XCTAssertGreaterThan(results.firstIndex { $0.spaceID == imported.id }!, results.firstIndex { $0.kind == .search }!)
+        XCTAssertGreaterThan(results.firstIndex { $0.spaceID == imported.id }!, results.firstIndex { $0.title == "ChatGPT" }!)
     }
 
     func testRowsWithTheSameTitleOnTheSameHostShowOnce() {
@@ -60,17 +60,20 @@ final class CommandBarArcTests: XCTestCase {
         XCTAssertTrue(results.contains { $0.destinationURL?.host() == "docs.claude.com" }, "another host is another page")
     }
 
-    func testTheCompletedSiteGoesAheadOfTabsOnOtherSites() {
+    func testTheCompletedSiteGoesAheadOfTabsOnOtherSitesAndBelowTheTypedWords() {
         let store = SidebarStore(spaces: [Space(name: "Main", sortRank: "a")])
         store.addTab(kind: .today, title: "Chat with the team", url: url("https://slack.com/"))
-        let results = CommandBarSearch.results(for: "chat", in: store, inlineCompletion: "chatgpt.com", now: now)
-        XCTAssertEqual(results.first?.destinationURL, url("https://chatgpt.com/"), "Return goes where the field shows")
-        XCTAssertEqual(results[1].title, "Chat with the team")
+        let results = CommandBarSearch.results(for: "chat", in: store, completion: "chatgpt.com", now: now)
+        XCTAssertEqual(results.first?.kind, .search, "Return searches the typed words")
+        XCTAssertEqual(results[1].destinationURL, url("https://chatgpt.com/"), "the site the words begin is one ↓ away")
+        XCTAssertEqual(results[1].id, CommandBarSearch.completionID("chatgpt.com"))
+        XCTAssertEqual(results[2].title, "Chat with the team")
         let onSite = SidebarStore(spaces: [Space(name: "Main", sortRank: "a")])
         onSite.addTab(kind: .today, title: "ChatGPT", url: url("https://chatgpt.com/c/1"))
-        let switching = CommandBarSearch.results(for: "chat", in: onSite, inlineCompletion: "chatgpt.com", now: now)
-        XCTAssertEqual(switching.first?.kind, .openTab, "a tab on the completed site is that site: Switch to Tab")
-        XCTAssertFalse(switching.contains { $0.id == "inline-chatgpt.com" })
+        let switching = CommandBarSearch.results(for: "chat", in: onSite, completion: "chatgpt.com", now: now)
+        XCTAssertEqual(switching.first?.kind, .search)
+        XCTAssertEqual(switching[1].kind, .openTab, "a tab on the completed site is that site: Switch to Tab")
+        XCTAssertFalse(switching.contains { $0.id == CommandBarSearch.completionID("chatgpt.com") })
     }
 
     func testTheActiveSpacesTabsLeadAndAnEmptyNewTabListsRecentTabs() {
@@ -79,7 +82,8 @@ final class CommandBarArcTests: XCTestCase {
         store.addTab(kind: .today, title: "Docs elsewhere", url: url("https://docs.other/"), in: other.id)
         store.addTab(kind: .today, title: "Docs here", url: url("https://docs.here/"))
         let results = CommandBarSearch.results(for: "docs", in: store, now: now)
-        XCTAssertEqual(results.prefix(2).map(\.title), ["Docs here", "Docs elsewhere"])
+        XCTAssertEqual(results.first?.kind, .search)
+        XCTAssertEqual(results.dropFirst().prefix(2).map(\.title), ["Docs here", "Docs elsewhere"])
         let recent = CommandBarSearch.recentTabResults(in: store)
         XCTAssertFalse(recent.contains { $0.tabID == store.selectedTabID }, "not the tab on screen")
         XCTAssertTrue(recent.allSatisfy { $0.kind == .openTab })
@@ -107,7 +111,7 @@ final class CommandBarArcTests: XCTestCase {
         let engines = SiteSearchCatalog.merged(imported: [cushwake])
         XCTAssertEqual(SiteSearchCatalog.match("devel", in: engines)?.name, "MDN", "no completion: the name it begins")
         XCTAssertNil(SiteSearchCatalog.match("devel", in: engines, completedHost: "developer.apple.com"),
-                     "the field completes to another site: Tab takes the completion, not MDN")
+                     "the text is the start of another site: Tab takes that completion, not MDN")
         XCTAssertEqual(SiteSearchCatalog.match("devel", in: engines, completedHost: "developer.mozilla.org")?.name, "MDN",
                        "the completed site's own shortcut")
         XCTAssertEqual(SiteSearchCatalog.match("cwc", in: engines, completedHost: "cwc.example")?.name, "cushwake",
@@ -197,11 +201,13 @@ final class CommandBarArcTests: XCTestCase {
         XCTAssertEqual(SiteSearchQueries.matching("L", in: queries).map(\.text), ["L-144373", "L-144681", "L-144"])
         XCTAssertEqual(SiteSearchQueries.matching("off", in: queries).map(\.text), ["Dubai offices"], "then text inside")
         XCTAssertTrue(SiteSearchQueries.matching("", in: queries).isEmpty, "nothing typed: the field alone")
-        XCTAssertEqual(SiteSearchQueries.completion(for: "L-14", in: queries), "L-144373", "the best one completes inline")
+        XCTAssertEqual(SiteSearchQueries.completion(for: "L-14", in: queries), "L-144373", "the best one is what Tab takes")
         XCTAssertEqual(SiteSearchQueries.suffix(typed: "l-14", completion: "L-144373"), "4373")
 
-        let rows = CommandBarSearch.siteSearchResults(cushwake, query: "L-14", queries: queries, completion: "L-144373")
-        XCTAssertEqual(rows.map(\.title), ["L-144373", "L-144681", "L-144"], "the completed query first, as Arc lists it")
+        let rows = CommandBarSearch.siteSearchResults(cushwake, query: "L-14", queries: queries)
+        XCTAssertEqual(rows.map(\.title), ["L-14", "L-144373", "L-144681", "L-144"], "the query as typed first, then the earlier ones")
+        XCTAssertEqual(rows.first?.kind, .search)
+        XCTAssertEqual(rows.first?.destinationURL, cushwake.url(for: "L-14"), "Return searches what was typed")
         XCTAssertTrue(rows.allSatisfy { $0.destinationURL?.host() == "www.cushmanwakefield.ae" }, "every row opens the entry's own template")
         XCTAssertEqual(rows.first?.subtitle, "cushmanwakefield.ae")
     }

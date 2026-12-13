@@ -88,7 +88,7 @@ final class ContainerRoutingSecurityTests: XCTestCase {
         let seenByWork = history.visible(to: work, defaultProfileID: personal)
         XCTAssertNotNil(seenByWork.record(for: url("intranet.corp.test")))
         XCTAssertNil(seenByWork.record(for: url("legacy.test")))
-        XCTAssertEqual(InlineDomainCompletion.complete("intra", candidates: InlineDomainCompletion.candidates(history: seenByPersonal)), nil)
+        XCTAssertEqual(DomainCompletion.complete("intra", candidates: DomainCompletion.candidates(history: seenByPersonal)), nil)
         // Records saved before this keep decoding.
         let old = try JSONDecoder().decode(VisitHistory.self, from: Data(#"{"records":{"https://a.test":{"url":"https://a.test","title":"A","visitCount":1,"firstVisit":0,"lastVisit":0}}}"#.utf8))
         XCTAssertNil(old.records.values.first?.profileIDs)

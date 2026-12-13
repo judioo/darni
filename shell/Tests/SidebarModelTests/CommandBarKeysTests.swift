@@ -73,9 +73,9 @@ final class CommandBarKeysTests: XCTestCase {
     func testTabTakesTheSiteSearchThenTheCompletionThenTheChips() {
         let chips = layout([100, 100])
         func tab(_ state: Keys.State) -> Keys.Action { Keys.action(for: .tab, in: state) }
-        XCTAssertEqual(tab(.init(offersSiteSearch: true, hasInlineCompletion: true, fieldIsEmpty: false)), .enterSiteSearch,
+        XCTAssertEqual(tab(.init(offersSiteSearch: true, hasCompletion: true, fieldIsEmpty: false)), .enterSiteSearch,
                        "the offered site search first, as before")
-        XCTAssertEqual(tab(.init(hasInlineCompletion: true, fieldIsEmpty: false)), .acceptCompletion, "“post” becomes “posthog.com”")
+        XCTAssertEqual(tab(.init(hasCompletion: true, fieldIsEmpty: false)), .acceptCompletion, "“post” becomes “posthog.com”")
         XCTAssertEqual(tab(.init(fieldIsEmpty: true, chips: chips)), .highlightChip(0), "nothing typed: into the chips")
         XCTAssertEqual(tab(.init(fieldIsEmpty: false, chips: chips)), .consume, "typed text with no completion")
         XCTAssertEqual(tab(.init(fieldIsEmpty: true)), .consume, "an empty bar with no chips")
@@ -90,7 +90,7 @@ final class CommandBarKeysTests: XCTestCase {
                 for empty in [false, true] {
                     for shown in [nil, chips] as [TabGroupChipLayout?] {
                         for highlight in [nil, 0, 1, 7] as [Int?] {
-                            states.append(.init(offersSiteSearch: site, hasInlineCompletion: completion, fieldIsEmpty: empty,
+                            states.append(.init(offersSiteSearch: site, hasCompletion: completion, fieldIsEmpty: empty,
                                                 chips: shown, highlightedChip: highlight))
                         }
                     }
@@ -104,7 +104,7 @@ final class CommandBarKeysTests: XCTestCase {
     }
 
     func testShiftTabDoesNothingOutsideTheChips() {
-        XCTAssertEqual(Keys.action(for: .backTab, in: .init(hasInlineCompletion: true, fieldIsEmpty: false)), .consume)
+        XCTAssertEqual(Keys.action(for: .backTab, in: .init(hasCompletion: true, fieldIsEmpty: false)), .consume)
         XCTAssertEqual(Keys.action(for: .backTab, in: .init(fieldIsEmpty: true, chips: layout([100]))), .consume)
     }
 

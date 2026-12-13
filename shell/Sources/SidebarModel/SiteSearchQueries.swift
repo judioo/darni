@@ -84,14 +84,14 @@ public enum SiteSearchQueries {
         return starts + contains
     }
 
-    /// The best query `typed` is the start of (longer than it), for inline completion.
+    /// The best query `typed` is the start of (longer than it): Tab takes it into the field.
     public static func completion(for typed: String, in queries: [SiteSearchQuery]) -> String? {
         guard !typed.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
         let needle = typed.lowercased()
         return queries.first { $0.text.lowercased().hasPrefix(needle) && $0.text.count > typed.count }?.text
     }
 
-    /// What follows the typed text in the field: the completion's own letters.
+    /// What Tab adds to the typed text: the completion's own letters.
     public static func suffix(typed: String, completion: String) -> String? {
         guard completion.lowercased().hasPrefix(typed.lowercased()), completion.count > typed.count else { return nil }
         return String(completion.dropFirst(typed.count))
@@ -99,24 +99,24 @@ public enum SiteSearchQueries {
 }
 
 extension CommandBarSearch {
-    /// Rows while a site search chip is on: the query (completed when the
-    /// field shows a completion) searching that site, then earlier queries
-    /// for it, then the default engine's own suggestions when this site is
-    /// that engine. Empty text gives none: the bar collapses to its field.
-    /// Every row opens the entry's own template with its text.
+    /// Rows while a site search chip is on: the query as typed searching
+    /// that site (the row Return takes), then earlier queries for it, the
+    /// one the text is the start of first, then the default engine's own
+    /// suggestions when this site is that engine. Empty text gives none: the
+    /// bar collapses to its field. Every row opens the entry's own template
+    /// with its text.
     public static func siteSearchResults(_ engine: SiteSearchEngine, query: String, queries: [SiteSearchQuery] = [],
-                                         suggestions: [SearchSuggestion] = [], completion: String? = nil) -> [Result] {
+                                         suggestions: [SearchSuggestion] = []) -> [Result] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
         var seen: Set<String> = []
         var rows: [Result] = []
         func add(_ text: String, kind: ResultKind) {
             guard seen.insert(text.lowercased()).inserted, let url = engine.url(for: text) else { return }
-            rows.append(Result(id: "site-search-\(engine.id)-\(text.lowercased())", kind: kind, title: text,
+            rows.append(Result(id: siteSearchRowID(engine, text: text), kind: kind, title: text,
                                subtitle: engine.displayHost, destinationURL: url, siteSearchID: engine.id))
         }
-        // A completion stands for the typed text, as the field shows it.
-        add(completion ?? trimmed, kind: .search)
+        add(trimmed, kind: .search)
         for earlier in SiteSearchQueries.matching(trimmed, in: queries).prefix(SiteSearchQueries.rowLimit) {
             add(earlier.text, kind: .history)
         }
@@ -128,5 +128,10 @@ extension CommandBarSearch {
             if rows.count > before { suggested += 1 }
         }
         return rows
+    }
+
+    /// The row of `text` searched on `engine`'s site.
+    public static func siteSearchRowID(_ engine: SiteSearchEngine, text: String) -> String {
+        "site-search-\(engine.id)-\(text.lowercased())"
     }
 }

@@ -34,7 +34,7 @@ public struct CommandBarLiveResults: Equatable, Sendable {
     /// Engine history (Chromium HistoryService). nil keeps the shell's visit store.
     public var history: [VisitRecord]?
     public var suggestions: [SearchSuggestion]
-    /// The engine's URL-vs-search decision. nil uses `URLEntry`'s rules.
+    /// The engine's URL-vs-search decision. nil uses `URLEntry.classify`.
     public var classification: InputClassification?
 
     public init(query: String, history: [VisitRecord]? = nil, suggestions: [SearchSuggestion] = [], classification: InputClassification? = nil) {
@@ -139,7 +139,7 @@ extension CommandBarSearch {
             return result.destinationURL == nil ? [] : [.copyURL]
         case .command:
             return result.shortcutID == nil ? [] : [.setShortcut]
-        case .search:
+        case .search, .refused:
             return []
         }
     }

@@ -33,12 +33,13 @@ public enum SearchSuggestionRules {
     }
 
     /// Whether any part of `text` could be an address: a scheme ("https:", "mailto:"), a
-    /// dotted host ("example.com", "10.0.0.1") anywhere in it, an e-mail address, or
-    /// "localhost". Wider than what the address field opens as an address, on purpose:
-    /// what is not sure to be a plain search stays on the device.
+    /// dotted host ("example.com", "10.0.0.1") anywhere in it, an e-mail address,
+    /// "localhost", or a path on this Mac ("/Users/…", "~/…": `URLEntry` opens it as a
+    /// file, and it names folders and people). Wider than what the address field opens as
+    /// an address, on purpose: what is not sure to be a plain search stays on the device.
     public static func looksLikeAddress(_ text: String) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.contains("://") { return true }
+        if trimmed.contains("://") || trimmed.hasPrefix("/") || trimmed.hasPrefix("~") { return true }
         // A scheme: a letter, then letters, digits, + - or ., then a colon.
         if let colon = trimmed.firstIndex(of: ":") {
             let scheme = trimmed[..<colon]

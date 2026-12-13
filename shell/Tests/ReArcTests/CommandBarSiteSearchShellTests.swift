@@ -113,14 +113,19 @@ final class CommandBarSiteSearchShellTests: XCTestCase {
         model.commandBarText = "cwc"
         model.enterCommandBarSiteSearch()
         model.commandBarText = "L"
-        XCTAssertEqual(model.commandBarResults.map(\.title), ["L-144373", "L-144681", "L-144"], "only this shortcut's queries, best first")
-        XCTAssertEqual(model.commandBarInlineSuffix, "-144373", "the best one completes inline")
+        XCTAssertEqual(model.commandBarResults.map(\.title), ["L", "L-144373", "L-144681", "L-144"],
+                       "what was typed, then only this shortcut's queries, best first")
+        XCTAssertEqual(model.commandBarResults.first?.destinationURL, model.commandBarSiteSearch?.url(for: "L"), "Return searches \"L\"")
+        XCTAssertEqual(model.commandBarCompletionSuffix, "-144373", "Tab takes the best one into the field")
+        XCTAssertEqual(model.commandBarTabCompletionRowID, model.commandBarResults[1].id, "its row has the Tab keycap")
         XCTAssertTrue(model.commandBarResults.allSatisfy { $0.siteSearchID == model.commandBarSiteSearch?.id })
 
         model.commandBarText = "L-14"
         model.commandBarText = "L-1"
-        XCTAssertNil(model.commandBarInlineSuffix, "a deletion turns completion off until the next character")
-        XCTAssertEqual(model.commandBarResults.first?.title, "L-1")
+        XCTAssertEqual(model.commandBarResults.first?.title, "L-1", "a deletion too: the first row is the text")
+        XCTAssertTrue(model.performCommandBarKey(.tab))
+        XCTAssertEqual(model.commandBarText, "L-144373")
+        XCTAssertEqual(model.commandBarResults.first?.title, "L-144373")
 
         model.commandBarText = "L-144 x"
         let previous = model.store.selectedTabID
@@ -200,7 +205,7 @@ final class CommandBarSiteSearchShellTests: XCTestCase {
         switchOnAssistants(["chatgpt"], in: model)
         model.newTab()
         model.commandBarText = "chat"
-        XCTAssertEqual(model.commandBarInlineCompletion, "chatgpt.com")
+        XCTAssertEqual(model.commandBarCompletion, "chatgpt.com")
         let hint = try XCTUnwrap(model.commandBarSiteSearchSuggestion)
         XCTAssertEqual(hint.hint, "Ask ChatGPT")
         model.enterCommandBarSiteSearch()

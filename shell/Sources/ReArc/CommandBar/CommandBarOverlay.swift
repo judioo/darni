@@ -5,26 +5,25 @@ import SidebarModel
 /// measurements (COMMAND-BAR §10): an opaque card in the window's own
 /// neutral surface over an undimmed page, the selected row a solid accent
 /// fill. Enter submits, Escape dismisses, arrow keys move through live
-/// results. A shortcut's keyword, or a site the field completes to, offers
-/// "Search cushwake" / "Ask ChatGPT" with a Tab keycap; Tab (or a click on
-/// the hint) puts its chip in the field, the list collapses to the field
-/// alone, and Delete on an empty query takes the chip off (§4.2). Without a
-/// shortcut Tab takes the inline completion, and it never leaves the bar
-/// (`CommandBarKeys`). Rows offer
-/// Copy URL and, for history, Remove from History on hover or highlight and
-/// in their context menu; Shift+Delete removes the highlighted history row
-/// (§6.4). A typed domain or an earlier query completes inline (Right Arrow
-/// takes it), and ⌘↩ / ⌥↩ / ⇧↩ open a page result in a new tab, a split or
-/// Little Arc (§3, §6.3).
+/// results. The field holds what was typed and nothing else, and the first
+/// row is that text's own (Open …, or Search … for “…”), so Return acts on
+/// what was typed. A shortcut's keyword, or a site the text is the start of,
+/// offers "Search cushwake" / "Ask ChatGPT" with a Tab keycap; Tab (or a
+/// click on the hint) puts its chip in the field, the list collapses to the
+/// field alone, and Delete on an empty query takes the chip off (§4.2).
+/// Without a shortcut Tab takes the completion's row into the field (that
+/// row shows a Tab keycap), and it never leaves the bar (`CommandBarKeys`).
+/// Rows offer Copy URL and, for history, Remove from History on hover or
+/// highlight and in their context menu; Shift+Delete removes the highlighted
+/// history row (§6.4). ⌘↩ / ⌥↩ / ⇧↩ open a page result in a new tab, a split
+/// or Little Arc (§3, §6.3).
 struct CommandBarOverlay: View {
     @Environment(\.themeChrome) private var themeChrome
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Binding var text: String
-    /// The inline completion's remainder after the typed text.
-    var inlineSuffix: String?
-    /// Right Arrow: returns true when it took the completion.
-    var onAcceptCompletion: () -> Bool = { false }
+    /// The row Tab would take into the field (it shows a Tab keycap), if any.
+    var tabCompletionRowID: CommandBarSearch.Result.ID?
     /// Return with a routing modifier.
     var onSubmitRoute: (CommandBarRoute) -> Void = { _ in }
     let results: [CommandBarSearch.Result]
@@ -158,6 +157,7 @@ struct CommandBarOverlay: View {
                                 spaceName: result.kind == .openTab ? result.spaceID.flatMap(spaceName) : nil,
                                 icon: result.destinationURL.flatMap { result.kind == .search ? nil : favicon($0) },
                                 instantLinks: instantLinks,
+                                tabCompletes: result.id == tabCompletionRowID,
                                 onAction: { onRowAction($0, result) },
                                 onSelect: { onSelectResult(result.id) }
                             )
@@ -235,7 +235,6 @@ struct CommandBarOverlay: View {
                 // and the system puts no panel of its own under the field.
                 .addressFieldInput()
                 .focused($isFieldFocused)
-                .overlay(alignment: .leading) { inlineCompletion(dark: dark) }
                 .onSubmit(onSubmit)
                 .onKeyPress(.return, phases: .down) { press in
                     let route = CommandBarRoute(
@@ -246,9 +245,6 @@ struct CommandBarOverlay: View {
                     guard route != .current else { return .ignored }
                     onSubmitRoute(route)
                     return .handled
-                }
-                .onKeyPress(.rightArrow, phases: .down) { press in
-                    press.modifiers.isEmpty && onAcceptCompletion() ? .handled : .ignored
                 }
                 .onKeyPress(.tab, phases: [.down, .repeat]) { press in
                     onTabKey(press.modifiers.contains(.shift))
@@ -373,24 +369,6 @@ struct CommandBarOverlay: View {
         siteSearch == nil ? themeChrome.commandBarFill : (siteSearchFill ?? themeChrome.commandBarFill)
     }
 
-    /// The typed text, invisible, then the completion's remainder as Arc
-    /// shows it: in the text colour on a pale wash of the selection, as if selected.
-    @ViewBuilder
-    private func inlineCompletion(dark: Bool) -> some View {
-        if let inlineSuffix, !inlineSuffix.isEmpty {
-            HStack(spacing: 0) {
-                Text(text).foregroundColor(.clear)
-                Text(inlineSuffix)
-                    .foregroundColor(Color(CommandBarInk.primaryText(dark: dark)))
-                    .background(Color(selectionFill).opacity(0.3))
-            }
-            .font(.system(size: Self.fieldFontSize))
-            .lineLimit(1)
-            .allowsHitTesting(false)
-            .accessibilityLabel("Completes to \(text + inlineSuffix)")
-        }
-    }
-
     private var placeholder: String { Self.placeholder(text: text, siteSearch: siteSearch, peek: peekMode) }
 
     /// The field's placeholder, which also tells the bar's field from any
@@ -404,7 +382,8 @@ struct CommandBarOverlay: View {
 
 /// One result on one line: icon, title, then "— subtitle" in grey; at the
 /// right, the row's action hint ("Switch to Tab" and an → keycap, a
-/// command's keys or "No shortcut"). Command rows rest on a low light of
+/// command's keys or "No shortcut", a Tab keycap on the row Tab takes into
+/// the field). Command rows rest on a low light of
 /// the space's colour (`CommandRowStyle`). The selected row is a rounded solid fill with white
 /// text. Row actions show while hovered or selected. Equal rows skip their
 /// body: the closures route through the model with this row's result, so a
@@ -419,6 +398,8 @@ struct CommandBarResultRow: View, Equatable {
     var spaceName: String?
     var icon: NSImage?
     var instantLinks = false
+    /// Tab takes this row's text into the field: it shows a Tab keycap.
+    var tabCompletes = false
     let onAction: (CommandBarRowAction) -> Void
     let onSelect: () -> Void
     @State private var isHovering = false
@@ -427,6 +408,7 @@ struct CommandBarResultRow: View, Equatable {
         lhs.result == rhs.result && lhs.isHighlighted == rhs.isHighlighted && lhs.dark == rhs.dark
             && lhs.selection == rhs.selection && lhs.commandStyle == rhs.commandStyle
             && lhs.spaceName == rhs.spaceName && lhs.icon === rhs.icon && lhs.instantLinks == rhs.instantLinks
+            && lhs.tabCompletes == rhs.tabCompletes
     }
 
     /// The row's tooltip: a command's shortcut (or that it has none), else
@@ -438,7 +420,7 @@ struct CommandBarResultRow: View, Equatable {
     /// The row's tooltip: what each modifier with Return does. With Instant
     /// Links, ⇧↩ on a search opens its top result instead of Little ReArc.
     static func modifierHelp(for kind: CommandBarSearch.ResultKind, instantLinks: Bool) -> String {
-        guard kind != .command else { return "" }
+        guard kind != .command, kind != .refused else { return "" }
         let shift = instantLinks && (kind == .search || kind == .suggestion) ? "⇧↩ Top Result" : "⇧↩ Little Darni"
         return "↩ Open · ⌘↩ New Tab · ⌥↩ Split View · \(shift)"
     }
@@ -476,6 +458,12 @@ struct CommandBarResultRow: View, Equatable {
             }
             if let hint = result.shortcutHint {
                 shortcutHint(hint, primary: primary, secondary: secondary)
+            }
+            if tabCompletes {
+                // The field's own Tab keycap ("Search …  Tab"), on the row Tab takes.
+                CommandBarKeycap(title: "Tab", size: .tab, ink: isHighlighted ? primary : secondary, fill: keycapFill)
+                    .padding(.leading, 8)
+                    .accessibilityLabel("Press Tab to put \(result.title) in the field")
             }
             if result.kind == .openTab {
                 Text("Switch to Tab")
@@ -525,13 +513,7 @@ struct CommandBarResultRow: View, Equatable {
     private func shortcutHint(_ hint: CommandBarShortcutHint, primary: Color, secondary: Color) -> some View {
         switch hint {
         case .keys(let keys):
-            Text(keys)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(isHighlighted ? primary : secondary)
-                .padding(.horizontal, 7)
-                .frame(minWidth: 24, minHeight: 22)
-                .background(RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .fill(keycapFill))
+            CommandBarKeycap(title: keys, size: .keys, ink: isHighlighted ? primary : secondary, fill: keycapFill)
                 .padding(.leading, 8)
                 .fixedSize()
                 .accessibilityLabel(hint.accessibilityText)
@@ -589,6 +571,7 @@ struct CommandBarResultRow: View, Equatable {
         case .suggestion: return "magnifyingglass"
         case .search: return "magnifyingglass"
         case .command: return "command"
+        case .refused: return "nosign"
         }
     }
 }
@@ -677,11 +660,8 @@ private struct TabToSearchHint: View {
                 .font(.system(size: CommandBarOverlay.rowFontSize))
                 .foregroundStyle(Color(CommandBarInk.secondaryText(dark: dark)))
                 .lineLimit(1)
-            Text("Tab")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(Color(CommandBarInk.primaryText(dark: dark)).opacity(0.75))
-                .frame(width: 31, height: 24)
-                .background(Color(CommandBarInk.keycap(dark: dark)), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+            CommandBarKeycap(title: "Tab", size: .tab, ink: CommandBarKeycap.restingInk(dark: dark),
+                             fill: Color(CommandBarInk.keycap(dark: dark)))
         }
         .fixedSize()
         .contentShape(Rectangle())

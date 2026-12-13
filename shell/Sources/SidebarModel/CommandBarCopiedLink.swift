@@ -27,21 +27,17 @@ public enum CommandBarCopiedLink {
     static let maximumLength = 8_192
 
     /// The web link in copied text: one http(s) URL, or a bare address
-    /// ("example.com/a"), with nothing else around it. Nil for words, several
-    /// lines, other schemes and addresses the engine does not open.
+    /// ("example.com/a"), with nothing else around it. What a scheme and a
+    /// bare address are is `URLEntry`'s rule, so copied text is a link only
+    /// when typing it would open it: "v1.2" and "3.5" are words here too.
+    /// Nil for words, several lines, other schemes, a path on this Mac and
+    /// addresses the engine does not open.
     public static func link(from text: String?, engine: NavigationURLPolicy.EngineSchemes = []) -> URL? {
         guard let text else { return nil }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.count <= maximumLength,
               !trimmed.contains(where: { $0.isWhitespace || $0.isNewline }) else { return nil }
-        let candidate: URL?
-        if let url = URL(string: trimmed), url.scheme != nil, trimmed.contains("://") {
-            candidate = url
-        } else if trimmed.contains("."), !trimmed.hasPrefix("."), !trimmed.contains("@") {
-            candidate = URL(string: "https://\(trimmed)")
-        } else {
-            candidate = nil
-        }
+        let candidate = URLEntry.scheme(of: trimmed) != nil ? URL(string: trimmed) : URLEntry.bareAddress(trimmed)
         guard let url = candidate, let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
               let host = url.host(), !host.isEmpty, host.contains(".") || host == "localhost",
               NavigationURLPolicy.allows(url, engine: engine) else { return nil }

@@ -197,11 +197,11 @@ final class CommandBarIndexTests: XCTestCase {
                     // exactly as the unprepared path, and hold the same rows
                     // as the original ranking did, in its order within each kind.
                     let unprepared = CommandBarSearch.results(for: query, in: store, history: history, commandCatalog: catalog,
-                                                              menuCommands: Self.menus, live: live, inlineCompletion: inline, now: now)
+                                                              menuCommands: Self.menus, live: live, completion: inline, now: now)
                     let prepared = CommandBarSearch.results(for: query, in: store, history: history,
                                                             liveHistory: live?.history.map { VisitHistory(records: $0) },
                                                             tabIndex: tabIndex, commandIndex: commandIndex, menuIndex: menuIndex,
-                                                            live: live, inlineCompletion: inline, now: now)
+                                                            live: live, completion: inline, now: now)
                     XCTAssertEqual(prepared, unprepared, "'\(query)' live \(live?.query ?? "-") inline \(inline ?? "-")")
                     let legacy = LegacyCommandBarSearch.results(for: query, in: store, history: history, commandCatalog: catalog,
                                                                 menuCommands: Self.menus, live: live, inlineCompletion: inline, now: now)

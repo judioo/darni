@@ -17,6 +17,10 @@ public enum CommandBarSearch {
         case suggestion
         case search
         case command
+        /// The typed text is an address Darni does not open (`javascript:…`,
+        /// `chrome://flags`). The row says so and does nothing: Return on it
+        /// opens nothing and sends nothing (security CB-01).
+        case refused
     }
 
     public struct Result: Equatable, Identifiable {
@@ -80,21 +84,40 @@ public enum CommandBarSearch {
     /// Most history rows shown for one query.
     public static let historyLimit = 5
 
-    /// Builds ranked results: open tabs first, then visit history (pages not
-    /// already open), then the provider's suggestions, then commands, then the
-    /// search fallback. The best command moves up behind the search when the
-    /// typed words start its title (`isTitlePrefixMatch`), never ahead of
-    /// the first row. A query that is itself an address puts its "Open" row
-    /// first, ahead of any open tab, even one showing that same page, so
-    /// Return opens what the person typed (owner's report, 2026-11-20). Tabs
-    /// showing exactly that page follow it, then other matching tabs. With
-    /// `typedAddressFirst` false (⌘L's prefilled address, untouched) and
-    /// while an inline completion shows, tabs keep the lead. `live` results
-    /// for this exact text replace the shell's history and URL-vs-search
-    /// guess (Chromium) and add suggestions; for other text they are ignored.
-    /// The prepared indexes (`tabIndex`, `commandIndex`, `menuIndex`) and
-    /// `liveHistory` (`live`'s history as a store) are built here when not
-    /// given; the shell keeps them across keystrokes.
+    /// Builds ranked results. What the person typed is the first row, the
+    /// one Return takes: "Open …" for an address, "Search … for “…”" for
+    /// anything else (owner's report, 2026-12-13: "inst" led with a tab in
+    /// another space, and its search was seventh). Nothing is put ahead of
+    /// it: not an open tab, even one showing that same page (owner's report,
+    /// 2026-11-20), and not a site the text could be completed to.
+    ///
+    /// Text with a scheme that Darni does not open (`javascript:…`,
+    /// `chrome://flags`) is not searched for by Return: it can carry a local
+    /// path, a user name or a page's content, meant as an address (security
+    /// CB-01). Its first row says Darni does not open it and does nothing
+    /// (`ResultKind.refused`); the search for the text is the row under it,
+    /// for the person to choose.
+    ///
+    /// Below the typed text's row,
+    /// in the order they had before: tabs showing exactly the typed page,
+    /// the best open tabs, the best command when the typed words start its
+    /// title (`isTitlePrefixMatch`), visit history (pages not already open),
+    /// weaker tab matches, the provider's suggestions, commands.
+    ///
+    /// `completion` is a site the text is the start of ("instagram.com" for
+    /// "inst"): a row of its own under the first, after any open tab on that
+    /// site. The field never shows it; Tab takes it into the field.
+    ///
+    /// `typedAddressFirst` false is ⌘L's own address, untouched: the tab on
+    /// screen leads, so Return reloads nothing. Any edit puts the typed row
+    /// back on top.
+    ///
+    /// What the text is comes from `URLEntry.classify`, or from `live`'s
+    /// answer for this exact text (Chromium; `typedDestination`). `live`
+    /// also replaces the shell's history and adds suggestions; for other
+    /// text it is ignored. The prepared indexes (`tabIndex`, `commandIndex`,
+    /// `menuIndex`) and `liveHistory` (`live`'s history as a store) are
+    /// built here when not given; the shell keeps them across keystrokes.
     public static func results(
         for query: String,
         in store: SidebarStore,
@@ -115,7 +138,7 @@ public enum CommandBarSearch {
         externalLinkDestination: ExternalLinkDestination = .littleArc,
         live: CommandBarLiveResults? = nil,
         searchProvider: SearchProvider = .duckDuckGo,
-        inlineCompletion: String? = nil,
+        completion: String? = nil,
         typedAddressFirst: Bool = true,
         shortcuts: ShortcutOverrides = ShortcutOverrides(),
         now: Date = Date()
@@ -168,85 +191,60 @@ public enum CommandBarSearch {
             }
             // What the typed text is: an address to open, or words to search.
             let current = live.flatMap { $0.applies(to: query) ? $0 : nil }
-            let resolved: URL?
-            let direct: URL?
-            switch current?.classification {
-            case .url(let url) where NavigationURLPolicy.allows(url, engine: navigationSchemes):
-                resolved = url
-                direct = url
-            case .search(let url):
-                resolved = url
-                direct = nil
-            default:
-                resolved = URLEntry.resolve(query, engine: navigationSchemes, provider: searchProvider)
-                direct = resolved.flatMap { looksLikeDirectNavigation(query) ? $0 : nil }
-            }
-            func openRow(_ url: URL) -> Result {
-                Result(
-                    id: "url-\(url.absoluteString)",
-                    kind: .openURL,
-                    title: "Open \(url.host() ?? url.absoluteString)",
-                    subtitle: url.absoluteString,
-                    destinationURL: url
-                )
-            }
-            // The inline-completed domain is listed before any tab on another
-            // site, so Return goes where the field shows.
-            let completed = inlineCompletion.flatMap { URL(string: "https://\($0)/") }
-            let completedHost = completed.flatMap { Self.plainHost($0) }
-            if typedAddressFirst, completed == nil, let url = direct {
-                // A typed address opens itself. A tab already showing it is
-                // only the next row: another account's page (Gmail's u/0 and
-                // u/3) or path is a different page, never "the tab you typed".
-                output.append(openRow(url))
-                let typedKey = VisitHistory.key(for: url)
-                let exact = typedKey == nil ? [] : (ranked.first + ranked.later).filter { $0.historyKey == typedKey }
-                appendTabs(exact)
-                appendTabs(ranked.first)
-                // Now the typed page counts as listed, for history and suggestions.
-                _ = isNew(url, title: url.host() ?? url.absoluteString)
+            let typed = typedDestination(query, classification: current?.classification, engine: navigationSchemes,
+                                         provider: searchProvider)
+            // A refused address has its search as the row below, never as what Return takes.
+            let offered = typed.refusedScheme == nil ? nil
+                : URLEntry.searchURL(for: query.trimmingCharacters(in: .whitespacesAndNewlines), provider: searchProvider)
+            let resolved = typed.destinationURL ?? offered
+            let direct = typed.address
+            let all = ranked.first + ranked.later
+            // ⌘L's own address, untouched: the tab on screen is what Return takes.
+            let own = typedAddressFirst ? nil : all.first { $0.tab.id == store.selectedTabID }
+            if let own {
+                appendTabs([own])
             } else {
-                let firstTabs = ranked.first.filter { completedHost == nil || Self.plainHost($0.tab.url) == completedHost }
-                let laterFirst = ranked.first.filter { completedHost != nil && Self.plainHost($0.tab.url) != completedHost }
-                appendTabs(firstTabs)
-                if let completed, let inlineCompletion, !firstTabs.contains(where: { Self.plainHost($0.tab.url) == completedHost }),
-                   isNew(completed, title: inlineCompletion) {
-                    output.append(Result(
-                        id: "inline-\(inlineCompletion)",
-                        kind: .openURL,
-                        title: inlineCompletion,
-                        subtitle: completed.absoluteString,
-                        destinationURL: completed
-                    ))
-                }
-                appendTabs(laterFirst)
-                if let url = direct, url.host() != completed?.host(), isNew(url, title: url.host() ?? url.absoluteString) {
-                    output.append(openRow(url))
-                }
+                output.append(contentsOf: typedRows(typed, offered: offered, query: query, provider: searchProvider))
             }
-            // A plain search for the typed text comes before pages (Arc's second row).
-            var searchRow = false
-            if direct == nil, let searchURL = resolved {
-                searchRow = true
+            // A tab already showing the typed address is only the next row:
+            // another account's page (Gmail's u/0 and u/3) or path is a
+            // different page, never "the tab you typed".
+            if let typedKey = direct.flatMap(VisitHistory.key(for:)) {
+                appendTabs(all.filter { $0.historyKey == typedKey })
+            }
+            // The site the text is the start of: its open tabs, else a row for it, then the other tabs.
+            let completed = completion.flatMap { URL(string: "https://\($0)/") }
+            let completedHost = completed.flatMap { Self.plainHost($0) }
+            let onSite = ranked.first.filter { completedHost == nil || Self.plainHost($0.tab.url) == completedHost }
+            appendTabs(onSite)
+            if let completed, let completion, completedHost != direct.flatMap(Self.plainHost), onSite.isEmpty,
+               isNew(completed, title: completion) {
                 output.append(Result(
-                    id: "search-\(searchURL.absoluteString)",
-                    kind: .search,
-                    title: query.trimmingCharacters(in: .whitespacesAndNewlines),
-                    subtitle: searchURL.host(),
-                    destinationURL: searchURL
+                    id: Self.completionID(completion),
+                    kind: .openURL,
+                    title: completion,
+                    subtitle: completed.absoluteString,
+                    destinationURL: completed
                 ))
             }
+            appendTabs(ranked.first.filter { completedHost != nil && Self.plainHost($0.tab.url) != completedHost })
+            // Now the typed page counts as listed, for history and suggestions.
+            if let direct { _ = isNew(direct, title: direct.host() ?? direct.absoluteString) }
+            if own != nil, direct == nil {
+                output.append(contentsOf: typedRows(typed, offered: offered, query: query, provider: searchProvider))
+            }
+            let hasSearchRow = direct == nil && resolved != nil
             var commandRows = commandResults(matching: needle, index: commands, store: store, allowEmpty: false,
                                              keys: menuIndex.registeredKeys, shortcuts: shortcuts) + menus
             // The best command, when its title starts with the typed words
-            // ("peek" → Peek at URL…), comes straight after the search, ahead
-            // of history and the provider's suggestions (owner, 2026-11-27).
-            if searchRow, let first = commandRows.first, Self.isTitlePrefixMatch(needle, title: first.title) {
+            // ("peek" → Peek at URL…), comes after the search and the open
+            // tabs, ahead of history and the provider's suggestions (owner,
+            // 2026-11-27).
+            if hasSearchRow, let first = commandRows.first, Self.isTitlePrefixMatch(needle, title: first.title) {
                 output.append(commandRows.removeFirst())
             }
             // Pages already open as tabs (or typed exactly) are not repeated as history.
-            let allTabs = ranked.first + ranked.later
-            let historyExcluded = shown.union(allTabs.compactMap(\.historyKey))
+            let historyExcluded = shown.union(all.compactMap(\.historyKey))
             let historySource = current?.history.map { liveHistory ?? VisitHistory(records: $0) } ?? history
             let historyRows = historyResults(for: needle, in: historySource,
                                              index: current?.history == nil ? historyIndex : nil, now: now,
@@ -440,11 +438,119 @@ public enum CommandBarSearch {
         }
     }
 
-    private static func looksLikeDirectNavigation(_ query: String) -> Bool {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.contains(" ") { return false }
-        if trimmed.contains(".") { return true }
-        if let url = URL(string: trimmed), url.scheme != nil { return true }
-        return false
+    // MARK: - The typed row
+
+    /// What the typed text is, and so what Return on its row does.
+    public enum TypedText: Equatable, Sendable {
+        case address(URL)
+        case search(URL)
+        /// An address with this scheme, which Darni does not open. Nothing happens.
+        case refused(scheme: String)
+        /// Nothing to open or search (no search engine answers).
+        case nothing
+
+        public var address: URL? {
+            if case .address(let url) = self { return url }
+            return nil
+        }
+
+        /// Where Return goes; nil when it goes nowhere.
+        public var destinationURL: URL? {
+            switch self {
+            case .address(let url), .search(let url): return url
+            case .refused, .nothing: return nil
+            }
+        }
+
+        public var refusedScheme: String? {
+            if case .refused(let scheme) = self { return scheme }
+            return nil
+        }
     }
+
+    /// What Return on `query` does: the engine's answer for this text when it
+    /// has one the shell takes, else `URLEntry.classify`. The engine's
+    /// address is taken only when the shell may open it and it is the
+    /// address typed (`URLEntry.isTyped`), so a completion never stands in
+    /// for the text.
+    ///
+    /// Text with a scheme is an address or nothing, whatever the engine
+    /// says of it: the shell opens it, or refuses it (security CB-01). It is
+    /// never a search here.
+    ///
+    /// The rows ask here, and so does the shell for Return with no rows
+    /// (`BrowserViewModel.commandBarTypedDestination`): one answer for both.
+    public static func typedDestination(_ query: String, classification: InputClassification?,
+                                 engine: NavigationURLPolicy.EngineSchemes, provider: SearchProvider) -> TypedText {
+        let scheme = URLEntry.scheme(of: query)
+        switch classification {
+        case .url(let url) where NavigationURLPolicy.allows(url, engine: engine) && URLEntry.isTyped(url, as: query):
+            return .address(url)
+        case .search(let url) where scheme == nil:
+            return .search(url)
+        default:
+            switch URLEntry.classify(query, engine: engine, provider: provider) {
+            case .url(let url): return .address(url)
+            // `classify` searches only text with no scheme.
+            case .search(let url): return .search(url)
+            case nil: return scheme.map { .refused(scheme: $0) } ?? .nothing
+            }
+        }
+    }
+
+    /// The typed text's rows: "Open instagram.com", or "Search Google for
+    /// “inst”"; for a refused address, the row that says so and then the
+    /// search for the text (`offered`).
+    static func typedRows(_ typed: TypedText, offered: URL?, query: String, provider: SearchProvider) -> [Result] {
+        switch typed {
+        case .address(let url):
+            return [Result(
+                id: "url-\(url.absoluteString)",
+                kind: .openURL,
+                title: "Open \(openTitle(url))",
+                subtitle: url.absoluteString,
+                destinationURL: url
+            )]
+        case .search(let url):
+            return [searchRow(url, query: query, provider: provider)]
+        case .refused(let scheme):
+            return [Result(id: "refused-\(scheme)", kind: .refused, title: refusalTitle(scheme: scheme))]
+                + (offered.map { [searchRow($0, query: query, provider: provider)] } ?? [])
+        case .nothing:
+            return []
+        }
+    }
+
+    /// What an Open row names: the host, a file's path, else the whole address.
+    static func openTitle(_ url: URL) -> String {
+        if let host = url.host(), !host.isEmpty { return host }
+        return url.isFileURL ? url.path : url.absoluteString
+    }
+
+    /// Schemes of which Darni opens some addresses and not others
+    /// (`NavigationURLPolicy.allows`): the row speaks of this address.
+    private static let partlyOpenedSchemes: Set<String> = ["about", "chrome", "view-source", "http", "https", "file", "data"]
+
+    /// "Darni doesn't open javascript addresses", or of a scheme it opens in part "Darni doesn't open this chrome address".
+    static func refusalTitle(scheme: String) -> String {
+        partlyOpenedSchemes.contains(scheme) ? "Darni doesn't open this \(scheme) address" : "Darni doesn't open \(scheme) addresses"
+    }
+
+    /// A search for the typed text. One that goes somewhere other than the
+    /// default engine (the engine's own keyword search) names no engine and
+    /// shows its host.
+    static func searchRow(_ url: URL, query: String, provider: SearchProvider) -> Result {
+        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isDefault = provider.searchURL(for: text).flatMap(plainHost) == plainHost(url)
+        return Result(
+            id: "search-\(url.absoluteString)",
+            kind: .search,
+            title: isDefault ? "Search \(provider.name) for “\(text)”" : "Search for “\(text)”",
+            subtitle: isDefault ? nil : url.host(),
+            destinationURL: url
+        )
+    }
+
+    /// The row of the site the typed text is the start of (`completion`).
+    public static func completionID(_ completion: String) -> String { "completion-\(completion)" }
 }

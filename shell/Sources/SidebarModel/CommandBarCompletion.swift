@@ -1,6 +1,6 @@
 import Foundation
 
-/// Popular sites for inline domain completion (Arc `TopDomainsCandidatesProvider`,
+/// Popular sites for completing a typed domain (Arc `TopDomainsCandidatesProvider`,
 /// COMMAND-BAR §3). ReArc's own list, most popular first; the user's visited
 /// hosts rank ahead of it.
 public enum TopDomains {
@@ -41,9 +41,10 @@ public enum TopDomains {
     ]
 }
 
-/// Inline completion of a typed domain (the classic omnibox fill): "git"
-/// completes to "github.com" and shows "hub.com" after the caret.
-public enum InlineDomainCompletion {
+/// The site a typed word is the start of: "git" completes to "github.com".
+/// The command bar lists it as a row and Tab takes it into the field; it is
+/// never filled in by itself, so Return acts on the typed text alone.
+public enum DomainCompletion {
     /// The domain `typed` completes to, or nil. `candidates` are hosts, best first.
     /// A typed address is never completed into another one: nothing follows
     /// a path, a port or a fragment, and a host typed in full that is itself
@@ -64,8 +65,8 @@ public enum InlineDomainCompletion {
         return found
     }
 
-    /// What follows the typed text in the field (the scheme and "www." the
-    /// user typed stay as typed).
+    /// What taking the completion adds to the typed text (the scheme and
+    /// "www." the user typed stay as typed).
     public static func suffix(typed: String, completion: String) -> String? {
         let lower = typed.lowercased()
         var lead = ""

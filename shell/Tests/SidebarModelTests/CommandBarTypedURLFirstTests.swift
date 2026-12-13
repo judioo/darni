@@ -73,14 +73,14 @@ final class CommandBarTypedURLFirstTests: XCTestCase {
         XCTAssertFalse(results.contains { $0.kind == .search }, "an address, not a search")
     }
 
-    func testSearchWordsKeepTabsFirst() {
+    func testSearchWordsSearchFirstAndTheirTabFollows() {
         let store = SidebarStore(spaces: [Space(name: "Main", sortRank: "a")])
         let mail = store.addTab(kind: .today, title: "Inbox - Mail", url: url("https://mail.google.com/mail/u/0/#inbox"))
         for words in ["inbox", "mail"] {
             let results = CommandBarSearch.results(for: words, in: store, now: now)
-            XCTAssertEqual(results.first?.tabID, mail.id, "'\(words)': Switch to Tab leads a search")
+            XCTAssertEqual(results.first?.kind, .search, "'\(words)': Return searches the words")
+            XCTAssertEqual(results.dropFirst().first?.tabID, mail.id, "'\(words)': Switch to Tab is one ↓ away")
             XCTAssertFalse(results.contains { $0.kind == .openURL }, "'\(words)' is not an address")
-            XCTAssertTrue(results.contains { $0.kind == .search })
         }
     }
 
@@ -88,6 +88,7 @@ final class CommandBarTypedURLFirstTests: XCTestCase {
         // ⌘L fills in the tab's own address. Untouched, Return picks the tab
         // itself (Switch to Tab on the tab on screen): no reload, as before.
         let (store, u0, _) = gmailStore()
+        store.selectTab(u0.id)
         let prefill = u0.url.absoluteString
         let untouched = CommandBarSearch.results(for: prefill, in: store, typedAddressFirst: false, now: now)
         XCTAssertEqual(untouched.first?.tabID, u0.id)
@@ -116,25 +117,31 @@ final class CommandBarTypedURLFirstTests: XCTestCase {
     func testInlineCompletionKeepsATypedAddress() {
         // A visited "google.com.au" ranks ahead of the bundled "google.com".
         let hosts = ["google.com.au", "github.community", "google.com", "github.com"]
-        XCTAssertNil(InlineDomainCompletion.complete("google.com", candidates: hosts), "a known host typed in full stays")
-        XCTAssertNil(InlineDomainCompletion.complete("https://google.com", candidates: hosts))
-        XCTAssertNil(InlineDomainCompletion.complete("github.com", candidates: hosts))
-        XCTAssertNil(InlineDomainCompletion.complete("https://mail.google.com/mail/u/3/#inbox", candidates: ["mail.google.com.evil"]))
-        XCTAssertNil(InlineDomainCompletion.complete("google.com?q=x", candidates: ["google.com.au"]))
-        XCTAssertNil(InlineDomainCompletion.complete("google.com#top", candidates: ["google.com.au"]))
-        XCTAssertEqual(InlineDomainCompletion.complete("goo", candidates: hosts), "google.com.au", "a partial host still completes")
-        XCTAssertEqual(InlineDomainCompletion.complete("https://git", candidates: hosts), "github.community")
+        XCTAssertNil(DomainCompletion.complete("google.com", candidates: hosts), "a known host typed in full stays")
+        XCTAssertNil(DomainCompletion.complete("https://google.com", candidates: hosts))
+        XCTAssertNil(DomainCompletion.complete("github.com", candidates: hosts))
+        XCTAssertNil(DomainCompletion.complete("https://mail.google.com/mail/u/3/#inbox", candidates: ["mail.google.com.evil"]))
+        XCTAssertNil(DomainCompletion.complete("google.com?q=x", candidates: ["google.com.au"]))
+        XCTAssertNil(DomainCompletion.complete("google.com#top", candidates: ["google.com.au"]))
+        XCTAssertEqual(DomainCompletion.complete("goo", candidates: hosts), "google.com.au", "a partial host still completes")
+        XCTAssertEqual(DomainCompletion.complete("https://git", candidates: hosts), "github.community")
     }
 
-    func testInlineCompletionOfAPartialHostKeepsItsOrder() {
-        // "github.c" completing to github.com: the field shows the completion,
-        // and the rows stay as they were for it.
+    func testACompletionOfAPartialHostNeverLeads() {
+        // "github.c" is the start of github.com: the typed text is still the
+        // first row, and github.com follows it.
         let store = SidebarStore(spaces: [Space(name: "Main", sortRank: "a")])
         let home = store.addTab(kind: .today, title: "GitHub", url: url("https://github.com/"))
-        let results = CommandBarSearch.results(for: "github.c", in: store, inlineCompletion: "github.com", now: now)
-        XCTAssertEqual(results.first?.id, "inline-github.com", "Return goes where the field shows")
-        XCTAssertEqual(results.first?.destinationURL, url("https://github.com/"))
-        XCTAssertFalse(results.prefix(1).contains { $0.destinationURL?.host() == "github.c" })
-        _ = home // the same page as the completion: listed once, as before
+        let results = CommandBarSearch.results(for: "github.c", in: store, completion: "github.com", now: now)
+        XCTAssertEqual(results.first?.kind, .search, "\"github.c\" is no address: Return searches it")
+        XCTAssertEqual(results[1].id, CommandBarSearch.completionID("github.com"), "the site it begins is one ↓ away")
+        XCTAssertEqual(results[1].destinationURL, url("https://github.com/"))
+        // The open tab matches "github.c" only inside its address (no word starts with it): the same page, listed once.
+        XCTAssertFalse(results.contains { $0.tabID == home.id })
+        // An address that is also the start of a longer one opens itself.
+        let short = CommandBarSearch.results(for: "google.co", in: SidebarStore(spaces: [Space(name: "Main", sortRank: "a")]),
+                                             completion: "google.com", now: now)
+        XCTAssertEqual(short.first?.destinationURL?.host(), "google.co", "Return opens what was typed")
+        XCTAssertEqual(short[1].id, CommandBarSearch.completionID("google.com"))
     }
 }

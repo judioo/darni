@@ -2,40 +2,74 @@ import AppKit
 import SidebarModel
 import SwiftUI
 
-/// Wave 26 command bar: inline domain completion, result routing on
+/// Wave 26 command bar: the site a typed word completes to, result routing on
 /// ⌘↩ / ⌥↩ / ⇧↩, and the Ctrl+Tab recent-tab switcher (COMMAND-BAR §3,
 /// §6.3; SIDEBAR-SPEC §4.7).
 extension BrowserViewModel {
 
-    // MARK: - Inline domain completion
+    // MARK: - Completion
 
-    /// The domain the typed text completes to (visited hosts, then the
-    /// bundled list). None after a deletion, for commands, site searches and
-    /// URL prompts.
-    var commandBarInlineCompletion: String? {
-        commandBarInlineCache.value {
+    /// The site the typed text is the start of (visited hosts, then the
+    /// bundled list): "instagram.com" for "inst". None for commands, site
+    /// searches and URL prompts.
+    ///
+    /// It is never put in the field and never what Return opens (owner's
+    /// report, 2026-12-13: the field filled in "instagram.com" and there was
+    /// no way to search for "inst"). It is a row under the typed text's own
+    /// (`CommandBarSearch.results`), it names the site Tab would search
+    /// (`commandBarSiteSearchSuggestion`), and Tab takes it into the field.
+    var commandBarCompletion: String? {
+        commandBarCompletionCache.value {
             guard isCommandBarPresented, !commandBarText.isEmpty, !commandBarText.hasPrefix(">"),
-                  !commandBarSuppressesInlineCompletion, commandBarSiteSearch == nil,
-                  commandBarURLIntent == nil else { return nil }
-            let candidates = commandBarDomainCache.value { InlineDomainCompletion.candidates(history: visitHistory(for: store.activeProfileID)) }
-            return InlineDomainCompletion.complete(commandBarText, candidates: candidates)
+                  commandBarSiteSearch == nil, commandBarURLIntent == nil else { return nil }
+            let candidates = commandBarDomainCache.value { DomainCompletion.candidates(history: visitHistory(for: store.activeProfileID)) }
+            return DomainCompletion.complete(commandBarText, candidates: candidates)
         }
     }
 
-    /// The grey text after the caret: the domain, or with a chip the earlier query.
-    var commandBarInlineSuffix: String? {
+    /// What Tab would add to the typed text: the rest of the site's name,
+    /// or with a chip the rest of the best earlier query.
+    var commandBarCompletionSuffix: String? {
         if commandBarSiteSearch != nil {
             return commandBarSiteSearchCompletion.flatMap { SiteSearchQueries.suffix(typed: commandBarText, completion: $0) }
         }
-        return commandBarInlineCompletion.flatMap { InlineDomainCompletion.suffix(typed: commandBarText, completion: $0) }
+        return commandBarCompletion.flatMap { DomainCompletion.suffix(typed: commandBarText, completion: $0) }
     }
 
-    /// Right Arrow at the end of the field takes the completion into the text.
+    /// Tab: the completion goes into the field, as if typed. The rows then
+    /// follow the new text, and Return opens it.
     @discardableResult
-    func acceptCommandBarInlineCompletion() -> Bool {
-        guard let suffix = commandBarInlineSuffix else { return false }
+    func acceptCommandBarCompletion() -> Bool {
+        guard let suffix = commandBarCompletionSuffix else { return false }
         commandBarText += suffix
         return true
+    }
+
+    /// The row whose text Tab would take into the field: it shows a Tab
+    /// keycap. nil while Tab does something else (it enters a site search
+    /// the field offers) and when that row is not listed.
+    var commandBarTabCompletionRowID: CommandBarSearch.Result.ID? {
+        guard commandBarSiteSearchSuggestion == nil, !(commandBarCompletionSuffix ?? "").isEmpty else { return nil }
+        if let engine = commandBarSiteSearch {
+            return commandBarSiteSearchCompletion.map { CommandBarSearch.siteSearchRowID(engine, text: $0) }
+        }
+        return commandBarCompletion.map(CommandBarSearch.completionID)
+    }
+
+    // MARK: - The typed text
+
+    /// What the typed text is, by the first row's own rule and the engine's
+    /// answer for this text (`CommandBarSearch.typedDestination`): what
+    /// Return does when the bar has no rows, and what Instant Links asks.
+    /// A refused address is `refused` here too, never a search (security CB-01).
+    ///
+    /// The URL prompts (Peek at URL…, a Little Darni window) do not ask
+    /// here. They want an address or "Enter a valid URL", so they stay on
+    /// `URLEntry.resolve`.
+    var commandBarTypedDestination: CommandBarSearch.TypedText {
+        let live = commandBarLive.flatMap { $0.applies(to: commandBarText) ? $0 : nil }
+        return CommandBarSearch.typedDestination(commandBarText, classification: live?.classification,
+                                                 engine: engineHost.navigationSchemes, provider: searchProvider)
     }
 
     // MARK: - Routing

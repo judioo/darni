@@ -13,8 +13,7 @@ struct CommandBarContainer: View {
         let siteSearch = model.commandBarSiteSearch
         CommandBarOverlay(
             text: $model.commandBarText,
-            inlineSuffix: model.commandBarInlineSuffix,
-            onAcceptCompletion: { model.acceptCommandBarInlineCompletion() },
+            tabCompletionRowID: model.commandBarTabCompletionRowID,
             onSubmitRoute: { model.submitCommandBar(route: $0) },
             results: model.commandBarResults,
             highlightedIndex: model.commandBarHighlightedIndex,

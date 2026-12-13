@@ -119,8 +119,8 @@ struct CommandBarKeystrokeTests {
             time("s menus") { _ = menuIndex.matches(query: needle) }
             time("s engine history (50) store") { _ = VisitHistory(records: Self.liveHistory(for: query)) }
             time("s inline completion") {
-                let candidates = model.commandBarDomainCache.value { InlineDomainCompletion.candidates(history: history) }
-                _ = InlineDomainCompletion.complete(query, candidates: candidates)
+                let candidates = model.commandBarDomainCache.value { DomainCompletion.candidates(history: history) }
+                _ = DomainCompletion.complete(query, candidates: candidates)
             }
         }
         for query in Self.queries {
@@ -221,7 +221,7 @@ struct CommandBarPreparedModelTests {
                 peekURL: nil, focusedLittleArcID: nil, mediaByTab: [:], tabMuteModel: model.tabMuteModel,
                 navigationSchemes: model.engineHost.navigationSchemes, externalLinkDestination: model.externalLinkDestination)),
             menuCommands: model.commandBarMenuCommands, externalLinkDestination: model.externalLinkDestination,
-            live: model.commandBarLive, searchProvider: model.searchProvider, inlineCompletion: model.commandBarInlineCompletion)
+            live: model.commandBarLive, searchProvider: model.searchProvider, completion: model.commandBarCompletion)
     }
 
     @Test func typingSidebarChangesAndEngineAnswersMatchTheUnpreparedSearch() {

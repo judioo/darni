@@ -2405,8 +2405,13 @@ final class ChromiumSelfTest {
                       case .search(let url) = live.classification else { return false }
                 return url.absoluteString.hasPrefix("\(base)/search")
             }
-            try check(model.commandBarResults.last?.destinationURL?.absoluteString.hasPrefix("\(base)/search") == true,
-                      "the search fallback does not use the engine's provider")
+            // What was typed is the first row, the highlighted one (owner, 2026-12-13): words search.
+            let searchRow = model.commandBarResults.first
+            try check(searchRow?.kind == .search && searchRow?.destinationURL?.absoluteString.hasPrefix("\(base)/search") == true,
+                      "the first row is not the engine's provider's search for the typed words: \(String(describing: searchRow))")
+            try check(searchRow?.title == "Search \(provider.name) for “panda selftest words”", "the search row reads '\(searchRow?.title ?? "-")'")
+            try check(model.commandBarHighlightedIndex == 0 && model.commandBarText == "panda selftest words",
+                      "the field or the highlight moved: '\(model.commandBarText)' row \(model.commandBarHighlightedIndex)")
             // Longer than Chromium's own suggest delay and the shell's pause: a request would have left by now.
             try await Task.sleep(nanoseconds: 2_000_000_000)
             let suggestAfter = LoopbackFixtureServer.suggestQueries
@@ -2423,7 +2428,47 @@ final class ChromiumSelfTest {
             }
             try check(model.commandBarResults.first?.kind == .openURL, "the typed address is not the first row")
 
-            notes.append("search: \(provider.searchTemplate); 'panda selftest words' -> search, "
+            // One word that is the start of a visited site (this server's own host, "127.0.0.1", is no
+            // word, so a bundled one: "inst" and instagram.com). The engine's answer for it must be a
+            // search for the word, never the site: the engine classifies with inline completion off.
+            // The site is a row below, and the field keeps the word. Nothing is opened here.
+            model.commandBarText = "inst"
+            try await wait("one word classifies as a search", timeout: 10) {
+                guard let live = model.commandBarLive, live.applies(to: "inst"), case .search(let url) = live.classification else { return false }
+                return url.absoluteString.hasPrefix("\(base)/search")
+            }
+            let word = model.commandBarResults.first
+            try check(word?.kind == .search && word?.destinationURL?.absoluteString.hasPrefix("\(base)/search") == true,
+                      "'inst' does not lead with its search: \(String(describing: word))")
+            try check(model.commandBarText == "inst" && model.commandBarHighlightedIndex == 0, "the field shows '\(model.commandBarText)'")
+            try check(model.commandBarCompletion == "instagram.com"
+                        && model.commandBarResults.dropFirst().contains { $0.id == CommandBarSearch.completionID("instagram.com") },
+                      "the site 'inst' begins is not a row below: \(model.commandBarResults.map(\.title))")
+
+            // An address Darni does not open is never the default search (security CB-01): its first
+            // row says so and Return on it opens nothing, before the engine's answer and after it.
+            let shownBefore = model.store.selectedTabID
+            let tabsBefore = model.store.displayTabs().map(\.id)
+            for refusedAddress in ["javascript:void(0)", "chrome://flags"] {
+                model.commandBarText = refusedAddress
+                for look in ["at once", "after the engine's answer"] {
+                    if look != "at once" { try await Task.sleep(nanoseconds: 700_000_000) }
+                    let rows = model.commandBarResults
+                    try check(rows.first?.kind == .refused && rows.first?.destinationURL == nil,
+                              "'\(refusedAddress)' \(look): the first row is \(String(describing: rows.first))")
+                    try check(rows.dropFirst().first?.kind == .search, "'\(refusedAddress)' \(look): its search is not the row below")
+                }
+                model.commandBarHighlightedIndex = 0
+                model.submitCommandBar()
+                try check(model.isCommandBarPresented && model.commandBarText == refusedAddress,
+                          "Return on '\(refusedAddress)' did something: bar \(model.isCommandBarPresented), text '\(model.commandBarText)'")
+                try check(model.store.selectedTabID == shownBefore && model.store.displayTabs().map(\.id) == tabsBefore,
+                          "Return on '\(refusedAddress)' opened or chose a tab")
+            }
+
+            notes.append("search: \(provider.searchTemplate); 'panda selftest words' -> search, first row and highlighted; "
+                + "'inst' -> search first, instagram.com a row below, the field unchanged; "
+                + "'javascript:void(0)' and 'chrome://flags' -> a row that says Darni does not open them, Return does nothing; "
                 + "no request to the default search's suggest address with Search suggestions on (the engine's suggest is unused); "
                 + "'\(address)' -> URL; deliveries \(services.deliveries)")
         } else {
