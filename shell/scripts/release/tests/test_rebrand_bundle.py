@@ -139,6 +139,30 @@ class RebrandBundleTests(unittest.TestCase):
         self.assertEqual(de.count("CFBundleDisplayName"), 1, "the old ReArc line is replaced")
         self.assertTrue((self.app / "Contents/Resources/en.lproj/InfoPlist.strings").read_bytes().startswith(b"bplist"))
 
+    def test_an_engine_without_the_aperitif_helpers_is_rebranded(self):
+        """Chromium 160 builds four helpers, not eight: the Aperitif ones are gone."""
+        for name in ("Chromium Helper (Aperitif Alerts).app", "Chromium Helper (Aperitif Renderer).app"):
+            shutil.rmtree(self.app / HELPERS / name)
+        result = self.run_script(str(self.app), str(self.icns))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        helper = self.app / HELPERS / ALERTS[0]
+        strings = plistlib.loads((helper / "Contents/Resources/base.lproj/InfoPlist.strings").read_bytes())
+        self.assertEqual(strings["CFBundleDisplayName"], "Darni")
+        self.assertEqual((helper / "Contents/Resources/app.icns").read_bytes(), b"rearc-icon")
+        self.assertEqual(sorted(result.stdout.splitlines()),
+                         sorted(str(self.app / HELPERS / name) for name in (ALERTS[0], "Chromium Helper.app",
+                                                                           "Chromium Helper (Renderer).app", "Chromium Helper (GPU).app")))
+
+    def test_any_other_alerts_helper_is_rebranded_too(self):
+        """A twin of the alerts helper under a name this script has not seen never keeps Chromium's."""
+        twin = self.app / HELPERS / "Chromium Helper (Later Alerts).app"
+        shutil.copytree(self.app / HELPERS / ALERTS[0], twin)
+        result = self.run_script(str(self.app), str(self.icns))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        strings = plistlib.loads((twin / "Contents/Resources/base.lproj/InfoPlist.strings").read_bytes())
+        self.assertEqual(strings["CFBundleDisplayName"], "Darni")
+        self.assertIn(str(twin), result.stdout.splitlines())
+
     def test_no_app_locales_fails(self):
         shutil.rmtree(self.app / "Contents/Resources")
         result = self.run_script(str(self.app), str(self.icns))

@@ -6,31 +6,41 @@ Subject: [PATCH] P-PIP-001 wave 18e: video Picture-in-Picture for registry
 
 Route browser-less EnterPictureInPicture/ExitPictureInPicture to Chromium's PictureInPictureWindowManager and its Views overlay window once the host registers a PiP callback. ReArcTabSetPictureInPicture now enters through the tab's MediaSession (Chromium's own availability rule) and exits; media events carry real pip_available/pip_active. Entered/exited events and a back-to-tab focus request (only the activation that follows PiP's back-to-tab, never page window.focus()) reach the host. Without a callback page and host requests fail as before; Document PiP stays unsupported. ABI 1.30 / bridge 0.32.0; build p77, native refusal, page and host entry, host exit, back-to-tab and close while active pass.
 
-Last rebased: 2026-11-04 onto Chromium 156.0.8078.74 (d331de35ca).
+Chromium 160 (2026-12-13): Upstream turned the order of "back to tab" round
+on desktop
+(VideoPictureInPictureWindowControllerImpl::CloseAndFocusInitiator:
+FocusInitiator(), then Close()). The host was told to focus the tab (phase
+2) only for an activation right after the exit, so at 160 it was never told.
+Both orders are taken: an activation while the video is still in picture-in-
+picture is remembered for the rest of the task, and the exit that follows in
+it publishes phase 2. A page's own window.focus() is still not honoured
+(found by run_c_abi.py pip_embedded on the 160 release engine).
+
+Last rebased: 2026-12-13 onto Chromium 160.0.8195.20 (898886e262).
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- chrome/browser/BUILD.gn                       |   2 +
- .../browser/rearc_bridge/ipc_service_events.h |   3 +-
- chrome/browser/rearc_bridge/media_adapter.cc  |  22 +++
- chrome/browser/rearc_bridge/media_adapter.h   |   6 +-
- .../browser/rearc_bridge/rearc_engine_abi.h   |  24 ++-
- .../browser/rearc_bridge/rearc_engine_abi.mm  |   1 +
- .../rearc_bridge/rearc_engine_entry_mac.mm    |   2 +-
- chrome/browser/rearc_bridge/rearc_pip.cc      | 140 ++++++++++++++++++
- chrome/browser/rearc_bridge/rearc_pip.h       |  23 +++
- .../rearc_bridge/rearc_services_abi.cc        |   3 +-
- chrome/browser/rearc_bridge/tab_delegate.cc   |  14 ++
- chrome/browser/rearc_bridge/tab_delegate.h    |   4 +
- 12 files changed, 236 insertions(+), 8 deletions(-)
+ chrome/browser/BUILD.gn                            |   2 +
+ chrome/browser/rearc_bridge/ipc_service_events.h   |   3 +-
+ chrome/browser/rearc_bridge/media_adapter.cc       |  22 +++
+ chrome/browser/rearc_bridge/media_adapter.h        |   6 +-
+ chrome/browser/rearc_bridge/rearc_engine_abi.h     |  24 ++-
+ chrome/browser/rearc_bridge/rearc_engine_abi.mm    |   1 +
+ .../browser/rearc_bridge/rearc_engine_entry_mac.mm |   2 +-
+ chrome/browser/rearc_bridge/rearc_pip.cc           | 161 ++++++++++++++++++++
+ chrome/browser/rearc_bridge/rearc_pip.h            |  23 +++
+ chrome/browser/rearc_bridge/rearc_services_abi.cc  |   3 +-
+ chrome/browser/rearc_bridge/tab_delegate.cc        |  14 ++
+ chrome/browser/rearc_bridge/tab_delegate.h         |   4 +
+ 12 files changed, 257 insertions(+), 8 deletions(-)
  create mode 100644 chrome/browser/rearc_bridge/rearc_pip.cc
  create mode 100644 chrome/browser/rearc_bridge/rearc_pip.h
 
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index 1485e0fddc..67699a148e 100644
+index 32b6e28fdf..5c137d5d26 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1495,6 +1495,8 @@ source_set("core") {
+@@ -1789,6 +1789,8 @@ source_set("core") {
        "rearc_bridge/rearc_print.h",
        "rearc_bridge/rearc_drop_policy.h",
        "rearc_bridge/rearc_drop_policy.mm",
@@ -197,10 +207,10 @@ index f11343aeff..a9a9a329f3 100644
  void ReArcEngineSetLifecycleCallbacks(
 diff --git a/chrome/browser/rearc_bridge/rearc_pip.cc b/chrome/browser/rearc_bridge/rearc_pip.cc
 new file mode 100644
-index 0000000000..99e49ad5ea
+index 0000000000..ed4ec547b1
 --- /dev/null
 +++ b/chrome/browser/rearc_bridge/rearc_pip.cc
-@@ -0,0 +1,140 @@
+@@ -0,0 +1,161 @@
 +// Copyright 2026 The ReArc Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -234,10 +244,22 @@ index 0000000000..99e49ad5ea
 +    event_ = {session ? session->profile_id() : 0, tab_id,
 +              session ? session->content_generation() : 0, 0};
 +  }
++  // True when this activation is "back to tab" after the window closed
++  // (Chromium up to 159). While the video is still in picture-in-picture, the
++  // activation is remembered for the rest of the task instead: Chromium 160
++  // activates the initiator first and closes the window after it.
 +  bool TakeFocus() {
-+    bool focus = focus_window_;
-+    focus_window_ = false;
-+    return focus;
++    if (focus_window_) {
++      focus_window_ = false;
++      return true;
++    }
++    if (active_ && !activation_pending_) {
++      activation_pending_ = true;
++      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++          FROM_HERE, base::BindOnce(&State::EndFocusWindow,
++                                    weak_.GetWeakPtr()));
++    }
++    return false;
 +  }
 +  void Publish(uint32_t phase) {
 +    ReArcPictureInPictureEvent event = event_;
@@ -253,8 +275,14 @@ index 0000000000..99e49ad5ea
 +    active_ = active;
 +    Publish(active ? 0 : 1);
 +    if (!active) {
-+      // Back to tab closes the window, then activates the initiator in the
-+      // same task: only that activation is a PiP focus request.
++      // Back to tab closes the window and activates the initiator in the same
++      // task, in either order: only that activation is a PiP focus request.
++      if (activation_pending_) {
++        // Chromium 160: the activation came first, in this task.
++        activation_pending_ = false;
++        Publish(2);
++        return;
++      }
 +      focus_window_ = true;
 +      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
 +          FROM_HERE, base::BindOnce(&State::EndFocusWindow,
@@ -273,9 +301,12 @@ index 0000000000..99e49ad5ea
 +  explicit State(content::WebContents* contents)
 +      : content::WebContentsObserver(contents),
 +        content::WebContentsUserData<State>(*contents) {}
-+  void EndFocusWindow() { focus_window_ = false; }
++  void EndFocusWindow() {
++    focus_window_ = false;
++    activation_pending_ = false;
++  }
 +  ReArcPictureInPictureEvent event_{};
-+  bool active_ = false, focus_window_ = false;
++  bool active_ = false, focus_window_ = false, activation_pending_ = false;
 +  base::WeakPtrFactory<State> weak_{this};
 +  WEB_CONTENTS_USER_DATA_KEY_DECL();
 +};
@@ -392,7 +423,7 @@ index 65ec030f59..962860f24d 100644
  ReArcStatus ReArcFaviconGet(uint64_t id,
                              const char* ref,
 diff --git a/chrome/browser/rearc_bridge/tab_delegate.cc b/chrome/browser/rearc_bridge/tab_delegate.cc
-index 06cdabdb97..794ffb7483 100644
+index fa75c8b2b3..20634d3839 100644
 --- a/chrome/browser/rearc_bridge/tab_delegate.cc
 +++ b/chrome/browser/rearc_bridge/tab_delegate.cc
 @@ -6,6 +6,7 @@
@@ -414,7 +445,7 @@ index 06cdabdb97..794ffb7483 100644
    // No focus stealing day-one: page-initiated activation (window.focus()) is
    // not honored until S4's host view and S6's focus policy wire AppKit
    // first-responder routing through the attachment lease.
-@@ -216,6 +221,15 @@ bool ReArcTabDelegate::CanDragEnter(
+@@ -203,6 +208,15 @@ bool ReArcTabDelegate::CanDragEnter(
    return FilterHostDropData(&filtered);
  }
  
@@ -431,10 +462,10 @@ index 06cdabdb97..794ffb7483 100644
      content::WebContents* source_contents,
      const content::GlobalRenderFrameHostId& opener_id,
 diff --git a/chrome/browser/rearc_bridge/tab_delegate.h b/chrome/browser/rearc_bridge/tab_delegate.h
-index 65c3b49284..ddf86c57b9 100644
+index 4b547452b5..d8b4615046 100644
 --- a/chrome/browser/rearc_bridge/tab_delegate.h
 +++ b/chrome/browser/rearc_bridge/tab_delegate.h
-@@ -95,6 +95,10 @@ class ReArcTabDelegate : public content::WebContentsDelegate {
+@@ -88,6 +88,10 @@ class ReArcTabDelegate : public content::WebContentsDelegate {
    bool CanDragEnter(content::WebContents* source,
                      const content::DropData& data,
                      blink::DragOperationsMask operations_allowed) override;
@@ -445,6 +476,3 @@ index 65c3b49284..ddf86c57b9 100644
    // Wave 18b: attach browser-less helpers before the new contents navigates.
    void WebContentsCreated(content::WebContents* source_contents,
                            const content::GlobalRenderFrameHostId& opener_id,
--- 
-2.54.0 (Apple Git-157)
-

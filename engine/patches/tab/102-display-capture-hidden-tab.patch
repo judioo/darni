@@ -118,12 +118,15 @@ content/browser/media/forwarding_audio_stream_factory.cc (first ReArc hunk
 in each), and the bridge's tab_delegate.{h,cc}, rearc_display_capture.cc,
 rearc_engine_abi.{h,mm}, rearc_engine_entry_mac.mm.
 
-Last rebased: 2026-11-24 onto Chromium 156.0.8078.114 (overlay f4f542bf08).
+Chromium 160 (2026-12-13): Include context only (upstream added
+content/public/common/child_process_id.h beside ours).
+
+Last rebased: 2026-12-13 onto Chromium 160.0.8195.20 (898886e262).
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
 diff --git a/chrome/browser/rearc_bridge/rearc_display_capture.cc b/chrome/browser/rearc_bridge/rearc_display_capture.cc
-index 8d5235a..cd24d41 100644
+index 8d5235a724..cd24d4120c 100644
 --- a/chrome/browser/rearc_bridge/rearc_display_capture.cc
 +++ b/chrome/browser/rearc_bridge/rearc_display_capture.cc
 @@ -54,6 +54,8 @@
@@ -173,10 +176,10 @@ index 8d5235a..cd24d41 100644
          DesktopMediaID::TYPE_WEB_CONTENTS, DesktopMediaID::kNullId,
          content::WebContentsMediaCaptureId(
 diff --git a/chrome/browser/rearc_bridge/rearc_engine_abi.h b/chrome/browser/rearc_bridge/rearc_engine_abi.h
-index 6a47419..9d0370d 100644
+index 3c9fa03570..2e7b570220 100644
 --- a/chrome/browser/rearc_bridge/rearc_engine_abi.h
 +++ b/chrome/browser/rearc_bridge/rearc_engine_abi.h
-@@ -2036,7 +2036,8 @@ REARC_ENGINE_EXPORT void ReArcEngineSetDisplayCaptureCallback(
+@@ -2040,7 +2040,8 @@ REARC_ENGINE_EXPORT void ReArcEngineSetDisplayCaptureCallback(
      ReArcDisplayCaptureCallback callback, void* context);
  // The person's answer. choice: 0 cancel (the page gets NotAllowedError); 1
  // share the registry tab target_tab_id (its page as it is drawn, whether or
@@ -186,7 +189,7 @@ index 6a47419..9d0370d 100644
  // and its outcome arrives as the phase 1 event. share_audio: with sound,
  // where the request's json offers it for that kind (ignored otherwise).
  // target_tab_id is read for choice 1 only. It must be a live tab of the
-@@ -2052,6 +2053,16 @@ REARC_ENGINE_EXPORT void ReArcEngineSetDisplayCaptureCallback(
+@@ -2056,6 +2057,16 @@ REARC_ENGINE_EXPORT void ReArcEngineSetDisplayCaptureCallback(
  // "screen_recording_permission" is "missing": invalid_state. An unknown
  // choice: invalid_argument. A request that is over: not_found. After a
  // refused answer the request is still open.
@@ -204,10 +207,10 @@ index 6a47419..9d0370d 100644
                                                             uint32_t choice,
                                                             uint64_t target_tab_id,
 diff --git a/chrome/browser/rearc_bridge/rearc_engine_abi.mm b/chrome/browser/rearc_bridge/rearc_engine_abi.mm
-index 46eeb9f..de433ce 100644
+index d1d628abf3..8654c6f949 100644
 --- a/chrome/browser/rearc_bridge/rearc_engine_abi.mm
 +++ b/chrome/browser/rearc_bridge/rearc_engine_abi.mm
-@@ -996,6 +996,7 @@ bool ReArcEngineHasFeature(const char* feature) {
+@@ -1006,6 +1006,7 @@ bool ReArcEngineHasFeature(const char* feature) {
           std::string(feature) == "site_permissions" ||
           std::string(feature) == "webauthn_prompts" ||
           std::string(feature) == "display_capture" ||
@@ -216,7 +219,7 @@ index 46eeb9f..de433ce 100644
           std::string(feature) == "media_capture" ||
           std::string(feature) == "search_engines" ||
 diff --git a/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm b/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm
-index cde8363..18957e7 100644
+index cde8363ac2..18957e790d 100644
 --- a/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm
 +++ b/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm
 @@ -45,7 +45,7 @@ bool HandleTerminateCancel() override {
@@ -229,7 +232,7 @@ index cde8363..18957e7 100644
  
  void ReArcEngineSetLifecycleCallbacks(
 diff --git a/chrome/browser/rearc_bridge/tab_delegate.cc b/chrome/browser/rearc_bridge/tab_delegate.cc
-index e2bf370..f85e4c0 100644
+index 96bb2a75e8..27092e83e6 100644
 --- a/chrome/browser/rearc_bridge/tab_delegate.cc
 +++ b/chrome/browser/rearc_bridge/tab_delegate.cc
 @@ -182,6 +182,13 @@ bool ReArcTabDelegate::CheckMediaAccessPermission(content::RenderFrameHost* fram
@@ -247,7 +250,7 @@ index e2bf370..f85e4c0 100644
      scoped_refptr<content::FileSelectListener> listener,
      const blink::mojom::FileChooserParams& params) {
 diff --git a/chrome/browser/rearc_bridge/tab_delegate.h b/chrome/browser/rearc_bridge/tab_delegate.h
-index 2cfb40b..2f576f6 100644
+index fbba988e6f..aaa8dc6247 100644
 --- a/chrome/browser/rearc_bridge/tab_delegate.h
 +++ b/chrome/browser/rearc_bridge/tab_delegate.h
 @@ -68,6 +68,8 @@ class ReArcTabDelegate : public content::WebContentsDelegate {
@@ -260,7 +263,7 @@ index 2cfb40b..2f576f6 100644
        scoped_refptr<content::FileSelectListener> listener,
        const blink::mojom::FileChooserParams& params) override;
 diff --git a/content/browser/media/capture/web_contents_frame_tracker.cc b/content/browser/media/capture/web_contents_frame_tracker.cc
-index 94bac1f..65e75de 100644
+index 4eb8774291..e8315f95eb 100644
 --- a/content/browser/media/capture/web_contents_frame_tracker.cc
 +++ b/content/browser/media/capture/web_contents_frame_tracker.cc
 @@ -29,6 +29,7 @@
@@ -298,7 +301,7 @@ index 94bac1f..65e75de 100644
          /*stay_awake=*/true, /*is_activity=*/true);
    }
  
-@@ -231,7 +242,10 @@ void WebContentsFrameTracker::WillStartCapturingWebContents(
+@@ -232,7 +243,10 @@ void WebContentsFrameTracker::WillStartCapturingWebContents(
    }
  
    capture_size_ = capture_size;
@@ -311,18 +314,18 @@ index 94bac1f..65e75de 100644
      auto_scaler_ =
          std::make_unique<WebContentsAutoScaler>(*context_, capture_size);
 diff --git a/content/browser/media/forwarding_audio_stream_factory.cc b/content/browser/media/forwarding_audio_stream_factory.cc
-index 557d031..8374e07 100644
+index 808fe85027..e0194df349 100644
 --- a/content/browser/media/forwarding_audio_stream_factory.cc
 +++ b/content/browser/media/forwarding_audio_stream_factory.cc
-@@ -20,6 +20,7 @@
+@@ -21,6 +21,7 @@
  #include "content/public/browser/render_frame_host.h"
  #include "content/public/browser/render_process_host.h"
  #include "content/public/browser/web_contents.h"
 +#include "content/public/browser/web_contents_delegate.h"
+ #include "content/public/common/child_process_id.h"
  #include "media/base/audio_parameters.h"
  #include "media/mojo/mojom/audio_processing.mojom.h"
- #include "ui/gfx/geometry/size.h"
-@@ -252,9 +253,14 @@ ForwardingAudioStreamFactory::~ForwardingAudioStreamFactory() {
+@@ -273,9 +274,14 @@ ForwardingAudioStreamFactory::~ForwardingAudioStreamFactory() {
  
  void ForwardingAudioStreamFactory::LoopbackStreamStarted() {
    CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M160);
@@ -340,10 +343,10 @@ index 557d031..8374e07 100644
  
  void ForwardingAudioStreamFactory::LoopbackStreamStopped() {
 diff --git a/content/public/browser/web_contents_delegate.cc b/content/public/browser/web_contents_delegate.cc
-index 2de5b33..5fb8716 100644
+index dae35c9232..3062119935 100644
 --- a/content/public/browser/web_contents_delegate.cc
 +++ b/content/public/browser/web_contents_delegate.cc
-@@ -523,6 +523,11 @@ WebContents* WebContentsDelegate::GetResponsibleWebContents(
+@@ -534,6 +534,11 @@ WebContents* WebContentsDelegate::GetResponsibleWebContents(
    return nullptr;
  }
  
@@ -356,10 +359,10 @@ index 2de5b33..5fb8716 100644
    return true;
  }
 diff --git a/content/public/browser/web_contents_delegate.h b/content/public/browser/web_contents_delegate.h
-index cd03383..24ff270 100644
+index 37603d30d1..1779805c77 100644
 --- a/content/public/browser/web_contents_delegate.h
 +++ b/content/public/browser/web_contents_delegate.h
-@@ -618,6 +618,19 @@ class CONTENT_EXPORT WebContentsDelegate {
+@@ -637,6 +637,19 @@ class CONTENT_EXPORT WebContentsDelegate {
    virtual void ResizeDueToAutoResize(WebContents* web_contents,
                                       const gfx::Size& new_size) {}
  

@@ -4,7 +4,8 @@
 The engine keeps PRODUCT_FULLNAME=Chromium (patch chrome/002 keeps Chromium's bundle file
 names), so Chromium's localized strings still name Chromium:
 
-- The alerts helpers ("Chromium Helper (Alerts).app" and the Aperitif one) send web
+- The alerts helper ("Chromium Helper (Alerts).app"; Chromium up to 159 also built an
+  "Aperitif" twin of it, gone at 160 with the other three Aperitif helpers) sends web
   notifications. macOS names them by their localized CFBundleDisplayName, "Chromium", and
   shows their AppIcon, Chromium's. On first launch macOS shows a "Chromium Notifications"
   banner beside the app's, and Notification settings list a "Chromium" app (bug report,
@@ -35,7 +36,9 @@ ENGINE_SHORT_NAME = "ReArc"
 # test locale accents it and is left).
 ENGINE_NAMES = ("Chromium", "क्रोमियम")
 HELPERS = "Contents/Frameworks/Chromium Framework.framework/Versions/Current/Helpers"
-ALERT_HELPERS = ("Chromium Helper (Alerts).app", "Chromium Helper (Aperitif Alerts).app")
+# Every engine has this one. Any other helper with "Alerts" in its name is rebranded with it
+# (the "Aperitif Alerts" one of Chromium up to 159), so a new twin never keeps Chromium's name.
+ALERT_HELPER = "Chromium Helper (Alerts).app"
 # Only the strings people read as the app's name; "The Chromium Authors" in the copyright
 # and the "Chromium Shortcut" file type stay as they are.
 NAMED_KEY = re.compile(r"^(CFBundleDisplayName|CFBundleName|NS\w+UsageDescription)$")
@@ -159,13 +162,14 @@ def main(argv: list[str]) -> int:
     for strings in app_strings:
         rebrand_strings_file(strings)
         set_display_name(strings)
-    for name in ALERT_HELPERS:
-        helper = app / HELPERS / name
-        if not helper.is_dir():
-            print(f"rebrand-bundle: missing {helper}", file=sys.stderr)
-            return 1
-        rebrand_alert_helper(helper, icns)
-    changed = {app / HELPERS / name for name in ALERT_HELPERS}
+    if not (app / HELPERS / ALERT_HELPER).is_dir():
+        print(f"rebrand-bundle: missing {app / HELPERS / ALERT_HELPER}", file=sys.stderr)
+        return 1
+    changed = set()
+    for helper in sorted((app / HELPERS).glob("*.app")):
+        if "Alerts" in helper.name:
+            rebrand_alert_helper(helper, icns)
+            changed.add(helper)
     for helper in sorted((app / HELPERS).glob("*.app")):
         if rename_helper(helper):
             changed.add(helper)

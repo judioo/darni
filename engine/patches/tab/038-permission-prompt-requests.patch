@@ -10,7 +10,7 @@ Chromium 159 (2026-11-29): TriggerPromptHatsSurveyIfEnabled takes the
 profile from content::GetUserBrowserContext (upstream 8565062); the browser-
 less return stays before it.
 
-Last rebased: 2026-11-29 onto Chromium 159.0.8154.34 (4deb883708).
+Last rebased: 2026-12-13 onto Chromium 160.0.8195.20 (898886e262).
 
 Co-Authored-By: Codex <noreply@openai.com>
 ---
@@ -36,10 +36,10 @@ Co-Authored-By: Codex <noreply@openai.com>
  create mode 100644 chrome/browser/rearc_bridge/rearc_permission_prompt.h
 
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index bcd28bb385..c91e79922d 100644
+index ac69920d01..c322a3534c 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1765,6 +1765,8 @@ source_set("core") {
+@@ -1784,6 +1784,8 @@ source_set("core") {
        "rearc_bridge/rearc_find_abi.cc",
        "rearc_bridge/rearc_file_chooser.cc",
        "rearc_bridge/rearc_file_chooser.h",
@@ -49,7 +49,7 @@ index bcd28bb385..c91e79922d 100644
    }
  
 diff --git a/chrome/browser/permissions/chrome_permissions_client.cc b/chrome/browser/permissions/chrome_permissions_client.cc
-index fee3e45e9e..16e6331009 100644
+index b8b3bf7d6a..6792808f18 100644
 --- a/chrome/browser/permissions/chrome_permissions_client.cc
 +++ b/chrome/browser/permissions/chrome_permissions_client.cc
 @@ -3,6 +3,10 @@
@@ -62,8 +62,8 @@ index fee3e45e9e..16e6331009 100644
 +#endif
  
  #include <algorithm>
- #include <optional>
-@@ -226,6 +230,9 @@ bool ShouldShowInfobarOnPromptResolved(
+ #include <cstddef>
+@@ -228,6 +232,9 @@ bool ShouldShowInfobarOnPromptResolved(
      std::optional<permissions::PermissionsClient::QuietUiReason>
          quiet_ui_reason,
      permissions::PermissionAction action) {
@@ -73,7 +73,7 @@ index fee3e45e9e..16e6331009 100644
    if (!quiet_ui_reason ||
        (action != permissions::PermissionAction::GRANTED &&
         action != permissions::PermissionAction::GRANTED_ONCE) ||
-@@ -457,6 +464,9 @@ void ChromePermissionsClient::TriggerPromptHatsSurveyIfEnabled(
+@@ -468,6 +475,9 @@ void ChromePermissionsClient::TriggerPromptHatsSurveyIfEnabled(
      ContentSetting initial_permission_status,
      base::OnceCallback<void()> hats_shown_callback,
      PromptOptions prompt_options) {
@@ -83,7 +83,7 @@ index fee3e45e9e..16e6331009 100644
    Profile* profile = Profile::FromBrowserContext(
        content::GetUserBrowserContext(*web_contents));
    std::optional<GURL> recorded_gurl =
-@@ -1045,6 +1055,11 @@ std::unique_ptr<permissions::PermissionPrompt>
+@@ -1055,6 +1065,11 @@ std::unique_ptr<permissions::PermissionPrompt>
  ChromePermissionsClient::CreatePrompt(
      content::WebContents* web_contents,
      permissions::PermissionPrompt::Delegate* delegate) {
@@ -417,12 +417,12 @@ index 235e896177..af0e5f86d9 100644
  
  }  // namespace permissions
 diff --git a/components/permissions/permission_request.cc b/components/permissions/permission_request.cc
-index e021114a22..921e0e1362 100644
+index 656a6f8386..f1c325b7bb 100644
 --- a/components/permissions/permission_request.cc
 +++ b/components/permissions/permission_request.cc
-@@ -525,7 +525,8 @@ void PermissionRequest::PermissionGranted(const PromptOptions& prompt_options,
-                                             ? PermissionDecision::kAllowThisTime
-                                             : PermissionDecision::kAllow,
+@@ -527,7 +527,8 @@ void PermissionRequest::PermissionGranted(const PromptOptions& prompt_options,
+   std::move(permission_decided_callback_)
+       .Run(PermissionPromptDecision{.overall_decision = overall_decision,
                                      .prompt_options = prompt_options,
 -                                    .is_final = true},
 +                                    .is_final = true,
@@ -430,7 +430,7 @@ index e021114a22..921e0e1362 100644
             /*request_data=*/*data_);
  }
  
-@@ -534,7 +535,8 @@ void PermissionRequest::PermissionDenied() {
+@@ -538,7 +539,8 @@ void PermissionRequest::PermissionDenied() {
        .Run(PermissionPromptDecision{.overall_decision =
                                          PermissionDecision::kDeny,
                                      .prompt_options = std::monostate(),
@@ -441,7 +441,7 @@ index e021114a22..921e0e1362 100644
  }
  
 diff --git a/components/permissions/permission_request.h b/components/permissions/permission_request.h
-index 721eff44fd..c08b00b1ef 100644
+index 37bae78c82..dea9785afa 100644
 --- a/components/permissions/permission_request.h
 +++ b/components/permissions/permission_request.h
 @@ -206,6 +206,8 @@ class PermissionRequest {
@@ -453,19 +453,19 @@ index 721eff44fd..c08b00b1ef 100644
  
    // Called when the user has cancelled the permission request. This
    // corresponds to a denial, but is segregated in case the context needs to
-@@ -267,6 +269,7 @@ class PermissionRequest {
+@@ -277,6 +279,7 @@ class PermissionRequest {
    std::unique_ptr<PermissionRequestData> data_;
  
    // Called once a decision is made about the permission.
 +  bool persist_decision_ = true;
    PermissionDecidedCallback permission_decided_callback_;
  
-   // Called when the request is finished to perform bookkeeping tasks.
+   // Set once a final decision (`PermissionGranted()`, `PermissionDenied()`, or
 diff --git a/components/permissions/permission_request_manager.cc b/components/permissions/permission_request_manager.cc
-index 1eb6d7aa72..764e5c5a6e 100644
+index 79bae77cbb..7f3b5faa3b 100644
 --- a/components/permissions/permission_request_manager.cc
 +++ b/components/permissions/permission_request_manager.cc
-@@ -1658,14 +1658,16 @@ void PermissionRequestManager::PermissionGrantedIncludingDuplicates(
+@@ -1693,14 +1693,16 @@ void PermissionRequestManager::PermissionGrantedIncludingDuplicates(
    CHECK(RequestExistsExactlyOnce(request, pending_permission_requests_,
                                   requests_))
        << "Only requests in [pending_permission_]requests_ can have duplicates";
@@ -484,7 +484,7 @@ index 1eb6d7aa72..764e5c5a6e 100644
        request);
  }
  
-@@ -1674,12 +1676,14 @@ void PermissionRequestManager::PermissionDeniedIncludingDuplicates(
+@@ -1709,12 +1711,14 @@ void PermissionRequestManager::PermissionDeniedIncludingDuplicates(
    CHECK(RequestExistsExactlyOnce(request, pending_permission_requests_,
                                   requests_))
        << "Only requests in [pending_permission_]requests_ can have duplicates";

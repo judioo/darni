@@ -9,3 +9,4 @@
 # 2026-11-29, each after a reverse-apply check against its checkout at that revision
 # (docs/engine/BUMP-159.md). Numbers are not reused: the next ones are ffmpeg/003, angle/004
 # and v8/003.
+# None at 160.0.8195.20 either (2026-12-13, docs/engine/BUMP-160.md).

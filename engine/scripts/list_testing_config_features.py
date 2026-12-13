@@ -72,6 +72,10 @@ def default_state(src, where):
         return "?"
     text = " ".join(lines[int(number) - 1:int(number) + 3])
     text = text[:text.find(";") + 1] if ";" in text else text
+    if "FEATURE_ENABLED_FOR_COUNTRIES" in text:
+        return "by country (off with no country known)"
+    if "FEATURE_DISABLED_FOR_COUNTRIES" in text:
+        return "by country (on with no country known)"
     if re.search(r"FEATURE_ENABLED_BY_DEFAULT|,\s*ENABLED\s*\)", text):
         return "on"
     if re.search(r"FEATURE_DISABLED_BY_DEFAULT|,\s*DISABLED\s*\)", text):
@@ -86,10 +90,14 @@ def git(src, *args):
 def definitions(src):
     """name -> (symbol, file:line) for every BASE_FEATURE in the tree (both macro forms)."""
     found = {}
-    out = git(src, "grep", "-n", "-E", r"BASE_FEATURE\(", "--", "*.cc", "*.mm", "*.h")
+    # Chromium 160 adds BASE_FEATURE_WITH_COUNTRY_RESTRICTIONS (kAutofillAmbientAutofill is one).
+    macro = r"BASE_FEATURE(_WITH_COUNTRY_RESTRICTIONS)?\("
+    out = git(src, "grep", "-n", "-E", macro, "--", "*.cc", "*.mm", "*.h")
     for line in out.splitlines():
         path, number, code = line.split(":", 2)
-        m = re.search(r'BASE_FEATURE\(\s*(k\w+)\s*,\s*(?:"(\w+)"\s*,)?', code)
+        if code.lstrip().startswith(("#define", "//")):
+            continue
+        m = re.search(r'BASE_FEATURE(?:_WITH_COUNTRY_RESTRICTIONS)?\(\s*(k\w+)\s*,\s*(?:"(\w+)"\s*,)?', code)
         if not m:
             continue
         symbol, name = m.group(1), m.group(2) or m.group(1)[1:]

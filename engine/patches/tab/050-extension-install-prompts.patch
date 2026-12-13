@@ -10,7 +10,7 @@ Chromium 159 (2026-11-29): Upstream's thread check in
 ShowExtensionInstallDialogImpl is CHECK_CURRENTLY_ON(...,
 NotFatalUntil::M162) (upstream 8588935); the host branch follows it.
 
-Last rebased: 2026-11-29 onto Chromium 159.0.8154.34 (4deb883708).
+Last rebased: 2026-12-13 onto Chromium 160.0.8195.20 (898886e262).
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
@@ -33,10 +33,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 chrome/browser/rearc_bridge/rearc_extension_prompts.h
 
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index 7384f76be2..6aacab1e6e 100644
+index 5c137d5d26..c02c0d244a 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1772,6 +1772,8 @@ source_set("core") {
+@@ -1791,6 +1791,8 @@ source_set("core") {
        "rearc_bridge/rearc_drop_policy.mm",
        "rearc_bridge/rearc_pip.cc",
        "rearc_bridge/rearc_pip.h",
@@ -74,7 +74,7 @@ index 1512120664..b8252f2854 100644
          BrowserWindowInterface::CreationStatus::kOk) {
        // No active browser and can't create a new one. Bail.
 diff --git a/chrome/browser/extensions/open_tab_helper.cc b/chrome/browser/extensions/open_tab_helper.cc
-index e2732c3ad2..ee74919d83 100644
+index 2a234bfa1c..dac5675ad5 100644
 --- a/chrome/browser/extensions/open_tab_helper.cc
 +++ b/chrome/browser/extensions/open_tab_helper.cc
 @@ -3,6 +3,9 @@
@@ -85,9 +85,9 @@ index e2732c3ad2..ee74919d83 100644
 +#include "chrome/browser/rearc_bridge/engine_mode.h"
 +#endif
  
+ #include "base/feature_list.h"
  #include "base/memory/weak_ptr.h"
- #include "base/strings/string_number_conversions.h"
-@@ -48,6 +51,13 @@ namespace {
+@@ -51,6 +54,13 @@ namespace {
  // creation / initialization is an async process.
  BrowserWindowInterface* CreateAndShowBrowser(Profile* profile,
                                               bool user_gesture) {
@@ -751,7 +751,7 @@ index a31c6083e8..9d79abf5a8 100644
                                                          delegate);
  }
 diff --git a/chrome/browser/ui/views/extensions/extension_install_dialog_view.cc b/chrome/browser/ui/views/extensions/extension_install_dialog_view.cc
-index 0bb3d4505a..96cb607ae9 100644
+index fd9b154754..63bc218121 100644
 --- a/chrome/browser/ui/views/extensions/extension_install_dialog_view.cc
 +++ b/chrome/browser/ui/views/extensions/extension_install_dialog_view.cc
 @@ -3,6 +3,10 @@
@@ -763,9 +763,9 @@ index 0bb3d4505a..96cb607ae9 100644
 +#include "chrome/browser/rearc_bridge/rearc_extension_prompts.h"
 +#endif
  
+ #include <algorithm>
  #include <memory>
- #include <string>
-@@ -87,6 +91,14 @@ void ShowExtensionInstallDialogImpl(
+@@ -138,6 +142,14 @@ void ShowExtensionInstallDialogImpl(
      ExtensionInstallPrompt::DoneCallback done_callback,
      std::unique_ptr<InstallPromptData> prompt) {
    CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
