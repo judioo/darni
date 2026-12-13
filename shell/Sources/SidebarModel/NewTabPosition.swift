@@ -9,8 +9,9 @@ import Foundation
 public enum NewTabPosition: String, CaseIterable, Sendable {
     /// The top of Today, under "+ New Tab": Arc's place, and Darni's before the setting.
     case top
-    /// The row under the current tab, in Today or the tab group that tab is in. From a tab
-    /// of the Pinned section (a pinned tab, a folder's) the top of Today: nothing is pinned by itself.
+    /// The row under the current tab, in Today or (the person's own new tab only) the tab group
+    /// that tab is in. From a tab of the Pinned section (a pinned tab, a folder's) the top of
+    /// Today: nothing is pinned by itself.
     case belowCurrent
     /// The row over the current tab, as `belowCurrent`.
     case aboveCurrent
@@ -19,8 +20,8 @@ public enum NewTabPosition: String, CaseIterable, Sendable {
 
     public static let defaultsKey = "rearc.newTabPosition"
     public static let settingLabel = "New tabs open"
-    public static let settingDetail = "Below or above the current tab, a new tab joins that tab’s tab group. "
-        + "From a pinned tab or a folder it opens at the top, so nothing is pinned by itself. "
+    public static let settingDetail = "Next to a tab in a tab group, a tab you open with ⌘T joins the group and a link’s tab goes beside it. "
+        + "From a pinned tab or a folder, new tabs open at the top. "
         + "At the bottom, “+ New Tab” moves under the last tab."
 
     public var title: String {

@@ -20,10 +20,10 @@ extension SidebarStore {
     /// - `top` is `addTab(kind: .today, …)`, unchanged: the first row of Today.
     /// - `bottom`: after the last row of Today.
     /// - `belowCurrent`, `aboveCurrent`: next to the current tab's row, when that row is in
-    ///   Today. In a tab group of Today it joins the group. A pane of a split counts as its
-    ///   split's row. A new tab never joins an extension's own group, a group of another
-    ///   profile than the space's, or a group that is closed in the space: it then goes next
-    ///   to the group's row.
+    ///   Today. A pane of a split counts as its split's row. When the current tab is in a tab
+    ///   group of Today, the new tab joins the group only with `joinsGroup`, and never an
+    ///   extension's own group, a group of another profile than the space's, or a group that
+    ///   is closed in the space. Otherwise it goes next to the group's row.
     ///
     ///   It goes to the top of Today, as at the default, when the current tab is in the Pinned
     ///   section (a pinned tab, a tab in a folder, a tab of a pinned tab group, a split there),
@@ -33,11 +33,19 @@ extension SidebarStore {
     /// A new tab never becomes pinned by itself (the orchestrator's ruling, 2026-12-13): the
     /// Pinned section is the person's own list. Its tabs sync, are not auto-archived, and ⌘W
     /// only unloads them, so a tab a page opens must never land there.
+    ///
+    /// `joinsGroup` is true only for a new tab that is the person's own, with an address they
+    /// typed or picked in Darni (⌘T and "+ New Tab", the New Tab command, Darni's own Open in
+    /// New Tab). It is false, the default, for every tab made for a page or a program: a link,
+    /// a tab a page or an extension has the engine open, a link from another app. A group's
+    /// tabs are shared across spaces and their addresses sync, and an extension must ask before
+    /// it changes a group (tab/122), so no address a page or an extension chose becomes a
+    /// member of the person's group because of this setting (security NTP-01, 2026-12-13).
     @discardableResult
     public func addNewTab(title: String, url: URL, in spaceID: Space.ID? = nil, tabID: Tab.ID = UUID(),
-                          opener: Tab.ID? = nil) -> Tab {
+                          opener: Tab.ID? = nil, joinsGroup: Bool = false) -> Tab {
         let spaceID = spaceID ?? activeSpaceID
-        guard let slot = newTabSlot(newTabPosition, opener: opener, in: spaceID),
+        guard let slot = newTabSlot(newTabPosition, opener: opener, in: spaceID, joinsGroup: joinsGroup),
               let tab = insertNewTab(id: tabID, title: title, url: url, at: slot) else {
             return addTab(kind: .today, title: title, url: url, in: spaceID, tabID: tabID)
         }
@@ -46,7 +54,7 @@ extension SidebarStore {
 
     /// The slot `position` gives a new tab of `spaceID`; nil for the top of Today. A slot is
     /// in Today or in a tab group whose row is in Today, never in the Pinned section.
-    func newTabSlot(_ position: NewTabPosition, opener: Tab.ID?, in spaceID: Space.ID) -> NewTabSlot? {
+    func newTabSlot(_ position: NewTabPosition, opener: Tab.ID?, in spaceID: Space.ID, joinsGroup: Bool = false) -> NewTabSlot? {
         switch position {
         case .top:
             return nil
@@ -54,7 +62,7 @@ extension SidebarStore {
             return NewTabSlot(parent: .section(spaceID: spaceID, section: .unpinned),
                               index: sectionEntries(for: .unpinned, spaceID: spaceID).count)
         case .belowCurrent, .aboveCurrent:
-            guard let anchor = newTabAnchor(opener: opener, in: spaceID),
+            guard let anchor = newTabAnchor(opener: opener, in: spaceID, joinsGroup: joinsGroup),
                   let index = entries(in: anchor.parent).firstIndex(where: { $0.id == anchor.row }) else { return nil }
             return NewTabSlot(parent: anchor.parent, index: position == .belowCurrent ? index + 1 : index)
         }
@@ -63,9 +71,9 @@ extension SidebarStore {
     /// The row a new tab of `spaceID` goes next to, and the container it is in: Today, or a
     /// tab group of Today. The opener decides when it is a tab of the space, also when its
     /// answer is "the top of Today" (it is pinned): the tab on show is asked only without one.
-    private func newTabAnchor(opener: Tab.ID?, in spaceID: Space.ID) -> (row: UUID, parent: ItemParent)? {
-        if let opener, isRow(opener, ofSpace: spaceID) { return newTabAnchor(by: opener, in: spaceID) }
-        return selectedTab(inSpace: spaceID).flatMap { newTabAnchor(by: $0.id, in: spaceID) }
+    private func newTabAnchor(opener: Tab.ID?, in spaceID: Space.ID, joinsGroup: Bool) -> (row: UUID, parent: ItemParent)? {
+        if let opener, isRow(opener, ofSpace: spaceID) { return newTabAnchor(by: opener, in: spaceID, joinsGroup: joinsGroup) }
+        return selectedTab(inSpace: spaceID).flatMap { newTabAnchor(by: $0.id, in: spaceID, joinsGroup: joinsGroup) }
     }
 
     /// Whether `tabID` is a tab with a row among `spaceID`'s sections (not a Favorite, not a
@@ -80,7 +88,7 @@ extension SidebarStore {
         }
     }
 
-    private func newTabAnchor(by tabID: Tab.ID, in spaceID: Space.ID) -> (row: UUID, parent: ItemParent)? {
+    private func newTabAnchor(by tabID: Tab.ID, in spaceID: Space.ID, joinsGroup: Bool) -> (row: UUID, parent: ItemParent)? {
         guard lookupIndex()[tabID] != nil else { return nil }
         // A split is one row: the new tab goes next to it, never into it.
         let row = paneSplitID(of: tabID) ?? tabID
@@ -92,14 +100,17 @@ extension SidebarStore {
             // Only where this space shows the group, and only a group whose row is in Today:
             // a pinned group is in the Pinned section, which no new tab joins by itself.
             guard let reference = tabGroupReference(ofGroup: groupID, in: spaceID), parent(of: reference.id) == today else { return nil }
-            return newTabJoins(groupID, shownBy: reference, in: spaceID) ? (row, .tabGroup(groupID)) : (reference.id, today)
+            // A member only when the tab is the person's own; a page's or a program's goes next to the group's row.
+            let joins = joinsGroup && newTabJoins(groupID, shownBy: reference, in: spaceID)
+            return joins ? (row, .tabGroup(groupID)) : (reference.id, today)
         case .section(_, .pinned), .folder, .favorites, nil:
             // Pinned, a folder (folders are in the Pinned section), a Favorite: the top of Today.
             return nil
         }
     }
 
-    /// Whether a new tab of `spaceID` may be made a member of the group its current tab is in.
+    /// Whether a new tab of the person's own, in `spaceID`, may be made a member of the group
+    /// its current tab is in.
     ///
     /// Not an extension's own group: a tab that joins one is the extension's to move and close,
     /// which only the person's own drag or menu choice gives it (`personsGroupEdit`, security

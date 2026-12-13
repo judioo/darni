@@ -100,7 +100,8 @@ final class NewTabPositionTests: XCTestCase {
             let before = old.mutationJournal.allEntries().count
             let newBefore = new.mutationJournal.allEntries().count
             let was = old.addTab(kind: .today, title: "New \(index)", url: url("new-\(index)"))
-            let now = new.addNewTab(title: "New \(index)", url: url("new-\(index)"), opener: newCurrent)
+            // The person's own new tab and a page's alike, by turns.
+            let now = new.addNewTab(title: "New \(index)", url: url("new-\(index)"), opener: newCurrent, joinsGroup: index % 2 == 0)
             XCTAssertEqual(now.kind, .today)
             XCTAssertEqual(now.sortRank, was.sortRank, "the same rank as before the setting (current tab \(index))")
             XCTAssertEqual(today(new), today(old))
@@ -360,7 +361,7 @@ final class NewTabPositionTests: XCTestCase {
             let journalBefore = f.store.mutationJournal.allEntries().count
             for (index, current) in [pin, inFolder, left, right, grouped].enumerated() {
                 XCTAssertTrue(f.store.focusTab(current.id))
-                let shown = f.store.addNewTab(title: "S\(index)", url: url("s\(index)"))
+                let shown = f.store.addNewTab(title: "S\(index)", url: url("s\(index)"), joinsGroup: true)
                 f.store.selectTab(f.a.id)
                 let opened = f.store.addNewTab(title: "O\(index)", url: BlankTab.url, opener: current.id)
                 for tab in [shown, opened] {
@@ -391,13 +392,13 @@ final class NewTabPositionTests: XCTestCase {
         }
     }
 
-    func testBelowAndAboveATabInATabGroupJoinTheGroup() throws {
+    func testThePersonsOwnNewTabJoinsTheGroupOfTheCurrentTab() throws {
         for position in [NewTabPosition.belowCurrent, .aboveCurrent] {
             let f = makeStore(position)
             let row = try XCTUnwrap(f.store.createTabGroup(name: "Group", containing: [f.b.id, f.c.id]))
             f.store.selectTab(f.b.id)
             let before = f.store.mutationJournal.allEntries().count
-            let tab = f.store.addNewTab(title: "N", url: url("n"))
+            let tab = f.store.addNewTab(title: "N", url: url("n"), joinsGroup: true)
             XCTAssertEqual(today(f.store), position == .belowCurrent ? ["A", "(B,N,C)"] : ["A", "(N,B,C)"])
             XCTAssertEqual(f.store.tabGroupID(holding: tab.id), row.groupID)
             XCTAssertEqual(f.store.kind(of: tab.id), .today)
@@ -407,11 +408,64 @@ final class NewTabPositionTests: XCTestCase {
             // The last member, and the first.
             let first = try XCTUnwrap(f.store.tabGroup(withID: row.groupID)?.tabs.first?.id)
             f.store.selectTab(position == .belowCurrent ? f.c.id : first)
-            _ = f.store.addNewTab(title: "E", url: url("e"))
+            _ = f.store.addNewTab(title: "E", url: url("e"), joinsGroup: true)
             XCTAssertEqual(today(f.store), position == .belowCurrent ? ["A", "(B,N,C,E)"] : ["A", "(E,N,B,C)"])
             let ranks = try XCTUnwrap(f.store.tabGroup(withID: row.groupID)).tabs.map(\.sortRank)
             XCTAssertEqual(ranks, ranks.sorted())
             XCTAssertEqual(Set(ranks).count, ranks.count)
+        }
+    }
+
+    /// Security NTP-01: the engine does not say whether a page or an extension made a tab, a
+    /// group's tabs sync, and an extension must ask before it changes a group (tab/122). So a
+    /// tab that is not the person's own is never made a member of a group by this setting.
+    func testATabAPageOrAProgramOpenedNeverJoinsAGroupItGoesNextToTheGroupsRow() throws {
+        for position in [NewTabPosition.belowCurrent, .aboveCurrent] {
+            let below = position == .belowCurrent
+            let f = makeStore(position)
+            let row = try XCTUnwrap(f.store.createTabGroup(name: "Group", containing: [f.b.id, f.c.id]))
+            XCTAssertTrue(f.store.isTabGroupExpanded(row.id))
+            let groupBefore = try XCTUnwrap(f.store.tabGroup(withID: row.groupID))
+            // The opener is a member of the person's own open group, behind the tab on show.
+            f.store.selectTab(f.a.id)
+            var before = f.store.mutationJournal.allEntries().count
+            let opened = f.store.addNewTab(title: "N", url: url("n"), opener: f.b.id)
+            XCTAssertNil(f.store.tabGroupID(holding: opened.id), "\(position)")
+            XCTAssertEqual(today(f.store), below ? ["A", "(B,C)", "N"] : ["A", "N", "(B,C)"], "next to the group's row, not in it")
+            XCTAssertEqual(f.store.parent(of: opened.id), .section(spaceID: f.store.activeSpaceID, section: .unpinned))
+            XCTAssertEqual(f.store.tabGroup(withID: row.groupID), groupBefore, "the group is as it was: nothing of it to sync")
+            XCTAssertEqual(f.store.mutationJournal.allEntries().dropFirst(before).map(\.mutation),
+                           [.insertItem(id: opened.id, spaceID: f.store.activeSpaceID, container: .unpinned, sortRank: opened.sortRank)],
+                           "an insert into Today; no change of the group is journalled")
+            // No opener named (a noopener link), a member of the group on show: the same.
+            f.store.selectTab(f.c.id)
+            before = f.store.mutationJournal.allEntries().count
+            let orphan = f.store.addNewTab(title: "M", url: url("m"))
+            XCTAssertNil(f.store.tabGroupID(holding: orphan.id), "\(position)")
+            XCTAssertEqual(today(f.store), below ? ["A", "(B,C)", "M", "N"] : ["A", "N", "M", "(B,C)"])
+            XCTAssertEqual(f.store.tabGroup(withID: row.groupID), groupBefore)
+            // `joinsGroup` left out is a page's tab: the safe default.
+            XCTAssertEqual(f.store.newTabSlot(position, opener: f.b.id, in: f.store.activeSpaceID)?.parent,
+                           .section(spaceID: f.store.activeSpaceID, section: .unpinned))
+            XCTAssertEqual(f.store.newTabSlot(position, opener: f.b.id, in: f.store.activeSpaceID, joinsGroup: true)?.parent,
+                           .tabGroup(row.groupID))
+            // A pane of a split inside the group as the opener: next to the group's row too, not next to the split.
+            let split = try XCTUnwrap(f.store.createSplit(tabIDs: [f.b.id, f.c.id], orientation: .horizontal))
+            XCTAssertEqual(f.store.parent(of: split.id), .tabGroup(row.groupID))
+            let fromPane = f.store.addNewTab(title: "L", url: url("l"), opener: f.c.id)
+            XCTAssertNil(f.store.tabGroupID(holding: fromPane.id))
+            XCTAssertEqual(today(f.store), below ? ["A", "([B|C])", "L", "M", "N"] : ["A", "N", "M", "L", "([B|C])"])
+            XCTAssertEqual(f.store.tabGroup(withID: row.groupID)?.tabs.map(\.title), ["B", "C"])
+        }
+        // At the bottom and at the top a group's tab as the opener changes nothing either.
+        for position in [NewTabPosition.top, .bottom] {
+            let f = makeStore(position)
+            let row = try XCTUnwrap(f.store.createTabGroup(name: "Group", containing: [f.b.id]))
+            for joins in [false, true] {
+                let tab = f.store.addNewTab(title: "N", url: url("n"), opener: f.b.id, joinsGroup: joins)
+                XCTAssertNil(f.store.tabGroupID(holding: tab.id), "\(position), joins \(joins)")
+            }
+            XCTAssertEqual(f.store.tabGroup(withID: row.groupID)?.tabs.map(\.title), ["B"])
         }
     }
 
@@ -421,18 +475,23 @@ final class NewTabPositionTests: XCTestCase {
             let f = makeStore(position)
             let row = try XCTUnwrap(f.store.createTabGroup(name: "Agent", containing: [f.b.id], extensionOwnerID: String(repeating: "c", count: 32)))
             f.store.selectTab(f.b.id)
-            let tab = f.store.addNewTab(title: "N", url: url("n"))
+            // The person's own new tab (⌘T) and a page's: neither is made a member.
+            let tab = f.store.addNewTab(title: "N", url: url("n"), joinsGroup: true)
             XCTAssertNil(f.store.tabGroupID(holding: tab.id), "\(position)")
             XCTAssertEqual(f.store.tabGroup(withID: row.groupID)?.tabs.map(\.title), ["B"])
             XCTAssertEqual(today(f.store), position == .belowCurrent ? ["A", "(B)", "N", "C"] : ["A", "N", "(B)", "C"],
                            "next to the group's row instead")
+            let pages = f.store.addNewTab(title: "L", url: url("l"), opener: f.b.id)
+            XCTAssertNil(f.store.tabGroupID(holding: pages.id), "\(position)")
+            XCTAssertEqual(f.store.tabGroup(withID: row.groupID)?.tabs.map(\.title), ["B"])
+            XCTAssertEqual(today(f.store), position == .belowCurrent ? ["A", "(B)", "L", "N", "C"] : ["A", "N", "L", "(B)", "C"])
             XCTAssertNotNil(f.store.tabGroup(withID: row.groupID)?.extensionOwnerID, "and the group is still the extension's")
 
             // The person's own group, closed here, with one of its tabs as the opener.
             let closed = makeStore(position)
             let own = try XCTUnwrap(closed.store.createTabGroup(name: "Mine", containing: [closed.b.id]))
             closed.store.setTabGroupExpanded(own.id, false)
-            let link = closed.store.addNewTab(title: "N", url: url("n"), opener: closed.b.id)
+            let link = closed.store.addNewTab(title: "N", url: url("n"), opener: closed.b.id, joinsGroup: true)
             XCTAssertNil(closed.store.tabGroupID(holding: link.id), "a tab in a closed group has no row on screen")
             XCTAssertEqual(today(closed.store), position == .belowCurrent ? ["A", "(B)", "N", "C"] : ["A", "N", "(B)", "C"])
         }
@@ -450,7 +509,7 @@ final class NewTabPositionTests: XCTestCase {
             group.profileID = other.id
             f.store.writeTabGroup(group)
             XCTAssertEqual(f.store.profileID(ofTab: f.b.id), other.id)
-            let tab = f.store.addNewTab(title: "N", url: url("n"), opener: f.b.id)
+            let tab = f.store.addNewTab(title: "N", url: url("n"), opener: f.b.id, joinsGroup: true)
             XCTAssertNil(f.store.tabGroupID(holding: tab.id), "\(position)")
             XCTAssertEqual(today(f.store), position == .belowCurrent ? ["A", "(B)", "N", "C"] : ["A", "N", "(B)", "C"])
             XCTAssertEqual(f.store.profileID(ofTab: tab.id), f.store.activeProfileID)
@@ -466,7 +525,7 @@ final class NewTabPositionTests: XCTestCase {
             XCTAssertTrue(f.store.moveItem(row.id, to: .section(spaceID: f.store.activeSpaceID, section: .pinned), index: 0))
             f.store.selectTab(f.b.id)
             let before = f.store.mutationJournal.allEntries().count
-            let tab = f.store.addNewTab(title: "N", url: url("n"))
+            let tab = f.store.addNewTab(title: "N", url: url("n"), joinsGroup: true)
             assertOpenedAtTheTopOfToday(tab, in: f.store, journalFrom: before, "\(position), a pinned group's tab on show")
             XCTAssertEqual(pinned(f.store), ["(B)"])
             XCTAssertEqual(today(f.store), ["N", "A", "C"])
@@ -527,7 +586,7 @@ final class NewTabPositionTests: XCTestCase {
             let groupSplit = try XCTUnwrap(inGroup.store.createSplit(tabIDs: [inGroup.a.id, inGroup.b.id], orientation: .horizontal))
             XCTAssertEqual(inGroup.store.parent(of: groupSplit.id), .tabGroup(row.groupID))
             inGroup.store.selectSplit(groupSplit.id, focusTabID: inGroup.b.id)
-            let member = inGroup.store.addNewTab(title: "N", url: url("n"))
+            let member = inGroup.store.addNewTab(title: "N", url: url("n"), joinsGroup: true)
             XCTAssertEqual(today(inGroup.store), position == .belowCurrent ? ["([A|B],N,C)"] : ["(N,[A|B],C)"])
             XCTAssertEqual(inGroup.store.tabGroupID(holding: member.id), row.groupID)
             XCTAssertNil(inGroup.store.paneSplitID(of: member.id))
@@ -675,12 +734,12 @@ final class NewTabPositionTests: XCTestCase {
             let f = makeStore(position)
             let row = try XCTUnwrap(f.store.createTabGroup(name: "Group", containing: [f.a.id, f.b.id, f.c.id]))
             f.store.selectTab(f.b.id)
-            let slot = try XCTUnwrap(f.store.newTabSlot(position, opener: nil, in: f.store.activeSpaceID))
+            let slot = try XCTUnwrap(f.store.newTabSlot(position, opener: nil, in: f.store.activeSpaceID, joinsGroup: true))
             XCTAssertEqual(slot, SidebarStore.NewTabSlot(parent: .tabGroup(row.groupID), index: position == .belowCurrent ? 2 : 1))
             let rank = f.store.rankMakingRoom(at: slot.index, in: slot.parent)
             let members = try XCTUnwrap(f.store.tabGroup(withID: row.groupID)).tabs.map(\.sortRank)
             XCTAssertTrue(members[slot.index - 1] < rank && rank < members[slot.index], "\(members) and \(rank)")
-            _ = f.store.addNewTab(title: "N", url: url("n"))
+            _ = f.store.addNewTab(title: "N", url: url("n"), joinsGroup: true)
             XCTAssertEqual(today(f.store), position == .belowCurrent ? ["(A,B,N,C)"] : ["(A,N,B,C)"])
         }
     }

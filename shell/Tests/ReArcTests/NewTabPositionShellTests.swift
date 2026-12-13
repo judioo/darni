@@ -299,16 +299,81 @@ final class NewTabPositionShellTests: XCTestCase {
             XCTAssertEqual(pinned(folder), ["Folder{F}"], "\(position)")
             XCTAssertEqual(folder.store.kind(of: try link(folder).id), .today)
 
+            // A link from a tab of a tab group: next to the group's row, never a member (a page
+            // gave the address; security NTP-01).
             let group = try make(position)
-            _ = try XCTUnwrap(group.store.createTabGroup(name: "Group", containing: [group.b.id]))
+            let row = try XCTUnwrap(group.store.createTabGroup(name: "Group", containing: [group.b.id]))
             open(group, from: group.b)
-            XCTAssertEqual(today(group), below ? ["A", "(B,L)", "C"] : ["A", "(L,B)", "C"], "\(position)")
+            XCTAssertEqual(today(group), below ? ["A", "(B)", "L", "C"] : ["A", "L", "(B)", "C"], "\(position)")
+            XCTAssertNil(group.store.tabGroupID(holding: try link(group).id))
+            XCTAssertEqual(group.store.tabGroup(withID: row.groupID)?.tabs.map(\.id), [group.b.id])
             XCTAssertEqual(group.model.profileID(for: try link(group)), group.store.activeProfileID)
 
             let split = try make(position)
             _ = try XCTUnwrap(split.store.createSplit(tabIDs: [split.b.id, split.c.id], orientation: .horizontal))
             open(split, from: split.c)
             XCTAssertEqual(today(split), below ? ["A", "[B|C]", "L"] : ["A", "L", "[B|C]"], "\(position)")
+        }
+    }
+
+    // MARK: - Tab groups: only the person's own new tab joins (security NTP-01)
+
+    func testATabTheEngineOpensForAPageOrAnExtensionNeverJoinsAGroup() throws {
+        // `addPageOpenedTab` is what both engine paths call: contents a page or an extension had
+        // the engine make (`adoptChromiumTab`) and a link opened in a new tab (the link-open request).
+        for position in [NewTabPosition.belowCurrent, .aboveCurrent] {
+            let below = position == .belowCurrent
+            let f = try make(position)
+            let row = try XCTUnwrap(f.store.createTabGroup(name: "Group", containing: [f.b.id, f.c.id]))
+            let groupBefore = try XCTUnwrap(f.store.tabGroup(withID: row.groupID))
+            let journalBefore = f.store.mutationJournal.allEntries().count
+            // The opener is in the person's open group and on show (B was selected).
+            XCTAssertEqual(f.store.selectedTabID, f.b.id)
+            let adopted = f.model.addPageOpenedTab(title: "Popup", url: url("n"), in: f.store.activeSpaceID, opener: f.b.id)
+            XCTAssertNil(f.store.tabGroupID(holding: adopted.id), "\(position)")
+            XCTAssertEqual(today(f), below ? ["A", "(B,C)", "N"] : ["A", "N", "(B,C)"], "beside the group's row, not in it (\(position))")
+            // No opener named (noopener), an address still to come (a link-open request's blank tab).
+            let blank = f.model.addPageOpenedTab(title: "New Tab", url: BlankTab.url, in: f.store.activeSpaceID, opener: nil)
+            XCTAssertNil(f.store.tabGroupID(holding: blank.id), "\(position)")
+            XCTAssertEqual(f.store.content(for: f.store.activeSpaceID).today.map(\.id),
+                           below ? [f.a.id, row.id, blank.id, adopted.id] : [f.a.id, adopted.id, blank.id, row.id])
+            XCTAssertEqual(f.store.tabGroup(withID: row.groupID), groupBefore, "the person's group has the members it had")
+            let journal = f.store.mutationJournal.allEntries().dropFirst(journalBefore).map(\.mutation)
+            XCTAssertFalse(journal.contains(.upsertItem(id: row.groupID)), "nothing of the group goes to sync: \(journal)")
+            XCTAssertEqual(f.model.sidebarRowReveal?.id, blank.id, "and the row is scrolled into view")
+
+            // ⌘T from the same tab still joins, and so does the New Tab command.
+            let own = try openFromCommandBar(f, "m")
+            XCTAssertEqual(f.store.tabGroupID(holding: own.id), row.groupID, "\(position)")
+            f.model.selectTab(f.b.id)
+            XCTAssertNil(f.model.executeCommand(.newTab, commandID: nil))
+            XCTAssertEqual(f.store.tabGroupID(holding: try XCTUnwrap(f.store.selectedTabID)), row.groupID, "\(position)")
+            XCTAssertEqual(f.store.tabGroup(withID: row.groupID)?.tabs.count, 4)
+
+            // A link from another app, a page of Darni's own and View Source are not the command bar's: beside the row.
+            f.model.selectTab(f.b.id)
+            let fromApp = f.model.openIncomingLinkTab(url("l"), in: f.store.activeSpaceID)
+            XCTAssertNil(f.store.tabGroupID(holding: fromApp.id), "\(position)")
+            f.model.selectTab(f.b.id)
+            f.model.openPageInNewTab(url("w"))
+            XCTAssertNil(f.store.tabGroupID(holding: try XCTUnwrap(f.store.selectedTabID)), "\(position)")
+            XCTAssertEqual(f.store.tabGroup(withID: row.groupID)?.tabs.count, 4)
+        }
+    }
+
+    func testAnExtensionsOwnGroupIsNeverJoinedNotEvenByCommandT() throws {
+        for position in [NewTabPosition.belowCurrent, .aboveCurrent] {
+            let below = position == .belowCurrent
+            let f = try make(position)
+            let row = try XCTUnwrap(f.store.createTabGroup(name: "Agent", containing: [f.b.id], extensionOwnerID: String(repeating: "c", count: 32)))
+            f.model.selectTab(f.b.id)
+            let own = try openFromCommandBar(f, "n")
+            XCTAssertNil(f.store.tabGroupID(holding: own.id), "\(position)")
+            XCTAssertEqual(today(f), below ? ["A", "(B)", "N", "C"] : ["A", "N", "(B)", "C"], "\(position)")
+            let adopted = f.model.addPageOpenedTab(title: "Popup", url: url("m"), in: f.store.activeSpaceID, opener: f.b.id)
+            XCTAssertNil(f.store.tabGroupID(holding: adopted.id), "\(position)")
+            XCTAssertEqual(f.store.tabGroup(withID: row.groupID)?.tabs.map(\.id), [f.b.id])
+            XCTAssertNotNil(f.store.tabGroup(withID: row.groupID)?.extensionOwnerID)
         }
     }
 

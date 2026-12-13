@@ -2027,22 +2027,39 @@ final class BrowserViewModel {
     /// New tabs open says (`SidebarStore.addNewTab`): the top of Today unless the person chose
     /// another place. `opener` is the tab whose page opened it, when one did. Not selected.
     ///
+    /// `joinsGroup`: the tab is the person's own, with an address they typed or picked in
+    /// Darni, so next to a tab of a tab group it becomes a member of that group. Never for a
+    /// tab made for a page or a program (`addPageOpenedTab`; security NTP-01).
+    ///
     /// A tab that is not in view afterwards (it opened behind the page, at the bottom of a
     /// long list) has its row scrolled into view; the selected one is by the list itself.
     /// At the top it is left alone, as before the setting.
     @discardableResult
-    func addNewTab(title: String, url: URL, in spaceID: Space.ID? = nil, tabID: Tab.ID = UUID(), opener: Tab.ID? = nil) -> Tab {
-        let tab = store.addNewTab(title: title, url: url, in: spaceID, tabID: tabID, opener: opener)
+    func addNewTab(title: String, url: URL, in spaceID: Space.ID? = nil, tabID: Tab.ID = UUID(), opener: Tab.ID? = nil,
+                   joinsGroup: Bool = false) -> Tab {
+        let tab = store.addNewTab(title: title, url: url, in: spaceID, tabID: tabID, opener: opener, joinsGroup: joinsGroup)
         if newTabPosition != .top {
             sidebarRowReveal = SidebarReveal(id: tab.id, serial: (sidebarRowReveal?.serial ?? 0) + 1)
         }
         return tab
     }
 
-    /// Opens `url` in a new tab of the active space and selects it.
+    /// The tab for contents the engine made or asked for on a page's or an extension's behalf:
+    /// `window.open` and `target=_blank` (`adoptChromiumTab`), and a link opened in a new tab
+    /// by ⌘-click, middle click or the page menu (the engine's link-open request). Its row goes
+    /// where new tabs open, by `opener`, and it is never made a member of a tab group: the
+    /// engine does not say who opened it, and a page or an extension chose its address
+    /// (security NTP-01). Next to a group's tab it goes next to the group's row.
+    @discardableResult
+    func addPageOpenedTab(title: String, url: URL, in spaceID: Space.ID?, opener: Tab.ID?) -> Tab {
+        addNewTab(title: title, url: url, in: spaceID, opener: opener, joinsGroup: false)
+    }
+
+    /// Opens `url` in a new tab of the active space and selects it: the person's own new tab
+    /// (the command bar's, a row of Darni's they chose to open in a new tab).
     @discardableResult
     func openInNewTab(_ url: URL) -> Tab {
-        let tab = addNewTab(title: url.host() ?? "New Tab", url: url)
+        let tab = addNewTab(title: url.host() ?? "New Tab", url: url, joinsGroup: true)
         joinCommandBarTabGroup(tab.id)
         store.selectTab(tab.id)
         engineHost.engine(for: tab, profileID: profileID(for: tab)).load(url)
@@ -2531,7 +2548,7 @@ final class BrowserViewModel {
         let targetID = commandBarTargetID ?? store.selectedTabID
         if let targetID, let existing = store.tab(withID: targetID) {
             if existing.kind == .favorite {
-                let tab = addNewTab(title: url.host() ?? commandBarText, url: url)
+                let tab = addNewTab(title: url.host() ?? commandBarText, url: url, joinsGroup: true)
                 store.selectTab(tab.id)
                 engineHost.engine(for: tab, profileID: profileID(for: tab)).load(url)
             } else {
@@ -2748,7 +2765,7 @@ final class BrowserViewModel {
         }
         switch action {
         case .newTab:
-            let tab = addNewTab(title: "New Tab", url: URL(string: "about:blank")!)
+            let tab = addNewTab(title: "New Tab", url: URL(string: "about:blank")!, joinsGroup: true)
             store.selectTab(tab.id)
             loadSelectedIfNeeded()
         case .closeTab:

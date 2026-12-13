@@ -11608,6 +11608,13 @@ extension ChromiumSelfTest {
                 try await openerBackCheck(model: model, store: store, opener: tab, opened: second, engine: secondEngine,
                                           window: window, bySwipe: false)
                 // A target=_blank link: Chromium makes the contents, the shell adopts them as a tab.
+                // For this click the link's tab is in a tab group of the person's and New tabs open
+                // Below the current tab: the adopted tab takes the row under the group's row and is
+                // not made a member (security NTP-01: the engine does not say whether a page or an
+                // extension had the contents made, and a group's tabs sync). The group is taken
+                // apart again as soon as the tab is there, so the rest of the step is as before.
+                let linkGroup = store.createTabGroup(name: "New tabs", containing: [tab.id])
+                model.newTabPosition = .belowCurrent
                 let beforeBlank = Set(store.displayTabs().map(\.id))
                 let blankLink = try await cssCenter(of: "#blank", in: engine)
                 var blankOpened = false
@@ -11617,8 +11624,30 @@ extension ChromiumSelfTest {
                     click(window, engine: engine, at: blankLink)
                     blankOpened = await eventually(timeout: 3) { store.displayTabs().contains { !beforeBlank.contains($0.id) } }
                 }
-                guard blankOpened, let third = store.displayTabs().first(where: { !beforeBlank.contains($0.id) }) else {
+                model.newTabPosition = .top
+                let adopted = store.displayTabs().first(where: { !beforeBlank.contains($0.id) })
+                var groupResult: String?
+                if let linkGroup {
+                    let rows = store.parent(of: linkGroup.id).map { store.entries(in: $0).map(\.id) } ?? []
+                    let members = store.tabGroup(withID: linkGroup.groupID)?.tabs.map(\.id) ?? []
+                    let beside = rows.firstIndex(of: linkGroup.id).map { rows.indices.contains($0 + 1) && rows[$0 + 1] == adopted?.id } ?? false
+                    let joined = adopted.map { store.tabGroupID(holding: $0.id) != nil } ?? false
+                    store.ungroupTabGroup(linkGroup.groupID)
+                    if adopted != nil {
+                        groupResult = beside && !joined && members == [tab.id] ? "" :
+                            "the adopted tab is row \(adopted.flatMap { rows.firstIndex(of: $0.id) }.map { "\($0)" } ?? "none") of the section, "
+                            + "the group's row is row \(rows.firstIndex(of: linkGroup.id).map { "\($0)" } ?? "none"), "
+                            + "in a group \(joined), the group has \(members.count) tab(s)"
+                    }
+                } else {
+                    log("NOTE no tab group could be made around the link's tab; the adopted tab's place next to a group was not checked")
+                }
+                guard blankOpened, let third = adopted else {
                     throw Failure(description: "a click on the target=_blank link opened no tab")
+                }
+                if let groupResult {
+                    try check(groupResult.isEmpty, "New tabs open below the current tab, the opener in a tab group: \(groupResult)")
+                    results.append("a target=_blank tab from a tab of the person's tab group took the row under the group's row and joined no group")
                 }
                 let thirdEngine = try shellEngine(model, third)
                 try await wait("target=_blank link loaded", timeout: 15) { thirdEngine.currentURL?.path == "/a" && !thirdEngine.isLoading }
