@@ -24,6 +24,50 @@ that adds the entry, so write it as the last commit before the release, with
 Merged since the last release and not yet in a build. The next release's entry takes these
 lines and this section starts empty again.
 
+## Darni 2026.1214.2606 — 2026-12-14
+
+**New**
+- Choose where new tabs open. Settings › General has a new menu, "New tabs open": At the top (as
+  before), Below the current tab, Above the current tab, or At the bottom. It covers ⌘T, "+ New
+  Tab", links you open in a new tab and tabs a page opens itself. A new tab is never pinned by
+  itself: from a pinned tab or a folder it opens at the top of your unpinned tabs. Next to a tab in
+  a tab group, a tab you open with ⌘T joins the group, and a link's tab opens beside the group.
+  With At the bottom, "+ New Tab" moves under your last tab, so the newest tab is always just above
+  it. The choice is kept on this Mac and is not synced.
+- Dragging a tab in the sidebar shows where it will land. A thin line with a small circle marks the
+  place, and the rows move apart to make room. The first place is easy to hit: drop anywhere on New
+  Tab, or on the upper half of the first tab. The last place too: drop anywhere under the last tab.
+  With New tabs open › At the bottom, New Tab sits under the last tab, and a drop on it lands there.
+  Just under an open folder's or tab group's row is the first place inside it. A drop that would
+  move nothing shows no line.
+
+**Changed**
+- The command bar now acts on what you typed. Type words and press Return, and Darni searches for
+  them. Type an address, such as `instagram.com` or `localhost:3000`, and Return opens it. The
+  first row always says which: "Search Google for “inst”" or "Open instagram.com". Open tabs,
+  history and the rest are listed below it, and you choose one with ↓ or the pointer. The field no
+  longer fills in a site for you. The site your text begins has a row of its own, and Tab puts it
+  in the field. Return in Little Darni's address field opens what you typed in the same way.
+- An address Darni doesn't open is not searched for by accident. If you type an address such as
+  `javascript:…` or `chrome://flags`, the first row says Darni doesn't open it, and Return does
+  nothing. The search for that text is the row below, if you want it.
+- Darni's engine is Chromium 160 (160.0.8195.20), as in the last release.
+
+**Privacy**
+- Darni's autofill no longer contacts Google. Until this build, for every form a page showed,
+  Chromium's Autofill sent Google a fingerprint of that form's fields (not what you typed, and not
+  the page's address) to ask what each field is for, and after you submitted a form it could send
+  back what it had learnt about the form. Darni has no Google account and never said it did this,
+  so it is now off. Your saved addresses and cards still fill forms: they are matched on your Mac.
+  A form with unusual field names that only Google's server could recognise may no longer be
+  offered a fill.
+
+**Known issues**
+- As in the last release, for anyone updating from Darni 2026.1208.2501 or older: going back from
+  this build to one of those older builds erases saved autofill addresses, payment cards, form
+  entries and custom search engines. Builds before Chromium 160 can't read its copy of them. Your
+  passwords, history, bookmarks, cookies and tabs are kept.
+
 ## Darni 2026.1213.2565 — 2026-12-13
 
 **New**
