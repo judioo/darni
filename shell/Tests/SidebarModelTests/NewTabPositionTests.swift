@@ -443,7 +443,13 @@ final class NewTabPositionTests: XCTestCase {
             let orphan = f.store.addNewTab(title: "M", url: url("m"))
             XCTAssertNil(f.store.tabGroupID(holding: orphan.id), "\(position)")
             XCTAssertEqual(today(f.store), below ? ["A", "(B,C)", "M", "N"] : ["A", "N", "M", "(B,C)"])
-            XCTAssertEqual(f.store.tabGroup(withID: row.groupID), groupBefore)
+            // The same members with the same ranks (showing C moved its last-active time, nothing else).
+            func members(_ group: TabGroup?) -> [[String]] {
+                (group?.tabs ?? []).map { [$0.id.uuidString, $0.title, $0.url.absoluteString, $0.sortRank] }
+            }
+            XCTAssertEqual(members(f.store.tabGroup(withID: row.groupID)), members(groupBefore))
+            XCTAssertEqual(f.store.mutationJournal.allEntries().dropFirst(before).map(\.mutation),
+                           [.insertItem(id: orphan.id, spaceID: f.store.activeSpaceID, container: .unpinned, sortRank: orphan.sortRank)])
             // `joinsGroup` left out is a page's tab: the safe default.
             XCTAssertEqual(f.store.newTabSlot(position, opener: f.b.id, in: f.store.activeSpaceID)?.parent,
                            .section(spaceID: f.store.activeSpaceID, section: .unpinned))
