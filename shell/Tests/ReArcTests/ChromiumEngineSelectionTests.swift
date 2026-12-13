@@ -274,6 +274,7 @@ final class ReleaseLaunchSecurityTests: XCTestCase {
             + "SearchEnginePrewarmDictionaryOnPreconnect,AutofillOnTypingIgnoresAutocompleteOff,"
             + "AutofillShowGmailOtpSuggestions,AutofillOtpCoordinator,SiteTokenProviderEnabled,"
             + "PrivateInsightsFeature,PrivateInsightsUploadTaskPipeline,PrivateInsightsStorageAccess,"
+            + "AutofillServerCommunication,"
             + ChromiumLaunchArguments.noAIEngineFeatureNames.joined(separator: ",")
         XCTAssertTrue(feature.contains("PrepopulatedEnginesMigration") && feature.contains("ApplySearchEngineTypeMigration"))
         XCTAssertEqual(ChromiumLaunchArguments.disabledEngineFeatures, shipped)
