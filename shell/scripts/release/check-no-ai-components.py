@@ -19,7 +19,15 @@ profile and FAILS if:
      ContextualTasksSidePanel was turned off (12-05 next-nightly review), the 159 engine sent it to
      Google's AI Mode (https://www.google.com/search?udm=50…); now it must be an error page. The
      shell also refuses the host (NavigationURLPolicy.refusedAIWebUIHosts), but this checks the
-     engine alone and fails whatever the shell does.
+     engine alone and fails whatever the shell does;
+  6. the component updater has a component that is not in ALLOWED_COMPONENTS (chrome://components).
+     Chromium 160 removed the feature that gated the on-device model's proactive download
+     (OnDeviceModelBackgroundDownload), so the off list no longer names it: what shows that no
+     model is fetched is that no model component is registered (security's condition R-2,
+     RULING-BUMP-160-first-inputs.md). The allowed list is what the 159.0.8154.59 and the
+     160.0.8195.20 engines register (the same 17). The on-device models *manifest* is one of
+     them: it is the open finding NA-02, registered since 159 and never fetched here (nothing
+     resolves). A new name at a pin fails until security rules on it.
 
 Off-screen and loopback only: `MAP * ~NOTFOUND` but the stand-in, --headless=new. The launch goes
 through the shared launcher (shell/scripts/engine_probe.py): a QA copy of the engine under
@@ -50,6 +58,13 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 SWIFT = HERE.parents[1] / "Sources/ReArc/Engine/ChromiumLaunchArguments.swift"
 ALLOWED_EXTENSIONS = {"mhjfbmdgcfjbbpaeojofohoefgiehjai": "Chromium PDF Viewer"}
+# What the component updater registers on a fresh profile (the names chrome://components shows),
+# reviewed at 160.0.8195.20 (security R-2). "Optimization Guide On DeviceModels Manifest" is NA-02.
+ALLOWED_COMPONENTS = frozenset((
+    "Actor Safety Lists", "Amount Extraction Heuristic Regexes", "Captcha Providers", "Certificate Error Assistant",
+    "CRLSet", "Crowd Deny", "File Type Policies", "MEI Preload", "Optimization Guide On DeviceModels Manifest",
+    "Optimization Hints", "Origin Trials", "PKI Metadata", "Safety Tips", "Subresource Filter Rules",
+    "Trust Token Key Commitments", "WASM TTS Engine", "Zxcvbn Data Dictionaries"))
 HEADER = "Chrome-Search-Capabilities-Version"
 QA_NAME = "noai"
 
@@ -107,6 +122,13 @@ def verdict(results):
         failures.append(f"could not read chrome://contextual-tasks: {tasks!r}"[:300])
     elif reached := contextual_tasks_reached(tasks):
         failures.append(reached)
+    components = results.get("components")
+    names = [c.get("name") for c in components.get("components", [])] if isinstance(components, dict) else None
+    if not names or not str(components.get("href", "")).startswith("chrome://components"):
+        failures.append(f"could not read chrome://components: {components!r}"[:300])
+    else:
+        for name in sorted(set(names) - ALLOWED_COMPONENTS):
+            failures.append(f"component registered that security has not ruled on: {name}")
     requests = results.get("standin_requests")
     if not requests:
         failures.append("the www.google.com stand-in saw no request: the header check did not run")
@@ -235,6 +257,10 @@ SETTINGS_JS = """(async () => { const o = {href: location.href, title: document.
         o.showAiPage = loadTimeData.valueExists('showAiPage') ? loadTimeData.getBoolean('showAiPage') : null; }
   catch (x) { o.showAiPage = 'error: ' + x; } return o; })()"""
 PAGE_JS = "({href: location.href, title: document.title})"
+COMPONENTS_JS = """(() => ({href: location.href, components: [...document.querySelectorAll('.component')].map(c => ({
+  name: ((c.querySelector('.component-name') || {}).textContent || '').trim(),
+  version: ((c.querySelector('[id^="version-"]') || {}).textContent || '').trim(),
+  status: ((c.querySelector('[id^="status-"]') || {}).textContent || '').trim()}))}))()"""
 
 
 def probe(engine, scratch, source, wait):
@@ -263,6 +289,7 @@ def probe(engine, scratch, source, wait):
         results["extensions"] = tools.evaluate_in("chrome://extensions-internals", EXTENSIONS_JS, 4)
         results["settings_ai"] = tools.evaluate_in("chrome://settings/ai", SETTINGS_JS, 5)
         results["skills"] = tools.evaluate_in("chrome://skills", PAGE_JS, 4)
+        results["components"] = tools.evaluate_in("chrome://components", COMPONENTS_JS, 5)
         before = len(seen)
         tasks = tools.evaluate_in("chrome://contextual-tasks", PAGE_JS, 5)
         if isinstance(tasks, dict):
@@ -309,6 +336,9 @@ def main(argv):
     print(f"component extensions: {names}")
     print(f"chrome://settings/ai: {results.get('settings_ai')}")
     print(f"chrome://skills: {results.get('skills')}")
+    components = results.get("components")
+    listed = components.get("components", []) if isinstance(components, dict) else []
+    print(f"components ({len(listed)}): " + "; ".join(f"{c.get('name')} {c.get('version')} [{c.get('status')}]" for c in listed))
     print(f"chrome://contextual-tasks: {results.get('contextual_tasks')}")
     print(f"www.google.com stand-in: {len(results.get('standin_requests') or [])} requests, "
           f"{sum(1 for r in results.get('standin_requests') or [] if r.get('header') is not None)} with {HEADER}")
@@ -316,7 +346,8 @@ def main(argv):
     if failures:
         print("check-no-ai-components: FAIL\n  " + "\n  ".join(failures), file=sys.stderr)
         return 1
-    print("check-no-ai-components: PASS: no AI component extension, no AI settings page, chrome://skills or chrome://contextual-tasks, no capability header")
+    print("check-no-ai-components: PASS: no AI component extension, no AI settings page, chrome://skills or chrome://contextual-tasks, "
+          "no capability header, no component beyond the reviewed list")
     return 0
 
 

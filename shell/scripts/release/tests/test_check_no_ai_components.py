@@ -22,6 +22,13 @@ CLEAN = {
     "skills": {"href": "chrome-error://chromewebdata/", "title": "chrome://skills/"},
     "contextual_tasks": {"href": "chrome-error://chromewebdata/", "title": "chrome://contextual-tasks/", "standin_requests": []},
     "standin_requests": [{"path": "/search", "header": None}, {"path": "/favicon.ico", "header": None}],
+    # What the 159.0.8154.59 and 160.0.8195.20 engines register on a fresh profile (2026-12-13).
+    "components": {"href": "chrome://components/", "components": [
+        {"name": name, "version": "0.0.0.0", "status": "New collection"} for name in (
+            "Actor Safety Lists", "Amount Extraction Heuristic Regexes", "Captcha Providers", "Certificate Error Assistant",
+            "CRLSet", "Crowd Deny", "File Type Policies", "MEI Preload", "Optimization Guide On DeviceModels Manifest",
+            "Optimization Hints", "Origin Trials", "PKI Metadata", "Safety Tips", "Subresource Filter Rules",
+            "Trust Token Key Commitments", "WASM TTS Engine", "Zxcvbn Data Dictionaries")]},
 }
 # What the 159.0.8154.59 engine did on 2026-12-05 before ContextualTasksSidePanel was off (a fresh profile).
 REDIRECTED = {"href": "https://www.google.com/search?udm=50&sourceid=chrome&ccb=1", "title": "stand-in",
@@ -29,6 +36,22 @@ REDIRECTED = {"href": "https://www.google.com/search?udm=50&sourceid=chrome&ccb=
 
 
 class VerdictTests(unittest.TestCase):
+    def test_a_component_security_has_not_ruled_on_fails(self):
+        """Security R-2 at the 160 pin: OnDeviceModelBackgroundDownload left the off list with its
+        code, so a model component that registers must stop the release."""
+        model = {"name": "Optimization Guide On Device Model", "version": "0.0.0.0", "status": "New collection"}
+        results = {**CLEAN, "components": {"href": "chrome://components/", "components": CLEAN["components"]["components"] + [model]}}
+        failures = check.verdict(results)
+        self.assertEqual(len(failures), 1, failures)
+        self.assertIn("Optimization Guide On Device Model", failures[0])
+        self.assertEqual(len(check.ALLOWED_COMPONENTS), 17)
+        self.assertNotIn("Optimization Guide On Device Model", check.ALLOWED_COMPONENTS)
+
+    def test_a_component_list_that_was_not_read_fails(self):
+        for unread in (None, "unreadable", {"href": "chrome-error://chromewebdata/", "components": []},
+                       {"href": "chrome://components/", "components": []}):
+            self.assertTrue(any("chrome://components" in f for f in check.verdict({**CLEAN, "components": unread})), unread)
+
     def test_clean_results_pass(self):
         self.assertEqual(check.verdict(CLEAN), [])
 

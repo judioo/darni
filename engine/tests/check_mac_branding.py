@@ -19,7 +19,9 @@ def bundle(path, expected):
 bundle(app / 'Contents/Info.plist', 'com.rearc.browser')
 bundle(framework / 'Resources/Info.plist', 'com.rearc.browser.framework')
 helpers = list((framework / 'Helpers').glob('*.app/Contents/Info.plist'))
-assert len(helpers) == 8, helpers
+# Eight up to Chromium 159 (four of them "Aperitif" twins); Chromium 160 builds the four alone.
+aperitif = [path for path in helpers if 'Aperitif' in path.parents[1].name]
+assert (len(helpers), len(aperitif)) in ((8, 4), (4, 0)), helpers
 for path in helpers:
     name = path.parents[1].name
     suffix = '.renderer' if '(Renderer)' in name or '(Aperitif Renderer)' in name else '.alerts' if 'Alerts' in name else ''
