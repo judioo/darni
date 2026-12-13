@@ -143,6 +143,9 @@ public final class SidebarStore {
     /// not in the snapshot and not in any sync record: each device reads its own default,
     /// and only a person's choice is ever saved.
     public var defaultAutoArchiveThreshold: AutoArchiveThreshold = .default
+    /// Where `addNewTab` puts a new tab's row (Settings › General › New tabs open). The app
+    /// sets it from its own defaults: not persisted here, not in the snapshot, not synced.
+    @ObservationIgnored public var newTabPosition: NewTabPosition = .top
     /// Ad and tracker blocking per profile; a profile without an entry is Off
     /// (`SidebarStore+ContentBlocking.swift`).
     public internal(set) var contentBlockingByProfile: [Profile.ID: ContentBlockingSettings] = [:]

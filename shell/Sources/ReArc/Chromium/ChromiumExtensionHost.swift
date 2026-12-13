@@ -446,14 +446,22 @@ final class ChromiumExtensionHost: ExtensionToolbarBackend {
     /// A blank registry tab in `profile`, adopted as a today tab of `space`
     /// (about:blank in the sidebar too, so selecting it loads nothing over
     /// the navigation the engine starts when the request is answered).
+    /// `link`: the tab is for a link opened in a new tab, so its row goes where new tabs open
+    /// (`addPageOpenedTab`). An extension's tab, and a pane for a split, is not: the top of
+    /// Today, or its end with `atBottom`.
     @MainActor
     private func adoptBlankTab(profile: UInt64, in space: UUID, model: BrowserViewModel, title: String = "New Tab",
-                               atBottom: Bool = false) -> (UInt64, Tab)? {
+                               atBottom: Bool = false, link: LinkTabOpener = .none) -> (UInt64, Tab)? {
         guard let tabID = runtime.createBlankTab(profile: profile, role: .tab) else { return nil }
         let event = ChromiumTabEvent.created(profileID: profile, tabID: tabID, url: "about:blank")
         let blank = URL(string: "about:blank")!
-        let tab = atBottom ? model.store.appendTodayTab(title: title, url: blank, in: space)
-            : model.store.addTab(kind: .today, title: title, url: blank, in: space)
+        let tab: Tab
+        if case .link(let opener) = link {
+            tab = model.addPageOpenedTab(title: title, url: blank, in: space, opener: opener)
+        } else {
+            tab = atBottom ? model.store.appendTodayTab(title: title, url: blank, in: space)
+                : model.store.addTab(kind: .today, title: title, url: blank, in: space)
+        }
         let profileID = model.profileID(for: tab)
         let engine = ChromiumEngine(runtime: runtime, adopting: event, initialURL: blank,
                                     context: EngineProfileContext(profileID: profileID),
@@ -463,6 +471,12 @@ final class ChromiumExtensionHost: ExtensionToolbarBackend {
         model.engineHost.adopt(engine, for: tab, profileID: profileID)
         model.observeFavicon(of: engine, tabID: tab.id)
         return (tabID, tab)
+    }
+
+    /// Whether `adoptBlankTab` makes the tab for a link, and the link's own tab when the shell knows it.
+    private enum LinkTabOpener {
+        case none
+        case link(from: Tab.ID?)
     }
 
     // MARK: Modified link opens (ABI 1.39)
@@ -516,8 +530,12 @@ final class ChromiumExtensionHost: ExtensionToolbarBackend {
             runtime.respondLinkOpen(event.requestID, tab: tabID)
         case .backgroundTab, .foregroundTab, .split:
             guard let space else { return declineLink(event, "no space in the link's profile") }
+            // A link's tab goes where new tabs open, by the link's tab (never into a tab group).
+            // A pane for a split is made at the top of Today, as before, and joins the split.
+            var linkOpener: LinkTabOpener = .none
+            if case .split = placement {} else { linkOpener = .link(from: sourceTab) }
             guard let (tabID, tab) = adoptBlankTab(profile: event.profileID, in: space, model: model,
-                                                   title: URL(string: event.url)?.host() ?? "New Tab") else {
+                                                   title: URL(string: event.url)?.host() ?? "New Tab", link: linkOpener) else {
                 return declineLink(event, "tab creation failed")
             }
             // Back with nothing behind it returns to the link's tab (`TabOpeners`).
