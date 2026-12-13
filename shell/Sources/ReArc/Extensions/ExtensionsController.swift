@@ -147,7 +147,7 @@ extension BrowserViewModel {
             store.updateTab(existing.id, title: name, url: url)
             store.focusTab(existing.id)
         } else {
-            let tab = store.addTab(kind: .today, title: name, url: url)
+            let tab = addNewTab(title: name, url: url)
             store.selectTab(tab.id)
         }
         loadSelectedIfNeeded()

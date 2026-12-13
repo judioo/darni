@@ -71,11 +71,15 @@ public enum SidebarListRow: Equatable, Identifiable {
     /// The space's rows in display order. `selection` answers which of a set
     /// of ids is the space's shown selection, if any (it is asked only about
     /// rows that show while selected, so a reader observes those alone).
+    /// `newTabRowLast`: "+ New Tab" sits under Today's rows (and under its drop row while a
+    /// drag is under way) instead of heading them: Settings › General › New tabs open › At the
+    /// bottom, where a new tab then appears right above it (`NewTabPosition.showsNewTabRowLast`).
     public static func rows(
         outline: SidebarSpaceOutline,
         expanded: Set<UUID>,
         pinnedCollapsed: Bool,
         isDragging: Bool,
+        newTabRowLast: Bool = false,
         selection: ([UUID]) -> UUID?
     ) -> [SidebarListRow] {
         func section(_ nodes: [SidebarOutlineNode], _ section: ItemContainerKind.SpaceSection) -> [SidebarListRow] {
@@ -93,7 +97,8 @@ public enum SidebarListRow: Equatable, Identifiable {
             let selected = selection(leaves.map(\.id))
             pinned = leaves.filter { $0.id == selected }
         }
-        return [.header] + section(pinned, .pinned) + [.todayDivider, .newTab] + section(outline.today, .unpinned)
+        let today = section(outline.today, .unpinned)
+        return [.header] + section(pinned, .pinned) + [.todayDivider] + (newTabRowLast ? today + [.newTab] : [.newTab] + today)
     }
 }
 

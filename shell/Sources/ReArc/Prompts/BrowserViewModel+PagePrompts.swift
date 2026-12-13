@@ -84,7 +84,7 @@ extension BrowserViewModel: PageLinkRouting {
             store.updateTab(existing.id, title: BrowserInternalPage.siteSettings.title, url: url)
             store.focusTab(existing.id)
         } else {
-            let tab = store.addTab(kind: .today, title: BrowserInternalPage.siteSettings.title, url: url)
+            let tab = addNewTab(title: BrowserInternalPage.siteSettings.title, url: url)
             store.selectTab(tab.id)
         }
         loadSelectedIfNeeded()
@@ -104,7 +104,7 @@ extension BrowserViewModel: PageLinkRouting {
         // space of that profile for a Little ReArc, Peek or favourite (RC-0.1.0-564 S-03).
         let owner = prompts.ownerTabID.flatMap { store.spaceContaining(tabID: $0) }
         guard let space = store.space(forNewTabIn: prompts.profileID ?? store.activeProfileID, preferring: owner) else { return }
-        let tab = store.addTab(kind: .today, title: url.host() ?? "New Tab", url: url, in: space)
+        let tab = addNewTab(title: url.host() ?? "New Tab", url: url, in: space, opener: prompts.ownerTabID)
         let engine = engineHost.engine(for: tab, profileID: profileID(for: tab))
         configureLinkPeek(on: engine)
         engine.loadPageLink(url)

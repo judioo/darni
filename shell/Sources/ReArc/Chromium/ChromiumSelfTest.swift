@@ -1678,6 +1678,11 @@ final class ChromiumSelfTest {
             model.reader.buttonHint.markShown()
             // The toolbar's pins too (extensionChecks gives the controller a scratch of its own later).
             model.extensions.defaults = settingsDefaults
+            // New tabs open at the top of Today for the run, whatever the person chose in
+            // Settings › General (the model read their choice when it was made): the steps that
+            // look for a new tab's row expect it there. The steps for the other places set them
+            // and put this back. Written to the scratch domain only.
+            model.newTabPosition = .top
         }
         defer { UserDefaults(suiteName: settingsDomain)?.removePersistentDomain(forName: settingsDomain) }
         // A temp session file: the user's window-session.json is never read or written.
@@ -7362,6 +7367,8 @@ extension ChromiumSelfTest {
             model.reader = ReaderCenter(defaults: settingsDefaults)
             // A shown page is looked at by itself now (`ReaderLook`): no one-time hint over this run's steps.
             model.reader.buttonHint.markShown()
+            // New tabs at the top of Today for this run, whatever the person chose (scratch only).
+            model.newTabPosition = .top
         }
         defer { UserDefaults(suiteName: coldSettingsDomain)?.removePersistentDomain(forName: coldSettingsDomain) }
         let shell = ChromiumShell(runtime: runtime, autosavesFrames: false, sessionFile: scratch.appendingPathComponent("window-session.json"))
@@ -11579,10 +11586,23 @@ extension ChromiumSelfTest {
                 try await openerBackCheck(model: model, store: store, opener: tab, opened: created, engine: createdEngine,
                                           window: window, bySwipe: true)
                 let again = Set(store.displayTabs().map(\.id))
-                guard await modifiedClick(.command, opened: { store.displayTabs().contains { !again.contains($0.id) } }) else {
+                // Settings › General › New tabs open › Below the current tab, for this one click:
+                // the tab the engine makes for the link takes the row under the link's tab
+                // (`adoptChromiumTab`), where the first ⌘-click's went to the top of Today.
+                model.newTabPosition = .belowCurrent
+                let clickedAgain = await modifiedClick(.command, opened: { store.displayTabs().contains { !again.contains($0.id) } })
+                model.newTabPosition = .top
+                guard clickedAgain else {
                     throw Failure(description: "a second ⌘-click opened no tab for the ⌘[ check")
                 }
                 let second = store.displayTabs().first { !again.contains($0.id) }!
+                let linkRow = store.paneSplitID(of: tab.id) ?? tab.id
+                let siblings = store.parent(of: linkRow).map { store.entries(in: $0).map(\.id) } ?? []
+                let placed = siblings.firstIndex(of: linkRow).map { siblings.indices.contains($0 + 1) && siblings[$0 + 1] == second.id } ?? false
+                try check(placed && store.selectedTabID == tab.id,
+                          "New tabs open below the current tab: the ⌘-clicked tab is row \(siblings.firstIndex(of: second.id).map { "\($0)" } ?? "none") "
+                          + "of the link's list, the link's tab is row \(siblings.firstIndex(of: linkRow).map { "\($0)" } ?? "none")")
+                results.append("with New tabs open: Below the current tab, a ⌘-clicked tab took the row under the link's tab")
                 let secondEngine = try shellEngine(model, second)
                 try await wait("second ⌘-clicked link loaded", timeout: 15) { secondEngine.currentURL?.path == "/a" && !secondEngine.isLoading }
                 try await openerBackCheck(model: model, store: store, opener: tab, opened: second, engine: secondEngine,
@@ -13105,6 +13125,18 @@ extension ChromiumSelfTest {
         return nil
     }
 
+    /// The rows of the sidebar list on screen in `window`, as its table has them.
+    private func sidebarListRows(in window: NSWindow) -> [SidebarListRow]? {
+        var stack: [NSView] = window.contentView.map { [$0] } ?? []
+        while let view = stack.popLast() {
+            if let table = view as? NSTableView, let controller = table.delegate as? SidebarListController, !table.visibleRect.isEmpty {
+                return table.numberOfRows == controller.rows.count ? controller.rows : nil
+            }
+            stack.append(contentsOf: view.subviews)
+        }
+        return nil
+    }
+
     /// The hover ✕ of a tab row: 8 pt in from the highlight's trailing edge, 16 pt wide.
     private func closeButtonPoint(in row: NSRect) -> NSPoint {
         NSPoint(x: row.maxX - SidebarMetrics.rowInset - 16, y: row.midY)
@@ -13298,6 +13330,35 @@ extension ChromiumSelfTest {
                       "round \(round): the page reloaded ('\(loadedTitle)' -> '\(engine.pageTitle ?? "")')")
         }
         results.append("(5) three space switches kept the same engine and '\(loadedTitle)' (no reload)")
+
+        // (6) Settings › General › New tabs open › At the bottom: + New Tab sits under Today's
+        // last row, a click on it there opens the bar, and the tab it opens is Today's last row,
+        // right above it. Back at the default the row heads Today again.
+        let older = store.addTab(kind: .today, title: "Lifecycle older", url: URL(string: "\(serverBase)/a")!)
+        model.newTabPosition = .bottom
+        defer { model.newTabPosition = .top }
+        try await wait("+ New Tab under the last Today row", timeout: 5) {
+            guard let rows = self.sidebarListRows(in: window) else { return false }
+            return rows.last == .newTab && rows.contains { $0.id == .item(older.id) }
+        }
+        let bottom = try await openFromNewTab("lifecycle=6", title: "Lifecycle Bottom")
+        let todayRows = store.content(for: homeSpace).today.map(\.id)
+        try check(todayRows.last == bottom.id && todayRows.contains(older.id),
+                  "At the bottom: the new tab is row \(todayRows.firstIndex(of: bottom.id).map { "\($0)" } ?? "none") of \(todayRows.count) in Today")
+        try await wait("the new tab's row right above + New Tab", timeout: 5) {
+            guard let rows = self.sidebarListRows(in: window), rows.count > 1 else { return false }
+            return rows.last == .newTab && rows[rows.count - 2].id == .item(bottom.id)
+        }
+        try await wait("the new tab's row on screen", timeout: 5) { self.sidebarRowFrame(bottom.id, in: window) != nil }
+        model.newTabPosition = .top
+        try await wait("+ New Tab back at the head of Today", timeout: 5) {
+            guard let rows = self.sidebarListRows(in: window), let index = rows.firstIndex(of: .newTab), index > 0 else { return false }
+            return rows[index - 1] == .todayDivider
+        }
+        model.deleteTab(bottom.id)
+        model.deleteTab(older.id)
+        results.append("(6) with New tabs open: At the bottom, + New Tab sat under the last tab and its tab opened right above it; "
+            + "back at the top it heads Today")
 
         model.deleteTab(second.id)
         model.deleteTab(anchor.id)

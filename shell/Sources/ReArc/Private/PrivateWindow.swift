@@ -120,9 +120,10 @@ final class PrivateWindowModel: Identifiable {
 
     // MARK: The tab list (`BrowserViewModel` opens and closes tabs; it forgets what the shell keeps for a closed page)
 
-    /// New tabs go to the end of the list, above "New Tab".
-    func add(_ tab: PrivateTab, select: Bool) {
-        tabs.append(tab)
+    /// New tabs go to the end of the list, above "New Tab", unless `index` names another
+    /// place (`BrowserViewModel.privateTabIndex`: Settings › General › New tabs open).
+    func add(_ tab: PrivateTab, select: Bool, at index: Int? = nil) {
+        tabs.insert(tab, at: index.map { max(0, min($0, tabs.count)) } ?? tabs.count)
         if select { self.select(tab.id) }
     }
 
@@ -287,13 +288,24 @@ extension BrowserViewModel {
 
     /// A new tab in `window`, on its session. `engine` adopts contents the
     /// engine made for a page of the session (a link that opens a new tab).
-    /// `select` false leaves it in the background (⌘-click).
+    /// `select` false leaves it in the background (⌘-click). Its row goes where new tabs open
+    /// (`privateTabIndex`), by `opener`: the tab whose page opened it, when one of this window's did.
     @discardableResult
     func openPrivateTab(in window: PrivateWindowModel, engine: (any WebEngine)? = nil, pageID: UUID? = nil,
-                        url: URL? = nil, select: Bool = true) -> PrivateTab {
+                        url: URL? = nil, select: Bool = true, opener: AnyObject? = nil) -> PrivateTab {
         let tab = makePrivateTab(session: window.session, parentProfileID: window.parentProfileID, adopted: engine, pageID: pageID, url: url)
-        window.add(tab, select: select)
+        window.add(tab, select: select, at: privateTabIndex(in: window, opener: opener))
         return tab
+    }
+
+    /// Where a new tab goes in a private window's list, by Settings › General › New tabs open.
+    /// The list has no sections and keeps "New Tab" under its last tab, where its new tabs have
+    /// always gone: "At the top", the default, and "At the bottom" both leave them there.
+    /// "Below" and "Above the current tab" put it next to the tab whose page opened it, else
+    /// the tab on show.
+    func privateTabIndex(in window: PrivateWindowModel, opener: AnyObject? = nil) -> Int {
+        let current = window.tab(showing: opener)?.id ?? window.selectedTabID
+        return newTabPosition.index(inFlatListOf: window.tabs.count, current: window.tabs.firstIndex { $0.id == current })
     }
 
     /// ⌘T in a private window: a blank tab, the keyboard in the address field.
@@ -470,7 +482,7 @@ extension BrowserViewModel {
         guard let window = privateWindowForNewTab(session: session, opener: opener) else {
             return openPrivateWindow(session: session, parentProfileID: parentProfileID, engine: engine, opening: .page, pageID: pageID)
         }
-        openPrivateTab(in: window, engine: engine, pageID: pageID, select: select)
+        openPrivateTab(in: window, engine: engine, pageID: pageID, select: select, opener: opener)
         return window
     }
 
