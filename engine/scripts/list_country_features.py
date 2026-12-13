@@ -25,15 +25,19 @@ and the like); a condition this cannot decide is reported, both branches listed.
 Columns: feature, default kind, countries, state with no country (Mac), Darni (off, named on, or
 empty), in the binary, defined at."""
 import argparse
+import importlib.util
 import re
 import subprocess
 import sys
 from pathlib import Path
 
 ENGINE = Path(__file__).resolve().parents[1]
-SHELL_ARGUMENTS = ENGINE.parent / "shell/Sources/ReArc/Engine/ChromiumLaunchArguments.swift"
-OFF_LISTS = ("disabledEngineFeatureNames", "unshippedDisabledEngineFeatureNames", "noAIEngineFeatureNames")
-ON_LISTS = ("persistedProfileFeatureNames", "enabledEngineFeatureNames")
+# The shell's feature lists as a shipped Darni's engine starts with them, from the one reader every
+# script uses (shell/scripts/launch_features.py; loaded by path, as the scripts run with -I). A name
+# off only in unshipped builds (unshippedDisabledEngineFeatureNames) is not off in a release.
+_spec = importlib.util.spec_from_file_location("launch_features", ENGINE.parent / "shell/scripts/launch_features.py")
+launch_features = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(launch_features)
 # The platform of the release engine: an Apple silicon Mac.
 BUILDFLAGS = {"IS_MAC": True, "IS_APPLE": True, "IS_POSIX": True, "IS_WIN": False, "IS_ANDROID": False,
               "IS_IOS": False, "IS_IOS_TVOS": False, "IS_CHROMEOS": False, "IS_LINUX": False, "IS_FUCHSIA": False,
@@ -41,15 +45,6 @@ BUILDFLAGS = {"IS_MAC": True, "IS_APPLE": True, "IS_POSIX": True, "IS_WIN": Fals
 NOT_ON_MAC = ("ios/", "ash/", "chromeos/", "android_webview/", "chrome/browser/android/",
               "chrome/browser/flags/android/", "components/autofill/ios/")
 MACRO = "BASE_FEATURE_WITH_COUNTRY_RESTRICTIONS"
-
-
-def shell_lists(text, lists):
-    names = set()
-    for list_name in lists:
-        match = re.search(r"static let %s(?::\s*\[String\])?\s*=\s*\[(.*?)\]" % list_name, text, re.S)
-        if match:
-            names.update(re.findall(r'"([A-Za-z0-9_]+)"', match.group(1)))
-    return names
 
 
 def condition(expression):
@@ -144,8 +139,8 @@ def main():
     parser.add_argument("--framework", type=Path)
     parser.add_argument("--fail-on-new", type=Path)
     args = parser.parse_args()
-    shell = SHELL_ARGUMENTS.read_text()
-    off, on = shell_lists(shell, OFF_LISTS), shell_lists(shell, ON_LISTS)
+    enabled, disabled = launch_features.shipped_feature_lists(launch_features.load())
+    off, on = set(disabled), set(enabled)
     binary = args.framework.read_bytes() if args.framework else None
     known = set()
     if args.fail_on_new:

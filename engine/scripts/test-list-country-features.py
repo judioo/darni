@@ -65,6 +65,16 @@ class ConditionTests(unittest.TestCase):
                          [("a", True), ("c", True), ("e", True), ("f", False), ("g", False)])
 
 
+class ShellListTests(unittest.TestCase):
+    def test_the_lists_are_a_shipped_launchs(self):
+        """Read through launch_features.py: what a release turns off, not what only a development build does."""
+        enabled, disabled = country.launch_features.shipped_feature_lists(country.launch_features.load())
+        self.assertIn("AutofillAiWalletPrivatePasses", disabled)
+        unshipped = country.launch_features.swift_list(country.launch_features.load(), "unshippedDisabledEngineFeatureNames")
+        self.assertTrue(unshipped)
+        self.assertFalse(set(unshipped) & set(disabled), "a name off only in unshipped builds counts as off in a release")
+
+
 class DefinitionTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
