@@ -24,6 +24,34 @@ that adds the entry, so write it as the last commit before the release, with
 Merged since the last release and not yet in a build. The next release's entry takes these
 lines and this section starts empty again.
 
+## Darni 2026.1213.2542 — 2026-12-13
+
+**New**
+- Clear Browsing Data can also clear your Always use Reader sites. Settings › Profiles has a second
+  tick under Clear Browsing Data, "Also clear Always use Reader sites", below "Also clear the
+  Archive". It's on unless you turn it off, and each profile and container has its own. With it on,
+  clearing forgets every site set to Always use Reader and the Reader look kept for it. The list
+  belongs to this Mac and not to one profile, so one profile's clear empties it for every profile,
+  and the line under the ticks says so. Clear Command Bar History never takes the list.
+
+**Changed**
+- Dark mode on a site covers both of the site's names. A choice made on www.example.com now holds
+  on example.com too, and the other way round, as Always use Reader's does. Another subdomain, such
+  as blog.example.com, is still a site of its own. The choices you made before are kept.
+- Engine: Chromium 159.0.8154.59, as in the last release.
+
+**Fixed**
+- Reader finds articles by itself. Darni now checks each page you open, so the Reader button shows
+  on an article without opening Reader there first, the one-time "open in Reader" note shows on
+  your first article, and a site with "Always use Reader" opens its articles in Reader. Until now
+  none of these started until Reader had been opened on the page. In a private window the button
+  shows too. The one-time note doesn't show there, because nothing is kept about private pages.
+- Darni no longer saves when nothing has changed. A page that loaded a frame or reloaded itself
+  made Darni save the sidebar and the history again with nothing new in them, and with Sync Sidebar
+  on it sent the tab to iCloud again. On a Mac left idle that could be a save of both files every
+  few minutes. Now only a real change is saved: a new address, a new title or a new visit. Renaming
+  a tab to the name it has, or giving it the icon it has, saves nothing either.
+
 ## Darni 2026.1208.2501 — 2026-12-08
 
 **New**

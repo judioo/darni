@@ -214,6 +214,10 @@ struct GeneralSettingsPane: View {
                 }
             }
             SettingsGroup {
+                SettingsLabeledRow(label: NewTabPosition.settingLabel, detail: NewTabPosition.settingDetail) {
+                    SettingsPopUp(label: NewTabPosition.settingLabel, selection: $model.newTabPosition,
+                                  options: NewTabPosition.allCases.map { ($0, $0.title) }, minWidth: 170)
+                }
                 SettingsSwitchRow(label: "Tab groups",
                                   detail: "Keep tabs together under a named, coloured header, as in Chrome. One group can show in several spaces. To make one, right-click a tab or “+ New Tab”. With Sync Sidebar on, the addresses of a group’s tabs sync to your other Macs as they change.",
                                   isOn: $model.tabGroupsEnabled)

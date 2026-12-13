@@ -226,6 +226,14 @@ final class BrowserViewModel {
     var asksBeforeDeletingTabGroup = TabGroupDeleteConfirmation.asks(in: .standard) {
         didSet { TabGroupDeleteConfirmation.setAsks(asksBeforeDeletingTabGroup, in: externalLinkDefaults) }
     }
+    /// Settings › General › New tabs open: where a new tab's row goes. The store places it
+    /// (`SidebarStore.addNewTab`); a private window's list asks `privateTabIndex`.
+    var newTabPosition = NewTabPosition.load(from: .standard) {
+        didSet {
+            store.newTabPosition = newTabPosition
+            if newTabPosition != oldValue { newTabPosition.save(to: externalLinkDefaults) }
+        }
+    }
     /// The tab group whose name and colour editor is open.
     var tabGroupEditor: TabGroupEditorRequest?
     /// The sidebar lists on screen, each asked to hold the keyboard on one of its rows
@@ -1062,6 +1070,7 @@ final class BrowserViewModel {
         // favorite without a live page: selecting it would load it. A space
         // coming back on screen asks the same of every row.
         self.store.isTabOpen = { [weak self] id in self?.canUnloadTab(id) ?? false }
+        self.store.newTabPosition = newTabPosition
         shortcutRouter.binding = { [weak self] key, modifiers in
             (self?.shortcutOverrides ?? ShortcutOverrides()).binding(for: key, modifiers: modifiers)
         }
@@ -2014,10 +2023,43 @@ final class BrowserViewModel {
         return CGPoint(x: point.x, y: content.isFlipped ? point.y : content.bounds.height - point.y)
     }
 
-    /// Opens `url` in a new Today tab of the active space and selects it.
+    /// A new tab of `spaceID` (the active space when nil), its row where Settings › General ›
+    /// New tabs open says (`SidebarStore.addNewTab`): the top of Today unless the person chose
+    /// another place. `opener` is the tab whose page opened it, when one did. Not selected.
+    ///
+    /// `joinsGroup`: the tab is the person's own, with an address they typed or picked in
+    /// Darni, so next to a tab of a tab group it becomes a member of that group. Never for a
+    /// tab made for a page or a program (`addPageOpenedTab`; security NTP-01).
+    ///
+    /// A tab that is not in view afterwards (it opened behind the page, at the bottom of a
+    /// long list) has its row scrolled into view; the selected one is by the list itself.
+    /// At the top it is left alone, as before the setting.
+    @discardableResult
+    func addNewTab(title: String, url: URL, in spaceID: Space.ID? = nil, tabID: Tab.ID = UUID(), opener: Tab.ID? = nil,
+                   joinsGroup: Bool = false) -> Tab {
+        let tab = store.addNewTab(title: title, url: url, in: spaceID, tabID: tabID, opener: opener, joinsGroup: joinsGroup)
+        if newTabPosition != .top {
+            sidebarRowReveal = SidebarReveal(id: tab.id, serial: (sidebarRowReveal?.serial ?? 0) + 1)
+        }
+        return tab
+    }
+
+    /// The tab for contents the engine made or asked for on a page's or an extension's behalf:
+    /// `window.open` and `target=_blank` (`adoptChromiumTab`), and a link opened in a new tab
+    /// by ⌘-click, middle click or the page menu (the engine's link-open request). Its row goes
+    /// where new tabs open, by `opener`, and it is never made a member of a tab group: the
+    /// engine does not say who opened it, and a page or an extension chose its address
+    /// (security NTP-01). Next to a group's tab it goes next to the group's row.
+    @discardableResult
+    func addPageOpenedTab(title: String, url: URL, in spaceID: Space.ID?, opener: Tab.ID?) -> Tab {
+        addNewTab(title: title, url: url, in: spaceID, opener: opener, joinsGroup: false)
+    }
+
+    /// Opens `url` in a new tab of the active space and selects it: the person's own new tab
+    /// (the command bar's, a row of Darni's they chose to open in a new tab).
     @discardableResult
     func openInNewTab(_ url: URL) -> Tab {
-        let tab = store.addTab(kind: .today, title: url.host() ?? "New Tab", url: url)
+        let tab = addNewTab(title: url.host() ?? "New Tab", url: url, joinsGroup: true)
         joinCommandBarTabGroup(tab.id)
         store.selectTab(tab.id)
         engineHost.engine(for: tab, profileID: profileID(for: tab)).load(url)
@@ -2035,7 +2077,7 @@ final class BrowserViewModel {
         store.selectSpace(usingStorageOf: originProfile)
         let sourceSpace = session.sourceTabID.flatMap(store.spaceContaining(tabID:))
             .flatMap { store.space(withID: $0)?.profileID == originProfile ? $0 : nil }
-        let tab = adoptPeekAsTab(session, in: sourceSpace)
+        let tab = adoptPeekAsTab(session, in: sourceSpace, asNewTab: true)
         store.selectTab(tab.id)
         loadSelectedIfNeeded()
     }
@@ -2062,14 +2104,18 @@ final class BrowserViewModel {
     /// The Peek's page becomes a Today tab with the Peek's id, which is its
     /// engine's shell identity, so the engine moves over as it is. A space in
     /// another container cannot take the page: it loads again there.
-    private func adoptPeekAsTab(_ session: PeekSession, in spaceID: Space.ID?) -> Tab {
+    /// `asNewTab`: its row goes where new tabs open, by the tab the Peek was opened from; a
+    /// pane for that tab's split is made at the top of Today, as before, and joins the split.
+    private func adoptPeekAsTab(_ session: PeekSession, in spaceID: Space.ID?, asNewTab: Bool = false) -> Tab {
         let engine = engineHost.ephemeralEngine(withID: session.engineID, profileID: session.profileID)
         let url = engine?.currentURL ?? session.url
         let title = engine?.pageTitle.flatMap { $0.isEmpty ? nil : $0 } ?? session.title
         endPeekCover()
         peekSession = nil
         peekClosing = nil
-        let tab = store.addTab(kind: .today, title: title, url: url, in: spaceID, tabID: session.engineID)
+        let tab = asNewTab
+            ? addNewTab(title: title, url: url, in: spaceID, tabID: session.engineID, opener: session.sourceTabID)
+            : store.addTab(kind: .today, title: title, url: url, in: spaceID, tabID: session.engineID)
         if profileID(for: tab) != session.profileID
             || engineHost.promoteEphemeral(id: session.engineID, profileID: session.profileID, to: tab) == nil {
             engineHost.removeEphemeral(id: session.engineID, profileID: session.profileID)
@@ -2470,7 +2516,7 @@ final class BrowserViewModel {
             store.focusTab(existing.id)
             shown = existing
         } else {
-            shown = store.addTab(kind: .today, title: page.title, url: page.url)
+            shown = addNewTab(title: page.title, url: page.url)
             store.selectTab(shown.id)
         }
         // About to clear the data of the profile the page opens in: Darni forgets what it keeps of
@@ -2485,7 +2531,7 @@ final class BrowserViewModel {
         guard let current = store.selectedTab,
               let url = NavigationURLPolicy.viewSourceURL(for: current.url, engine: engineHost.navigationSchemes)
         else { return }
-        let tab = store.addTab(kind: .today, title: "Source: \(current.title)", url: url)
+        let tab = addNewTab(title: "Source: \(current.title)", url: url)
         store.selectTab(tab.id)
         loadSelectedIfNeeded()
     }
@@ -2502,7 +2548,7 @@ final class BrowserViewModel {
         let targetID = commandBarTargetID ?? store.selectedTabID
         if let targetID, let existing = store.tab(withID: targetID) {
             if existing.kind == .favorite {
-                let tab = store.addTab(kind: .today, title: url.host() ?? commandBarText, url: url)
+                let tab = addNewTab(title: url.host() ?? commandBarText, url: url, joinsGroup: true)
                 store.selectTab(tab.id)
                 engineHost.engine(for: tab, profileID: profileID(for: tab)).load(url)
             } else {
@@ -2719,7 +2765,7 @@ final class BrowserViewModel {
         }
         switch action {
         case .newTab:
-            let tab = store.addTab(kind: .today, title: "New Tab", url: URL(string: "about:blank")!)
+            let tab = addNewTab(title: "New Tab", url: URL(string: "about:blank")!, joinsGroup: true)
             store.selectTab(tab.id)
             loadSelectedIfNeeded()
         case .closeTab:

@@ -59,7 +59,7 @@ extension BrowserViewModel {
     /// the link's page commits.
     @discardableResult
     func openIncomingLinkTab(_ url: URL, in spaceID: Space.ID) -> Tab {
-        let tab = store.addTab(kind: .today, title: IncomingLinkCommit.tabTitle, url: IncomingLinkCommit.noPageYet, in: spaceID)
+        let tab = addNewTab(title: IncomingLinkCommit.tabTitle, url: IncomingLinkCommit.noPageYet, in: spaceID)
         incomingLinkAddresses[tab.id] = url
         if spaceID == store.activeSpaceID {
             joinCommandBarTabGroup(tab.id)

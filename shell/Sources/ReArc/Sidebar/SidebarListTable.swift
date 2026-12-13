@@ -624,6 +624,8 @@ final class SidebarListController: NSObject, NSTableViewDataSource, NSTableViewD
                 expanded: store.expandedFolderIDs,
                 pinnedCollapsed: model.isPinnedSectionCollapsed(spaceID: spaceID, in: window),
                 isDragging: opensDropAreas,
+                // "At the bottom": + New Tab sits under the last tab, new tabs appear above it.
+                newTabRowLast: model.newTabPosition.showsNewTabRowLast,
                 selection: { store.selection(among: $0, inSpace: spaceID, in: window) }
             )
         } onChange: { [weak self] in
@@ -711,6 +713,10 @@ final class SidebarListController: NSObject, NSTableViewDataSource, NSTableViewD
             return item.id == id || (item.node.kind == .split && model.store.split(withID: item.id)?.tabs.contains { $0.id == id } == true)
         }
         guard let index else { return }
+        // With + New Tab under the last tab, a tab that opens there keeps it in view: the next click on it needs no scroll.
+        if rows.indices.contains(index + 1), rows[index + 1] == .newTab, !table.visibleRect.contains(table.rect(ofRow: index + 1)) {
+            table.scrollRowToVisible(index + 1)
+        }
         if !table.visibleRect.contains(table.rect(ofRow: index)) { table.scrollRowToVisible(index) }
     }
 

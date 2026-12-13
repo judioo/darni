@@ -1714,7 +1714,9 @@ extension BrowserViewModel {
         // A target=_blank link is noopener, so the engine names no opener for it; it came
         // from the page on screen, the tab selected when the new one arrives.
         let shownTab = store.selectedEaselRef == nil ? store.selectedTab : nil
-        let tab = store.addTab(kind: .today, title: event.title.flatMap { $0.isEmpty ? nil : $0 } ?? "New Tab", url: url, in: space)
+        // Its row goes where new tabs open, by the tab whose page opened it, and never into a
+        // tab group: the event does not say whether a page or an extension made the contents.
+        let tab = addPageOpenedTab(title: event.title.flatMap { $0.isEmpty ? nil : $0 } ?? "New Tab", url: url, in: space, opener: opener)
         let profileID = profileID(for: tab)
         if case .persistent(let owner) = profileKey, owner != profileID {
             assertionFailure("adopted tab labelled \(profileID), engine profile \(owner)")
