@@ -37,7 +37,7 @@ final class SidebarDropLineShellTests: XCTestCase, SidebarDropHarness {
         let maps: SidebarModel.Tab, docs: SidebarModel.Tab, mail: SidebarModel.Tab, notes: SidebarModel.Tab
     }
 
-    private func makeFixture(pinned: Bool = true) throws -> Fixture {
+    private func makeFixture(pinned: Bool = true, newTabs: NewTabPosition = .top) throws -> Fixture {
         let store = SidebarStore(spaces: [Space(name: "Engage", sortRank: "a")])
         let engage = store.activeSpaceID
         func tabs(_ titles: [String]) -> [SidebarModel.Tab] {
@@ -69,6 +69,8 @@ final class SidebarDropLineShellTests: XCTestCase, SidebarDropHarness {
         model.tabUnloadDefaults = UserDefaults(suiteName: "rearc-dropline-\(UUID().uuidString)")!
         model.externalLinkDefaults = UserDefaults(suiteName: "rearc-dropline-links-\(UUID().uuidString)")!
         model.sidebarWidth = 228
+        // Set here, whatever this Mac's own setting is; the fixture's own defaults keep it.
+        model.newTabPosition = newTabs
         let f = Fixture(model: model, store: store, engage: engage, pin: pin, folder: folder, kept: kept, spare: spare,
                         maps: today[0], docs: today[1], mail: today[2], notes: today[3])
         store.registerWindow(f.window, spaceID: engage)
@@ -185,8 +187,12 @@ final class SidebarDropLineShellTests: XCTestCase, SidebarDropHarness {
         XCTAssertEqual(SidebarDropLineMetrics.gap(reduceMotion: false), SidebarDropLineMetrics.gap)
         // The sidebar's own spring: about a quarter of a second, no overshoot.
         XCTAssertEqual(SpacePaging.Spring.click.response, 0.25)
-        let spring = SidebarDropSpring.parameters
-        XCTAssertEqual(spring.damping * spring.damping, 4 * spring.stiffness, accuracy: 0.001, "critically damped")
+        let spring = SidebarMotion.caSpring(for: "position")
+        XCTAssertEqual(spring.keyPath, "position")
+        XCTAssertEqual(spring.damping * spring.damping, 4 * spring.stiffness * spring.mass, accuracy: 0.001, "critically damped")
+        XCTAssertEqual(Double(spring.stiffness), pow(2 * Double.pi / SpacePaging.Spring.click.response, 2), accuracy: 0.001,
+                       "the sidebar's own spring, from the one place that says it")
+        XCTAssertEqual(spring.duration, spring.settlingDuration, "it runs until it has settled")
         let view = SidebarDropLineView()
         XCTAssertNil(view.hitTest(NSPoint(x: 1, y: 1)), "the line takes no click")
         XCTAssertTrue(view.registeredDraggedTypes.isEmpty, "and is no drop target")
@@ -462,6 +468,75 @@ final class SidebarDropLineShellTests: XCTestCase, SidebarDropHarness {
         }
     }
 
+    // MARK: - New Tab under Today's rows (New tabs open › At the bottom)
+
+    func testWithNewTabAtTheBottomADropOnItLandsLastAndTheLineStaysBesideIt() throws {
+        let f = try makeFixture(newTabs: .bottom)
+        try withSidebar(f) { s in
+            let board = beginDrag([f.maps.id], f, s)
+            // New Tab sits under Today's rows, under Today's end row while a drag is under way.
+            XCTAssertEqual(Array(s.controller.rows.map(\.id).suffix(4)), [.item(f.mail.id), .item(f.notes.id), .sectionEnd(.unpinned), .newTab])
+            XCTAssertTrue(SidebarListDropArea.newTabRowLast(in: s.controller.rows))
+            // Anywhere on it: Today's last place. The line is right above it, under the last tab, not at the top of Today.
+            for fraction in [0.1, 0.5, 0.95] as [CGFloat] {
+                let place = try point(fraction, of: .newTab, f, s)
+                XCTAssertTrue(try XCTUnwrap(destination(in: s.host, at: place, for: board)) is NSScrollView, "the list itself, at \(fraction)")
+                XCTAssertEqual(try hover(board, at: place, s), .move, "New Tab at \(fraction)")
+                try assertLine(s, above: .sectionEnd(.unpinned), depth: 0, section: .unpinned, "New Tab at \(fraction)")
+                XCTAssertEqual(s.controller.context.listAim, .sectionEnd(.unpinned))
+            }
+            XCTAssertEqual(try XCTUnwrap(s.controller.dropLineFrame).midY,
+                           s.table.rect(ofRow: try index(.item(f.notes.id), s)).maxY + SidebarDropLineMetrics.gap / 2, accuracy: 0.01, "under the last tab")
+            // New Tab makes room for the line; no tab moves.
+            let moved = offsets(s)
+            XCTAssertEqual(moved[.newTab], SidebarDropLineMetrics.gap)
+            for row in [f.maps, f.docs, f.mail, f.notes] { XCTAssertEqual(moved[.item(row.id)], 0) }
+            // The last tab's lower half and the room under New Tab are the same place.
+            let line = s.controller.dropLineFrame
+            XCTAssertEqual(try hover(board, at: point(0.8, of: .item(f.notes.id), f, s), s), .move)
+            XCTAssertEqual(s.controller.dropLineFrame, line)
+            let newTab = try frame(of: .newTab, in: s.host, space: f.engage)
+            XCTAssertEqual(try hover(board, at: NSPoint(x: newTab.midX, y: newTab.minY - 30), s), .move)
+            XCTAssertEqual(s.controller.dropLineFrame, line)
+
+            let result = try drop(board, at: point(0.5, of: .newTab, f, s), host: s.host, window: s.window)
+            XCTAssertEqual(result.operation, .move)
+            XCTAssertTrue(result.performed)
+            XCTAssertEqual(today(f), [f.docs.id, f.mail.id, f.notes.id, f.maps.id], "the last index, beside New Tab")
+            XCTAssertNil(f.model.sidebarDrag)
+            XCTAssertNil(s.controller.dropLine)
+
+            // The first place is still there: the Today divider's lower half and the first tab's upper half.
+            let again = beginDrag([f.maps.id], f, s)
+            XCTAssertEqual(try hover(again, at: point(0.8, of: .todayDivider, f, s), s), .move)
+            try assertLine(s, above: .item(f.docs.id), depth: 0, section: .unpinned, "the divider's lower half")
+            // A line in Today moves the rows under it, New Tab with them.
+            XCTAssertEqual(offsets(s)[.item(f.docs.id)], SidebarDropLineMetrics.gap)
+            XCTAssertEqual(offsets(s)[.newTab], SidebarDropLineMetrics.gap)
+            XCTAssertTrue(try drop(again, at: point(0.8, of: .todayDivider, f, s), host: s.host, window: s.window).performed)
+            XCTAssertEqual(today(f), [f.maps.id, f.docs.id, f.mail.id, f.notes.id])
+        }
+    }
+
+    func testWithNewTabAtTheBottomALinkDroppedOnItOpensLast() throws {
+        let f = try makeFixture(newTabs: .bottom)
+        try withSidebar(f) { s in
+            let board = NSPasteboard(name: NSPasteboard.Name("rearc-dropline-link-\(UUID().uuidString)"))
+            board.clearContents()
+            board.writeObjects([url("dropped") as NSURL])
+            pasteboards.append(board)
+            let place = try point(0.5, of: .newTab, f, s)
+            XCTAssertEqual(try hover(board, at: place, s), .copy)
+            // No end row for a link's drag: the line is right above New Tab, which makes room.
+            try assertLine(s, above: .newTab, depth: 0, section: .unpinned)
+            XCTAssertEqual(offsets(s)[.newTab], SidebarDropLineMetrics.gap)
+            XCTAssertTrue(try drop(board, at: place, host: s.host, window: s.window).performed)
+            let last = try XCTUnwrap(f.store.outline(for: f.engage).today.last)
+            XCTAssertEqual(f.store.tab(withID: last.id)?.url, url("dropped"))
+            XCTAssertEqual(Array(today(f).dropLast()), [f.maps.id, f.docs.id, f.mail.id, f.notes.id])
+        }
+    }
+
     // MARK: - Tab groups and splits
 
     func testInsideATabGroupTheLineFollowsTheIndentAndUnderItsRowIsItsFirstPlace() throws {
@@ -479,13 +554,21 @@ final class SidebarDropLineShellTests: XCTestCase, SidebarDropHarness {
             try assertLine(s, above: .item(f.mail.id), depth: 1, section: .unpinned, "between the group's tabs")
             XCTAssertEqual(offsets(s)[.item(f.docs.id)], 0)
             XCTAssertEqual(offsets(s)[.item(f.mail.id)], SidebarDropLineMetrics.gap)
+            // The upper edge of the group's row: before the group, at its own depth. The group's row moves down with its tabs.
+            XCTAssertEqual(try hover(board, at: point(0.1, of: .item(group.id), f, s), s), .move)
+            try assertLine(s, above: .item(group.id), depth: 0, section: .unpinned, "before the group")
+            XCTAssertEqual(offsets(s)[.item(group.id)], SidebarDropLineMetrics.gap)
+            // The pointer goes on down the list, and the group's row is back in its place before it is
+            // aimed at again. (While the line is above a row the row is drawn lower, and is judged where
+            // it is drawn: 90% of the way down its place is then 70% of the way down the row, a drop into it.)
+            XCTAssertEqual(try hover(board, at: point(0.8, of: .item(f.mail.id), f, s), s), .move)
+            try assertLine(s, above: .item(f.notes.id), depth: 1, section: .unpinned, "the group's last place")
+            XCTAssertEqual(offsets(s)[.item(group.id)], 0)
             // The lower edge of the group's row: its first place, between the row and its first tab.
             XCTAssertEqual(try hover(board, at: point(0.9, of: .item(group.id), f, s), s), .move)
             try assertLine(s, above: .item(f.docs.id), depth: 1, section: .unpinned, "under the group's row")
             XCTAssertEqual(s.controller.context.dropState, SidebarDropState(targetID: group.id, position: .atStart))
-            // The upper edge: before the group, at its own depth.
-            XCTAssertEqual(try hover(board, at: point(0.1, of: .item(group.id), f, s), s), .move)
-            try assertLine(s, above: .item(group.id), depth: 0, section: .unpinned, "before the group")
+            XCTAssertEqual(offsets(s)[.item(group.id)], 0, "the group's row stays; its tabs make room")
 
             XCTAssertTrue(try drop(board, at: point(0.9, of: .item(group.id), f, s), host: s.host, window: s.window).performed)
             XCTAssertEqual(members(), [f.notes.id, f.docs.id, f.mail.id], "where the line was: first in the group")

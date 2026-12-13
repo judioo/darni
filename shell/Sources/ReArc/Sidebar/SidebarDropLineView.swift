@@ -97,13 +97,6 @@ final class SidebarDropLineView: NSView {
 enum SidebarDropSpring {
     static let key = "darniDropLine"
 
-    /// Stiffness and damping of `SpacePaging.Spring.click` for a mass of 1.
-    static var parameters: (stiffness: CGFloat, damping: CGFloat) {
-        let spring = SpacePaging.Spring.click
-        let omega = 2 * Double.pi / spring.response
-        return (CGFloat(omega * omega), CGFloat(2 * spring.dampingFraction * omega))
-    }
-
     /// Moves `view` to `origin`. Animated: it is drawn from where it is
     /// drawn now (part of the way through an earlier move, if one is still
     /// running) to its new place.
@@ -124,15 +117,10 @@ enum SidebarDropSpring {
         guard animated, let layer = view.layer else { return }
         let from = NSPoint(x: old.x - origin.x + inFlight.x, y: old.y - origin.y + inFlight.y)
         guard abs(from.x) > 0.25 || abs(from.y) > 0.25 else { return }
-        let animation = CASpringAnimation(keyPath: "position")
-        let (stiffness, damping) = parameters
-        animation.mass = 1
-        animation.stiffness = stiffness
-        animation.damping = damping
+        let animation = SidebarMotion.caSpring(for: "position")
         animation.isAdditive = true
         animation.fromValue = NSValue(point: from)
         animation.toValue = NSValue(point: .zero)
-        animation.duration = animation.settlingDuration
         layer.add(animation, forKey: key)
     }
 }
@@ -269,7 +257,8 @@ extension SidebarListController {
             return SidebarListDropArea.aim(over: nil, fraction: 0)
         }
         let rect = table.rect(ofRow: index)
-        return SidebarListDropArea.aim(over: rows[index], fraction: Double((point.y - rect.minY) / max(rect.height, 1)))
+        return SidebarListDropArea.aim(over: rows[index], fraction: Double((point.y - rect.minY) / max(rect.height, 1)),
+                                       newTabRowLast: SidebarListDropArea.newTabRowLast(in: rows))
     }
 
     private func aim(for sender: NSDraggingInfo, of drag: OfferedDrag) -> SidebarDropAim? {

@@ -69,15 +69,19 @@ public struct SidebarDropLine: Equatable {
     }
 
     /// Whether the row at `index` moves down to open the gap the line sits
-    /// in: the rows of the line's section from the line on, and the
-    /// section's end row. The rows above, the other section, the header,
-    /// the Today divider and New Tab stay where they are.
+    /// in: the rows of the line's section from the line on, the section's
+    /// end row, and New Tab when it sits under Today's rows (New tabs open ›
+    /// At the bottom) and the line is in Today above it. The rows above, the
+    /// other section, the header, the Today divider and a New Tab that heads
+    /// Today stay where they are.
     public func opensGap(beforeRowAt index: Int, in rows: [SidebarListRow]) -> Bool {
         guard index >= boundary, rows.indices.contains(index) else { return false }
         switch rows[index] {
         case .item(_, let rowSection): return rowSection == section
         case .sectionEnd(let rowSection, _): return rowSection == section
-        case .header, .todayDivider, .newTab: return false
+        // From the line on, so under Today's rows: it goes down with them.
+        case .newTab: return section == .unpinned
+        case .header, .todayDivider: return false
         }
     }
 
@@ -96,15 +100,28 @@ public struct SidebarDropLine: Equatable {
 
 /// The list's own drop area: every part of a space's list that is not a
 /// row's drop target. A drag over it is aimed by where the pointer is, never
-/// refused for being between two targets: New Tab and the lower half of the
-/// Today divider are Today's first place, the lower half of the space header
-/// is Pinned's first place, and the room under the last row is Today's last.
+/// refused for being between two targets: the lower half of the Today
+/// divider is Today's first place, the lower half of the space header is
+/// Pinned's first place, and the room under the last row is Today's last.
+/// New Tab is the place beside it: Today's first place where it heads
+/// Today, Today's last where it sits under Today's rows (New tabs open › At
+/// the bottom).
 public enum SidebarListDropArea {
+    /// Whether New Tab sits under Today's rows in `rows`, the list as it is
+    /// shown (`SidebarListRow.rows(newTabRowLast:)`): it does not come right
+    /// after the Today divider. With Today empty and no drop row it does
+    /// either way, and Today's first place is then its last one too.
+    public static func newTabRowLast(in rows: [SidebarListRow]) -> Bool {
+        guard let index = rows.firstIndex(of: .newTab), index > 0 else { return false }
+        return rows[index - 1] != .todayDivider
+    }
+
     /// The aim of a pointer `fraction` of the way down `row` (0 at its top,
     /// 1 at its bottom); `row` nil is the room under the list's last row.
     /// Over a row of the outline (its margins beside the row's own target)
-    /// the row's midpoint decides, as it does on the row.
-    public static func aim(over row: SidebarListRow?, fraction: Double) -> SidebarDropAim? {
+    /// the row's midpoint decides, as it does on the row. `newTabRowLast`:
+    /// New Tab sits under Today's rows (`newTabRowLast(in:)`).
+    public static func aim(over row: SidebarListRow?, fraction: Double, newTabRowLast: Bool = false) -> SidebarDropAim? {
         guard let row else { return .sectionEnd(.unpinned) }
         switch row {
         case .header:
@@ -112,7 +129,8 @@ public enum SidebarListDropArea {
         case .todayDivider:
             return fraction < 0.5 ? .sectionEnd(.pinned) : .sectionStart(.unpinned)
         case .newTab:
-            return .sectionStart(.unpinned)
+            // The place the row is beside: a drop on it lands next to it, and the line stays there.
+            return newTabRowLast ? .sectionEnd(.unpinned) : .sectionStart(.unpinned)
         case .sectionEnd(let section, _):
             return .sectionEnd(section)
         case .item(let item, _):

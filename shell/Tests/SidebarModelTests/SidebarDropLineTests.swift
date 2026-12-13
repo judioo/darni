@@ -17,9 +17,9 @@ final class SidebarDropLineTests: XCTestCase {
         let p1: UUID, folder: UUID, f1: UUID, f2: UUID, p2: UUID
         let today: [UUID]
 
-        func rows(dragging: Bool = true, pinnedCollapsed: Bool = false) -> [SidebarListRow] {
+        func rows(dragging: Bool = true, pinnedCollapsed: Bool = false, newTabRowLast: Bool = false) -> [SidebarListRow] {
             SidebarListRow.rows(outline: store.outline(for: space), expanded: store.expandedFolderIDs,
-                                pinnedCollapsed: pinnedCollapsed, isDragging: dragging, selection: { _ in nil })
+                                pinnedCollapsed: pinnedCollapsed, isDragging: dragging, newTabRowLast: newTabRowLast, selection: { _ in nil })
         }
 
         func index(_ id: UUID, in rows: [SidebarListRow]) -> Int { rows.firstIndex { $0.id == .item(id) }! }
@@ -191,6 +191,63 @@ final class SidebarDropLineTests: XCTestCase {
         XCTAssertEqual(SidebarListDropArea.aim(over: .todayDivider, fraction: 0.9), .sectionStart(.unpinned))
         XCTAssertEqual(SidebarListDropArea.aim(over: .todayDivider, fraction: 0.49), .sectionEnd(.pinned))
         XCTAssertEqual(SidebarListDropArea.aim(over: .todayDivider, fraction: 0), .sectionEnd(.pinned))
+    }
+
+    func testNewTabUnderTodaysRowsIsTodaysLastPlace() {
+        // New tabs open › At the bottom: New Tab is under Today's rows, and a drop on it lands beside it.
+        for fraction in [0.0, 0.3, 0.5, 0.99] {
+            XCTAssertEqual(SidebarListDropArea.aim(over: .newTab, fraction: fraction, newTabRowLast: true), .sectionEnd(.unpinned), "at \(fraction)")
+            XCTAssertEqual(SidebarListDropArea.aim(over: .newTab, fraction: fraction, newTabRowLast: false), .sectionStart(.unpinned), "at \(fraction)")
+        }
+        // The rest of the list is aimed as before: the divider is right above Today's first row now.
+        XCTAssertEqual(SidebarListDropArea.aim(over: .todayDivider, fraction: 0.8, newTabRowLast: true), .sectionStart(.unpinned))
+        XCTAssertEqual(SidebarListDropArea.aim(over: .todayDivider, fraction: 0.2, newTabRowLast: true), .sectionEnd(.pinned))
+        XCTAssertEqual(SidebarListDropArea.aim(over: .header, fraction: 0.8, newTabRowLast: true), .sectionStart(.pinned))
+        XCTAssertEqual(SidebarListDropArea.aim(over: nil, fraction: 0, newTabRowLast: true), .sectionEnd(.unpinned))
+    }
+
+    func testWhereNewTabIsIsReadFromTheRows() {
+        let b = board()
+        XCTAssertFalse(SidebarListDropArea.newTabRowLast(in: b.rows()))
+        XCTAssertFalse(SidebarListDropArea.newTabRowLast(in: b.rows(dragging: false)))
+        XCTAssertTrue(SidebarListDropArea.newTabRowLast(in: b.rows(newTabRowLast: true)))
+        XCTAssertTrue(SidebarListDropArea.newTabRowLast(in: b.rows(dragging: false, newTabRowLast: true)))
+        XCTAssertFalse(SidebarListDropArea.newTabRowLast(in: [.header, .todayDivider]), "no New Tab row")
+        // An empty Today: New Tab is beside the same place either way, and with no drop row it follows the divider.
+        let store = SidebarStore(spaces: [Space(name: "Personal", sortRank: "a")])
+        func rows(dragging: Bool, last: Bool) -> [SidebarListRow] {
+            SidebarListRow.rows(outline: store.outline(for: store.activeSpaceID), expanded: [], pinnedCollapsed: false,
+                                isDragging: dragging, newTabRowLast: last, selection: { _ in nil })
+        }
+        XCTAssertTrue(SidebarListDropArea.newTabRowLast(in: rows(dragging: true, last: true)))
+        XCTAssertFalse(SidebarListDropArea.newTabRowLast(in: rows(dragging: false, last: true)))
+        XCTAssertFalse(SidebarListDropArea.newTabRowLast(in: rows(dragging: true, last: false)))
+    }
+
+    func testWithNewTabUnderTodaysRowsTheLineIsAboveItAndItMakesRoom() throws {
+        let b = board()
+        let rows = b.rows(newTabRowLast: true)
+        XCTAssertEqual(Array(rows.map(\.id).suffix(5)), [.item(b.today[0]), .item(b.today[1]), .item(b.today[2]), .sectionEnd(.unpinned), .newTab])
+        // Today's last place: under the last tab, above Today's end row and New Tab.
+        let last = try XCTUnwrap(SidebarDropLine.line(for: .sectionEnd(.unpinned), in: rows))
+        XCTAssertEqual(last, SidebarDropLine(boundary: rows.count - 2, depth: 0, section: .unpinned))
+        XCTAssertEqual(rows.indices.filter { last.opensGap(beforeRowAt: $0, in: rows) }.map { rows[$0].id }, [.sectionEnd(.unpinned), .newTab])
+        // Today's first place: right under the divider. Every Today row and New Tab under them make room.
+        let first = try XCTUnwrap(SidebarDropLine.line(for: .sectionStart(.unpinned), in: rows))
+        XCTAssertEqual(first, SidebarDropLine(boundary: b.index(b.today[0], in: rows), depth: 0, section: .unpinned))
+        XCTAssertEqual(rows.indices.filter { first.opensGap(beforeRowAt: $0, in: rows) }.map { rows[$0].id },
+                       [.item(b.today[0]), .item(b.today[1]), .item(b.today[2]), .sectionEnd(.unpinned), .newTab])
+        // A line in Pinned leaves New Tab where it is.
+        let pinned = try XCTUnwrap(SidebarDropLine.line(for: .sectionStart(.pinned), in: rows))
+        XCTAssertFalse(pinned.opensGap(beforeRowAt: rows.count - 1, in: rows))
+        // With no end rows (a link's drag): the last place is right above New Tab.
+        let plain = b.rows(dragging: false, newTabRowLast: true)
+        XCTAssertEqual(SidebarDropLine.line(for: .sectionEnd(.unpinned), in: plain),
+                       SidebarDropLine(boundary: plain.count - 1, depth: 0, section: .unpinned))
+        // New Tab heading Today is above every line in Today and never moves.
+        let top = b.rows()
+        let line = try XCTUnwrap(SidebarDropLine.line(for: .sectionStart(.unpinned), in: top))
+        XCTAssertFalse(line.opensGap(beforeRowAt: try XCTUnwrap(top.firstIndex(of: .newTab)), in: top))
     }
 
     func testTheHeadersLowerHalfIsPinnedsFirstPlace() {
