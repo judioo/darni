@@ -2117,6 +2117,9 @@ def main():
                         # page would never be audible (or recently audible) to its freezing policy.
                         *(["--disable-audio-output", "--autoplay-policy=no-user-gesture-required"] if kind == "freeze_now" else []),
                         *(["--autoplay-policy=no-user-gesture-required"] if kind in ("pip", "pip_embedded") else []),
+                        # The bridge logs every activation it ignores (ReArcTabDelegate::ActivateContents);
+                        # the count says whether the page's own focus() of steps 7 and 8 reached it.
+                        *(["--vmodule=tab_delegate=1"] if kind == "pip_embedded" else []),
                         # Chromium's testing configuration turns this on; named here so the run does
                         # not depend on that (c_abi_old_downloads_host.mm).
                         *(["--enable-features=RemoveOldDownloadsFromHistory"] if kind == "old_downloads" and phase else []),
@@ -2159,6 +2162,18 @@ def main():
                                      f"ReArcEngineAllowTestSwitches, or it may reach the outside network; {log}")
                 assert result.returncode == 0, f"{kind}: rc={result.returncode}; {log}"
                 print(f"{kind} phase={phase} PASS ({log})", flush=True)
+                if kind == "pip_embedded":
+                    # Steps 7 and 8 begin where the host enters picture-in-picture for them. An
+                    # activation the bridge logs before that is step 4's own "back to tab" (on
+                    # Chromium 160 it comes before the exit and is logged as it arrives).
+                    text = log.read_text(errors="replace")
+                    page_steps = text.partition("PIP step=7 phase=0")[2]
+                    reached = page_steps.count("ActivateContents ignored")
+                    print("pip_embedded: in the page's own steps (7 and 8) "
+                          + (f"{reached} activation(s) reached the bridge and were ignored" if reached else
+                             "no activation reached the bridge: Blink did not pass the page's focus() on "
+                             "(an evaluation carries no user activation)")
+                          + f"; {text.count('ActivateContents ignored') - reached} before them", flush=True)
                 if kind == "site_data":
                     # Security C5: the clears and the connection call ask nothing of their own. Every
                     # request is one of the pages' own loads (the page, its frame, the numbered file,
