@@ -129,6 +129,14 @@ final class SchemeRuleParityTests: XCTestCase {
             XCTAssertNil(URLEntry.scheme(of: typed), typed.debugDescription)
             XCTAssertEqual(URLEntry.typed(typed, provider: provider), .search(provider.searchURL(for: typed)!), typed.debugDescription)
         }
+        // Text with no scheme is searched as typed: the tabs and line breaks stay in the search.
+        // They are dropped only to read the scheme.
+        for (typed, query) in [("fennel\tseeds\nand dill", "fennel%09seeds%0Aand%20dill"), ("note:\tbuy milk", "note:%09buy%20milk")] {
+            let search = URLEntry.typed(typed, provider: provider).destinationURL
+            XCTAssertEqual(search, provider.searchURL(for: typed), typed.debugDescription)
+            XCTAssertEqual(search?.query(percentEncoded: true)?.contains(query), true, "\(typed.debugDescription): \(String(describing: search))")
+            XCTAssertNotEqual(search, provider.searchURL(for: URLEntry.withoutTabsAndLineBreaks(typed)), typed.debugDescription)
+        }
         // Without a scheme nothing changes: a host with a tab in it is words, as before.
         XCTAssertEqual(URLEntry.typed("exam\tple.com", provider: provider), .search(provider.searchURL(for: "exam\tple.com")!))
         XCTAssertEqual(URLEntry.typed("localhost:\t3000", provider: provider), .search(provider.searchURL(for: "localhost:\t3000")!))

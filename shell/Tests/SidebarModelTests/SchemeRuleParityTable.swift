@@ -115,11 +115,15 @@ enum SchemeRuleParity {
         Case("std::vector", rule: 5, scheme: nil, .search),
         Case("note: buy milk", rule: 5, scheme: nil, .search),
         Case("todo:call mum tomorrow", rule: 5, scheme: nil, .search),
+        // Text with no scheme is searched as typed, its tabs and line breaks kept: they are
+        // dropped only to read the scheme (security on (d), 2026-12-14).
+        Case("note:\tbuy milk", rule: 5, scheme: nil, .search),
 
         // 6. Everything else: the address and word rules there were.
         Case("example.com", rule: 6, scheme: nil, .address("https://example.com")),
         Case("192.168.1.10:8080/admin", rule: 6, scheme: nil, .address("http://192.168.1.10:8080/admin")),
         Case("fennel seeds", rule: 6, scheme: nil, .search),
+        Case("fennel\tseeds\nand dill", rule: 6, scheme: nil, .search),
         Case("3:30 pm", rule: 6, scheme: nil, .search),
         // A path: the Mac opens the file, iOS opens no file. Never a search.
         Case("/etc/hosts", rule: 6, scheme: nil, mac: .address("file:///etc/hosts"), ios: .nothing),
