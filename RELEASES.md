@@ -24,7 +24,7 @@ that adds the entry, so write it as the last commit before the release, with
 Merged since the last release and not yet in a build. The next release's entry takes these
 lines and this section starts empty again.
 
-## Darni 2026.1213.2542 — 2026-12-13
+## Darni 2026.1213.2564 — 2026-12-13
 
 **New**
 - Clear Browsing Data can also clear your Always use Reader sites. Settings › Profiles has a second
@@ -35,10 +35,19 @@ lines and this section starts empty again.
   and the line under the ticks says so. Clear Command Bar History never takes the list.
 
 **Changed**
+- Darni's engine is now Chromium 160 (160.0.8195.20), up from 159, with Chromium's security fixes.
 - Dark mode on a site covers both of the site's names. A choice made on www.example.com now holds
   on example.com too, and the other way round, as Always use Reader's does. Another subdomain, such
   as blog.example.com, is still a site of its own. The choices you made before are kept.
-- Engine: Chromium 159.0.8154.59, as in the last release.
+
+**Privacy**
+- Darni now turns off a Chromium feature called Prewarm. It can load your search engine's page in
+  the background before you ask for it, with that site's cookies, to make the first search faster.
+  Darni's own suggestions never sent cookies.
+- A Chromium reporting service called Private Insights is now off. Chromium's test settings, which
+  Darni's engine uses, had turned it on in every build since 2026-12-02, the first on Chromium 159.
+  We ran that engine for 30 minutes with the service on, one page open, and watched its network
+  log. It made no request.
 
 **Fixed**
 - Reader finds articles by itself. Darni now checks each page you open, so the Reader button shows
@@ -51,6 +60,11 @@ lines and this section starts empty again.
   on it sent the tab to iCloud again. On a Mac left idle that could be a save of both files every
   few minutes. Now only a real change is saved: a new address, a new title or a new visit. Renaming
   a tab to the name it has, or giving it the icon it has, saves nothing either.
+
+**Known issues**
+- Going back from this build to an older Darni erases saved autofill addresses, payment cards, form
+  entries and custom search engines. Older builds can't read Chromium 160's copy of them. Your
+  passwords, history, bookmarks, cookies and tabs are kept.
 
 ## Darni 2026.1208.2501 — 2026-12-08
 
