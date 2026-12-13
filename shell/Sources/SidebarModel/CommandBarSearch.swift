@@ -112,7 +112,7 @@ public enum CommandBarSearch {
     /// screen leads, so Return reloads nothing. Any edit puts the typed row
     /// back on top.
     ///
-    /// What the text is comes from `URLEntry.classify`, or from `live`'s
+    /// What the text is comes from `URLEntry.typed`, or from `live`'s
     /// answer for this exact text (Chromium; `typedDestination`). `live`
     /// also replaces the shell's history and adds suggestions; for other
     /// text it is ignored. The prepared indexes (`tabIndex`, `commandIndex`,
@@ -440,68 +440,38 @@ public enum CommandBarSearch {
 
     // MARK: - The typed row
 
-    /// What the typed text is, and so what Return on its row does.
-    public enum TypedText: Equatable, Sendable {
-        case address(URL)
-        case search(URL)
-        /// An address with this scheme, which Darni does not open. Nothing happens.
-        case refused(scheme: String)
-        /// Nothing to open or search (no search engine answers).
-        case nothing
-
-        public var address: URL? {
-            if case .address(let url) = self { return url }
-            return nil
-        }
-
-        /// Where Return goes; nil when it goes nowhere.
-        public var destinationURL: URL? {
-            switch self {
-            case .address(let url), .search(let url): return url
-            case .refused, .nothing: return nil
-            }
-        }
-
-        public var refusedScheme: String? {
-            if case .refused(let scheme) = self { return scheme }
-            return nil
-        }
-    }
-
     /// What Return on `query` does: the engine's answer for this text when it
-    /// has one the shell takes, else `URLEntry.classify`. The engine's
-    /// address is taken only when the shell may open it and it is the
-    /// address typed (`URLEntry.isTyped`), so a completion never stands in
-    /// for the text.
+    /// has one the shell takes, else the shared rule (`URLEntry.typed`). The
+    /// engine's address is taken only when the shell may open it and it is
+    /// the address typed (`URLEntry.isTyped`), so a completion never stands
+    /// in for the text.
     ///
-    /// Text with a scheme is an address or nothing, whatever the engine
-    /// says of it: the shell opens it, or refuses it (security CB-01). It is
-    /// never a search here.
+    /// Text with a scheme (`URLEntry.scheme(of:)`) is an address or nothing,
+    /// whatever the engine says of it: the shell opens it, or refuses it
+    /// (security CB-01, CB-02). It is never a search here, and never an
+    /// address with another scheme: an engine that reads "skype:12345" or
+    /// "tel:5551234" as a host and a port is not taken.
     ///
     /// The rows ask here, and so does the shell for Return with no rows
     /// (`BrowserViewModel.commandBarTypedDestination`): one answer for both.
     public static func typedDestination(_ query: String, classification: InputClassification?,
-                                 engine: NavigationURLPolicy.EngineSchemes, provider: SearchProvider) -> TypedText {
+                                 engine: NavigationURLPolicy.EngineSchemes, provider: SearchProvider) -> URLEntry.Typed {
         let scheme = URLEntry.scheme(of: query)
         switch classification {
-        case .url(let url) where NavigationURLPolicy.allows(url, engine: engine) && URLEntry.isTyped(url, as: query):
+        case .url(let url) where NavigationURLPolicy.allows(url, engine: engine) && URLEntry.isTyped(url, as: query)
+            && (scheme == nil || url.scheme?.lowercased() == scheme):
             return .address(url)
         case .search(let url) where scheme == nil:
             return .search(url)
         default:
-            switch URLEntry.classify(query, engine: engine, provider: provider) {
-            case .url(let url): return .address(url)
-            // `classify` searches only text with no scheme.
-            case .search(let url): return .search(url)
-            case nil: return scheme.map { .refused(scheme: $0) } ?? .nothing
-            }
+            return URLEntry.typed(query, engine: engine, provider: provider)
         }
     }
 
     /// The typed text's rows: "Open instagram.com", or "Search Google for
     /// “inst”"; for a refused address, the row that says so and then the
     /// search for the text (`offered`).
-    static func typedRows(_ typed: TypedText, offered: URL?, query: String, provider: SearchProvider) -> [Result] {
+    static func typedRows(_ typed: URLEntry.Typed, offered: URL?, query: String, provider: SearchProvider) -> [Result] {
         switch typed {
         case .address(let url):
             return [Result(
@@ -531,8 +501,10 @@ public enum CommandBarSearch {
     /// (`NavigationURLPolicy.allows`): the row speaks of this address.
     private static let partlyOpenedSchemes: Set<String> = ["about", "chrome", "view-source", "http", "https", "file", "data"]
 
-    /// "Darni doesn't open javascript addresses", or of a scheme it opens in part "Darni doesn't open this chrome address".
-    static func refusalTitle(scheme: String) -> String {
+    /// What the row for a refused address says, on the Mac and on iOS:
+    /// "Darni doesn't open javascript addresses", or of a scheme it opens in
+    /// part "Darni doesn't open this chrome address".
+    public static func refusalTitle(scheme: String) -> String {
         partlyOpenedSchemes.contains(scheme) ? "Darni doesn't open this \(scheme) address" : "Darni doesn't open \(scheme) addresses"
     }
 

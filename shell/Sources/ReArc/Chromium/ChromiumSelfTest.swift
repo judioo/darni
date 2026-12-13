@@ -2447,9 +2447,11 @@ final class ChromiumSelfTest {
 
             // An address Darni does not open is never the default search (security CB-01): its first
             // row says so and Return on it opens nothing, before the engine's answer and after it.
+            // A contact or app link is one too (security CB-02), whatever the engine makes of it:
+            // "skype:12345" could be read as a host and a port.
             let shownBefore = model.store.selectedTabID
             let tabsBefore = model.store.displayTabs().map(\.id)
-            for refusedAddress in ["javascript:void(0)", "chrome://flags"] {
+            for refusedAddress in ["javascript:void(0)", "chrome://flags", "facetime:+15550100", "skype:12345"] {
                 model.commandBarText = refusedAddress
                 for look in ["at once", "after the engine's answer"] {
                     if look != "at once" { try await Task.sleep(nanoseconds: 700_000_000) }
@@ -2468,7 +2470,7 @@ final class ChromiumSelfTest {
 
             notes.append("search: \(provider.searchTemplate); 'panda selftest words' -> search, first row and highlighted; "
                 + "'inst' -> search first, instagram.com a row below, the field unchanged; "
-                + "'javascript:void(0)' and 'chrome://flags' -> a row that says Darni does not open them, Return does nothing; "
+                + "'javascript:void(0)', 'chrome://flags', 'facetime:+15550100' and 'skype:12345' -> a row that says Darni does not open them, Return does nothing; "
                 + "no request to the default search's suggest address with Search suggestions on (the engine's suggest is unused); "
                 + "'\(address)' -> URL; deliveries \(services.deliveries)")
         } else {

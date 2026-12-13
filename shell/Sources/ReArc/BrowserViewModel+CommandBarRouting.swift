@@ -66,7 +66,7 @@ extension BrowserViewModel {
     /// The URL prompts (Peek at URL…, a Little Darni window) do not ask
     /// here. They want an address or "Enter a valid URL", so they stay on
     /// `URLEntry.resolve`.
-    var commandBarTypedDestination: CommandBarSearch.TypedText {
+    var commandBarTypedDestination: URLEntry.Typed {
         let live = commandBarLive.flatMap { $0.applies(to: commandBarText) ? $0 : nil }
         return CommandBarSearch.typedDestination(commandBarText, classification: live?.classification,
                                                  engine: engineHost.navigationSchemes, provider: searchProvider)

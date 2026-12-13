@@ -1,17 +1,20 @@
 import Foundation
 
 /// What typed text is: an address to open, or words to search. The one rule
-/// of the shell for it (`classify`): the command bar's first row, Return in
-/// the command bar, a private window's address field, Little Darni's field
-/// and the URL prompts all ask here.
+/// of both apps for it (`classify`, `typed`): on the Mac the command bar's
+/// first row, Return in the command bar, a private window's address field,
+/// Little Darni's field and the URL prompts all ask here, and so does the
+/// address field of the iPhone and iPad apps (`AddressText`).
 ///
 /// An address is one of:
-/// - text with a scheme (`https://…`, `about:blank`, `data:…`, `chrome://…`),
-///   when the shell may open it (`NavigationURLPolicy`). One it refuses is
-///   nothing: `classify` gives nil. It is never a search: such text can
-///   carry a local path, a user name or a page's content, meant as an
-///   address (security CB-01). The fields say so, and the command bar's
-///   first row does (`CommandBarSearch.ResultKind.refused`);
+/// - text with a scheme (`scheme(of:)`: `https://…`, `about:blank`,
+///   `data:…`, `chrome://…`, `mailto:…`, `someapp:x`), when Darni may open
+///   it (`NavigationURLPolicy`). One it refuses is nothing: `classify` gives
+///   nil, and `typed` says which scheme was refused. It is never a search:
+///   such text can carry a local path, a person's number or address, a user
+///   name or a page's content, meant as an address (security CB-01, CB-02).
+///   The fields say so, and the first row does
+///   (`CommandBarSearch.ResultKind.refused`);
 /// - a path on this Mac (`/Users/…`, `~/Documents/…`), as its `file:` address;
 /// - a host with a port (`localhost:3000`, `nas:8080/files`, `[::1]:9000`);
 /// - `localhost`, an IPv4 address or a bracketed IPv6 address;
@@ -21,10 +24,11 @@ import Foundation
 ///
 /// Anything else is a search with `provider` (the engine's default search on
 /// Chromium, the shell preference on WebKit): words with a space, one word
-/// ("inst"), an email address, "note: buy milk".
+/// ("inst"), an email address, "note: buy milk", "define:fennel".
 ///
 /// `SearchSuggestionRules.looksLikeAddress` is wider on purpose and is not
-/// this rule: anything that might be an address stays on the device.
+/// this rule: anything that might be an address stays on the device. It asks
+/// `scheme(of:)` too, so text with a scheme is never sent for suggestions.
 ///
 /// On Chromium the engine's own answer for the same text replaces this one
 /// when it arrives (`CommandBarLiveResults.classification`); `isTyped` is
@@ -56,6 +60,53 @@ public enum URLEntry {
         classify(input, engine: engine, provider: provider)?.destinationURL
     }
 
+    /// What typed text is, and so what Return or Go on it does and what the
+    /// first row under the field says.
+    public enum Typed: Equatable, Sendable {
+        case address(URL)
+        case search(URL)
+        /// An address with this scheme, which Darni does not open. Nothing
+        /// happens: no page, no search. The search is offered, not chosen.
+        case refused(scheme: String)
+        /// Nothing to open or search (nothing typed, or no search engine answers).
+        case nothing
+
+        public var address: URL? {
+            if case .address(let url) = self { return url }
+            return nil
+        }
+
+        /// Where Return goes; nil when it goes nowhere.
+        public var destinationURL: URL? {
+            switch self {
+            case .address(let url), .search(let url): return url
+            case .refused, .nothing: return nil
+            }
+        }
+
+        public var refusedScheme: String? {
+            if case .refused(let scheme) = self { return scheme }
+            return nil
+        }
+    }
+
+    /// What `input` is, by this rule alone: `classify`, with an address
+    /// Darni refuses named by its scheme. The Mac's command bar puts the
+    /// engine's live answer in front (`CommandBarSearch.typedDestination`);
+    /// iOS puts its own `NavigationPolicy` behind (`AddressText.typed`).
+    public static func typed(
+        _ input: String,
+        engine: NavigationURLPolicy.EngineSchemes = [],
+        provider: SearchProvider = .duckDuckGo
+    ) -> Typed {
+        switch classify(input, engine: engine, provider: provider) {
+        case .url(let url): return .address(url)
+        // `classify` searches only text with no scheme.
+        case .search(let url): return .search(url)
+        case nil: return scheme(of: input).map { .refused(scheme: $0) } ?? .nothing
+        }
+    }
+
     /// The web search for `text` (command bar fallback, "Search for …" in the page menu).
     public static func searchURL(for text: String, provider: SearchProvider = .duckDuckGo) -> URL? {
         provider.searchURL(for: text)
@@ -78,18 +129,43 @@ public enum URLEntry {
 
     // MARK: - The rule's parts
 
-    /// Names that are schemes with or without `//` after the colon
-    /// ("https:/host/path" mistyped, `javascript:…`, `tel:…`). Any other
-    /// name needs the `//`: "note: buy milk" and "site:example.com swift"
-    /// are words.
-    private static let knownSchemes: Set<String> = [
+    /// Names that are schemes with or without `//` after the colon, and with
+    /// or without a space in the text ("https:/host/path" mistyped,
+    /// `javascript:…`, "tel: 555 1234", "mailto:a@b.c?subject=Contract draft").
+    /// The second line is the contact and app links: they can carry a
+    /// person's number, address or place, so they are never a search
+    /// (security CB-02).
+    static let knownSchemes: Set<String> = [
         "http", "https", "file", "data", "about", "blob", "view-source", "javascript", "mailto", "tel", "sms", "ftp",
         "ws", "wss", "chrome", "chrome-untrusted", "chrome-extension", "devtools",
+        "facetime", "facetime-audio", "callto", "skype", "webcal", "magnet", "geo", "maps", "itms-apps", "itms-services",
+        "x-apple.systempreferences",
     ]
 
-    /// The scheme `text` starts with, in lower case: `name://…`, or one of
-    /// `knownSchemes` and a colon. nil for text with none: "localhost:3000"
-    /// has a port, and "note: buy milk" has a word.
+    /// What search engines read before a colon ("define:fennel",
+    /// "site:example.com swift", "filetype:pdf tax"). None is a real scheme:
+    /// text that starts with one is words, with or without a space.
+    static let searchOperators: Set<String> = [
+        "site", "define", "intitle", "allintitle", "inurl", "allinurl", "intext", "filetype", "ext", "related", "cache",
+        "before", "after", "inanchor", "source", "weather", "stocks", "movie",
+    ]
+
+    /// The scheme `text` starts with, in lower case; nil for text with none.
+    /// One rule for the Mac and iOS (security's ruling on CB-02,
+    /// 2026-12-14), in this order:
+    /// 1. `name://…` is a scheme, whatever the name;
+    /// 2. a name in `knownSchemes` and a colon is a scheme, with or without
+    ///    whitespace in the text;
+    /// 3. a name in `searchOperators` and a colon is words;
+    /// 4. a name, a colon and a port (digits, 1 to 65535), then the end or
+    ///    one of `/?#`, is a host with a port: "localhost:3000",
+    ///    "nas:8080/files". Step 2 comes first, so "skype:12345" and
+    ///    "tel:5551234" are schemes;
+    /// 5. any other name, a colon and something after it is a scheme when
+    ///    the whole text has no whitespace ("someapp:x", "zoommtg:join"),
+    ///    and words when it has ("note: buy milk", "todo:call mum tomorrow").
+    ///
+    /// A name is a letter, then letters, digits, `+`, `-` or `.`, all ASCII.
     public static func scheme(of text: String) -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let colon = trimmed.firstIndex(of: ":"), colon != trimmed.startIndex else { return nil }
@@ -97,7 +173,20 @@ public enum URLEntry {
         guard name.first?.isLetter == true, name.unicodeScalars.allSatisfy({
             $0.isASCII && (CharacterSet.alphanumerics.contains($0) || "+-.".unicodeScalars.contains($0))
         }) else { return nil }
-        return trimmed[trimmed.index(after: colon)...].hasPrefix("//") || knownSchemes.contains(name) ? name : nil
+        let rest = trimmed[trimmed.index(after: colon)...]
+        if rest.hasPrefix("//") || knownSchemes.contains(name) { return name }
+        if searchOperators.contains(name) { return nil }
+        let digits = rest.prefix(while: \.isASCIIDigit)
+        if isPort(digits), rest.dropFirst(digits.count).first.map({ "/?#".contains($0) }) ?? true { return nil }
+        return rest.isEmpty || trimmed.contains(where: \.isWhitespace) ? nil : name
+    }
+
+    /// `text` without the tabs and line breaks in it. A browser drops them
+    /// inside an address, so "java<tab>script:…" is `javascript:` to one.
+    /// iOS reads the scheme of the text this way (`AddressText.typed`), and
+    /// the suggestion rules do (`SearchSuggestionRules.looksLikeAddress`).
+    public static func withoutTabsAndLineBreaks(_ text: String) -> String {
+        String(String.UnicodeScalarView(text.unicodeScalars.filter { !"\t\n\r".unicodeScalars.contains($0) }))
     }
 
     /// A path on this Mac typed as one ("/Users/…", "~/Documents/a b.pdf"),
@@ -147,8 +236,9 @@ public enum URLEntry {
         return URL(string: "\(isNumeric || isLocal || hasPort ? "http" : "https")://\(text)")
     }
 
+    /// A port: digits that say 1 to 65535.
     private static func isPort(_ text: Substring) -> Bool {
-        (1...5).contains(text.count) && text.allSatisfy(\.isASCIIDigit) && Int(text)! <= 65535
+        (1...5).contains(text.count) && text.allSatisfy(\.isASCIIDigit) && (1...65535).contains(Int(text)!)
     }
 
     /// One label of a host: letters (of any script), digits, hyphens inside, underscores.

@@ -37,12 +37,21 @@ public enum SearchSuggestionRules {
     /// "localhost", or a path on this Mac ("/Users/…", "~/…": `URLEntry` opens it as a
     /// file, and it names folders and people). Wider than what the address field opens as
     /// an address, on purpose: what is not sure to be a plain search stays on the device.
+    ///
+    /// Text the address rule reads as having a scheme (`URLEntry.scheme(of:)`: `name://`, a
+    /// known scheme, or `name:rest` with no whitespace) is always one of these, with or
+    /// without the tabs and line breaks a browser drops from an address. So what the first
+    /// row refuses is never sent (security CB-02).
     public static func looksLikeAddress(_ text: String) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let compact = URLEntry.withoutTabsAndLineBreaks(trimmed)
+        if URLEntry.scheme(of: trimmed) != nil || URLEntry.scheme(of: compact) != nil { return true }
         if trimmed.contains("://") || trimmed.hasPrefix("/") || trimmed.hasPrefix("~") { return true }
-        // A scheme: a letter, then letters, digits, + - or ., then a colon.
-        if let colon = trimmed.firstIndex(of: ":") {
-            let scheme = trimmed[..<colon]
+        // Anything shaped like a scheme, a search operator and a name still being typed too
+        // ("define: fennel", "someapp:"): a letter, then letters, digits, + - or ., then a colon.
+        for text in [trimmed, compact] {
+            guard let colon = text.firstIndex(of: ":") else { continue }
+            let scheme = text[..<colon]
             if let first = scheme.first, first.isLetter,
                scheme.allSatisfy({ $0.isLetter || $0.isNumber || "+-.".contains($0) }) { return true }
         }

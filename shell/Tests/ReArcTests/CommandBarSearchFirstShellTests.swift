@@ -199,6 +199,11 @@ final class CommandBarSearchFirstShellTests: XCTestCase {
     /// Addresses with a scheme Darni refuses. They can carry a local path, a
     /// user name or a page's content, so they are never searched for unless
     /// the person picks the search.
+    ///
+    /// And every row of the one table the Mac refuses (`SchemeRuleParity`,
+    /// security's ruling on CB-02): the contact and app links
+    /// (`facetime:`, `skype:12345`, `magnet:`), an app's own scheme
+    /// (`someapp:x`), and known schemes typed with a space in them.
     private let refused = [
         "chrome://flags",
         "javascript:alert(document.cookie)",
@@ -207,7 +212,51 @@ final class CommandBarSearchFirstShellTests: XCTestCase {
         "mailto:someone@example.com",
         "ftp://files.example/Users/someone/Documents/contract.pdf",
         "smb://nas/Users/someone/Documents",
-    ]
+    ] + SchemeRuleParity.refused(\.mac)
+
+    func testTheTablesRefusedRowsAreAmongTheRefused() {
+        XCTAssertGreaterThanOrEqual(SchemeRuleParity.refused(\.mac).count, 20)
+        for typed in ["facetime:+15550100", "skype:12345", "tel:5551234", "someapp:x", "magnet:?xt=urn:btih:c12fe1c06bba254a9dc9f519b335aa7c1367a88a",
+                      "mailto:someone@example.com?subject=Contract draft", "javascript:alert(document.cookie) // test"] {
+            XCTAssertTrue(refused.contains(typed), typed)
+        }
+    }
+
+    /// The table's other rows, on the shell: an address is opened by
+    /// Return, once, and words are searched for, once. An address is never
+    /// sent for suggestions; nor is anything else the rule calls a scheme.
+    func testTheTablesOtherRowsOpenOrSearchOnce() throws {
+        for row in SchemeRuleParity.cases {
+            let fetcher = RecordingSuggestFetcher()
+            let made = make(suggestionsTo: fetcher)
+            let model = made.model
+            model.newTab()
+            model.commandBarText = row.typed
+            model.commandBarAfterCommit.flush()
+            let first = model.commandBarResults.first
+            let trimmed = row.typed.trimmingCharacters(in: .whitespacesAndNewlines)
+            switch row.mac {
+            case .address(let address):
+                XCTAssertEqual(first?.kind, .openURL, row.typed)
+                XCTAssertTrue(fetcher.urls.isEmpty, "\(row.typed): an address was sent for suggestions: \(fetcher.urls)")
+                model.submitCommandBar()
+                XCTAssertEqual(loads(made).map(\.absoluteString), made.loadedAtStart.map(\.absoluteString) + [address], "\(row.typed): its address, once")
+            case .search:
+                let search = try XCTUnwrap(model.searchProvider.searchURL(for: trimmed))
+                XCTAssertEqual(first?.kind, .search, row.typed)
+                XCTAssertEqual(first?.destinationURL, search, row.typed)
+                model.submitCommandBar()
+                XCTAssertEqual(loads(made), made.loadedAtStart + [search], "\(row.typed): its search, once")
+            case .refused:
+                XCTAssertEqual(first?.kind, .refused, row.typed)
+                XCTAssertTrue(fetcher.urls.isEmpty, "\(row.typed): a refused address was sent for suggestions: \(fetcher.urls)")
+            case .nothing:
+                XCTAssertNil(first.flatMap { [.openURL, .search, .refused].contains($0.kind) ? $0 : nil }, row.typed)
+                XCTAssertTrue(fetcher.urls.isEmpty, row.typed)
+            }
+            if row.scheme != nil { XCTAssertTrue(fetcher.urls.isEmpty, "\(row.typed) has a scheme and was sent: \(fetcher.urls)") }
+        }
+    }
 
     func testReturnOnARefusedAddressOpensNothingAndAsksNobody() throws {
         let fetcher = RecordingSuggestFetcher()
