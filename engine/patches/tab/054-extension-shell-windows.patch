@@ -15,7 +15,11 @@ Every request still goes to the host through rearc::RequestExtensionTab,
 where the host's cap on extension tabs and windows applies (security FX-01,
 FX-02).
 
-Last rebased: 2026-11-29 onto Chromium 159.0.8154.34 (4deb883708).
+Chromium 160 (2026-12-13): tabs.update: upstream added a picture-in-picture
+block where the host block sits. The host block comes first, so a bridge tab
+is answered as before; anything else reaches upstream's block.
+
+Last rebased: 2026-12-13 onto Chromium 160.0.8195.20 (898886e262).
 
 Co-Authored-By: Codex <noreply@openai.com>
 ---
@@ -36,10 +40,10 @@ Co-Authored-By: Codex <noreply@openai.com>
  create mode 100644 chrome/browser/rearc_bridge/rearc_extension_windows.h
 
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index 22992c3331..b5a5ff896d 100644
+index cf246675ba..608eb206a7 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1779,6 +1779,8 @@ source_set("core") {
+@@ -1798,6 +1798,8 @@ source_set("core") {
        "rearc_bridge/rearc_autofill_popup.cc",
        "rearc_bridge/rearc_autofill_popup.h",
        "rearc_bridge/rearc_password_leak_abi.cc",
@@ -74,7 +78,7 @@ index b8252f2854..4983018da0 100644
      }
  #endif
 diff --git a/chrome/browser/extensions/api/tabs/tabs_api.cc b/chrome/browser/extensions/api/tabs/tabs_api.cc
-index aabe403010..95175e9ad1 100644
+index c0ca0f2368..586ff9066a 100644
 --- a/chrome/browser/extensions/api/tabs/tabs_api.cc
 +++ b/chrome/browser/extensions/api/tabs/tabs_api.cc
 @@ -3,6 +3,13 @@
@@ -91,7 +95,7 @@ index aabe403010..95175e9ad1 100644
  
  #include "base/memory/weak_ptr.h"
  #include "base/metrics/histogram_functions.h"
-@@ -589,6 +596,10 @@ ExtensionFunction::ResponseAction TabsQueryFunction::Run() {
+@@ -602,6 +609,10 @@ ExtensionFunction::ResponseAction TabsQueryFunction::Run() {
      }
    }
  
@@ -102,7 +106,7 @@ index aabe403010..95175e9ad1 100644
    int window_id = extension_misc::kUnknownWindowId;
    if (query_info_.window_id) {
      window_id = *query_info_.window_id;
-@@ -924,6 +935,24 @@ ExtensionFunction::ResponseAction TabsCreateFunction::Run() {
+@@ -956,6 +967,24 @@ ExtensionFunction::ResponseAction TabsCreateFunction::Run() {
      }
    }
  
@@ -127,7 +131,7 @@ index aabe403010..95175e9ad1 100644
    // Try to find a suitable browser.
    // TODO(https://crbug.com/468223125): This is a wild set of tangle
    // conditions, most of which are inconsistent.
-@@ -1430,6 +1459,23 @@ ExtensionFunction::ResponseAction TabsUpdateFunction::Run() {
+@@ -1462,6 +1491,23 @@ ExtensionFunction::ResponseAction TabsUpdateFunction::Run() {
      return RespondNow(Error(tabs_constants::kNotAllowedForDevToolsError));
    }
  
@@ -148,10 +152,10 @@ index aabe403010..95175e9ad1 100644
 +    return RespondNow(GetResult(contents));
 +  }
 +#endif
-   // GetTabById may return a null window for prerender tabs.
-   if (!window || !ExtensionTabUtil::BrowserSupportsTabs(
-                      window->GetBrowserWindowInterface())) {
-@@ -1555,6 +1601,13 @@ ExtensionFunction::ResponseAction TabsUpdateFunction::Run() {
+   // Picture-in-Picture windows host a single tab that is always active,
+   // highlighted, unpinned, and never discarded.
+   if (tabs_util::IsPictureInPictureContents(contents)) {
+@@ -1620,6 +1666,13 @@ ExtensionFunction::ResponseAction TabsUpdateFunction::Run() {
  bool TabsUpdateFunction::ComputeDefaultTabId(int& tab_id,
                                               content::WebContents*& contents,
                                               std::string& error) {
@@ -165,7 +169,7 @@ index aabe403010..95175e9ad1 100644
    const auto* window_controller =
        ChromeExtensionFunctionDetails(this).GetCurrentWindowController();
    if (!window_controller) {
-@@ -2064,6 +2117,25 @@ ExtensionFunction::ResponseAction TabsRemoveFunction::Run() {
+@@ -2129,6 +2182,25 @@ ExtensionFunction::ResponseAction TabsRemoveFunction::Run() {
    std::optional<tabs::Remove::Params> params =
        tabs::Remove::Params::Create(args());
    EXTENSION_FUNCTION_VALIDATE(params);
@@ -192,7 +196,7 @@ index aabe403010..95175e9ad1 100644
    std::string error;
    if (params->tab_ids.as_integers) {
 diff --git a/chrome/browser/extensions/api/tabs/windows_api.cc b/chrome/browser/extensions/api/tabs/windows_api.cc
-index 06739fb174..624bb707f1 100644
+index bbee7c1206..baa8fc36b4 100644
 --- a/chrome/browser/extensions/api/tabs/windows_api.cc
 +++ b/chrome/browser/extensions/api/tabs/windows_api.cc
 @@ -3,6 +3,15 @@
@@ -211,7 +215,7 @@ index 06739fb174..624bb707f1 100644
  
  #include <stdint.h>
  
-@@ -407,6 +416,17 @@ ExtensionFunction::ResponseAction WindowsGetFunction::Run() {
+@@ -409,6 +418,17 @@ ExtensionFunction::ResponseAction WindowsGetFunction::Run() {
    std::optional<windows::Get::Params> params =
        windows::Get::Params::Create(args());
    EXTENSION_FUNCTION_VALIDATE(params);
@@ -229,7 +233,7 @@ index 06739fb174..624bb707f1 100644
  
    ApiParameterExtractor<windows::Get::Params> extractor(params);
    WindowController* window_controller = nullptr;
-@@ -429,6 +449,17 @@ ExtensionFunction::ResponseAction WindowsGetCurrentFunction::Run() {
+@@ -431,6 +451,17 @@ ExtensionFunction::ResponseAction WindowsGetCurrentFunction::Run() {
    std::optional<windows::GetCurrent::Params> params =
        windows::GetCurrent::Params::Create(args());
    EXTENSION_FUNCTION_VALIDATE(params);
@@ -247,7 +251,7 @@ index 06739fb174..624bb707f1 100644
  
    ApiParameterExtractor<windows::GetCurrent::Params> extractor(params);
    WindowController* window_controller = nullptr;
-@@ -451,6 +482,17 @@ ExtensionFunction::ResponseAction WindowsGetLastFocusedFunction::Run() {
+@@ -453,6 +484,17 @@ ExtensionFunction::ResponseAction WindowsGetLastFocusedFunction::Run() {
    std::optional<windows::GetLastFocused::Params> params =
        windows::GetLastFocused::Params::Create(args());
    EXTENSION_FUNCTION_VALIDATE(params);
@@ -265,7 +269,7 @@ index 06739fb174..624bb707f1 100644
  
    ApiParameterExtractor<windows::GetLastFocused::Params> extractor(params);
  
-@@ -482,6 +524,16 @@ ExtensionFunction::ResponseAction WindowsGetAllFunction::Run() {
+@@ -484,6 +526,16 @@ ExtensionFunction::ResponseAction WindowsGetAllFunction::Run() {
    std::optional<windows::GetAll::Params> params =
        windows::GetAll::Params::Create(args());
    EXTENSION_FUNCTION_VALIDATE(params);
@@ -317,7 +321,7 @@ index 06739fb174..624bb707f1 100644
  
    // Look for optional url.
    if (create_data_ && create_data_->url) {
-@@ -1045,6 +1125,9 @@ void WindowsCreateFunction::OnBocaWindowCreatedAsynchronously(
+@@ -1047,6 +1127,9 @@ void WindowsCreateFunction::OnBocaWindowCreatedAsynchronously(
  #endif  // BUILDFLAG(IS_CHROMEOS)
  
  ExtensionFunction::ResponseAction WindowsUpdateFunction::Run() {
@@ -327,7 +331,7 @@ index 06739fb174..624bb707f1 100644
    std::optional<windows::Update::Params> params =
        windows::Update::Params::Create(args());
    EXTENSION_FUNCTION_VALIDATE(params);
-@@ -1233,6 +1316,9 @@ bool WindowsUpdateFunction::UpdateWindowState(
+@@ -1236,6 +1319,9 @@ bool WindowsUpdateFunction::UpdateWindowState(
  }
  
  ExtensionFunction::ResponseAction WindowsRemoveFunction::Run() {
@@ -338,7 +342,7 @@ index 06739fb174..624bb707f1 100644
        windows::Remove::Params::Create(args());
    EXTENSION_FUNCTION_VALIDATE(params);
 diff --git a/chrome/browser/extensions/extension_tab_util.cc b/chrome/browser/extensions/extension_tab_util.cc
-index 262f3d84c1..1fc4896a16 100644
+index 506eb539a6..3f830f1ee2 100644
 --- a/chrome/browser/extensions/extension_tab_util.cc
 +++ b/chrome/browser/extensions/extension_tab_util.cc
 @@ -5,6 +5,7 @@
@@ -349,7 +353,7 @@ index 262f3d84c1..1fc4896a16 100644
  #endif
  
  #include <stddef.h>
-@@ -468,6 +469,9 @@ api::tabs::Tab ExtensionTabUtil::CreateTabObject(
+@@ -483,6 +484,9 @@ api::tabs::Tab ExtensionTabUtil::CreateTabObject(
      }
    }
  

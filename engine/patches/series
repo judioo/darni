@@ -139,10 +139,11 @@ tab/123-site-data-and-certificate.patch # P-TAB-001 ABI 1.83, bridge 0.97.0, fea
 # They stay the last applied block, after ReArc's own patches: a new ReArc patch
 # goes above this comment, a new backport at the end of this block. Say here
 # when a backport touches a file a ReArc patch touches.
-# None at 159.0.8154.34: backports 001 to 014 (CVEs fixed in Chrome 157.0.8103.38
-# to 158.0.8127.36) are in the pin and were dropped on 2026-11-29, each after a
-# reverse-apply check against the tag (docs/engine/BUMP-159.md). The next
-# backport is security/015.
+# None at 160.0.8195.20: backports 015 to 020 (fixes of Chrome 158.0.8127.107/.108
+# and 156.0.8078.129) are in the pin and were dropped on 2026-12-13, each after a
+# reverse-apply check against the tag and an ancestry check of its upstream commit
+# (docs/engine/BUMP-160.md). Backports 001 to 014 were dropped at 159.0.8154.34
+# (docs/engine/BUMP-159.md). The next backport is security/021.
 #
 # Planned inventory (see README.md and engine/docs/ENGINE.md §4);
 # uncomment as patches land:
@@ -152,9 +153,3 @@ tab/123-site-data-and-certificate.patch # P-TAB-001 ABI 1.83, bridge 0.97.0, fea
 # chrome/005-navigation-event-bridge.patch   # P-NAV-001 REQUIRED
 # chrome/006-native-pip-routing.patch        # P-PIP-001 NICE-TO-HAVE (video PiP landed as tab/048, embedded as tab/062)
 # components/001-space-storage-partition.patch # P-PROF-001 NICE-TO-HAVE
-security/015-crbug-579287132-no-selection-paint-in-resource-subtrees.patch # upstream 8a44651c0 (Chrome 158.0.8127.107/.108, 156.0.8078.129): no selection paint in SVG resource subtrees; PIN-159 Addendum 12
-security/016-crbug-590790196-ax-block-flow-null-fragment-guard.patch # upstream a69eb6928 (Chrome 158.0.8127.107/.108): AXBlockFlowData null fragment guard; unit-test include conflict resolved to upstream's lines
-security/017-crbug-569370395-webxr-swap-chain-context-loss-uaf.patch # upstream ae1450982 (Chrome 158.0.8127.107/.108): WebXR swap chain UAF on context loss
-security/018-crbug-571871625-xr-camera-update-helper-uaf.patch # upstream 5c6e37994 (Chrome 158.0.8127.107/.108, 156.0.8078.129): XRCameraUpdateHelper UAF
-security/019-crbug-577371305-external-vk-image-no-gl-for-pixmap.patch # upstream d4d9ca2aa (Chrome 156.0.8078.129): ExternalVkImageBacking no GL for a pixmap (Fuchsia only; carried so no exception)
-security/020-crbug-589800523-glic-tab-data-observer-uaf.patch # upstream d7124155e (M158 pick of main 35d7c1057, Chrome 158.0.8127.107/.108): glic TabDataObserver UAF; PIN-159 Addendum 13 item 1

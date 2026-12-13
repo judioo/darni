@@ -41,20 +41,26 @@ older than 90 days, the archived rows among them (the shell also turns the
 feature off; engine/tests/c_abi_old_downloads_host.mm checks the rows stay).
 The Android-only LoadHistoryDownloads keeps upstream's handling.
 
-Last rebased: 2026-11-29 onto Chromium 159.0.8154.34 (4deb883708).
+Chromium 160 (2026-12-13): Upstream measures
+kRemoveOldDownloadsFromHistory's age from the newest download (std::min(now,
+newest start)). The line is in the code kept for other platforms, which has
+no `now` here: base::Time::Now(). The Mac path still does not act on the
+feature.
+
+Last rebased: 2026-12-13 onto Chromium 160.0.8195.20 (898886e262).
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  chrome/app/framework.exports                       |   7 +
  chrome/app/framework.order                         |   7 +
  .../chrome_browsing_data_remover_delegate.cc       |   6 +
- chrome/browser/download/download_history.cc        | 502 +++++++++++++++-----
+ chrome/browser/download/download_history.cc        | 501 +++++++++++++++-----
  chrome/browser/download/download_history.h         |  78 ++-
  chrome/browser/rearc_bridge/rearc_downloads_abi.cc | 272 +++++++++++
  chrome/browser/rearc_bridge/rearc_engine_abi.h     |  74 ++-
  chrome/browser/rearc_bridge/rearc_engine_abi.mm    |   1 +
  .../browser/rearc_bridge/rearc_engine_entry_mac.mm |   2 +-
- 9 files changed, 817 insertions(+), 132 deletions(-)
+ 9 files changed, 816 insertions(+), 132 deletions(-)
 
 diff --git a/chrome/app/framework.exports b/chrome/app/framework.exports
 index b618dd5433..d93fe77168 100644
@@ -93,7 +99,7 @@ index 83f8c8174e..4485e611a0 100644
  _ReArcEngineRun
  _ReArcEngineShutdown
 diff --git a/chrome/browser/browsing_data/chrome_browsing_data_remover_delegate.cc b/chrome/browser/browsing_data/chrome_browsing_data_remover_delegate.cc
-index 103ec3f0aa..7b232b0233 100644
+index a09eb48f14..ce85c69434 100644
 --- a/chrome/browser/browsing_data/chrome_browsing_data_remover_delegate.cc
 +++ b/chrome/browser/browsing_data/chrome_browsing_data_remover_delegate.cc
 @@ -47,6 +47,7 @@
@@ -104,7 +110,7 @@ index 103ec3f0aa..7b232b0233 100644
  #include "chrome/browser/download/download_prefs.h"
  #include "chrome/browser/external_protocol/external_protocol_handler.h"
  #include "chrome/browser/favicon/favicon_service_factory.h"
-@@ -617,6 +618,11 @@ void ChromeBrowsingDataRemoverDelegate::RemoveEmbedderData(
+@@ -619,6 +620,11 @@ void ChromeBrowsingDataRemoverDelegate::RemoveEmbedderData(
        service->InitializeHistory(
            DownloadCoreService::DownloadHistoryLoadTrigger::
                kBrowsingDataRemover);
@@ -117,7 +123,7 @@ index 103ec3f0aa..7b232b0233 100644
      DownloadPrefs* download_prefs =
          DownloadPrefs::FromDownloadManager(profile_->GetDownloadManager());
 diff --git a/chrome/browser/download/download_history.cc b/chrome/browser/download/download_history.cc
-index 35b2148d9e..7c4577be83 100644
+index 9fb24dd733..c4d1abb814 100644
 --- a/chrome/browser/download/download_history.cc
 +++ b/chrome/browser/download/download_history.cc
 @@ -39,12 +39,15 @@
@@ -278,18 +284,17 @@ index 35b2148d9e..7c4577be83 100644
 -  }
  
    // Completed downloads started before this time are removed from history
-   // instead of being loaded.
-@@ -556,7 +615,8 @@ void DownloadHistory::LoadHistoryDownloads(
-   if (base::FeatureList::IsEnabled(
-           download::features::kRemoveOldDownloadsFromHistory)) {
+   // instead of being loaded. The age is measured from the most recent download
+@@ -562,7 +621,7 @@ void DownloadHistory::LoadHistoryDownloads(
+       most_recent_start_time = std::max(most_recent_start_time, row.start_time);
+     }
      remove_completed_downloads_started_before =
--        now - download::features::kRemoveOldDownloadsFromHistoryMinAge.Get();
-+        base::Time::Now() -
-+        download::features::kRemoveOldDownloadsFromHistoryMinAge.Get();
+-        std::min(now, most_recent_start_time) -
++        std::min(base::Time::Now(), most_recent_start_time) -
+         download::features::kRemoveOldDownloadsFromHistoryMinAge.Get();
    }
  
-   for (const history::DownloadRow& row : rows) {
-@@ -577,7 +637,6 @@ void DownloadHistory::LoadHistoryDownloads(
+@@ -584,7 +643,6 @@ void DownloadHistory::LoadHistoryDownloads(
      }
  
      base::FilePath display_name;
@@ -297,7 +302,7 @@ index 35b2148d9e..7c4577be83 100644
      if (base::FeatureList::IsEnabled(
              download::features::kRetrieveDisplayNamesForHistoryDownloads) &&
          row.target_path.IsContentUri() && display_names) {
-@@ -586,108 +645,250 @@ void DownloadHistory::LoadHistoryDownloads(
+@@ -593,108 +651,250 @@ void DownloadHistory::LoadHistoryDownloads(
          display_name = iter->second;
        }
      }
@@ -634,7 +639,7 @@ index 35b2148d9e..7c4577be83 100644
    // Indicate that the history db is initialized.
    notifier_.GetManager()->PostInitialization(
        content::DownloadManager::DOWNLOAD_INITIALIZATION_DEPENDENCY_HISTORY_DB);
-@@ -695,32 +896,77 @@ void DownloadHistory::LoadHistoryDownloads(
+@@ -702,32 +902,77 @@ void DownloadHistory::LoadHistoryDownloads(
    base::UmaHistogramCustomTimes("Download.History.LoadLatency",
                                  base::TimeTicks::Now() - load_start_time_,
                                  base::Milliseconds(1), base::Minutes(1), 50);

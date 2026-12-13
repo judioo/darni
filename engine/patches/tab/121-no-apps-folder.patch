@@ -26,25 +26,33 @@ real Chromium user's. No new call, switch, feature, ABI or network path; nothing
 Touches: chrome/browser/web_applications/os_integration/mac/apps_folder_support.mm (the early
 return in GetChromeAppsFolderImpl and its comment; nothing else). Applies after tab/119.
 
-Last rebased: 2026-12-03 onto Chromium 159.0.8154.59 (feb46ee808).
+Chromium 160 (2026-12-13): Upstream split the getter: GetChromeAppsFolder()
+creates nothing now and GetOrCreateChromeAppsFolder() creates the folder,
+both over one GetChromeAppsFolderImpl(bool create_if_missing). The early
+return is at the top of that implementation, so both answer the empty path
+and nothing is created (security re-read asked, BUMP-160-SECURITY-INPUTS.md
+R-11).
+
+Last rebased: 2026-12-13 onto Chromium 160.0.8195.20 (898886e262).
 
 Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
 diff --git a/chrome/browser/web_applications/os_integration/mac/apps_folder_support.mm b/chrome/browser/web_applications/os_integration/mac/apps_folder_support.mm
-index d8cb9f66ac..58d3c65fbb 100644
+index 3f165d664f..009753fa91 100644
 --- a/chrome/browser/web_applications/os_integration/mac/apps_folder_support.mm
 +++ b/chrome/browser/web_applications/os_integration/mac/apps_folder_support.mm
-@@ -72,6 +72,14 @@
- }
- 
- base::FilePath GetChromeAppsFolderImpl() {
+@@ -126,6 +126,15 @@ bool UpdateAppShortcutsSubdirLocalizedName(
+ // The shared implementation of `GetChromeAppsFolder()` and
+ // `GetOrCreateChromeAppsFolder()`.
+ base::FilePath GetChromeAppsFolderImpl(bool create_if_missing) {
 +  // ReArc (security WA-01): Darni has no apps folder. An empty path is what
-+  // this function already returns when ~/Applications is not writable, so
-+  // GetChromeAppsFolder() creates nothing and every caller finds nothing.
++  // this function already returns when ~/Applications cannot be used, so
++  // neither GetChromeAppsFolder() nor GetOrCreateChromeAppsFolder() creates
++  // anything and every caller finds nothing.
 +  static constexpr bool kRearcNoAppsFolder = true;
 +  if (kRearcNoAppsFolder) {
 +    return base::FilePath();
 +  }
 +
+   base::FilePath path;
    scoped_refptr<OsIntegrationTestOverride> os_override =
        OsIntegrationTestOverride::Get();
-   if (os_override) {

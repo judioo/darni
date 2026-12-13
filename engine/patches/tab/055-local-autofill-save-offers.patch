@@ -5,12 +5,16 @@ Subject: [PATCH] P-TAB-001 wave 18g: route local card and address save offers
 
 Route local card/address import offers to a WebContents-owned request/response adapter. Accept, decline and ignore invoke Chromium callbacks; no full card number or CVC crosses the ABI. Preserve the submission navigation, cancel subsequent navigation and close, and ignore offers without a host callback. Account migration and cloud-save UI are not offered in registry tabs. ABI 1.37 / bridge 0.39.0 (autofill_save_prompts); p91 and native HTTPS address accept/card decline/card accept/store verification pass, with no outside connections.
 
-Last rebased: 2026-11-29 onto Chromium 159.0.8154.34 (4deb883708).
+Chromium 160 (2026-12-13): AutofillProfile::GetInfo takes a
+base::i18n::LanguageTag for the locale (base::i18n::GetKnownLanguageTag("en-
+US")).
+
+Last rebased: 2026-12-13 onto Chromium 160.0.8195.20 (898886e262).
 
 Co-Authored-By: Codex <noreply@openai.com>
 ---
  chrome/browser/BUILD.gn                            |   2 +
- chrome/browser/rearc_bridge/rearc_autofill_save.cc | 108 ++++++++++++++++++++
+ chrome/browser/rearc_bridge/rearc_autofill_save.cc | 109 ++++++++++++++++++++
  chrome/browser/rearc_bridge/rearc_autofill_save.h  |  15 +++
  chrome/browser/rearc_bridge/rearc_engine_abi.h     |  19 +++-
  chrome/browser/rearc_bridge/rearc_engine_abi.mm    |   1 +
@@ -18,15 +22,15 @@ Co-Authored-By: Codex <noreply@openai.com>
  chrome/browser/rearc_bridge/rearc_services_abi.cc  |   2 +
  .../browser/ui/autofill/chrome_autofill_client.cc  |  14 +++
  .../payments/chrome_payments_autofill_client.cc    |  14 +++
- 9 files changed, 175 insertions(+), 2 deletions(-)
+ 9 files changed, 176 insertions(+), 2 deletions(-)
  create mode 100644 chrome/browser/rearc_bridge/rearc_autofill_save.cc
  create mode 100644 chrome/browser/rearc_bridge/rearc_autofill_save.h
 
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index b5a5ff896d..82887ca52c 100644
+index 608eb206a7..660ca268f0 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1780,6 +1780,8 @@ source_set("core") {
+@@ -1799,6 +1799,8 @@ source_set("core") {
        "rearc_bridge/rearc_autofill_popup.h",
        "rearc_bridge/rearc_password_leak_abi.cc",
        "rearc_bridge/rearc_extension_windows.cc",
@@ -37,10 +41,10 @@ index b5a5ff896d..82887ca52c 100644
        "rearc_bridge/rearc_find_abi.cc",
 diff --git a/chrome/browser/rearc_bridge/rearc_autofill_save.cc b/chrome/browser/rearc_bridge/rearc_autofill_save.cc
 new file mode 100644
-index 0000000000..10b61ff076
+index 0000000000..ddf1b15a6b
 --- /dev/null
 +++ b/chrome/browser/rearc_bridge/rearc_autofill_save.cc
-@@ -0,0 +1,108 @@
+@@ -0,0 +1,109 @@
 +// Copyright 2026 The ReArc Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -49,6 +53,7 @@ index 0000000000..10b61ff076
 +#include <map>
 +#include "base/check.h"
 +#include "base/functional/bind.h"
++#include "base/i18n/language_tag.h"
 +#include "base/memory/weak_ptr.h"
 +#include "base/no_destructor.h"
 +#include "base/strings/utf_string_conversions.h"
@@ -128,7 +133,7 @@ index 0000000000..10b61ff076
 +void OfferHostAddressSave(content::WebContents* c,const autofill::AutofillProfile& profile,bool update,autofill::AutofillClient::AddressProfileSavePromptCallback done) {
 +  std::u16string summary;
 +  for (auto field : {autofill::NAME_FULL,autofill::ADDRESS_HOME_STREET_ADDRESS,autofill::ADDRESS_HOME_CITY,autofill::ADDRESS_HOME_STATE,autofill::ADDRESS_HOME_ZIP,autofill::ADDRESS_HOME_COUNTRY,autofill::EMAIL_ADDRESS,autofill::PHONE_HOME_WHOLE_NUMBER}) {
-+    auto text = profile.GetInfo(field,"en-US"); if (!text.empty()) { if (!summary.empty()) summary += u"\n"; summary += text; }
++    auto text = profile.GetInfo(field,base::i18n::GetKnownLanguageTag("en-US")); if (!text.empty()) { if (!summary.empty()) summary += u"\n"; summary += text; }
 +  }
 +  Start(c,1,update,std::move(summary),base::BindOnce([](autofill::AutofillClient::AddressProfileSavePromptCallback done,uint32_t action) {
 +    using Decision = autofill::AutofillClient::AddressPromptUserDecision;
@@ -253,7 +258,7 @@ index 07ee936599..f4bde41269 100644
    ABICancelExtensionTabs(id, 0);
    ABICancelContextMenu(id);
 diff --git a/chrome/browser/ui/autofill/chrome_autofill_client.cc b/chrome/browser/ui/autofill/chrome_autofill_client.cc
-index aa6ce785be..c3540e19f5 100644
+index bfd88e0563..757830d570 100644
 --- a/chrome/browser/ui/autofill/chrome_autofill_client.cc
 +++ b/chrome/browser/ui/autofill/chrome_autofill_client.cc
 @@ -5,6 +5,10 @@
@@ -267,7 +272,7 @@ index aa6ce785be..c3540e19f5 100644
  #include "chrome/browser/rearc_bridge/rearc_autofill_popup.h"
  #endif
  
-@@ -887,6 +891,16 @@ void ChromeAutofillClient::ConfirmSaveAddressProfile(
+@@ -885,6 +889,16 @@ void ChromeAutofillClient::ConfirmSaveAddressProfile(
      const AutofillProfile* original_profile,
      SaveAddressBubbleType save_address_bubble_type,
      AddressProfileSavePromptCallback callback) {
@@ -285,7 +290,7 @@ index aa6ce785be..c3540e19f5 100644
    save_update_address_profile_flow_manager_->OfferSave(
        profile, original_profile,
 diff --git a/chrome/browser/ui/autofill/payments/chrome_payments_autofill_client.cc b/chrome/browser/ui/autofill/payments/chrome_payments_autofill_client.cc
-index 726dcae86f..6e13d51355 100644
+index 5418283ea7..a143ceab91 100644
 --- a/chrome/browser/ui/autofill/payments/chrome_payments_autofill_client.cc
 +++ b/chrome/browser/ui/autofill/payments/chrome_payments_autofill_client.cc
 @@ -3,6 +3,10 @@
@@ -299,7 +304,7 @@ index 726dcae86f..6e13d51355 100644
  
  #include <memory>
  #include <optional>
-@@ -308,6 +312,11 @@ void ChromePaymentsAutofillClient::ShowSaveCreditCardLocally(
+@@ -299,6 +303,11 @@ void ChromePaymentsAutofillClient::ShowSaveCreditCardLocally(
      const CreditCard& card,
      SaveCreditCardOptions options,
      LocalSaveCardPromptCallback callback) {
@@ -311,7 +316,7 @@ index 726dcae86f..6e13d51355 100644
  #if BUILDFLAG(IS_ANDROID)
    // TODO(crbug.com/579239755): CHECK-exclusion: Convert to a CHECK once we are
    // confident it won't be triggered.
-@@ -343,6 +352,11 @@ void ChromePaymentsAutofillClient::ShowSaveCreditCardToCloud(
+@@ -334,6 +343,11 @@ void ChromePaymentsAutofillClient::ShowSaveCreditCardToCloud(
      const LegalMessageLines& legal_message_lines,
      SaveCreditCardOptions options,
      UploadSaveCardPromptCallback callback) {
