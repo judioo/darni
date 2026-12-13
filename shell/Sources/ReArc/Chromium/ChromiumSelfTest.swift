@@ -13258,6 +13258,34 @@ extension ChromiumSelfTest {
         results.append("(2) the tab \(dragged ? "dragged" : "moved (drag NOTE)") into Pinned saved \(saved.path)?\(saved.query ?? "") "
             + "and shows \"Double-click to rename\"")
 
+        // (2b) The first place (owner, 2026-12-13): a Today row dragged onto + New Tab, which is no
+        // row's drop target, lands first in Today, above the row that was first.
+        let lower = store.addTab(kind: .today, title: "Lifecycle Lower", url: URL(string: "\(serverBase)/a")!)
+        let upper = store.addTab(kind: .today, title: "Lifecycle Upper", url: URL(string: "\(serverBase)/a")!)
+        func todayOrder() -> [UUID] { store.content(for: homeSpace).today.map(\.id) }
+        try check(todayOrder().firstIndex(of: upper.id).map { $0 < (todayOrder().firstIndex(of: lower.id) ?? -1) } == true,
+                  "the two Today rows are not in the order they were added")
+        try await wait("both Today rows and + New Tab on screen", timeout: 5) {
+            self.sidebarRowFrame(lower.id, in: window) != nil && self.sidebarRowFrame(upper.id, in: window) != nil
+                && self.sidebarNewTabRowFrame(in: window) != nil
+        }
+        try await Task.sleep(nanoseconds: 500_000_000)
+        let lowerRow = try XCTUnwrapSelfTest(sidebarRowFrame(lower.id, in: window), "lower Today row")
+        let newTabRow = try XCTUnwrapSelfTest(sidebarNewTabRowFrame(in: window), "+ New Tab row")
+        try await systemDrag(from: NSPoint(x: lowerRow.midX, y: lowerRow.midY), to: NSPoint(x: newTabRow.midX, y: newTabRow.midY))
+        let landedFirst = await eventually(timeout: 3) { todayOrder().first == lower.id }
+        if !landedFirst {
+            log("NOTE the window-server drag onto + New Tab did not move the row; making the same drop through the list's own model call")
+            model.dropDraggedRows(from: lower.id, at: .sectionStart(.unpinned), in: homeSpace)
+        }
+        try check(todayOrder().first == lower.id, "a row dropped under + New Tab is not first in Today: \(todayOrder().prefix(3))")
+        let topRanks = todayOrder().prefix(2).compactMap { store.tab(withID: $0)?.sortRank }
+        try check(topRanks.count == 2 && topRanks[0] < topRanks[1], "the first row's rank is not before the next one's: \(topRanks)")
+        try check(model.sidebarDrag == nil, "the drag did not end with the drop")
+        results.append("(2b) a Today row \(landedFirst ? "dragged" : "moved (drag NOTE)") onto + New Tab landed first in Today")
+        model.deleteTab(lower.id)
+        model.deleteTab(upper.id)
+
         // (3) ✕ on the pinned row: it stays, unloaded and dimmed.
         model.selectTab(second.id)
         try await wait("pinned row on screen", timeout: 5) { self.sidebarRowFrame(second.id, in: window) != nil }

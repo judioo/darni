@@ -4,8 +4,10 @@ import SidebarModel
 
 /// Where a drag hovering a sidebar row lands: next to it, or into it (a
 /// folder or a tab group takes the item; a tab stacks into a split).
+/// `atStart`: under an open folder's or tab group's row, the first place
+/// inside it, which is where the pointer is.
 enum SidebarDropPosition: Equatable {
-    case before, after, into
+    case before, after, into, atStart
 }
 
 struct SidebarDropState: Equatable {
@@ -66,7 +68,6 @@ struct SidebarEntryRow: View, Equatable {
             SidebarDropRow(
                 entry: entry,
                 model: model,
-                dropPosition: dropPosition,
                 draggedItemID: $draggedItemID,
                 dropState: $dropState
             ) {
@@ -257,13 +258,13 @@ struct SidebarInsertionLine: View {
     }
 }
 
-/// Makes a row draggable and a drop target with an insertion line (Arc
-/// `SidebarCellDropFeedbackView`). Placement rules live in `SidebarStore.moveItem`.
+/// Makes a row draggable and a drop target (Arc `SidebarCellDropFeedbackView`).
+/// Where the drag will land is the list's to show: one line for the whole
+/// list (`SidebarDropLineView`), or this row's highlight for a drop into it.
+/// Placement rules live in `SidebarStore.moveItem`.
 struct SidebarDropRow<Content: View>: View {
     let entry: SidebarEntry
     let model: BrowserViewModel
-    /// The drag hovering this row, if any (from `dropState`).
-    let dropPosition: SidebarDropPosition?
     @Binding var draggedItemID: UUID?
     @Binding var dropState: SidebarDropState?
     @ViewBuilder let content: () -> Content
@@ -275,8 +276,6 @@ struct SidebarDropRow<Content: View>: View {
         content()
             // A geometry observer, not a GeometryReader view per row.
             .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
-            .overlay(alignment: .top) { insertionLine(.before) }
-            .overlay(alignment: .bottom) { insertionLine(.after) }
             .onDrag {
                 draggedItemID = entry.id
                 // On a split's pane chip the same drag can reorder the panes along the row.
@@ -296,15 +295,6 @@ struct SidebarDropRow<Content: View>: View {
                     dropState: $dropState
                 )
             )
-    }
-
-    @ViewBuilder
-    private func insertionLine(_ position: SidebarDropPosition) -> some View {
-        if dropPosition == position {
-            SidebarInsertionLine(axis: .horizontal)
-                .padding(.horizontal, 6)
-                .offset(y: position == .before ? -1 : 1)
-        }
     }
 }
 
@@ -385,7 +375,7 @@ struct SidebarRowDropDelegate: DropDelegate {
         case .easel:
             break
         }
-        return fraction < 0.5 ? .before : .after
+        return beside(carrying: [draggedItemID], fraction: fraction)
     }
 
     /// A drag of several rows (a selection): into a folder or a tab group
@@ -408,6 +398,17 @@ struct SidebarRowDropDelegate: DropDelegate {
         case .easel:
             break
         }
+        return beside(carrying: rows, fraction: fraction)
+    }
+
+    /// Beside the row: before it above its midpoint, after it below. Under
+    /// an open folder's or tab group's row the place is the first one inside
+    /// it, when the rows can go there: that is where the line is, between
+    /// the row and its first child. Nil when none of the rows has a place
+    /// here (`.forbidden`): no line is shown for a drop that would move nothing.
+    private func beside(carrying rows: [UUID], fraction: CGFloat) -> SidebarDropPosition? {
+        let store = model.store
+        if fraction >= 0.5, let first = model.firstShownChild(of: target), store.canDropEntries(rows, beside: first) { return .atStart }
         guard store.canDropEntries(rows, beside: target.id) else { return nil }
         return fraction < 0.5 ? .before : .after
     }
@@ -496,6 +497,11 @@ struct SidebarRowDropDelegate: DropDelegate {
                 let after = position == .after
                 if let selection { model.moveDraggedSelection(selection, relativeTo: target.id, after: after) }
                 else { model.moveItem(draggedItemID, relativeTo: target.id, after: after) }
+            case (.atStart, _):
+                // Before the first row inside: the same move as a drop on that row's upper half.
+                guard let first = model.firstShownChild(of: target) else { break }
+                if let selection { model.moveDraggedSelection(selection, relativeTo: first, after: false) }
+                else { model.moveItem(draggedItemID, relativeTo: first, after: false) }
             }
         }
         SidebarDropHaptics.dropped(moved: true)
@@ -513,10 +519,16 @@ struct SectionEndDropZone: View {
     @Binding var dropState: SidebarDropState?
     /// The mini sidebar's stand-in for the placeholder's words.
     var miniSymbol = "plus"
+    /// In a space's list: whether the section's end is the drag's aim, read
+    /// and written here. The list then draws the drop line itself, under the
+    /// section's last row (`SidebarDropLineView`), and this zone draws none.
+    var listAim: Binding<Bool>? = nil
 
-    @State private var isTargeted = false
+    @State private var isTargetedHere = false
     @Environment(\.isMiniSidebar) private var isMini
     @Environment(\.sidebarWindow) fileprivate var window
+
+    private var isTargeted: Bool { listAim?.wrappedValue ?? isTargetedHere }
 
     var body: some View {
         ZStack {
@@ -539,7 +551,7 @@ struct SectionEndDropZone: View {
                             .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
                             .foregroundStyle(isTargeted ? Color.accentColor : Color.secondary.opacity(0.5))
                     )
-            } else {
+            } else if listAim == nil {
                 Capsule()
                     .fill(isTargeted ? Color.accentColor : .clear)
                     .frame(height: 2)
@@ -550,7 +562,7 @@ struct SectionEndDropZone: View {
         .frame(maxWidth: .infinity, minHeight: placeholder == nil ? (draggedItemID == nil ? 0 : 10) : nil,
                maxHeight: placeholder == nil && draggedItemID == nil ? 0 : nil)
         .contentShape(Rectangle())
-        .onDrop(of: SidebarURLDropLoader.acceptedTypes, delegate: EndDropDelegate(zone: self, isTargeted: $isTargeted))
+        .onDrop(of: SidebarURLDropLoader.acceptedTypes, delegate: EndDropDelegate(zone: self, isTargeted: listAim ?? $isTargetedHere))
     }
 
     private struct EndDropDelegate: DropDelegate {
@@ -568,9 +580,19 @@ struct SectionEndDropZone: View {
         }
 
         func dropEntered(info: DropInfo) {
-            isTargeted = true
+            aim(info)
             zone.dropState = nil
             if draggedItem(info) != nil { SidebarDropHaptics.enteredSectionEnd() }
+        }
+
+        /// The zone is the drag's aim. In a space's list that is what puts the
+        /// drop line under the section's last row, so a drag the zone refuses
+        /// is not aimed here, and the aim is said again on every move: the
+        /// list's own drop area lets go of the drag as this zone takes it,
+        /// in whichever order AppKit tells the two.
+        private func aim(_ info: DropInfo) {
+            let targeted = zone.listAim == nil || !refuses(draggedItem(info))
+            if isTargeted != targeted { isTargeted = targeted }
         }
 
         /// Another profile's favorites take no drop (`asksBeforeProfileDrop`
@@ -586,6 +608,7 @@ struct SectionEndDropZone: View {
         }
 
         func dropUpdated(info: DropInfo) -> DropProposal? {
+            if zone.listAim != nil { aim(info) }
             if zone.draggedItemID == nil, !SidebarDragPayload.hasItem(info) {
                 return DropProposal(operation: SidebarURLDropLoader.hasLinks(info) ? .copy : .forbidden)
             }
