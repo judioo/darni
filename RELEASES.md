@@ -24,7 +24,7 @@ that adds the entry, so write it as the last commit before the release, with
 Merged since the last release and not yet in a build. The next release's entry takes these
 lines and this section starts empty again.
 
-## Darni 2026.1213.2564 — 2026-12-13
+## Darni 2026.1213.2565 — 2026-12-13
 
 **New**
 - Clear Browsing Data can also clear your Always use Reader sites. Settings › Profiles has a second
@@ -41,13 +41,13 @@ lines and this section starts empty again.
   as blog.example.com, is still a site of its own. The choices you made before are kept.
 
 **Privacy**
-- Darni now turns off a Chromium feature called Prewarm. It can load your search engine's page in
-  the background before you ask for it, with that site's cookies, to make the first search faster.
-  Darni's own suggestions never sent cookies.
+- Darni now also turns off, by name, a Chromium feature called Prewarm. In Chrome it can load your
+  search engine's page in the background before you search. Darni has none of the Chrome parts that
+  start it, and our network checks saw no such request.
 - A Chromium reporting service called Private Insights is now off. Chromium's test settings, which
   Darni's engine uses, had turned it on in every build since 2026-12-02, the first on Chromium 159.
   We ran that engine for 30 minutes with the service on, one page open, and watched its network
-  log. It made no request.
+  log. It made no request in that run.
 
 **Fixed**
 - Reader finds articles by itself. Darni now checks each page you open, so the Reader button shows
