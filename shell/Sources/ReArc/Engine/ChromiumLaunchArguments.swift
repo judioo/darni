@@ -129,6 +129,36 @@ enum ChromiumLaunchArguments {
     ///   longer stands between an extension and Chrome's splits, and an engine bump cannot
     ///   turn them on unnoticed (security, PRE-splits-in-tab-groups, 2026-12-03). An extension
     ///   can't see, make or end a Darni split. Nothing on disk changes.
+    /// - Security's rulings at the move to Chromium 160 (security/RULING-BUMP-160-first-inputs.md,
+    ///   2026-12-13; the inputs are docs/engine/BUMP-160-SECURITY-INPUTS.md). Each is off by
+    ///   default in Chromium and turned on for the Mac by 160's testing config, unless it says
+    ///   otherwise. Off, none of them starts; nothing on disk changes.
+    ///   - Process lifetime: `KeepAliveBrowserProcessAlive` (the browser process kept after the
+    ///     last window for a page's keepalive requests; the class of `TransientKeepAlivePolicy`)
+    ///     and `KeepNtpRendererAlive` (the renderer of Chrome's new tab page kept per profile).
+    ///   - `HashPrefixRealTimeLookupsOnIncognitoAndGuest`: Safe Browsing's real-time lookups for
+    ///     off-the-record profiles too, which in Darni are private windows and container spaces.
+    ///     An off-the-record session contacts no Google service it did not already (security's
+    ///     call of privacy over protection, for those sessions only); the Safe Browsing lists
+    ///     kept on the Mac go on protecting them.
+    ///   - `TopChromeWebUIPrerendering`: a toolbar of Chrome's own window built ahead of time for
+    ///     each profile (the class of `TopChromeWebUISharedRenderer` above, security DM-01).
+    ///   - `Prewarm` (on by default in Chromium, at 159 too) and its two new triggers,
+    ///     `PrewarmPageLoadAndTabSwitchAfterPaintTrigger` and
+    ///     `SearchEnginePrewarmDictionaryOnPreconnect`: the search engine's page, and its
+    ///     compression dictionary, loaded in the background with the profile's cookies before the
+    ///     person asks. Darni's own suggestions are asked without cookies; this would undo that.
+    ///     `Prewarm` may come off this list only if the egress audit of a build shows it makes no
+    ///     request.
+    ///   - `AutofillOnTypingIgnoresAutocompleteOff`: autofill suggestions in a field the site
+    ///     marked `autocomplete=off` (one-time codes, card codes). Darni keeps 159's behaviour.
+    ///   - `AutofillShowGmailOtpSuggestions` and `AutofillOtpCoordinator`: one-time codes read from
+    ///     Gmail, a Google-account data path. `SiteTokenProviderEnabled`: a component that mints
+    ///     OAuth tokens for sites. Darni has no Google sign-in; the off list is the guard, not that.
+    ///   - `PrivateInsightsFeature` (on by default on the Mac at 160; off by default at 159, where
+    ///     the testing config turned it on, so it ran in Darni from the first 159 build),
+    ///     `PrivateInsightsUploadTaskPipeline` and `PrivateInsightsStorageAccess`: a service that
+    ///     uploads on a ten-minute timer.
     /// - The engine's AI features, `noAIEngineFeatureNames` (security NA-01).
     static let disabledEngineFeatureNames: [String] = ["SafeBrowsingLocalListsUseSBv5", "LazyBrowserInterfaceBroker", "PreemptiveSodaDownload",
                                                        "RemoveOldDownloadsFromHistory", "TriggerNetworkDataMigration",
@@ -136,7 +166,16 @@ enum ChromiumLaunchArguments {
                                                        "RemoteActorCredentialSharing", "RemoteActorCredentialSharingSearch",
                                                        "ContextHub", "AutofillAmbientAutofill", "MainNodeAnnotations",
                                                        "ScheduledRestart", "GlicHotkeyLocalScope", "TransientKeepAlivePolicy",
-                                                       "ApiTabsSplitView"]
+                                                       "ApiTabsSplitView",
+                                                       "KeepAliveBrowserProcessAlive", "KeepNtpRendererAlive",
+                                                       "HashPrefixRealTimeLookupsOnIncognitoAndGuest", "TopChromeWebUIPrerendering",
+                                                       "Prewarm", "PrewarmPageLoadAndTabSwitchAfterPaintTrigger",
+                                                       "SearchEnginePrewarmDictionaryOnPreconnect",
+                                                       "AutofillOnTypingIgnoresAutocompleteOff",
+                                                       "AutofillShowGmailOtpSuggestions", "AutofillOtpCoordinator",
+                                                       "SiteTokenProviderEnabled",
+                                                       "PrivateInsightsFeature", "PrivateInsightsUploadTaskPipeline",
+                                                       "PrivateInsightsStorageAccess"]
         + noAIEngineFeatureNames
     /// Darni ships no AI, so every launch, shipped or not, turns off the engine's AI features:
     /// the list and the ruling are security's, `security/NA-01-no-ai-engine-features.md`
@@ -144,12 +183,15 @@ enum ChromiumLaunchArguments {
     /// - the built-in AI web APIs (Prompt, Summarizer, Writer, Rewriter, Proofreader, Embeddings,
     ///   Translator, Language Detector). Translator would make the engine download its models at
     ///   a page's request, whatever the on-device AI setting;
-    /// - model execution, its logging and the on-device model's background download and metrics;
-    ///   the passage embedder, page classification and annotated page content;
+    /// - model execution, its logging and the on-device model's metrics; the passage embedder,
+    ///   page classification and annotated page content. (`OnDeviceModelBackgroundDownload` was
+    ///   here until Chromium 160, which removed the feature and the proactive download it gated;
+    ///   `check-no-ai-components` shows on each build that no on-device model is registered.)
     /// - the omnibox's on-device providers (Darni doesn't use Chromium's omnibox) and the
     ///   permission prediction models;
-    /// - Gemini in Chrome (`Glic*`, `PdfGlicSummarize`), Compose, contextual tasks and cueing,
-    ///   Indigo, Lens, the New Tab page's composebox and wallpaper search;
+    /// - Gemini in Chrome (`Glic*`, `PdfGlicSummarize`), Compose ("Help me write": its switch is
+    ///   `ComposeEligible` since Chromium 160, which removed `Compose`), contextual tasks and
+    ///   cueing, Indigo, Lens, the New Tab page's composebox and wallpaper search;
     /// - AI Mode: `AimEnabled` and `AimUrlNavigationFetchEnabled` above, and its server
     ///   eligibility requests and third-party entry point;
     /// - Safe Browsing's scam detection by a server model and by image embeddings. Darni's Safe
@@ -178,6 +220,13 @@ enum ChromiumLaunchArguments {
     ///   request nobody asked for. Off, the page is an error page and makes no request (seen
     ///   headless on 159.0.8154.59; security NA-01, 12-05 next-nightly review). The shell refuses
     ///   the host as well (`NavigationURLPolicy.refusedAIWebUIHosts`).
+    /// - From the move to Chromium 160 (security/RULING-BUMP-160-first-inputs.md, 2026-12-13):
+    ///   `DevToolsUseGcaApi` (on in 160's testing config: DevTools' AI assistance through
+    ///   Gemini Code Assist) and `AutofillAiWalletPrivatePasses` (Autofill AI's Google Wallet
+    ///   passes). The second has a default by country since 160: "off in the countries Wallet does
+    ///   not serve", and Darni has no variations seed, so no country, so it was on.
+    ///   `engine/scripts/list_country_features.py` prints every feature of that kind and its
+    ///   state with no country known; security rules on each at a pin.
     /// Several of these are on in the testing config Darni applies; `--disable-features` wins
     /// over it. `OptimizationHints` stays on: off, it takes the optimization guide's model
     /// services away, the client-side phishing model's plumbing among them. Nothing here writes
@@ -187,12 +236,12 @@ enum ChromiumLaunchArguments {
     static let noAIEngineFeatureNames: [String] = [
         "AIPromptAPI", "AIPromptAPIMultimodalInput", "AISummarizationAPI", "AIWriterAPI", "AIRewriterAPI",
         "AIProofreadingAPI", "AIEmbeddingsAPI", "TranslationAPI", "LanguageDetectionAPI",
-        "OptimizationGuideModelExecution", "ModelQualityLogging", "OnDeviceModelBackgroundDownload",
+        "OptimizationGuideModelExecution", "ModelQualityLogging",
         "LogOnDeviceMetricsOnStartup", "PrivateAi", "PassageEmbedder", "OnDeviceCategoryClassifier",
         "AnnotatedPageContentExtraction", "OmniboxOnDeviceTailModel",
         "OmniboxOnDeviceHeadProviderNonIncognito", "OmniboxOnDeviceHeadProviderIncognito",
         "PermissionOnDeviceGeolocationPredictions", "PermissionOnDeviceNotificationPredictions", "PermissionsAIv4",
-        "Glic", "GlicActor", "GlicActorUi", "Compose", "ContextualTasks", "ContextualTasksContext", "ContextualCueingV2",
+        "Glic", "GlicActor", "GlicActorUi", "ComposeEligible", "ContextualTasks", "ContextualTasksContext", "ContextualCueingV2",
         "Indigo", "IndigoComponent", "LensOverlay",
         "AimEnabled", "AimUrlNavigationFetchEnabled", "AimServerEligibilityEnabled",
         "AimServerRequestOnStartupEnabled", "AimServerRequestOnIdentityChangeEnabled", "Aim3pEntrypoint",
@@ -202,6 +251,7 @@ enum ChromiumLaunchArguments {
         "ApiGlicPrivate", "ApiContextualTasksPrivate", "ApiContextualTasksPrivateAba",
         "SkillsEnabled", "GoogleSearchAiModeWorkspace", "ContextualTasksRearchitecture",
         "ContextualTasksSidePanel",
+        "DevToolsUseGcaApi", "AutofillAiWalletPrivatePasses",
     ]
     /// What a shipped bundle passes: `disabledEngineFeatures(isShipped: true)`.
     static let disabledEngineFeatures = disabledEngineFeatures(isShipped: true)

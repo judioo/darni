@@ -156,6 +156,20 @@ class ReadersSeeEveryNameTests(unittest.TestCase):
         self.assertLessEqual(int(floor.group(1)), found + len(self.bridge_names_or_zero()))
         self.assertGreaterEqual(int(floor.group(1)), 60)
 
+    def test_release_lists_the_features_with_a_default_by_country(self):
+        """Security's condition at the 160 pin: each release prints them, and a new one that is
+        on with no country stops it."""
+        release = RELEASE.read_text()
+        self.assertRegex(release, r"list_country_features\.py[^\n]*--src[^\n]*\\\n[^\n]*--framework[^\n]*\\\n[^\n]*--fail-on-new")
+        reviewed = HERE.parents[1] / "docs/engine/NA-01/country-features.tsv"
+        self.assertTrue(reviewed.is_file(), "the reviewed list release.sh names")
+        rows = [line.split("\t") for line in reviewed.read_text().splitlines() if line and not line.startswith("#")]
+        self.assertGreaterEqual(len(rows), 7)
+        off = set(disabled.off_names(self.text))
+        running = [row[0] for row in rows if row[3].startswith("ON") and row[0] not in off]
+        self.assertEqual(running, [], "a feature that is on with no country known and not on Darni's off lists")
+        self.assertIn("AutofillAiWalletPrivatePasses", off)
+
     @staticmethod
     def bridge_names_or_zero():
         bridge = names.SRC / "chrome/browser/rearc_bridge/rearc_engine_abi.mm"
