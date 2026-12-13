@@ -30,6 +30,10 @@ _spec = importlib.util.spec_from_file_location("engine_probe", ENGINE.parent / "
 engine_probe = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(engine_probe)
 QA_NAME = "c-abi"
+# The net-log reading of the Autofill server check (security EG-02) and its DNS probe signs (EG-03).
+_spec = importlib.util.spec_from_file_location("check_autofill_server_egress", ENGINE.parent / "shell/scripts/check-autofill-server-egress.py")
+autofill_egress = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(autofill_egress)
 # The harness tests the bridge as built, so its launches carry its own feature lists
 # (merge_disabled_features), not a shipped Darni's (pinned in test_engine_probe.py).
 ENGINE_LISTS_REASON = "C ABI harness: the bridge as built, with the harness's own feature lists"
@@ -393,6 +397,9 @@ class Fixture(BaseHTTPRequestHandler):
                     field("zip", "postal-code", 160) + field("email", "email", 210) + b'</form>'
                     b'<form id="c" action="/welcome" method="get">' + field("ccname", "cc-name", 300) +
                     field("ccnum", "cc-number", 350) + field("ccexp", "cc-exp", 400) + b'</form>')
+            mime = "text/html"
+        elif self.path == "/autofill-local":
+            body = AUTOFILL_LOCAL_PAGE
             mime = "text/html"
         elif self.path == "/ext":
             body = b"<!doctype html><title>ext</title><p>extension fixture page"
@@ -1642,6 +1649,171 @@ def check_no_suggest(text, netlog, requests):
           f"{control.group(4)} PASS", flush=True)
 
 
+# ---- autofill_local and no_dns_probe: a shipped Darni's lists on the bridge's own tabs ----------
+# Security EG-02 and EG-03 (security/RC-2026.1214-160-nightly.md, 2026-12-13).
+AUTOFILL_SERVER_FEATURE = autofill_egress.FEATURE
+# Two forms with no autocomplete attribute: the field types come from Chromium's local rules
+# reading the labels and names. values() is what c_abi_autofill_local_host.mm asks.
+AUTOFILL_LOCAL_PAGE = b"""<!doctype html><meta charset=utf-8><title>autofill-local</title><body>
+<form id="a" action="/welcome" method="get">
+<p><label for="fullname">Full name</label> <input id="fullname" name="fullname"></p>
+<p><label for="address1">Street address</label> <input id="address1" name="address1"></p>
+<p><label for="city">City</label> <input id="city" name="city"></p>
+<p><label for="zip">ZIP code</label> <input id="zip" name="zip"></p>
+<p><label for="email">Email</label> <input id="email" name="email"></p>
+</form>
+<form id="c" action="/welcome" method="get">
+<p><label for="ccname">Name on card</label> <input id="ccname" name="ccname"></p>
+<p><label for="ccnum">Card number</label> <input id="ccnum" name="ccnum"></p>
+<p><label for="ccexp">Expiry date (MM/YY)</label> <input id="ccexp" name="ccexp"></p>
+</form>
+<script>
+function joined(id) { return [...document.querySelectorAll('#' + id + ' input')].map(i => i.value).join('|'); }
+function values() {
+  return {address: joined('a'), card: joined('c'),
+          addressFilled: !!document.getElementById('city').value, cardFilled: !!document.getElementById('ccnum').value,
+          autofilled: document.querySelectorAll('#a input:-webkit-autofill').length};
+}
+function focusField(id) { const field = document.getElementById(id); field.focus(); return {focused: document.activeElement === field}; }
+function submitAddress() { setTimeout(() => document.getElementById('a').requestSubmit(), 0); return {submitted: true}; }
+</script></body>"""
+# What a person saves in Settings: chrome://settings' own autofillPrivate, as c_abi_autofill_host.mm.
+AUTOFILL_SEED_JS = """(async () => {
+  const wait = async (ready, what) => {
+    for (let i = 0; i < 100; ++i) { if (await ready()) return; await new Promise(r => setTimeout(r, 100)); }
+    throw Error('timeout: ' + what);
+  };
+  await chrome.autofillPrivate.saveAddress({fields: [
+    {type: 'NAME_FULL', value: 'Rearc Tester'}, {type: 'ADDRESS_HOME_STREET_ADDRESS', value: '1 Test Way'},
+    {type: 'ADDRESS_HOME_CITY', value: 'Testville'}, {type: 'ADDRESS_HOME_STATE', value: 'CA'},
+    {type: 'ADDRESS_HOME_ZIP', value: '94043'}, {type: 'ADDRESS_HOME_COUNTRY', value: 'US'},
+    {type: 'EMAIL_ADDRESS', value: 'tester@example.com'}]});
+  await chrome.autofillPrivate.saveCreditCard({name: 'Rearc Tester', cardNumber: '4111111111111111',
+                                               expirationMonth: '12', expirationYear: '2031'});
+  await wait(async () => (await chrome.autofillPrivate.getAddressList()).length === 1
+                         && (await chrome.autofillPrivate.getCreditCardList()).length === 1, 'saved');
+  return 'seeded';
+})()"""
+
+
+def shipped_list_switches(drop_disabled=(), add_disabled=()):
+    """--enable-features and --disable-features as the shell passes them to ReArcEngineRun (the
+    bridge adds its own two to the first), for the kinds that test a shipped Darni's lists.
+    drop_disabled: what a control phase leaves on (each must be in the off list)."""
+    enabled, disabled = engine_probe.launch_features.shell_feature_lists(engine_probe.launch_features.load())
+    missing = [name for name in drop_disabled if name not in disabled]
+    assert not missing, f"not in the shell's off list, so a control cannot leave them on: {missing}"
+    off = [name for name in disabled if name not in drop_disabled] + [name for name in add_disabled if name not in disabled]
+    return ["--enable-features=" + ",".join(enabled), "--disable-features=" + ",".join(off)]
+
+
+def seed_autofill_profile(profile, workspace):
+    """autofill_local: an address and a card in `profile` before the host starts, saved as a person
+    saves them, through chrome://settings' own autofillPrivate. The host cannot do it: a release
+    engine drops the debugging port (ReArcEngineRun) and the bridge evaluates no script in a
+    WebUI page. So the out dir's own Chromium does, headless, on the kind's profile, with a
+    shipped Darni's lists: a second QA copy (the first one's executable is the host), through
+    the launcher. It opens chrome://settings only, so it asks for no name."""
+    spec = importlib.util.spec_from_file_location("check_no_ai_components", ENGINE.parent / "shell/scripts/release/check-no-ai-components.py")
+    devtools = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(devtools)
+    folder = workspace / "autofill-local-seed"
+    copy = engine_probe.qa_copy(OUT / "Chromium.app", folder, QA_NAME)
+    quiet_local_state(profile)
+    process = subprocess.Popen(
+        engine_probe.command(copy, profile, ["--headless=new", "--no-first-run", "--remote-debugging-port=0",
+                                             NO_OUTSIDE_NETWORK[-1], "about:blank"]),
+        env=engine_probe.environment(folder), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        port_file = profile / "DevToolsActivePort"
+        deadline = time.time() + 30
+        while not (port_file.is_file() and len(port_file.read_text().split()) >= 2):
+            assert process.poll() is None and time.time() < deadline, "autofill_local: the seeding engine did not start"
+            time.sleep(0.1)
+        port, path = port_file.read_text().split()[:2]
+        tools = devtools.DevTools(f"ws://127.0.0.1:{port}{path}")
+        seeded = tools.evaluate_in("chrome://settings/", AUTOFILL_SEED_JS, 3)
+        assert seeded == "seeded", f"autofill_local: the address and the card were not saved: {seeded}"
+    finally:
+        # A terminate is Chromium's ordinary quit: what was saved is written before it leaves.
+        process.terminate()
+        try:
+            process.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+        engine_probe.cleanup(folder)
+    with contextlib.closing(sqlite3.connect(f"file:{profile / 'Default/Web Data'}?mode=ro", uri=True)) as db:
+        saved = (db.execute("SELECT count(*) FROM addresses").fetchone()[0], db.execute("SELECT count(*) FROM credit_cards").fetchone()[0])
+    assert saved == (1, 1), f"autofill_local: the profile holds {saved[0]} address(es) and {saved[1]} card(s) after the seeding, not one of each"
+    # The seeding engine's port file must not be taken for the host's.
+    (profile / "DevToolsActivePort").unlink(missing_ok=True)
+    print("autofill_local: an address and a card saved through chrome://settings (autofillPrivate) before the host", flush=True)
+
+
+def read_netlog(path):
+    """(constants, events) of a net log, whole or cut short."""
+    text = path.read_text(errors="replace")
+    try:
+        log = json.loads(text)
+    except ValueError:
+        log = cut_netlog(text)
+    assert log, f"the net log can't be read: {path}"
+    return log["constants"], log["events"]
+
+
+def check_autofill_local(phase, text, netlog):
+    """c_abi_autofill_local_host.mm filled an address form and a card form from the saved data and
+    submitted the address form. Phase 0, a shipped Darni's lists: the net log holds no request to
+    Google's Autofill server. Phase 1, the control with AutofillServerCommunication left on: the
+    queries and the uploads after the submit are there, failed at the name lookup, so the first
+    result means something."""
+    assert "AUTOFILL_LOCAL PASS" in text, "the host did not finish"
+    constants, events = read_netlog(netlog)
+    off = re.search(r"--disable-features=(\S*)", str(constants.get("clientInfo", {}).get("command_line", "")))
+    off_names = off.group(1).split(",") if off else []
+    requests = autofill_egress.autofill_server_requests(constants, events)
+    raw = netlog.read_text(errors="replace").count(autofill_egress.SERVER_HOST)
+    by_annotation = {name: [r for r in requests if r["annotation"] == name] for name in autofill_egress.ANNOTATIONS}
+    counts = ", ".join(f"{len(found)} {name}" for name, found in by_annotation.items())
+    if phase == 0:
+        assert AUTOFILL_SERVER_FEATURE in off_names, f"the launch does not turn {AUTOFILL_SERVER_FEATURE} off: {off_names}"
+        assert not requests and not raw, f"autofill_local: the engine asked the Autofill server with the feature off: {requests[:5]}"
+        print(f"autofill_local: with a shipped Darni's off list, {AUTOFILL_SERVER_FEATURE} in it, the address and the card were "
+              f"filled from the Mac's own data, the form was submitted, and the net log holds no request to "
+              f"{autofill_egress.SERVER_HOST} ({counts}) PASS", flush=True)
+        return
+    assert AUTOFILL_SERVER_FEATURE not in off_names, "the control launch still turns the feature off"
+    queries = by_annotation["autofill_query"]
+    assert queries, "autofill_local: the control made no query to the Autofill server: the check cannot tell on from off"
+    assert by_annotation["autofill_upload"], ("autofill_local: the control uploaded nothing after the submit: the check cannot "
+                                              "tell an upload that is off from one that never happens")
+    not_refused = [r for r in requests if autofill_egress.SERVER_HOST not in r["url"] or r["error"] != -105]
+    assert not not_refused, f"autofill_local: a request of the control did not fail at the name lookup: {not_refused[:5]}"
+    print(f"autofill_local: control, the same run with {AUTOFILL_SERVER_FEATURE} left on: the bridge's tab asked "
+          f"{autofill_egress.SERVER_HOST} ({counts}; the uploads follow the submit), every one failed with "
+          f"ERR_NAME_NOT_RESOLVED; the fill was the same PASS", flush=True)
+
+
+def check_no_dns_probe(text, netlog):
+    """c_abi_no_dns_probe_host.mm failed three loads on names the resolver rules refuse (a page,
+    its reload, a new tab) and waited after each. The net log must show those failures and
+    nothing of Chromium's DNS probe: no lookup or DNS query for google.com, no DNS query at all,
+    no socket to port 53 or to Google's resolvers (security EG-03)."""
+    assert "NO_DNS_PROBE PASS" in text, "the host did not finish"
+    constants, events = read_netlog(netlog)
+    refused = [r for r in autofill_egress.url_requests(constants, events) if "darni-no-such-host.test" in r["url"]]
+    failed = [r for r in refused if r["error"] == -105]
+    assert len(failed) >= 3 and len(failed) == len(refused), f"no_dns_probe: the refused loads are not all in the net log: {refused}"
+    assert "NO_DNS_PROBE 3 error page(s) committed" in text, "the host did not see three error pages"
+    signs = autofill_egress.dns_probe_signs(constants, events)
+    assert not signs, f"no_dns_probe: a bridge tab ran Chromium's DNS probe, or a name was asked outside the rules: {signs}"
+    print(f"no_dns_probe: three error pages in bridge tabs (a page, its reload, a new tab), each followed by five seconds; "
+          f"the net log has their {len(failed)} requests, every one failed with ERR_NAME_NOT_RESOLVED, and no lookup or DNS "
+          f"query for {autofill_egress.DNS_PROBE_NAME}, no DNS query at all, no socket to port 53 or to "
+          f"{' or '.join(autofill_egress.DNS_PROBE_SERVERS)} PASS", flush=True)
+
+
 def cut_netlog(text):
     """The constants and the whole events of a net log that does not parse because its end is
     missing; None when its first line is not the constants."""
@@ -1904,7 +2076,7 @@ def main():
     if lsof:
         lsof.thread.start()
     try:
-        for kind in (sys.argv[1:] or ("launch", "devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "history", "danger", "discard", "passwords", "context", "permissions", "files", "dialogs", "helpers", "find", "downloads", "webui", "migration", "shutdown", "shutdown_veto", "fast_quit", "core", "services", "urls", "eval", "scheme_return", "profiles", "containers", "identity", "zoom", "messages", "branding", "theme", "display_capture", "dark_mode", "freeze", "freeze_now", "local_passkeys", "native_messaging", "safe_browsing_state", "old_downloads", "initial_preferences", "external_extensions", "otr_actions", "otr_visibility", "boost_markers", "debugger_sessions", "agent_compat", "extension_tab_groups", "pending_address", "no_ipv6_probe", "no_suggest", "site_data")):
+        for kind in (sys.argv[1:] or ("launch", "devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "history", "danger", "discard", "passwords", "context", "permissions", "files", "dialogs", "helpers", "find", "downloads", "webui", "migration", "shutdown", "shutdown_veto", "fast_quit", "core", "services", "urls", "eval", "scheme_return", "profiles", "containers", "identity", "zoom", "messages", "branding", "theme", "display_capture", "dark_mode", "freeze", "freeze_now", "local_passkeys", "native_messaging", "safe_browsing_state", "old_downloads", "initial_preferences", "external_extensions", "otr_actions", "otr_visibility", "boost_markers", "debugger_sessions", "agent_compat", "extension_tab_groups", "pending_address", "no_ipv6_probe", "no_suggest", "site_data", "autofill_local", "no_dns_probe")):
             if lsof:
                 lsof.kind = kind
             ran_kinds.append(kind)
@@ -1969,7 +2141,7 @@ def main():
                 if kind == "drops":
                     (files / "pixel.png").write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(b"\0\x11\x22\x33")) + chunk(b"IEND", b""))
                 env["REARC_FILES_DIR"] = str(files)
-            if kind in ("autofill", "save", "interstitials"):
+            if kind in ("autofill", "save", "interstitials", "autofill_local"):
                 https, spki = https_fixture(workspace)
                 env["REARC_TEST_HTTPS_PORT"] = str(https.server_port)
                 env["REARC_TEST_SPKI"] = spki
@@ -1992,6 +2164,9 @@ def main():
                 # A release engine ends ReArcEngineShutdown in Chromium's teardown watchdog after
                 # this host's calls (seen 2026-12-05, three runs): the host leaves without it.
                 env["REARC_NO_SUGGEST_SKIP_SHUTDOWN"] = "1"
+            if kind == "autofill_local" and drops_test_switches(OUT):
+                # The same watchdog after this host's steps (seen 2026-12-13, Chromium 160).
+                env["REARC_AUTOFILL_LOCAL_SKIP_SHUTDOWN"] = "1"
             if kind == "agent_compat":
                 # What an agent extension can do with Darni's windows (agent integration step 1).
                 # REARC_AGENT_VARIANT=openai: the calls of OpenAI's ChatGPT extension instead of Claude's.
@@ -2060,7 +2235,7 @@ def main():
                     (folder / f"{name}.json").write_text(json.dumps({
                         "name": name, "description": "Darni engine test, never launched", "path": "/usr/bin/false",
                         "type": "stdio", "allowed_origins": ["chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/"]}))
-            phases = range(4) if kind == "no_ipv6_probe" else range(4) if kind == "devtools" else range(3) if kind == "shutdown" else range(2) if kind in ("fast_quit", "discard", "profiles", "containers", "zoom", "migration", "leak", "old_downloads") else range(1)
+            phases = range(4) if kind == "no_ipv6_probe" else range(4) if kind == "devtools" else range(3) if kind == "shutdown" else range(2) if kind in ("fast_quit", "discard", "profiles", "containers", "zoom", "migration", "leak", "old_downloads", "autofill_local") else range(1)
             for phase in phases:
                 # The route guard again before each later phase: a route can appear mid-kind.
                 if phase and (route := ipv6_probe_route()):
@@ -2078,18 +2253,23 @@ def main():
                     env["REARC_FAST_QUIT_MODE"] = str(phase)
                     # Security PIN-159 addendum 5: a debug engine gets 10 s; the 1 s bound counts on release only.
                     env["REARC_FAST_QUIT_BOUND_MS"] = "1000" if drops_test_switches(OUT) else "10000"
+                elif kind == "autofill_local":
+                    # The two phases differ in the launch's off list only (below). The address and
+                    # the card are saved before the first one.
+                    if not phase:
+                        seed_autofill_profile(profile, workspace)
                 elif phase and kind != "discard":
                     env["REARC_CONTAINER_SECOND" if kind == "containers" else "REARC_MIGRATION_SECOND" if kind == "migration" else "REARC_PROFILE_SECOND" if kind == "profiles" else "REARC_LEAK_SECOND" if kind == "leak" else "REARC_OLD_DOWNLOADS_SECOND" if kind == "old_downloads" else "REARC_ZOOM_SECOND"] = "1"
                 if kind == "old_downloads" and phase:
                     seed_old_downloads(profile / "Default/History", workspace / "old-downloads")
                 if kind == "migration" and phase:
                     (profile / "alias").symlink_to("Default", target_is_directory=True)
-                suffix = "-disabled" if kind == "discard" and phase else f"-mode{phase}" if kind in ("shutdown", "devtools", "no_ipv6_probe") else '-reopen' if phase else ''
+                suffix = "-disabled" if kind == "discard" and phase else "-control" if kind == "autofill_local" and phase else f"-mode{phase}" if kind in ("shutdown", "devtools", "no_ipv6_probe") else '-reopen' if phase else ''
                 log = ENGINE / f"runtime-abi-{kind}{suffix}.log"
                 netlog = workspace / f"netlog-{kind}{suffix}.json"
                 quiet_local_state(profile)
                 with log.open("wb") as output:
-                    result = subprocess.run(host_command(app, profile, timeout=scaled_timeout("300" if kind in ("freeze", "freeze_now") else "120" if kind in ("devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "helpers", "webui", "urls", "profiles", "migration", "dialogs", "files", "permissions", "context", "passwords", "display_capture", "dark_mode", "otr_actions", "otr_visibility", "boost_markers", "debugger_sessions", "agent_compat", "extension_tab_groups", "pending_address", "no_suggest", "site_data") else "45"), switches=[
+                    result = subprocess.run(host_command(app, profile, timeout=scaled_timeout("300" if kind in ("freeze", "freeze_now") else "120" if kind in ("devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "helpers", "webui", "urls", "profiles", "migration", "dialogs", "files", "permissions", "context", "passwords", "display_capture", "dark_mode", "otr_actions", "otr_visibility", "boost_markers", "debugger_sessions", "agent_compat", "extension_tab_groups", "pending_address", "no_suggest", "site_data", "autofill_local", "no_dns_probe") else "45"), switches=[
                         f"--log-net-log={netlog}",
                         "--enable-logging=stderr",  # so an ignored test switch shows in the log (below)
                         # Chromium's "Your profile could not be opened correctly" is a modal alert on
@@ -2102,7 +2282,7 @@ def main():
                         *(["--process-per-site", *(["--disable-features=WebContentsDiscard"] if phase else [])] if kind == "discard" else []),
                         *(["--safebrowsing-manual-download-blacklist=" + hashlib.sha256(b"a" * 65536).hexdigest()] if kind == "danger" else []),
                         *(["--remote-debugging-port=0", "--enable-logging=stderr", "--vmodule=close_controller=1,rearc_keep_alive=1,keep_alive_registry=1,devtools_ui_bindings=1"] if kind in ("display_capture", "devtools", "webui", "helpers", "permissions", "passwords", "fullscreen", "pip", "extensions", "autofill", "leak", "save", "interstitials") else []),
-                        *(["--disable-backgrounding-occluded-windows"] if kind in ("freeze", "freeze_now", "display_capture", "dark_mode", "theme", "devtools", "helpers", "permissions", "passwords", "fullscreen", "pip", "pip_embedded", "perf", "extensions", "otr_actions", "otr_visibility", "boost_markers", "debugger_sessions", "agent_compat", "extension_tab_groups", "pending_address", "autofill", "leak", "save", "interstitials", "site_data") else []),
+                        *(["--disable-backgrounding-occluded-windows"] if kind in ("freeze", "freeze_now", "display_capture", "dark_mode", "theme", "devtools", "helpers", "permissions", "passwords", "fullscreen", "pip", "pip_embedded", "perf", "extensions", "otr_actions", "otr_visibility", "boost_markers", "debugger_sessions", "agent_compat", "extension_tab_groups", "pending_address", "autofill", "leak", "save", "interstitials", "site_data", "autofill_local", "no_dns_probe") else []),
                         *(["--use-fake-device-for-media-stream"] if kind == "permissions" else []),
                         # Chromium's own parameters: a tab hidden a second ago may be frozen (a release
                         # keeps five minutes). The sound of the page that must not be frozen goes to a
@@ -2136,6 +2316,15 @@ def main():
                         # shows suggestions only for a focused view (test switch only).
                         *(["--ignore-certificate-errors-spki-list=" + env["REARC_TEST_SPKI"],
                            "--disable-features=RWHVMacHasFocusReturnsFalseForNonKeyWindow"] if kind in ("autofill", "save") else []),
+                        # A shipped Darni's own feature lists (the harness's other kinds run the bridge
+                        # as built). autofill_local: its control phase leaves the Autofill server on;
+                        # the focus feature is off as in the self-test's launch, since the window is
+                        # never key. no_dns_probe: the lists as they are.
+                        *(["--ignore-certificate-errors-spki-list=" + env["REARC_TEST_SPKI"],
+                           *shipped_list_switches(drop_disabled=[AUTOFILL_SERVER_FEATURE] if phase else [],
+                                                  add_disabled=["RWHVMacHasFocusReturnsFalseForNonKeyWindow"])]
+                          if kind == "autofill_local" else []),
+                        *(shipped_list_switches() if kind == "no_dns_probe" else []),
                         # Test-only memory ClientCertStore (debug builds only, also
                         # requires the mock keychain); no Keychain identity lookup.
                         *(["--ignore-certificate-errors-spki-list=" + env["REARC_TEST_SPKI"],
@@ -2186,7 +2375,8 @@ def main():
                     cached = sum(1 for path, _ in Fixture.site_data_requests if path == "/sd-cached")
                     print(f"site_data: {len(Fixture.site_data_requests)} fixture request(s), all the pages' own "
                           f"({cached} of the numbered file); no request of the engine's own PASS", flush=True)
-                if (env.get("REARC_OTR_SKIP_SHUTDOWN") or env.get("REARC_NO_SUGGEST_SKIP_SHUTDOWN")) and not wait_for_netlog(netlog):
+                if (env.get("REARC_OTR_SKIP_SHUTDOWN") or env.get("REARC_NO_SUGGEST_SKIP_SHUTDOWN")
+                        or env.get("REARC_AUTOFILL_LOCAL_SKIP_SHUTDOWN")) and not wait_for_netlog(netlog):
                     print(f"{kind}: the net log was not finished within 10 s; its whole events are audited", flush=True)
                 outside = audit_netlog(netlog, f"{kind}{suffix}")
                 # no_ipv6_probe phases 1 to 3 show the probe on purpose (checked below): the usual rule.
@@ -2198,6 +2388,10 @@ def main():
                     check_no_ipv6_probe(phase, log.read_text(errors="replace"), netlog)
                 if kind == "no_suggest":
                     check_no_suggest(log.read_text(errors="replace"), netlog, list(Fixture.suggest_requests))
+                if kind == "autofill_local":
+                    check_autofill_local(phase, log.read_text(errors="replace"), netlog)
+                if kind == "no_dns_probe":
+                    check_no_dns_probe(log.read_text(errors="replace"), netlog)
                 if kind == "fast_quit":
                     check_fast_quit_left_nothing(workspace, profile, quit_at)
                 if kind == "leak":

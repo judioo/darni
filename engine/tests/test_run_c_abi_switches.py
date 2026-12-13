@@ -7,6 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import tempfile  # noqa: E402
 import json  # noqa: E402
 from run_c_abi import ignored_test_switches, outside_connects, refuse_offline_unsafe_host, wait_for_netlog  # noqa: E402
+import run_c_abi  # noqa: E402
 
 
 class IgnoredTestSwitchTests(unittest.TestCase):
@@ -118,6 +119,118 @@ class OfflineUnsafeHostTests(unittest.TestCase):
     def test_a_debug_engine_keeps_the_switches(self):
         out = self.out_dir("is_debug = true\n")
         refuse_offline_unsafe_host("launch", "int main() {}", out)
+
+
+class ShippedListKindsTests(unittest.TestCase):
+    """autofill_local and no_dns_probe (security EG-02, EG-03, 2026-12-13): the two kinds that start
+    the bridge with a shipped Darni's feature lists, and what the runner reads in their net logs."""
+    TYPES = {name: number for number, name in enumerate((
+        "REQUEST_ALIVE", "URL_REQUEST_START_JOB", "HOST_RESOLVER_MANAGER_JOB", "DNS_TRANSACTION", "UDP_CONNECT", "OTHER"), 1)}
+    FEATURE = "AutofillServerCommunication"
+    QUERY = "https://content-autofill.googleapis.com/v1/pages/ChRD?alt=proto"
+    VOTE = "https://content-autofill.googleapis.com/v1/forms:vote?alt=proto"
+
+    def request(self, source, url, annotation, error=None):
+        number = str(run_c_abi.annotation_hash(annotation))
+        events = [(source, "REQUEST_ALIVE", {"url": url, "traffic_annotation": number})]
+        return events + ([(source, "URL_REQUEST_START_JOB", {"url": url, "net_error": error})] if error is not None else [])
+
+    def log(self, events, off=("AimEnabled", "AutofillServerCommunication"), cut=False):
+        constants = {"logEventTypes": self.TYPES, "clientInfo": {"command_line": "Chromium --disable-features=" + ",".join(off) + " --x"}}
+        lines = ['{"constants":' + json.dumps(constants) + ",", '"events": [']
+        body = [json.dumps({"params": params, "phase": 0, "source": {"id": source, "type": 1}, "time": "1", "type": self.TYPES[name]})
+                for source, name, params in events]
+        text = "\n".join(lines + [b + "," for b in body[:-1]] + [body[-1] + "]"]) + ("\n" if cut else ',\n"polledData": {}}\n')
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        path = Path(temp.name) / "netlog.json"
+        path.write_text(text)
+        return path
+
+    def page(self):
+        return self.request(1, "https://127.0.0.1:5000/autofill-local", "navigation_url_loader")
+
+    def test_the_lists_are_the_shells_and_a_control_leaves_one_on(self):
+        launch_features = run_c_abi.engine_probe.launch_features
+        enabled, disabled = launch_features.shell_feature_lists(launch_features.load())
+        self.assertIn(self.FEATURE, disabled)
+        self.assertEqual(run_c_abi.shipped_list_switches(),
+                         ["--enable-features=" + ",".join(enabled), "--disable-features=" + ",".join(disabled)])
+        control = run_c_abi.shipped_list_switches(drop_disabled=[self.FEATURE], add_disabled=["RWHVMacHasFocusReturnsFalseForNonKeyWindow"])
+        off = control[1].split("=", 1)[1].split(",")
+        self.assertEqual(off, [name for name in disabled if name != self.FEATURE] + ["RWHVMacHasFocusReturnsFalseForNonKeyWindow"])
+        with self.assertRaises(AssertionError):
+            run_c_abi.shipped_list_switches(drop_disabled=["NotInTheOffList"])
+
+    def test_the_launcher_takes_the_lists_from_the_harness(self):
+        # The bridge adds its own two to --enable-features; none of the shell's is one a shipped Darni turns off.
+        line = run_c_abi.merge_disabled_features(["host", *run_c_abi.shipped_list_switches(), "--disable-features=Extra"])
+        self.assertEqual(sum(1 for word in line if word.startswith("--disable-features=")), 1)
+        self.assertTrue(line[-1].endswith(",Extra") and self.FEATURE in line[-1].split("=", 1)[1].split(","))
+
+    def test_darnis_phase_passes_only_with_no_request_to_the_server(self):
+        run_c_abi.check_autofill_local(0, "AUTOFILL_LOCAL PASS", self.log(self.page()))
+        run_c_abi.check_autofill_local(0, "AUTOFILL_LOCAL PASS", self.log(self.page(), cut=True))
+        for extra in (self.request(5, self.QUERY, "autofill_query", -105), self.request(5, self.VOTE, "autofill_upload", -105),
+                      self.request(5, "https://content-autofill.googleapis.com/other", "navigation_url_loader")):
+            with self.assertRaises(AssertionError):
+                run_c_abi.check_autofill_local(0, "AUTOFILL_LOCAL PASS", self.log(self.page() + extra))
+        with self.assertRaises(AssertionError):  # the launch must turn the feature off
+            run_c_abi.check_autofill_local(0, "AUTOFILL_LOCAL PASS", self.log(self.page(), off=("AimEnabled",)))
+        with self.assertRaises(AssertionError):  # the host must have finished
+            run_c_abi.check_autofill_local(0, "AUTOFILL_LOCAL address fill", self.log(self.page()))
+
+    def test_the_control_must_show_the_query_and_the_upload_failed_at_the_lookup(self):
+        query, vote = self.request(5, self.QUERY, "autofill_query", -105), self.request(6, self.VOTE, "autofill_upload", -105)
+        on = ("AimEnabled",)
+        run_c_abi.check_autofill_local(1, "AUTOFILL_LOCAL PASS", self.log(self.page() + query + vote, off=on))
+        for events, launch in ((self.page(), on), (self.page() + query, on), (self.page() + vote, on),
+                               (self.page() + query + vote, ("AimEnabled", self.FEATURE)),
+                               (self.page() + query + self.request(6, self.VOTE, "autofill_upload", 0), on)):
+            with self.assertRaises(AssertionError):
+                run_c_abi.check_autofill_local(1, "AUTOFILL_LOCAL PASS", self.log(events, off=launch))
+
+    HOST_TEXT = "NO_DNS_PROBE 3 error page(s) committed\nNO_DNS_PROBE PASS\n"
+
+    def refused(self, count=3):
+        return [event for n in range(count)
+                for event in self.request(10 + n, f"http://eg03-{n}.darni-no-such-host.test/", "navigation_url_loader", -105)]
+
+    def test_no_probe_passes_on_the_refused_loads_alone(self):
+        run_c_abi.check_no_dns_probe(self.HOST_TEXT, self.log(self.refused()))
+        # The reachability probe's bare connect is not the DNS probe.
+        run_c_abi.check_no_dns_probe(self.HOST_TEXT, self.log(self.refused() + [(30, "UDP_CONNECT", {"address": "[2001:4860:4860::8888]:443"})]))
+
+    def test_any_part_of_the_dns_probe_fails_it(self):
+        # As the trial of 2026-12-13 22:44 showed it in headless Chromium.
+        for sign in ((35, "HOST_RESOLVER_MANAGER_JOB", {"host": "google.com:443"}), (36, "DNS_TRANSACTION", {"hostname": "google.com"}),
+                     (45, "UDP_CONNECT", {"address": "8.8.8.8:53"}), (45, "UDP_CONNECT", {"address": "8.8.4.4:53"}),
+                     (38, "UDP_CONNECT", {"address": "192.0.2.53:53"}), (37, "DNS_TRANSACTION", {"hostname": "example.org"})):
+            with self.assertRaises(AssertionError) as raised:
+                run_c_abi.check_no_dns_probe(self.HOST_TEXT, self.log(self.refused() + [sign]))
+            self.assertIn("DNS probe", str(raised.exception), sign)
+
+    def test_no_probe_needs_the_three_failures_in_the_log(self):
+        for events, text in ((self.refused(2), self.HOST_TEXT), (self.refused(), "NO_DNS_PROBE PASS\n"),
+                             (self.refused(), "NO_DNS_PROBE 3 error page(s) committed\n"),
+                             (self.refused() + self.request(20, "http://eg03-x.darni-no-such-host.test/", "navigation_url_loader", 0), self.HOST_TEXT)):
+            with self.assertRaises(AssertionError):
+                run_c_abi.check_no_dns_probe(text, self.log(events))
+
+    def test_both_hosts_ask_for_the_test_switches_and_stay_off_screen(self):
+        out = OfflineUnsafeHostTests.out_dir(self, "is_debug=false\n")
+        for kind in ("autofill_local", "no_dns_probe"):
+            source = (Path(run_c_abi.__file__).parent / f"c_abi_{kind}_host.mm").read_text()
+            refuse_offline_unsafe_host(kind, source, out)
+            self.assertIn("NSMakeRect(-20000, -20000", source)
+            self.assertIn("window.alphaValue = 0", source)
+            self.assertNotIn("makeKeyAndOrderFront", source)
+            self.assertNotIn("CGEventPost", source, "no input is posted to the system")
+            self.assertNotIn(kind, run_c_abi.MAY_ACTIVATE_KINDS)
+
+    def test_the_form_page_names_no_field_type(self):
+        """The fill is typed by Chromium's local rules, the part the server would add to."""
+        self.assertNotIn(b"autocomplete", run_c_abi.AUTOFILL_LOCAL_PAGE)
 
 
 if __name__ == "__main__":
