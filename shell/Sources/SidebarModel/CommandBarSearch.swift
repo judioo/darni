@@ -522,7 +522,7 @@ public enum CommandBarSearch {
     }
 
     /// What an Open row names: the host, a file's path, else the whole address.
-    static func openTitle(_ url: URL) -> String {
+    public static func openTitle(_ url: URL) -> String {
         if let host = url.host(), !host.isEmpty { return host }
         return url.isFileURL ? url.path : url.absoluteString
     }
