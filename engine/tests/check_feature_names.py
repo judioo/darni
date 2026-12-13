@@ -87,30 +87,57 @@ def grep(pattern, *paths):
 
 _FEATURES = None
 
+# The macros that define a base::Feature. Chromium 160 adds the country form
+# (`BASE_FEATURE_WITH_COUNTRY_RESTRICTIONS(kName, base::FEATURE_ENABLED_FOR_COUNTRIES, "us")`,
+# kAutofillAmbientAutofill is one) and files wrap it in their own `DEFINE_…FEATURE…(kName)`
+# macros (components/sync, components/autofill): a reader that knows only `BASE_FEATURE(` takes
+# such a feature for gone.
+DEFINING_MACRO = r"(?:BASE_FEATURE(?:_WITH_COUNTRY_RESTRICTIONS)?|DEFINE_[A-Z_]*FEATURE[A-Z_]*)\("
+# The same for `git grep -E` (POSIX: no `(?:`).
+DEFINING_MACRO_GREP = r"(BASE_FEATURE(_WITH_COUNTRY_RESTRICTIONS)?|DEFINE_[A-Z_]*FEATURE[A-Z_]*)\("
+
+
+def parse_definition(statement):
+    """(name, default) of the feature a defining macro's statement defines, or None.
+    default: on, off, by country (the country form: no country is known without a variations
+    seed, so "enabled for" is off and "disabled for" is on), by platform (anything else)."""
+    start = re.search(DEFINING_MACRO, statement)
+    if not start:
+        return None
+    statement = statement[start.start():]
+    statement = statement[:statement.index(";")] if ";" in statement else statement
+    identifier = re.match(DEFINING_MACRO + r"\s*(k[A-Za-z0-9_]+)", statement)
+    if not identifier:
+        return None
+    literal = re.match(DEFINING_MACRO + r'\s*k[A-Za-z0-9_]+\s*,\s*"([A-Za-z0-9_]+)"', statement)
+    name = literal.group(1) if literal else identifier.group(1)[1:]
+    if "FEATURE_ENABLED_FOR_COUNTRIES" in statement or "FEATURE_DISABLED_FOR_COUNTRIES" in statement:
+        both = "FEATURE_ENABLED_FOR_COUNTRIES" in statement and "FEATURE_DISABLED_FOR_COUNTRIES" in statement
+        return name, ("by platform" if both else
+                      "by country (off with no country known)" if "FEATURE_ENABLED_FOR_COUNTRIES" in statement
+                      else "by country (on with no country known)")
+    on, off = "FEATURE_ENABLED_BY_DEFAULT" in statement, "FEATURE_DISABLED_BY_DEFAULT" in statement
+    return name, "on" if on and not off else "off" if off and not on else "by platform"
+
 
 def features():
-    """{name: (file, line, default)} for every BASE_FEATURE in the tree: one pass over it."""
+    """{name: (file, line, default)} for every feature a defining macro defines in the tree: one
+    pass over it."""
     global _FEATURES
     if _FEATURES is not None:
         return _FEATURES
     _FEATURES = {}
     texts = {}
-    for hit in grep(r"BASE_FEATURE\("):
+    for hit in grep(DEFINING_MACRO_GREP):
         path, line = hit.split(":")[:2]
         if path not in texts:
             texts[path] = (SRC / path).read_text(errors="replace").splitlines()
         lines = texts[path]
-        statement = " ".join(lines[int(line) - 1:int(line) + 12])
-        statement = statement[statement.index("BASE_FEATURE("):]
-        statement = statement[:statement.index(";")] if ";" in statement else statement
-        identifier = re.match(r"BASE_FEATURE\(\s*(k[A-Za-z0-9_]+)", statement)
-        if not identifier:
+        if lines[int(line) - 1].lstrip().startswith(("#define", "//")):
             continue
-        literal = re.search(r'BASE_FEATURE\(\s*k[A-Za-z0-9_]+\s*,\s*"([A-Za-z0-9_]+)"', statement)
-        name = literal.group(1) if literal else identifier.group(1)[1:]
-        on, off = "FEATURE_ENABLED_BY_DEFAULT" in statement, "FEATURE_DISABLED_BY_DEFAULT" in statement
-        default = "on" if on and not off else "off" if off and not on else "by platform"
-        _FEATURES.setdefault(name, (path, int(line), default))
+        parsed = parse_definition(" ".join(lines[int(line) - 1:int(line) + 12]))
+        if parsed:
+            _FEATURES.setdefault(parsed[0], (path, int(line), parsed[1]))
     # Blink's runtime features: each entry of runtime_enabled_features.json5 is also a
     # base::Feature of the same name (generated, so no BASE_FEATURE is checked in), unless it
     # says base_feature: "none" or names another one.

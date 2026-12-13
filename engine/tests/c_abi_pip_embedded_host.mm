@@ -11,7 +11,13 @@
 // media actions offer PiP; host enter -> created (+1 view) and shown; bounds,
 // natural size, pixels read back advancing while the tab's view is hidden; 2 pause and
 // 3 play through the overlay; 4 back to tab -> hidden + PiP phase 2; 5 enter
-// again on the same overlay; 6 tab close -> hidden then closed. No input.
+// again on the same overlay; 7 and 8, the page itself (security's condition on
+// tab/048 at Chromium 160, REVIEW-BUMP-160-tab-048-components-helpers.md): a
+// script calls window.focus() and then document.exitPictureInPicture(), and,
+// after the host has entered again, the two in the other order. The picture
+// leaves each time (hidden, PiP phase 1) and the host is NOT told to show the
+// tab (no phase 2): only the picture's own "back to tab" asks for that. 9 enter
+// a last time; 6 tab close -> hidden then closed. No input.
 // tab/118 (pip_embedded_in_view): the pixels read back are the compositor's
 // copy, which showed the video while the view was black on screen in every
 // host (the view was flipped, so the picture was drawn below it). So step 1
@@ -88,12 +94,46 @@ static void read_pixel() {
     assert(ReArcVideoOverlayAction(overlay, 11) == REARC_OK);  // pause
   }, nullptr) == REARC_OK);
 }
+// Steps 7 and 8: what the page does itself. `order` 1: focus, then exit; 2: exit, then focus.
+// Evaluations carry no user activation (ReArcTabEvaluateScript2), so Blink may refuse the
+// focus() before it reaches the browser; the runner counts the activations the bridge saw in
+// these steps (ReArcTabDelegate::ActivateContents, --vmodule=tab_delegate=1) and prints the
+// number. On the 160.0.8195.20 release engine it is 0 (2026-12-13): Blink refuses both.
+static void enter();
+static void page_leaves(int order) {
+  const int hidden_before = hidden;
+  const char* script = order == 1
+      ? "(() => { window.focus(); return document.exitPictureInPicture().then(() => 'out'); })()"
+      : "(() => { const left = document.exitPictureInPicture(); window.focus(); return left.then(() => 'out'); })()";
+  static int running;
+  static int before;
+  running = order;
+  before = hidden_before;
+  assert(ReArcTabEvaluateScript2(tab, script, 1, nullptr, 20000, [](void*, const ReArcScriptResult* r) {
+    printf("PIP EMBEDDED page order %d: status=%d %s\n", running, r->status, r->json ? r->json : (r->error_json ? r->error_json : ""));
+    assert(r->status == 0);
+    // Long after the task of the exit, and of any posted clear: phase 2 would have come by now.
+    after(2.0, [] {
+      assert(hidden == before + 1);
+      if (focused != 1) {
+        printf("PIP EMBEDDED FAIL: the page's own %s made the bridge ask the host to show the tab (phase 2)\n",
+               running == 1 ? "focus() then exitPictureInPicture()" : "exitPictureInPicture() then focus()");
+      }
+      assert(focused == 1);
+      printf("PIP EMBEDDED the page's own %s leaves the picture and asks the host for nothing (phases 0 and 1, no 2) PASS\n",
+             running == 1 ? "focus() then exitPictureInPicture()" : "exitPictureInPicture() then focus()");
+      step = running == 1 ? 8 : 9;
+      enter();
+    });
+  }, nullptr) == 0);
+}
 static void finish() {
-  assert(closed_seen && tab_closed && shown == 2 && hidden == 2 && focused == 1 && entered == 2 && natural);
+  assert(closed_seen && tab_closed && shown == 4 && hidden == 4 && focused == 1 && entered == 4 && natural);
   assert(ReArcVideoOverlayAction(overlay, 0) == REARC_NOT_FOUND);
   ReArcViewRelease(lease.native_view);
   assert(ReArcEngineShutdown(true, [](void*, ReArcStatus s, bool c) { assert(s == 0 && !c); stopped = true;
-    puts("PIP EMBEDDED media actions + created/shown + bounds + frames while hidden + picture in the view + pause/play + back to tab + reuse + close PASS"); }, nullptr) == 0);
+    puts("PIP EMBEDDED media actions + created/shown + bounds + frames while hidden + picture in the view + pause/play + back to tab + reuse + "
+         "the page's own focus and exit in both orders + close PASS"); }, nullptr) == 0);
 }
 static void enter() {
   assert(ReArcTabSetPictureInPicture(tab, true) == REARC_OK);
@@ -131,8 +171,15 @@ static void overlay_event(void*, const ReArcVideoOverlayEvent* e) {
         assert(ReArcVideoOverlayReadPixel(overlay, nullptr, nullptr) == REARC_INVALID_ARGUMENT);
         assert(ReArcVideoOverlayReadPixel(overlay + 1000, [](void*, ReArcStatus, uint32_t) { assert(false); }, nullptr) == REARC_NOT_FOUND);
         after(1.0, read_pixel);
-      } else {
+      } else if (shown == 2) {
         assert(step == 5);
+        step = 7;
+        after(1.0, [] { page_leaves(1); });
+      } else if (shown == 3) {
+        assert(step == 8);
+        after(1.0, [] { page_leaves(2); });
+      } else {
+        assert(shown == 4 && step == 9);
         step = 6;
         after(1.0, [] { assert(ReArcTabClose(tab, true, [](void*, ReArcStatus s, bool c) {
           assert(s == 0 && !c); tab_closed = true; after(1.0, finish); }, nullptr) == 0); });
@@ -143,6 +190,9 @@ static void overlay_event(void*, const ReArcVideoOverlayEvent* e) {
       ++hidden;
       if (hidden == 1) {
         assert(step == 4 && ReArcVideoOverlayAction(overlay, 0) == REARC_INVALID_STATE);
+      } else if (hidden == 2 || hidden == 3) {
+        // The page left by itself (steps 7 and 8).
+        assert(step == (hidden == 2 ? 7 : 8));
       } else {
         // Tab close: the overlay may already be gone with its controller.
         assert(step == 6);
@@ -151,7 +201,7 @@ static void overlay_event(void*, const ReArcVideoOverlayEvent* e) {
       }
       return;
     case 3:
-      assert(e->overlay_id == overlay && step == 6 && hidden == 2);
+      assert(e->overlay_id == overlay && step == 6 && hidden == 4);
       closed_seen = true;
       [video removeFromSuperview];
       video = nil;
@@ -174,8 +224,9 @@ static void pip(void*, const ReArcPictureInPictureEvent* e) {
   assert(e->tab_id == tab);
   if (e->phase == 0) ++entered;
   if (e->phase == 2) {
-    assert(step == 4 && hidden == 1);
     ++focused;
+    if (step != 4) return;  // steps 7 and 8 report it and fail
+    assert(hidden == 1);
     step = 5;
     after(0.5, enter);
   }

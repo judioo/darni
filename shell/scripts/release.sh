@@ -174,6 +174,15 @@ if [[ $DMG == 1 ]]; then
   # (engine/tests/test_check_feature_names.py keeps it honest).
   python3 -I "$REPO/engine/tests/check_feature_names.py" --src "$OUT/../.." --min-names 60 \
     || die "a feature name the engine is given is not defined in its tree, or the check read too few names"
+  # A feature whose default depends on the country (new in Chromium 160). Darni has no variations
+  # seed, so there is no country: a feature that is "disabled for" some countries is ON. Security
+  # rules on each at a pin (security/RULING-BUMP-160-first-inputs.md): the AI, personal-context,
+  # wallet and sync ones are on the off lists. The list is printed for the release's record, and
+  # a feature that is on, not off in Darni and not in the reviewed list stops the release.
+  python3 -I "$REPO/engine/scripts/list_country_features.py" --src "$OUT/../.." \
+    --framework "$OUT/Chromium.app/Contents/Frameworks/Chromium Framework.framework/Chromium Framework" \
+    --fail-on-new "$REPO/docs/engine/NA-01/country-features.tsv" \
+    || die "the engine has a feature that is on by its country default and that security has not ruled on (engine/scripts/list_country_features.py)"
   # Safe Browsing needs a real Google API key in the engine (RELEASE.md, "Safe Browsing key").
   key_gate=()
   [[ $ALLOW_NO_SAFE_BROWSING == 0 ]] || key_gate+=(--allow-no-safe-browsing)

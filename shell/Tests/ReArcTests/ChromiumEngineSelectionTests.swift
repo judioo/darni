@@ -269,6 +269,11 @@ final class ReleaseLaunchSecurityTests: XCTestCase {
             + "RemoveOldDownloadsFromHistory,TriggerNetworkDataMigration,TopChromeWebUISharedRenderer,OmniboxEverywhere,Dictation,"
             + "RemoteActorCredentialSharing,RemoteActorCredentialSharingSearch,ContextHub,AutofillAmbientAutofill,MainNodeAnnotations,"
             + "ScheduledRestart,GlicHotkeyLocalScope,TransientKeepAlivePolicy,ApiTabsSplitView,"
+            + "KeepAliveBrowserProcessAlive,KeepNtpRendererAlive,HashPrefixRealTimeLookupsOnIncognitoAndGuest,"
+            + "TopChromeWebUIPrerendering,Prewarm,PrewarmPageLoadAndTabSwitchAfterPaintTrigger,"
+            + "SearchEnginePrewarmDictionaryOnPreconnect,AutofillOnTypingIgnoresAutocompleteOff,"
+            + "AutofillShowGmailOtpSuggestions,AutofillOtpCoordinator,SiteTokenProviderEnabled,"
+            + "PrivateInsightsFeature,PrivateInsightsUploadTaskPipeline,PrivateInsightsStorageAccess,"
             + ChromiumLaunchArguments.noAIEngineFeatureNames.joined(separator: ",")
         XCTAssertTrue(feature.contains("PrepopulatedEnginesMigration") && feature.contains("ApplySearchEngineTypeMigration"))
         XCTAssertEqual(ChromiumLaunchArguments.disabledEngineFeatures, shipped)
@@ -426,6 +431,49 @@ final class ReleaseLaunchSecurityTests: XCTestCase {
         }
     }
 
+    /// Security's rulings at the move to Chromium 160 (security/RULING-BUMP-160-first-inputs.md,
+    /// 2026-12-13): what 160's testing config newly turns on for the Mac and Darni must not run,
+    /// `Prewarm` and `PrivateInsightsFeature` (on by default), and the AI features of that pin. No
+    /// process kept after the last window or for Chrome's new tab page, no real-time Safe Browsing
+    /// lookup from a private window or a container, no toolbar or search page loaded ahead of the
+    /// person, no autofill in a field marked `autocomplete=off`, no Gmail one-time codes, no site
+    /// token component, no Private Insights upload. Every one is in the last `--disable-features`
+    /// of every launch: shipped, verification and development, the bench and the self-test,
+    /// whatever argv carried, and in no `--enable-features` Darni adds.
+    func testEveryLaunchTurnsOffWhatChromium160WouldStart() throws {
+        let ruled = ["KeepAliveBrowserProcessAlive", "KeepNtpRendererAlive", "HashPrefixRealTimeLookupsOnIncognitoAndGuest",
+                     "TopChromeWebUIPrerendering", "Prewarm", "PrewarmPageLoadAndTabSwitchAfterPaintTrigger",
+                     "SearchEnginePrewarmDictionaryOnPreconnect", "AutofillOnTypingIgnoresAutocompleteOff",
+                     "AutofillShowGmailOtpSuggestions", "AutofillOtpCoordinator", "SiteTokenProviderEnabled",
+                     "PrivateInsightsFeature", "PrivateInsightsUploadTaskPipeline", "PrivateInsightsStorageAccess",
+                     "ComposeEligible", "DevToolsUseGcaApi", "AutofillAiWalletPrivatePasses"]
+        XCTAssertEqual(Set(ruled).count, 17)
+        for feature in ruled {
+            for isShipped in [true, false] {
+                XCTAssertTrue(ChromiumLaunchArguments.disabledEngineFeatureNames(isShipped: isShipped).contains(feature), feature)
+            }
+            XCTAssertFalse((ChromiumLaunchArguments.persistedProfileFeatureNames + ChromiumLaunchArguments.enabledEngineFeatureNames).contains(feature))
+            for argv in [["ReArc"], ["ReArc", "--disable-features=Other"], ["ReArc", "--enable-features=\(feature)"]] {
+                for (isRelease, isShipped) in [(false, false), (true, false), (true, true)] {
+                    let launch = ChromiumLaunchArguments.engineArguments(argv, defaultUserDataDir: { "/data" },
+                                                                         keychain: .system, isRelease: isRelease, isShipped: isShipped)
+                    for arguments in [launch, ChromiumLaunchArguments.benchArguments(launch), ChromiumLaunchArguments.selfTestArguments(launch)] {
+                        let last = try XCTUnwrap(arguments.last { $0.hasPrefix("--disable-features=") })
+                        let off = last.dropFirst("--disable-features=".count).split(separator: ",").map { String($0.split(separator: "<")[0]) }
+                        XCTAssertTrue(off.contains(feature), "\(feature): argv \(argv), release \(isRelease), shipped \(isShipped): \(last)")
+                        if let on = arguments.last(where: { $0.hasPrefix("--enable-features=") }) {
+                            XCTAssertFalse(on.split(separator: ",").contains { $0.hasPrefix(feature) }, "\(feature): argv \(argv), release \(isRelease): \(on)")
+                        }
+                    }
+                }
+            }
+        }
+        // The process-lifetime ones are not the closed-tab study's other feature, which stays.
+        XCTAssertFalse(ChromiumLaunchArguments.disabledEngineFeatureNames.contains("TrackEmptyRendererProcessesForReuse"))
+        // The Safe Browsing lists kept on the Mac are not touched by the private-session ruling.
+        XCTAssertFalse(ChromiumLaunchArguments.disabledEngineFeatureNames.contains("SafeBrowsingHashPrefixRealTimeLookups"))
+    }
+
     /// Security NA-01 (security/NA-01-no-ai-engine-features.md): Darni ships no AI, so the engine's
     /// AI features are in the last `--disable-features` of every launch (Chromium keeps the last
     /// one): the shipped one, a release verification launch and a development one, the bench and
@@ -433,8 +481,12 @@ final class ReleaseLaunchSecurityTests: XCTestCase {
     /// None is turned on anywhere, and `OptimizationHints` stays on.
     func testEveryLaunchTurnsOffTheEnginesAIFeatures() throws {
         let names = ChromiumLaunchArguments.noAIEngineFeatureNames
-        XCTAssertEqual(names.count, 54, "security's list has 54 names (45, NA-04's two on-device Web Speech, the 12-05 addendum's six "
-                       + "and ContextualTasksSidePanel)")
+        XCTAssertEqual(names.count, 55, "security's list has 55 names (45, NA-04's two on-device Web Speech, the 12-05 addendum's six, "
+                       + "ContextualTasksSidePanel; at Chromium 160 Compose became ComposeEligible, OnDeviceModelBackgroundDownload "
+                       + "left with its code, DevToolsUseGcaApi and AutofillAiWalletPrivatePasses came)")
+        // Chromium 160 removed these two features: a name the tree lacks turns nothing off.
+        XCTAssertFalse(names.contains("Compose") || names.contains("OnDeviceModelBackgroundDownload"))
+        XCTAssertTrue(names.contains("ComposeEligible"), "Compose's switch since Chromium 160")
         XCTAssertEqual(Set(names).count, names.count, "a name is listed twice")
         let off = ChromiumLaunchArguments.disabledEngineFeatureNames
         XCTAssertEqual(Set(off).count, off.count, "a name is turned off twice")

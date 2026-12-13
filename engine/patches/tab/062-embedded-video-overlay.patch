@@ -26,7 +26,7 @@ the six new functions. Existing ABI layouts remain unchanged.
 Chromium 159 (2026-11-29): gfx::ToRoundedSize needs its own include
 (ui/gfx/geometry/size_conversions.h).
 
-Last rebased: 2026-11-29 onto Chromium 159.0.8154.34 (4deb883708).
+Last rebased: 2026-12-13 onto Chromium 160.0.8195.20 (898886e262).
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
@@ -83,10 +83,10 @@ index a6f1d3f562..7d6bec39bf 100644
  _ReArcEngineRun
  _ReArcEngineShutdown
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index ec3f05c63a..2985ab5921 100644
+index a966c91df4..6e3a9ee823 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1774,6 +1774,8 @@ source_set("core") {
+@@ -1793,6 +1793,8 @@ source_set("core") {
        "rearc_bridge/rearc_drop_policy.mm",
        "rearc_bridge/rearc_pip.cc",
        "rearc_bridge/rearc_pip.h",
@@ -95,7 +95,7 @@ index ec3f05c63a..2985ab5921 100644
        "rearc_bridge/rearc_extension_prompts.cc",
        "rearc_bridge/rearc_extension_prompts.h",
        "rearc_bridge/rearc_extension_actions.cc",
-@@ -1803,6 +1805,8 @@ source_set("core") {
+@@ -1822,6 +1824,8 @@ source_set("core") {
        "rearc_bridge/rearc_password_prompt.cc",
        "rearc_bridge/rearc_password_prompt.h",
      ]
@@ -105,7 +105,7 @@ index ec3f05c63a..2985ab5921 100644
  
    if (is_win) {
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
-index ad1e9a853f..f6bcef532a 100644
+index 6bceedc134..87d6c83790 100644
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
 @@ -188,6 +188,7 @@
@@ -116,7 +116,7 @@ index ad1e9a853f..f6bcef532a 100644
  #include "chrome/browser/rearc_bridge/web_contents_view_delegate_mac.h"
  #endif
  #include "chrome/browser/renderer_host/chrome_navigation_ui_data.h"
-@@ -7741,6 +7742,12 @@ bool ChromeContentBrowserClient::HandleExternalProtocol(
+@@ -7856,6 +7857,12 @@ bool ChromeContentBrowserClient::HandleExternalProtocol(
  std::unique_ptr<content::VideoOverlayWindow>
  ChromeContentBrowserClient::CreateWindowForVideoPictureInPicture(
      content::VideoPictureInPictureWindowController* controller) {
@@ -334,7 +334,7 @@ index fcaeb874c7..73027c60c0 100644
  
  void ReArcEngineSetLifecycleCallbacks(
 diff --git a/chrome/browser/rearc_bridge/rearc_pip.cc b/chrome/browser/rearc_bridge/rearc_pip.cc
-index 99e49ad5ea..63742d54b3 100644
+index ed4ec547b1..c890e33fad 100644
 --- a/chrome/browser/rearc_bridge/rearc_pip.cc
 +++ b/chrome/browser/rearc_bridge/rearc_pip.cc
 @@ -31,6 +31,7 @@ class State : public content::WebContentsObserver,
@@ -342,10 +342,10 @@ index 99e49ad5ea..63742d54b3 100644
                session ? session->content_generation() : 0, 0};
    }
 +  const ReArcPictureInPictureEvent& ids() const { return event_; }
-   bool TakeFocus() {
-     bool focus = focus_window_;
-     focus_window_ = false;
-@@ -102,6 +103,13 @@ bool TakeHostPictureInPictureFocus(uint64_t tab_id) {
+   // True when this activation is "back to tab" after the window closed
+   // (Chromium up to 159). While the video is still in picture-in-picture, the
+   // activation is remembered for the rest of the task instead: Chromium 160
+@@ -123,6 +124,13 @@ bool TakeHostPictureInPictureFocus(uint64_t tab_id) {
    state->Publish(2);
    return true;
  }

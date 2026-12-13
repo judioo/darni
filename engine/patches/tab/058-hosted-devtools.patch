@@ -10,7 +10,7 @@ previous_bindings lookup in the constructor (8538408) and its refusal of
 extensions for remote frontends (8540755) are kept beside hosted_.
 DevToolsUIBindings::Delegate::OpenInNewTab takes the initiator id.
 
-Last rebased: 2026-11-29 onto Chromium 159.0.8154.34 (4deb883708).
+Last rebased: 2026-12-13 onto Chromium 160.0.8195.20 (898886e262).
 
 Co-Authored-By: Codex <noreply@openai.com>
 ---
@@ -60,10 +60,10 @@ index 0917fa7061..c93b467a5d 100644
  _ReArcEngineRun
  _ReArcEngineShutdown
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index 348fb61b6f..78a73e436c 100644
+index b7d511a218..9e5e14d652 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1781,6 +1781,8 @@ source_set("core") {
+@@ -1800,6 +1800,8 @@ source_set("core") {
        "rearc_bridge/rearc_password_leak_abi.cc",
        "rearc_bridge/rearc_extension_windows.cc",
        "rearc_bridge/rearc_autofill_save.cc",
@@ -73,7 +73,7 @@ index 348fb61b6f..78a73e436c 100644
        "rearc_bridge/rearc_http_auth.h",
        "rearc_bridge/rearc_autofill_save.h",
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
-index b173d2bfb8..9fd5b1f2ed 100644
+index 91c6602f59..bb0756038f 100644
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
 @@ -4,6 +4,10 @@
@@ -87,7 +87,7 @@ index b173d2bfb8..9fd5b1f2ed 100644
  #include <algorithm>
  #include <iterator>
  #include <map>
-@@ -5813,11 +5817,17 @@ void ChromeContentBrowserClient::RemovePresentationObserver(
+@@ -5929,11 +5933,17 @@ void ChromeContentBrowserClient::RemovePresentationObserver(
  
  void ChromeContentBrowserClient::CreateThrottlesForNavigation(
      content::NavigationThrottleRegistry& registry) {
@@ -106,7 +106,7 @@ index b173d2bfb8..9fd5b1f2ed 100644
  }
  
 diff --git a/chrome/browser/devtools/chrome_devtools_manager_delegate.cc b/chrome/browser/devtools/chrome_devtools_manager_delegate.cc
-index a1bbacbb6a..1469cfb96c 100644
+index e5351f6675..fc8794b54e 100644
 --- a/chrome/browser/devtools/chrome_devtools_manager_delegate.cc
 +++ b/chrome/browser/devtools/chrome_devtools_manager_delegate.cc
 @@ -3,6 +3,9 @@
@@ -119,7 +119,7 @@ index a1bbacbb6a..1469cfb96c 100644
  
  #include <memory>
  #include <utility>
-@@ -355,6 +358,11 @@ std::string ChromeDevToolsManagerDelegate::GetTargetType(
+@@ -366,6 +369,11 @@ std::string ChromeDevToolsManagerDelegate::GetTargetType(
      return DevToolsAgentHost::kTypePage;
    }
  
@@ -132,7 +132,7 @@ index a1bbacbb6a..1469cfb96c 100644
  }
  
 diff --git a/chrome/browser/devtools/devtools_ui_bindings.cc b/chrome/browser/devtools/devtools_ui_bindings.cc
-index 833b788f58..40e3263018 100644
+index f1767c77b5..f7dc487d1d 100644
 --- a/chrome/browser/devtools/devtools_ui_bindings.cc
 +++ b/chrome/browser/devtools/devtools_ui_bindings.cc
 @@ -19,6 +19,7 @@
@@ -143,7 +143,7 @@ index 833b788f58..40e3263018 100644
  #include "base/json/string_escape.h"
  #include "base/memory/raw_ptr.h"
  #include "base/metrics/histogram_functions.h"
-@@ -883,7 +884,8 @@ bool IsAnyAidaPoweredFeatureEnabled() {
+@@ -898,7 +899,8 @@ bool IsAnyAidaPoweredFeatureEnabled() {
  }
  }  // namespace
  
@@ -153,7 +153,7 @@ index 833b788f58..40e3263018 100644
      : profile_(Profile::FromBrowserContext(web_contents->GetBrowserContext())),
        web_contents_(web_contents),
        delegate_(new DefaultBindingsDelegate(web_contents_)),
-@@ -892,7 +894,8 @@ DevToolsUIBindings::DevToolsUIBindings(content::WebContents* web_contents)
+@@ -907,7 +909,8 @@ DevToolsUIBindings::DevToolsUIBindings(content::WebContents* web_contents)
        devices_updates_enabled_(false),
        frontend_loaded_(false),
        settings_(profile_),
@@ -163,7 +163,7 @@ index 833b788f58..40e3263018 100644
    DevToolsUIBindings* previous_bindings =
        DevToolsUIBindings::ForWebContents(web_contents_);
    DevToolsUIBindings::GetDevToolsUIBindings().push_back(this);
-@@ -977,6 +980,34 @@ void DevToolsUIBindings::HandleMessageFromDevToolsFrontend(
+@@ -997,6 +1000,34 @@ void DevToolsUIBindings::HandleMessageFromDevToolsFrontend(
    if (params) {
      params_list = std::move(*params).TakeList();
    }
@@ -198,7 +198,7 @@ index 833b788f58..40e3263018 100644
    embedder_message_dispatcher_->Dispatch(
        base::BindOnce(&DevToolsUIBindings::SendMessageAck,
                       weak_factory_.GetWeakPtr(), id),
-@@ -1026,7 +1057,16 @@ void DevToolsUIBindings::AgentHostClosed(
+@@ -1046,7 +1077,16 @@ void DevToolsUIBindings::AgentHostClosed(
    delegate_->InspectedContentsClosing();
  }
  
@@ -215,7 +215,7 @@ index 833b788f58..40e3263018 100644
    // Do not allow local file system access via the front-end on Chrome OS.
  #if BUILDFLAG(IS_CHROMEOS)
    return false;
-@@ -1310,6 +1350,12 @@ void DevToolsUIBindings::LoadNetworkResource(DispatchCallback callback,
+@@ -1326,6 +1366,12 @@ void DevToolsUIBindings::LoadNetworkResource(DispatchCallback callback,
                                               const std::string& headers,
                                               int stream_id) {
    GURL gurl(url);
@@ -228,7 +228,7 @@ index 833b788f58..40e3263018 100644
    if (!gurl.is_valid()) {
      base::DictValue response_dict;
      response_dict.Set("statusCode", 404);
-@@ -2415,6 +2461,27 @@ void DevToolsUIBindings::DispatchProtocolMessageFromDevToolsFrontend(
+@@ -2457,6 +2503,27 @@ void DevToolsUIBindings::DispatchProtocolMessageFromDevToolsFrontend(
    if (!agent_host_) {
      return;
    }
@@ -256,7 +256,7 @@ index 833b788f58..40e3263018 100644
    agent_host_->DispatchProtocolMessage(this, base::as_byte_span(message));
  }
  
-@@ -2953,6 +3020,7 @@ void DevToolsUIBindings::OnPermissionDialogResult(
+@@ -3004,6 +3071,7 @@ void DevToolsUIBindings::OnPermissionDialogResult(
  }
  
  void DevToolsUIBindings::AddDevToolsExtensionsToClient() {
@@ -265,10 +265,10 @@ index 833b788f58..40e3263018 100644
    // inventory/policies or grant extension origins to their process.
    if (!is_local_frontend_) {
 diff --git a/chrome/browser/devtools/devtools_ui_bindings.h b/chrome/browser/devtools/devtools_ui_bindings.h
-index f91447ddf3..f36c010c35 100644
+index 187f576702..93773de8f6 100644
 --- a/chrome/browser/devtools/devtools_ui_bindings.h
 +++ b/chrome/browser/devtools/devtools_ui_bindings.h
-@@ -137,7 +137,9 @@ class DevToolsUIBindings : public DevToolsEmbedderMessageDispatcher::Delegate,
+@@ -140,7 +140,9 @@ class DevToolsUIBindings : public DevToolsEmbedderMessageDispatcher::Delegate,
                                      const std::string& flag_name,
                                      bool value);
  
@@ -279,7 +279,7 @@ index f91447ddf3..f36c010c35 100644
  
    DevToolsUIBindings(const DevToolsUIBindings&) = delete;
    DevToolsUIBindings& operator=(const DevToolsUIBindings&) = delete;
-@@ -156,6 +158,8 @@ class DevToolsUIBindings : public DevToolsEmbedderMessageDispatcher::Delegate,
+@@ -159,6 +161,8 @@ class DevToolsUIBindings : public DevToolsEmbedderMessageDispatcher::Delegate,
    // Takes ownership over the |delegate|.
    void SetDelegate(Delegate* delegate);
    void TransferDelegate(DevToolsUIBindings& other);
@@ -288,7 +288,7 @@ index f91447ddf3..f36c010c35 100644
    void CallClientMethod(
        const std::string& object_name,
        const std::string& method_name,
-@@ -223,6 +227,8 @@ class DevToolsUIBindings : public DevToolsEmbedderMessageDispatcher::Delegate,
+@@ -226,6 +230,8 @@ class DevToolsUIBindings : public DevToolsEmbedderMessageDispatcher::Delegate,
                                 base::span<const uint8_t> message) override;
    void AgentHostClosed(content::DevToolsAgentHost* agent_host) override;
    bool MayWriteLocalFiles() override;
@@ -297,14 +297,14 @@ index f91447ddf3..f36c010c35 100644
  
    // DevToolsEmbedderMessageDispatcher::Delegate implementation.
    bool IsLocalFrontend() const override;
-@@ -549,6 +555,7 @@ class DevToolsUIBindings : public DevToolsEmbedderMessageDispatcher::Delegate,
+@@ -558,6 +564,7 @@ class DevToolsUIBindings : public DevToolsEmbedderMessageDispatcher::Delegate,
    std::unique_ptr<DevToolsHttpServiceRegistry> http_service_registry_;
  
    base::UnguessableToken session_id_for_logging_;
 +  bool hosted_;
    bool is_local_frontend_ = false;
    bool has_previous_frontend_host_ = false;
-   base::WeakPtrFactory<DevToolsUIBindings> weak_factory_{this};
+   bool pending_remote_save_dialog_ = false;
 diff --git a/chrome/browser/rearc_bridge/browserless_tab_helpers.cc b/chrome/browser/rearc_bridge/browserless_tab_helpers.cc
 index 41adaa1d56..8799ded462 100644
 --- a/chrome/browser/rearc_bridge/browserless_tab_helpers.cc
@@ -662,7 +662,7 @@ index f26664a33f..737f8b408d 100644
    // not applied: accepted contents stage hidden until explicit shell placement.
    return AdoptNewTabContents(tab_id_, source, std::move(new_contents),
 diff --git a/chrome/browser/ui/webui/devtools/devtools_ui.cc b/chrome/browser/ui/webui/devtools/devtools_ui.cc
-index d205602236..6d4af8b9ec 100644
+index 4f1c25cc41..2b586c559f 100644
 --- a/chrome/browser/ui/webui/devtools/devtools_ui.cc
 +++ b/chrome/browser/ui/webui/devtools/devtools_ui.cc
 @@ -5,6 +5,10 @@
@@ -676,7 +676,7 @@ index d205602236..6d4af8b9ec 100644
  #include "base/strings/string_util.h"
  #include "build/util/chromium_git_revision.h"
  #include "chrome/browser/devtools/devtools_availability_checker.h"
-@@ -68,6 +72,9 @@ bool DevToolsUI::IsFrontendResourceURL(const GURL& url) {
+@@ -69,6 +73,9 @@ bool DevToolsUI::IsFrontendResourceURL(const GURL& url) {
  
  DevToolsUI::DevToolsUI(content::WebUI* web_ui)
      : WebUIController(web_ui), bindings_(web_ui->GetWebContents()) {

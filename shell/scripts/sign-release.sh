@@ -6,7 +6,7 @@
 # Docs: engine/docs/RELEASE.md.
 #
 # Order: framework Libraries/*.dylib -> Helpers (Renderer, GPU, plain, Alerts and their
-# Aperitif variants, crashpad handler, app_mode_loader, web_app_shortcut_copier) ->
+# Aperitif variants (Chromium up to 159), crashpad handler, app_mode_loader, web_app_shortcut_copier) ->
 # Chromium Framework.framework -> the app (its executable keeps the name ReArc).
 #
 # Usage: scripts/sign-release.sh [path/to/Darni.app]   (default dist/release/Darni.app)

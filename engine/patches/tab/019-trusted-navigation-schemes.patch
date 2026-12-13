@@ -13,7 +13,13 @@
 #   core/services and URLs; nm-tab019 (38 exports). Tests use disposable profiles
 #   and mock Keychain to avoid temporary executable identity authorization.
 #
-# Last rebased: 2026-11-29 onto Chromium 159.0.8154.34 (4deb883708).
+# Chromium 160 (2026-12-13): SettingsUI takes the tab's autofill client
+# once, at the top of its Autofill block, and dereferences it in nine places
+# (four at 159). It is a pointer here and every use is guarded: a contents
+# with no client gets false for that control, the rest of the page is
+# upstream's.
+#
+# Last rebased: 2026-12-13 onto Chromium 160.0.8195.20 (898886e262).
 
 diff --git a/chrome/app/framework.exports b/chrome/app/framework.exports
 index 6511140218..e34d4feba7 100644
@@ -142,34 +148,105 @@ index e12d8a6bfa..d2f9d3e10b 100644
  
  void ReArcEngineSetLifecycleCallbacks(
 diff --git a/chrome/browser/ui/webui/settings/settings_ui.cc b/chrome/browser/ui/webui/settings/settings_ui.cc
-index 8b71e2d226..9edb6d4fd8 100644
+index 114ac1d7df..e46df593a1 100644
 --- a/chrome/browser/ui/webui/settings/settings_ui.cc
 +++ b/chrome/browser/ui/webui/settings/settings_ui.cc
-@@ -458,12 +458,13 @@ SettingsUI::SettingsUI(content::WebUI* web_ui)
-   html_source->AddBoolean("downloadBubblePartialViewControlledByPref",
-                           download_bubble_controlled_by_pref);
+@@ -549,19 +549,25 @@ SettingsUI::SettingsUI(content::WebUI* web_ui)
+           !network::features::kLocalNetworkAccessChecksWarn.Get());
  
-+  auto* autofill_client =
-+      autofill::ContentAutofillClient::FromWebContents(web_ui->GetWebContents());
-   html_source->AddBoolean(
-       "shouldShowPayOverTimeSettings",
--      autofill::ContentAutofillClient::FromWebContents(web_ui->GetWebContents())
--          ->GetPaymentsAutofillClient()
--          ->GetPaymentsDataManager()
--          .ShouldShowBnplSettings());
-+      autofill_client && autofill_client->GetPaymentsAutofillClient()
-+                             ->GetPaymentsDataManager()
-+                             .ShouldShowBnplSettings());
- 
-   html_source->AddBoolean(
-       "shoppingIntegrationEnabled",
-@@ -620,14 +621,12 @@ SettingsUI::SettingsUI(content::WebUI* web_ui)
-       "showGeicDevicePolicyToggle",
-       glic::GetGlicProviderSpec(profile).CanSwitchBetweenGeminiProviders());
- 
+   // Autofill
 -  const auto& autofill_client =
 -      *autofill::ContentAutofillClient::FromWebContents(
 -          web_ui->GetWebContents());
+-  const autofill::PaymentsDataManager& payments_data =
+-      autofill_client.GetPersonalDataManager().payments_data_manager();
++  // P-TAB-001 (patch tab/019): a contents with no autofill client gets every
++  // control that needs one as false; the rest of the page is upstream's.
++  auto* autofill_client =
++      autofill::ContentAutofillClient::FromWebContents(web_ui->GetWebContents());
++  const autofill::PaymentsDataManager* payments_data =
++      autofill_client
++          ? &autofill_client->GetPersonalDataManager().payments_data_manager()
++          : nullptr;
+ 
+   html_source->AddBoolean("migrationEnabled", false);
+-  html_source->AddBoolean("showIbansSettings",
+-                          autofill::ShouldShowIbanOnSettingsPage(
+-                              payments_data.GetCountryCodeForExperimentGroup(),
+-                              profile->GetPrefs()));
+-  html_source->AddBoolean("deviceAuthAvailable",
+-                          autofill::SupportsDeviceReauth(autofill_client));
++  html_source->AddBoolean(
++      "showIbansSettings",
++      payments_data &&
++          autofill::ShouldShowIbanOnSettingsPage(
++              payments_data->GetCountryCodeForExperimentGroup(),
++              profile->GetPrefs()));
++  html_source->AddBoolean(
++      "deviceAuthAvailable",
++      autofill_client && autofill::SupportsDeviceReauth(*autofill_client));
+   html_source->AddBoolean("cvcStorageAvailable", true);
+ 
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_CHROMEOS)
+@@ -608,14 +614,16 @@ SettingsUI::SettingsUI(content::WebUI* web_ui)
+ 
+   html_source->AddBoolean(
+       "userEligibleForAutofillAi",
+-      autofill::MayPerformAutofillAiAction(autofill_client,
+-                                           autofill::AutofillAiAction::kOptIn));
++      autofill_client &&
++          autofill::MayPerformAutofillAiAction(
++              *autofill_client, autofill::AutofillAiAction::kOptIn));
+   // TODO(crbug.com/515356902): Check enable/disable eligibility per entity
+   // type, similar to how it is done on Clank. See crrev.com/c/7847781
+   html_source->AddBoolean(
+       "canEnableOrDisableAutofillAi",
+-      autofill::MayPerformAutofillAiAction(
+-          autofill_client, autofill::AutofillAiAction::kEnableOrDisable));
++      autofill_client &&
++          autofill::MayPerformAutofillAiAction(
++              *autofill_client, autofill::AutofillAiAction::kEnableOrDisable));
+   html_source->AddBoolean(
+       "isAutofillAiWalletPassBranding2026Enabled",
+       base::FeatureList::IsEnabled(
+@@ -626,8 +634,9 @@ SettingsUI::SettingsUI(content::WebUI* web_ui)
+           autofill::features::kAutofillRegionalizedPrivatePassesUxRefine));
+   html_source->AddBoolean(
+       "mustShowEquallyWeightedButtonsForPrivatePasses",
+-      autofill::MustShowEquallyWeightedButtonsForPrivatePasses(
+-          autofill_client.GetIdentityManager()));
++      autofill_client &&
++          autofill::MustShowEquallyWeightedButtonsForPrivatePasses(
++              autofill_client->GetIdentityManager()));
+   html_source->AddBoolean(
+       "isWalletServerStorageEnabled",
+       base::FeatureList::IsEnabled(syncer::kSyncWalletFlightReservations) ||
+@@ -639,15 +648,17 @@ SettingsUI::SettingsUI(content::WebUI* web_ui)
+           autofill::features::kAutofillEnableAutofillSettingsEnterprisePolicy));
+   html_source->AddBoolean(
+       "isUserEligibleForWalletablePassDetection",
+-      wallet::IsEligibleForWalletablePassDetection(
+-          autofill_client.GetIdentityManager(),
+-          wallet::GeoIpCountryCode(
+-              autofill_client.GetVariationConfigCountryCode().value())));
++      autofill_client &&
++          wallet::IsEligibleForWalletablePassDetection(
++              autofill_client->GetIdentityManager(),
++              wallet::GeoIpCountryCode(
++                  autofill_client->GetVariationConfigCountryCode().value())));
+   html_source->AddBoolean("autofillAiReauthOnViewingSensitiveDataEnabled",
+                           base::FeatureList::IsEnabled(
+                               autofill::features::kAutofillAiReauthRequired));
+-  html_source->AddBoolean("shouldShowPayOverTimeSettings",
+-                          payments_data.ShouldShowBnplSettings());
++  html_source->AddBoolean(
++      "shouldShowPayOverTimeSettings",
++      payments_data && payments_data->ShouldShowBnplSettings());
+   html_source->AddBoolean(
+       "shoppingIntegrationEnabled",
+       base::FeatureList::IsEnabled(
+@@ -697,9 +708,10 @@ SettingsUI::SettingsUI(content::WebUI* web_ui)
+ 
    html_source->AddBoolean(
        "showAutofillAiControl",
 -      autofill::MayPerformAutofillAiAction(
@@ -182,7 +259,7 @@ index 8b71e2d226..9edb6d4fd8 100644
    auto* dictation_keyed_service =
        dictation::DictationKeyedService::Get(profile);
    bool show_dictation_control =
-@@ -718,19 +717,23 @@ SettingsUI::SettingsUI(content::WebUI* web_ui)
+@@ -791,9 +803,11 @@ SettingsUI::SettingsUI(content::WebUI* web_ui)
  
    personal_context::PersonalContextEligibilityService* eligibility_service =
        PersonalContextEligibilityServiceFactory::GetForProfile(profile);
@@ -194,23 +271,6 @@ index 8b71e2d226..9edb6d4fd8 100644
 +      autofill_client &&
 +          autofill::ShouldShowPersonalContextAutofillSetting(
 +              *autofill_client, eligibility_service));
-   html_source->AddBoolean(
-       "isAtMemoryEnabled",
--      autofill::MayPerformAtMemoryAction(
--          autofill::AtMemoryAction::kShowAtMemoryInSettings, autofill_client));
-+      autofill_client &&
-+          autofill::MayPerformAtMemoryAction(
-+              autofill::AtMemoryAction::kShowAtMemoryInSettings, *autofill_client));
  
-   html_source->AddBoolean(
-       "isAtMemoryTriggerCustomizationAllowed",
--      autofill::MayPerformAtMemoryAction(
--          autofill::AtMemoryAction::kAllowCustomizeAtMemoryShortcut,
--          autofill_client));
-+      autofill_client &&
-+          autofill::MayPerformAtMemoryAction(
-+              autofill::AtMemoryAction::kAllowCustomizeAtMemoryShortcut,
-+              *autofill_client));
- 
-   html_source->AddBoolean("isAtMemoryDoubleCtrlEnabled",
-                           base::FeatureList::IsEnabled(
+   html_source->AddString(
+       "webuiRefresh2026",

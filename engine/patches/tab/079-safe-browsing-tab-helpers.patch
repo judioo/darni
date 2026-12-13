@@ -39,7 +39,13 @@ AsyncCheckTracker::CreateForWebContents lost its third argument. Not
 attached, as before: TailoredSecurityUrlObserver (a signed-in Google
 account's setting). Checked by tab/108 (ReArcTabCopySafeBrowsingState).
 
-Last rebased: 2026-11-29 onto Chromium 159.0.8154.34 (4deb883708).
+Chromium 160 (2026-12-13): The client-side detection headers moved to
+components/safe_browsing/content/browser/client_side_detection/.
+tabs::TabInterface has a new pure virtual, RegisterSplitChanged: the bridge
+tab answers an empty subscription, as for its other change callbacks (it has
+no split).
+
+Last rebased: 2026-12-13 onto Chromium 160.0.8195.20 (898886e262).
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
@@ -68,10 +74,10 @@ index bde9c7ce56..c3dcd73d8e 100644
  _ReArcEngineShutdown
  _ReArcEngineDefaultProfile
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index 9b29828b42..e82efd17eb 100644
+index c37902fd03..eddf51bab2 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1759,6 +1759,8 @@ source_set("core") {
+@@ -1778,6 +1778,8 @@ source_set("core") {
    if (is_mac) {
      # P-TAB-001 wave 18b: audited browser-less Chromium tab helpers.
      sources += [
@@ -82,10 +88,10 @@ index 9b29828b42..e82efd17eb 100644
        "rearc_bridge/rearc_downloads_abi.cc",
 diff --git a/chrome/browser/rearc_bridge/browserless_tab.cc b/chrome/browser/rearc_bridge/browserless_tab.cc
 new file mode 100644
-index 0000000000..cc332d7782
+index 0000000000..954771131f
 --- /dev/null
 +++ b/chrome/browser/rearc_bridge/browserless_tab.cc
-@@ -0,0 +1,196 @@
+@@ -0,0 +1,201 @@
 +// Copyright 2026 The ReArc Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -198,6 +204,11 @@ index 0000000000..cc332d7782
 +  return {};
 +}
 +
++base::CallbackListSubscription BrowserlessTab::RegisterSplitChanged(
++    SplitChangedCallback callback) {
++  return {};
++}
++
 +base::CallbackListSubscription BrowserlessTab::RegisterBlockedStateChanged(
 +    BlockedStateChangedCallback callback) {
 +  return {};
@@ -284,10 +295,10 @@ index 0000000000..cc332d7782
 +}  // namespace rearc
 diff --git a/chrome/browser/rearc_bridge/browserless_tab.h b/chrome/browser/rearc_bridge/browserless_tab.h
 new file mode 100644
-index 0000000000..0f724440d3
+index 0000000000..a37af58bcb
 --- /dev/null
 +++ b/chrome/browser/rearc_bridge/browserless_tab.h
-@@ -0,0 +1,117 @@
+@@ -0,0 +1,119 @@
 +// Copyright 2026 The ReArc Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -371,6 +382,8 @@ index 0000000000..0f724440d3
 +      PinnedStateChangedCallback callback) override;
 +  base::CallbackListSubscription RegisterGroupChanged(
 +      GroupChangedCallback callback) override;
++  base::CallbackListSubscription RegisterSplitChanged(
++      SplitChangedCallback callback) override;
 +  base::CallbackListSubscription RegisterBlockedStateChanged(
 +      BlockedStateChangedCallback callback) override;
 +  bool CanShowModalUI() const override;
@@ -542,7 +555,7 @@ index 02aede22cf..a4db836bba 100644
    // and system-dialog paths are routed to the host for registry tabs.
    printing::InitializePrintingForWebContents(contents);
 diff --git a/chrome/browser/rearc_bridge/rearc_engine_abi.h b/chrome/browser/rearc_bridge/rearc_engine_abi.h
-index 565f647faf..25918e4014 100644
+index 85880cf72a..1ce956b2e9 100644
 --- a/chrome/browser/rearc_bridge/rearc_engine_abi.h
 +++ b/chrome/browser/rearc_bridge/rearc_engine_abi.h
 @@ -42,7 +42,7 @@ enum {
@@ -554,7 +567,7 @@ index 565f647faf..25918e4014 100644
  
  // kind: 0 created, 1 updated, 2 closed, 3 navigation committed, 4 failed.
  // ABI 1.25 adds kind 5 discarded, 6 discard cleared (also on state refresh).
-@@ -123,6 +123,14 @@ ReArcEngineConfigure(uint32_t abi_version,
+@@ -125,6 +125,14 @@ ReArcEngineConfigure(uint32_t abi_version,
  // ReArcEngineAllowTestSwitches (after Configure, before Run) for its own
  // self-test. Debug engines pass every switch through for engine tests.
  REARC_ENGINE_EXPORT ReArcStatus ReArcEngineAllowTestSwitches(void);
@@ -570,7 +583,7 @@ index 565f647faf..25918e4014 100644
  REARC_ENGINE_EXPORT ReArcStatus ReArcEngineShutdown(bool force,
                                                      ReArcCompletion completion,
 diff --git a/chrome/browser/rearc_bridge/rearc_engine_abi.mm b/chrome/browser/rearc_bridge/rearc_engine_abi.mm
-index 7a42d10144..dbcc3e04f1 100644
+index 3d401a04d8..27a560f2f5 100644
 --- a/chrome/browser/rearc_bridge/rearc_engine_abi.mm
 +++ b/chrome/browser/rearc_bridge/rearc_engine_abi.mm
 @@ -54,7 +54,12 @@
@@ -586,7 +599,7 @@ index 7a42d10144..dbcc3e04f1 100644
  #include "content/public/browser/navigation_controller.h"
  #include "content/public/browser/web_contents.h"
  #include "ui/base/page_transition_types.h"
-@@ -750,6 +755,7 @@ bool ReArcEngineHasFeature(const char* feature) {
+@@ -756,6 +761,7 @@ bool ReArcEngineHasFeature(const char* feature) {
           std::string(feature) == "extension_bulk_install" ||
           std::string(feature) == "extension_background_tabs" ||
           std::string(feature) == "launch_switch_filter" ||
@@ -594,7 +607,7 @@ index 7a42d10144..dbcc3e04f1 100644
           std::string(feature) == "history_recording" ||
           std::string(feature) == "history_query" ||
           std::string(feature) == "search_autocomplete" ||
-@@ -924,6 +930,21 @@ int ReArcEngineRun(int argc, const char* const* argv) {
+@@ -930,6 +936,21 @@ int ReArcEngineRun(int argc, const char* const* argv) {
    }
    return result;
  }
@@ -630,13 +643,13 @@ index 0109f54bcb..83c696c252 100644
  
  void ReArcEngineSetLifecycleCallbacks(
 diff --git a/components/safe_browsing/content/browser/safe_browsing_tab_observer.cc b/components/safe_browsing/content/browser/safe_browsing_tab_observer.cc
-index a20b6765a1..46e4e4c143 100644
+index 790998a67f..7403746a09 100644
 --- a/components/safe_browsing/content/browser/safe_browsing_tab_observer.cc
 +++ b/components/safe_browsing/content/browser/safe_browsing_tab_observer.cc
 @@ -9,6 +9,7 @@
  #include "components/safe_browsing/buildflags.h"
- #include "components/safe_browsing/content/browser/client_side_detection_host.h"
- #include "components/safe_browsing/content/browser/client_side_detection_service.h"
+ #include "components/safe_browsing/content/browser/client_side_detection/client_side_detection_host.h"
+ #include "components/safe_browsing/content/browser/client_side_detection/client_side_detection_service.h"
 +#include "components/tabs/public/browserless_tab_lookup.h"
  #include "components/tabs/public/tab_interface.h"
  #include "content/public/browser/web_contents.h"
@@ -675,21 +688,21 @@ index e69a42bb5c..5ace0f0edc 100644
  
  bool SuspiciousSiteTrigger::MaybeStartReport() {
 diff --git a/components/tabs/BUILD.gn b/components/tabs/BUILD.gn
-index 7cc9218826..33197ffe86 100644
+index 2863c9bdbd..193ad682b5 100644
 --- a/components/tabs/BUILD.gn
 +++ b/components/tabs/BUILD.gn
-@@ -19,6 +19,7 @@ source_set("enum") {
- 
+@@ -20,6 +20,7 @@ source_set("enum") {
  source_set("public") {
    sources = [
+     "public/async_web_contents_destroyer_data.h",
 +    "public/browserless_tab_lookup.h",
      "public/direct_child_walker.h",
      "public/pinned_tab_collection.h",
      "public/split_tab_collection.h",
-@@ -52,6 +53,7 @@ source_set("public") {
- 
+@@ -54,6 +55,7 @@ source_set("public") {
  source_set("impl") {
    sources = [
+     "impl/async_web_contents_destroyer_data.cc",
 +    "impl/browserless_tab_lookup.cc",
      "impl/pinned_tab_collection.cc",
      "impl/split_tab_collection.cc",

@@ -40,7 +40,7 @@ singleton class), chrome/browser/BUILD.gn (rearc_bridge dep),
 chrome/app/framework.exports (C ABI exports),
 chrome/browser/ui/webui/version/version_ui.cc (about:version string).
 Everything else is additive under chrome/browser/rearc_bridge/.
-Last rebased: 2026-11-01 @ 156.0.8078.74.
+Last rebased: 2026-12-13 onto Chromium 160.0.8195.20 (898886e262).
 
 diff --git a/chrome/app/framework.exports b/chrome/app/framework.exports
 index 37c881f5d2..c951442f9a 100644
@@ -53,10 +53,10 @@ index 37c881f5d2..c951442f9a 100644
 +_ReArcEngineBridgeVersion
 +_ReArcEngineSetLifecycleCallbacks
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index 5aa5b0447d..66fa97ef02 100644
+index b2a20a729e..b99994f726 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1550,6 +1550,7 @@ source_set("core") {
+@@ -1850,6 +1850,7 @@ source_set("core") {
        "//chrome/browser/renderer_host:delegate",
        "//chrome/browser/renderer_host:delegate_impl",
        "//chrome/browser/renderer_host:history_swiper",
@@ -65,18 +65,18 @@ index 5aa5b0447d..66fa97ef02 100644
        "//chrome/browser/ui:browser_mac",
        "//chrome/browser/ui/browser_window:create_browser_window",
 diff --git a/chrome/browser/chrome_browser_application_mac.mm b/chrome/browser/chrome_browser_application_mac.mm
-index 823b03b27c..0cfd02a5c1 100644
+index f21cdbd36b..369337fef5 100644
 --- a/chrome/browser/chrome_browser_application_mac.mm
 +++ b/chrome/browser/chrome_browser_application_mac.mm
-@@ -17,6 +17,7 @@
+@@ -13,6 +13,7 @@
  #include "base/trace_event/trace_event.h"
  #import "chrome/browser/app_controller_mac.h"
  #import "chrome/browser/mac/exception_processor.h"
 +#import "chrome/browser/rearc_bridge/rearc_application_mac.h"
  #include "chrome/browser/ui/cocoa/l10n_util.h"
  #include "chrome/common/chrome_switches.h"
- #include "components/crash/core/common/crash_key.h"
-@@ -37,7 +38,11 @@
+ #import "components/crash/core/common/objc_zombie.h"
+@@ -27,7 +28,11 @@
  namespace chrome_browser_application_mac {
  
  void RegisterBrowserCrApp() {
@@ -513,7 +513,7 @@ index 0000000000..6c949552ea
 +
 +#endif  // CHROME_BROWSER_REARC_BRIDGE_REARC_ENGINE_LIFECYCLE_H_
 diff --git a/chrome/browser/ui/webui/version/version_ui.cc b/chrome/browser/ui/webui/version/version_ui.cc
-index 4c523d48d8..b87342a89a 100644
+index d550d79b12..5a21d33d2e 100644
 --- a/chrome/browser/ui/webui/version/version_ui.cc
 +++ b/chrome/browser/ui/webui/version/version_ui.cc
 @@ -14,6 +14,7 @@
