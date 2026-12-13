@@ -23,6 +23,12 @@ public enum InputClassification: Equatable, Sendable {
         case .url(let url), .search(let url): return url
         }
     }
+
+    /// The address, when the text is one; nil for a search.
+    public var address: URL? {
+        if case .url(let url) = self { return url }
+        return nil
+    }
 }
 
 /// Engine or network results for one command-bar query, merged into the
@@ -34,7 +40,7 @@ public struct CommandBarLiveResults: Equatable, Sendable {
     /// Engine history (Chromium HistoryService). nil keeps the shell's visit store.
     public var history: [VisitRecord]?
     public var suggestions: [SearchSuggestion]
-    /// The engine's URL-vs-search decision. nil uses `URLEntry`'s rules.
+    /// The engine's URL-vs-search decision. nil uses `URLEntry.classify`.
     public var classification: InputClassification?
 
     public init(query: String, history: [VisitRecord]? = nil, suggestions: [SearchSuggestion] = [], classification: InputClassification? = nil) {

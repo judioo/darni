@@ -42,11 +42,11 @@ final class CommandBarSearchTests: XCTestCase {
         XCTAssertTrue(results.contains(where: { $0.tabID == workTab.id && $0.subtitle == "Work" }))
     }
 
-    func testFallbackSearchEntryAfterTabs() {
+    func testTheSearchForTheTypedWordsIsTheFirstRow() {
         let store = SidebarStore(spaces: [Space(name: "Personal")])
         let results = CommandBarSearch.results(for: "hello world", in: store)
-        XCTAssertEqual(results.last?.kind, .search)
-        XCTAssertEqual(results.last?.destinationURL?.host(), "duckduckgo.com")
+        XCTAssertEqual(results.first?.kind, .search)
+        XCTAssertEqual(results.first?.destinationURL?.host(), "duckduckgo.com")
     }
 
     func testFocusTabSwitchesSpace() {

@@ -2,7 +2,7 @@ import AppKit
 import SidebarModel
 
 /// The command bar owns its keys while it is open (`CommandBarKeys`): Tab
-/// enters a site search, takes the inline completion or moves into the Tab
+/// enters a site search, takes the completion into the field or moves into the Tab
 /// Groups chips, and never moves focus out of the bar or reaches the page.
 /// In the chips the arrows, Return and Esc are the chips'. The field keeps
 /// the keyboard all along, so typing still goes into it.
@@ -20,7 +20,7 @@ extension BrowserViewModel {
         let rows = commandBarTabGroups
         return CommandBarKeys.State(
             offersSiteSearch: commandBarSiteSearchSuggestion != nil,
-            hasInlineCompletion: !(commandBarInlineSuffix ?? "").isEmpty,
+            hasCompletion: !(commandBarCompletionSuffix ?? "").isEmpty,
             fieldIsEmpty: commandBarText.isEmpty,
             chips: rows.isEmpty ? nil : commandBarTabGroupLayout,
             highlightedChip: commandBarTabGroupHighlight.flatMap { id in rows.firstIndex { $0.id == id } }
@@ -36,7 +36,7 @@ extension BrowserViewModel {
         case .enterSiteSearch:
             enterCommandBarSiteSearch()
         case .acceptCompletion:
-            acceptCommandBarInlineCompletion()
+            acceptCommandBarCompletion()
         case .highlightChip(let index):
             let rows = commandBarTabGroups
             commandBarTabGroupHighlight = rows.indices.contains(index) ? rows[index].id : nil
@@ -110,7 +110,7 @@ extension BrowserViewModel {
     }
 
     /// After Tab took the completion: the caret goes to the end of the new
-    /// text, as after Right Arrow. The field takes the text on a later turn
+    /// text. The field takes the text on a later turn
     /// of the main queue, so this waits for it, a bounded number of turns.
     private func placeCommandBarCaretAtEnd(in window: NSWindow?, attempts: Int = 5) {
         DispatchQueue.main.async { [weak self, weak window] in

@@ -125,9 +125,9 @@ struct Perf2PipelineTests {
             let query = queries[iteration % queries.count]
             let start = DispatchTime.now().uptimeNanoseconds
             model.commandBarText = query
-            // Rendering, the inline field and keyboard selection all read these.
+            // Rendering, the Tab keycap's row and keyboard selection all read these.
             rowCount += model.commandBarResults.count
-            _ = model.commandBarInlineSuffix
+            _ = model.commandBarTabCompletionRowID
             rowCount += model.commandBarResults.count
             let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
             if iteration == 0 { cold = elapsed }

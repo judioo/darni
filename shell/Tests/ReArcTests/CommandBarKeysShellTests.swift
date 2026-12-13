@@ -54,13 +54,14 @@ final class CommandBarKeysShellTests: XCTestCase {
 
     // MARK: Tab
 
-    func testTabTakesTheInlineCompletion() {
+    func testTabTakesTheCompletion() {
         let model = makeModel()
         visitPostHog(model)
         model.newTab()
         model.commandBarText = "post"
-        XCTAssertEqual(model.commandBarInlineSuffix, "hog.com")
+        XCTAssertEqual(model.commandBarCompletionSuffix, "hog.com")
         XCTAssertNil(model.commandBarSiteSearchSuggestion)
+        XCTAssertEqual(model.commandBarResults.first?.kind, .search, "untouched by the completion: Return searches \"post\"")
 
         XCTAssertTrue(model.performCommandBarKey(.tab))
         XCTAssertEqual(model.commandBarText, "posthog.com")
@@ -80,8 +81,8 @@ final class CommandBarKeysShellTests: XCTestCase {
         }
         model.newTab()
         model.commandBarText = "devel"
-        XCTAssertEqual(model.commandBarInlineSuffix, "oper.apple.com")
-        XCTAssertNil(model.commandBarSiteSearchSuggestion, "no \"Search MDN\" for a field completing to developer.apple.com")
+        XCTAssertEqual(model.commandBarCompletionSuffix, "oper.apple.com")
+        XCTAssertNil(model.commandBarSiteSearchSuggestion, "no \"Search MDN\" for text that is the start of developer.apple.com")
         XCTAssertTrue(model.performCommandBarKey(.tab))
         XCTAssertNil(model.commandBarSiteSearch)
         XCTAssertEqual(model.commandBarText, "developer.apple.com")
@@ -243,7 +244,8 @@ final class CommandBarKeysShellTests: XCTestCase {
         editor.insertText("post", replacementRange: NSRange(location: NSNotFound, length: 0))
         spin()
         XCTAssertEqual(model.commandBarText, "post")
-        XCTAssertEqual(model.commandBarInlineSuffix, "hog.com")
+        XCTAssertEqual(model.commandBarCompletionSuffix, "hog.com")
+        XCTAssertEqual(field.stringValue, "post", "the field holds what was typed, and nothing after it")
         XCTAssertTrue(model.commandBarOwnsKeys(in: window))
 
         // The app's key monitor asks the model before the field sees the key.

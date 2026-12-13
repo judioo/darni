@@ -257,7 +257,7 @@ final class Wave23ModelTests: XCTestCase {
         XCTAssertEqual(engine.filter { $0.kind == .history }.map(\.title), ["Engine pandas"])
         let other = CommandBarSearch.results(for: "panda", in: store, history: local, live: live, now: now)
         XCTAssertEqual(other.filter { $0.kind == .history }.map(\.title), ["Local pandas"], "results for other text are ignored")
-        XCTAssertEqual(engine.first?.kind, .openTab, "open tabs still rank first")
+        XCTAssertEqual(engine.prefix(2).map(\.kind), [.search, .openTab], "the typed words, then open tabs, still ahead of history")
     }
 
     func testClassificationDecidesAddressOrSearch() {

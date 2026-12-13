@@ -151,7 +151,7 @@ final class CommandBarCommandRowTests: XCTestCase {
     func testTheBestCommandComesStraightAfterTheSearchWhenItsTitleStartsWithTheText() {
         let results = CommandBarSearch.results(for: "peek", in: store(), commandCatalog: peekCatalog, live: peekLive())
         XCTAssertEqual(results.map(\.kind), [.search, .command, .suggestion, .suggestion, .suggestion, .suggestion, .command, .command])
-        XCTAssertEqual(results[0].title, "peek", "the typed search stays first")
+        XCTAssertEqual(results[0].title, "Search for “peek”", "the typed search stays first (the engine's answer goes to Google, not this fixture's default engine)")
         XCTAssertEqual(results[1].commandID, "peek-at-url")
         XCTAssertEqual(results.filter { $0.id == "cmd-peek-at-url" }.count, 1, "moved, not copied")
         // "peek at u": whole words, the last cut short.
@@ -189,11 +189,11 @@ final class CommandBarCommandRowTests: XCTestCase {
         XCTAssertEqual(results.map(\.kind), [.openURL, .suggestion, .suggestion, .command])
     }
 
-    func testOpenTabsStillLeadAndTheCommandFollowsTheSearch() {
+    func testTheSearchLeadsThenOpenTabsThenTheCommand() {
         let store = store()
         _ = store.addTab(kind: .today, title: "Peek Docs", url: URL(string: "https://docs.test/peek")!)
         let results = CommandBarSearch.results(for: "peek", in: store, commandCatalog: peekCatalog)
-        XCTAssertEqual(results.prefix(3).map(\.kind), [.openTab, .search, .command])
+        XCTAssertEqual(results.prefix(3).map(\.kind), [.search, .openTab, .command])
     }
 
     func testPromotionRule() {

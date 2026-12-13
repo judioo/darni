@@ -179,7 +179,12 @@ final class TabSwitcherRecoveryTests: XCTestCase {
         }
         send(key(51, "\u{7f}", in: window))
         XCTAssertEqual(model.commandBarText, "alpha", "Delete edits the actual field")
-        let target = try XCTUnwrap(model.commandBarResults.first { $0.kind == .openTab }?.tabID)
+        // The first row is the typed text's own (a search); the tab is the row under it.
+        let rows = model.commandBarResults
+        XCTAssertEqual(rows.first?.kind, .search)
+        let target = try XCTUnwrap(rows.dropFirst().first?.tabID)
+        send(key(125, String(UnicodeScalar(NSDownArrowFunctionKey)!), in: window))
+        XCTAssertEqual(model.commandBarHighlightedIndex, 1, "↓ moves the highlight")
         send(key(36, "\r", in: window))
         XCTAssertFalse(model.isCommandBarPresented, "the first Return submits")
         XCTAssertEqual(model.store.selectedTabID, target)

@@ -167,22 +167,22 @@ final class Wave26SplitModelTests: XCTestCase {
 /// Wave 26: inline domain completion, routing modifiers and the Ctrl+Tab switcher.
 final class Wave26CommandBarModelTests: XCTestCase {
 
-    func testInlineDomainCompletion() {
+    func testDomainCompletion() {
         let hosts = ["www.github.com", "gitlab.com", "google.com"]
-        XCTAssertEqual(InlineDomainCompletion.complete("git", candidates: hosts), "github.com")
-        XCTAssertEqual(InlineDomainCompletion.complete("GitL", candidates: hosts), "gitlab.com")
-        XCTAssertEqual(InlineDomainCompletion.complete("https://www.goo", candidates: hosts), "google.com")
-        XCTAssertNil(InlineDomainCompletion.complete("github.com", candidates: hosts), "nothing left to complete")
-        XCTAssertNil(InlineDomainCompletion.complete("git hub", candidates: hosts), "a search, not a domain")
-        XCTAssertNil(InlineDomainCompletion.complete("github.com/rearc", candidates: hosts), "a path is typed")
-        XCTAssertNil(InlineDomainCompletion.complete(">git", candidates: hosts), "command mode")
-        XCTAssertNil(InlineDomainCompletion.complete("", candidates: hosts))
-        XCTAssertNil(InlineDomainCompletion.complete("zz", candidates: hosts))
+        XCTAssertEqual(DomainCompletion.complete("git", candidates: hosts), "github.com")
+        XCTAssertEqual(DomainCompletion.complete("GitL", candidates: hosts), "gitlab.com")
+        XCTAssertEqual(DomainCompletion.complete("https://www.goo", candidates: hosts), "google.com")
+        XCTAssertNil(DomainCompletion.complete("github.com", candidates: hosts), "nothing left to complete")
+        XCTAssertNil(DomainCompletion.complete("git hub", candidates: hosts), "a search, not a domain")
+        XCTAssertNil(DomainCompletion.complete("github.com/rearc", candidates: hosts), "a path is typed")
+        XCTAssertNil(DomainCompletion.complete(">git", candidates: hosts), "command mode")
+        XCTAssertNil(DomainCompletion.complete("", candidates: hosts))
+        XCTAssertNil(DomainCompletion.complete("zz", candidates: hosts))
 
-        XCTAssertEqual(InlineDomainCompletion.suffix(typed: "Git", completion: "github.com"), "hub.com")
-        XCTAssertEqual(InlineDomainCompletion.suffix(typed: "https://www.goo", completion: "google.com"), "gle.com")
-        XCTAssertEqual(InlineDomainCompletion.suffix(typed: "www.git", completion: "github.com"), "hub.com")
-        XCTAssertNil(InlineDomainCompletion.suffix(typed: "github.com", completion: "github.com"))
+        XCTAssertEqual(DomainCompletion.suffix(typed: "Git", completion: "github.com"), "hub.com")
+        XCTAssertEqual(DomainCompletion.suffix(typed: "https://www.goo", completion: "google.com"), "gle.com")
+        XCTAssertEqual(DomainCompletion.suffix(typed: "www.git", completion: "github.com"), "hub.com")
+        XCTAssertNil(DomainCompletion.suffix(typed: "github.com", completion: "github.com"))
     }
 
     func testVisitedHostsRankAheadOfTheBundledList() {
@@ -191,20 +191,21 @@ final class Wave26CommandBarModelTests: XCTestCase {
             VisitRecord(url: URL(string: url)!, title: "", visitCount: count, firstVisit: now, lastVisit: now)
         }
         let history = VisitHistory(records: [visit("https://gitea.example.org/x", 3), visit("https://www.gamma.test/", 9)])
-        let candidates = InlineDomainCompletion.candidates(history: history)
+        let candidates = DomainCompletion.candidates(history: history)
         XCTAssertEqual(Array(candidates.prefix(2)), ["gamma.test", "gitea.example.org"], "most visits first")
-        XCTAssertEqual(InlineDomainCompletion.complete("git", candidates: candidates), "gitea.example.org")
-        XCTAssertEqual(InlineDomainCompletion.complete("git", candidates: InlineDomainCompletion.candidates(history: VisitHistory())), "github.com")
+        XCTAssertEqual(DomainCompletion.complete("git", candidates: candidates), "gitea.example.org")
+        XCTAssertEqual(DomainCompletion.complete("git", candidates: DomainCompletion.candidates(history: VisitHistory())), "github.com")
         XCTAssertEqual(Set(candidates).count, candidates.count, "no duplicates")
         XCTAssertGreaterThan(TopDomains.bundled.count, 150)
     }
 
-    func testInlineCompletionIsTheFirstResult() {
+    func testTheCompletionIsARowUnderTheTypedText() {
         let store = SidebarStore(spaces: [Space(name: "Main", sortRank: "a")])
-        let results = CommandBarSearch.results(for: "git", in: store, inlineCompletion: "github.com")
-        XCTAssertEqual(results.first?.destinationURL, URL(string: "https://github.com/"))
-        XCTAssertEqual(results.first?.kind, .openURL)
-        let typed = CommandBarSearch.results(for: "github.com", in: store, inlineCompletion: nil)
+        let results = CommandBarSearch.results(for: "git", in: store, completion: "github.com")
+        XCTAssertEqual(results.first?.kind, .search, "Return searches \"git\"")
+        XCTAssertEqual(results[1].destinationURL, URL(string: "https://github.com/"))
+        XCTAssertEqual(results[1].kind, .openURL)
+        let typed = CommandBarSearch.results(for: "github.com", in: store, completion: nil)
         XCTAssertEqual(typed.filter { $0.destinationURL?.host() == "github.com" && $0.kind == .openURL }.count, 1)
     }
 

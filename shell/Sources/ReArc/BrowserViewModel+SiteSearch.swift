@@ -25,7 +25,7 @@ extension BrowserViewModel {
     /// keyword, a site the field completes to, or the start of its name.
     var commandBarSiteSearchSuggestion: SiteSearchEngine? {
         guard commandBarSiteSearch == nil, commandBarURLIntent == nil, !commandBarText.hasPrefix(">") else { return nil }
-        return SiteSearchCatalog.match(commandBarText, in: commandBarSiteSearchEngines, completedHost: commandBarInlineCompletion)
+        return SiteSearchCatalog.match(commandBarText, in: commandBarSiteSearchEngines, completedHost: commandBarCompletion)
     }
 
     /// The list is gone and only the field shows: a chip with nothing typed.
@@ -116,9 +116,10 @@ extension BrowserViewModel {
         }
     }
 
-    /// The best earlier query the typed text begins (none after a deletion).
+    /// The best earlier query the typed text begins: a row under the typed
+    /// query's own, and what Tab takes into the field. Never what Return opens.
     var commandBarSiteSearchCompletion: String? {
-        guard commandBarSiteSearch != nil, !commandBarSuppressesInlineCompletion else { return nil }
+        guard commandBarSiteSearch != nil else { return nil }
         return SiteSearchQueries.completion(for: commandBarText, in: commandBarSiteSearchQueries)
     }
 
@@ -140,8 +141,8 @@ extension BrowserViewModel {
         )
     }
 
-    /// Return with a chip: the highlighted row (the query, completed as the
-    /// field shows it, or an earlier one), opened from the entry's own
+    /// Return with a chip: the highlighted row (the query as typed, or an
+    /// earlier one the person moved to), opened from the entry's own
     /// template where a plain search would open; nothing typed opens the site.
     func submitCommandBarSiteSearch(route: CommandBarRoute) {
         guard let engine = commandBarSiteSearch else { return }

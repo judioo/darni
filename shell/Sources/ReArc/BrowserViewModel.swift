@@ -638,8 +638,6 @@ final class BrowserViewModel {
     }
     var commandBarText = "" {
         didSet {
-            // Deleting turns inline completion off until the next character (omnibox rule).
-            commandBarSuppressesInlineCompletion = commandBarText.count < oldValue.count && oldValue.hasPrefix(commandBarText)
             // Only an edit moves the highlight back to the top. The field
             // writes its unchanged text back on Return, just before submit,
             // so ↓ then Return ran the first row (Break check 2026-11-08).
@@ -656,9 +654,9 @@ final class BrowserViewModel {
     }
     var commandBarHighlightedIndex = 0
     /// The text ⌘L filled in (the tab's address). While the field still holds
-    /// exactly that, the rows rank as they always did: Return on an untouched
-    /// address picks the tab's own Switch to Tab row, so nothing reloads. Any
-    /// other typed address puts its Open row first.
+    /// exactly that, the tab on screen is the first row: Return on an
+    /// untouched address reloads nothing. Anything typed is the first row
+    /// itself (`CommandBarSearch.results`).
     var commandBarPrefill: String?
     /// The tab the command bar will navigate on submit.
     var commandBarTargetID: Tab.ID?
@@ -666,7 +664,6 @@ final class BrowserViewModel {
     var commandBarSplitAnchorID: Tab.ID?
     /// Bumped to give the command bar's field focus again (`CommandBarOverlay.focusRequest`).
     var commandBarFocusRequest = 0
-    var commandBarSuppressesInlineCompletion = false
 
     /// The site a Tab-triggered scoped search is aimed at (Arc site search pill).
     var commandBarSiteSearch: SiteSearchEngine?
@@ -699,7 +696,7 @@ final class BrowserViewModel {
     @ObservationIgnored let commandBarDomainCache = ObservedCache<[String]>()
     /// The active container's share of `visitHistory`.
     @ObservationIgnored let commandBarHistoryCache = ObservedCache<VisitHistory>()
-    @ObservationIgnored let commandBarInlineCache = ObservedCache<String?>()
+    @ObservationIgnored let commandBarCompletionCache = ObservedCache<String?>()
     /// Open tabs and enabled commands prepared for matching, rebuilt when the
     /// sidebar or the catalog changes rather than on every keystroke.
     @ObservationIgnored let commandBarTabIndexCache = ObservedCache<CommandBarSearch.TabIndex>()
@@ -724,8 +721,7 @@ final class BrowserViewModel {
         if let engine = commandBarSiteSearch {
             if let held = commandBarSiteSearchHeldRows, commandBarText.isEmpty { return held }
             return CommandBarSearch.siteSearchResults(engine, query: commandBarText, queries: commandBarSiteSearchQueries,
-                                                      suggestions: commandBarSiteSearchSuggestions,
-                                                      completion: commandBarSiteSearchCompletion)
+                                                      suggestions: commandBarSiteSearchSuggestions)
         }
         let (mode, needle) = CommandBarSearch.parseMode(commandBarText)
         // Peek at URL… with nothing typed: the copied link, if any.
@@ -754,7 +750,7 @@ final class BrowserViewModel {
             externalLinkDestination: externalLinkDestination,
             live: commandBarLive ?? commandBarCarriedLive,
             searchProvider: searchProvider,
-            inlineCompletion: commandBarInlineCompletion,
+            completion: commandBarCompletion,
             typedAddressFirst: commandBarText != commandBarPrefill,
             shortcuts: shortcutOverrides
         )

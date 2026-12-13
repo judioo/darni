@@ -264,20 +264,20 @@ final class Wave20ModelTests: XCTestCase {
 
     // MARK: Command bar
 
-    func testCommandBarRanksHistoryAfterTabsAndBeforeSearch() {
+    func testCommandBarRanksHistoryAfterTheSearchAndTheTabs() {
         let store = SidebarStore(spaces: [Space(name: "Main", sortRank: "a")])
         store.addTab(kind: .today, title: "Docs", url: URL(string: "https://docs.test/guide")!)
         var history = VisitHistory()
         history.recordVisit(url: URL(string: "https://docs.test/guide")!, title: "Docs guide", at: now)
         history.recordVisit(url: URL(string: "https://docs.test/api")!, title: "Docs API", at: now)
         let results = CommandBarSearch.results(for: "docs", in: store, history: history, now: now)
-        XCTAssertEqual(results.first?.kind, .openTab)
+        XCTAssertEqual(results.prefix(2).map(\.kind), [.search, .openTab])
         let historyRows = results.filter { $0.kind == .history }
         XCTAssertEqual(historyRows.map(\.destinationURL?.absoluteString), ["https://docs.test/api"], "an open tab is not repeated")
         XCTAssertEqual(historyRows.first?.subtitle, "docs.test/api")
-        // Arc's order: tabs, the plain search for the typed text, then pages.
+        // The search for the typed text, the tabs, then pages.
         let historyIndex = results.firstIndex { $0.kind == .history }!
-        XCTAssertLessThan(results.firstIndex { $0.kind == .search }!, historyIndex)
+        XCTAssertLessThan(results.firstIndex { $0.kind == .openTab }!, historyIndex)
     }
 
     func testTypedAddressGoesAheadOfHistory() {

@@ -321,8 +321,8 @@ struct LittleArcWindowView: View {
     private func address(for record: LittleArcWindow, engine: any WebEngine) -> some View {
         Group {
             if isEditingAddress {
-                let suffix = InlineDomainCompletion.complete(addressText, candidates: InlineDomainCompletion.candidates(history: model.visitHistory(for: record.profileID)))
-                    .flatMap { InlineDomainCompletion.suffix(typed: addressText, completion: $0) }
+                let suffix = DomainCompletion.complete(addressText, candidates: DomainCompletion.candidates(history: model.visitHistory(for: record.profileID)))
+                    .flatMap { DomainCompletion.suffix(typed: addressText, completion: $0) }
                 TextField(AddressFieldCopy.littleArcPlaceholder, text: $addressText)
                     .textFieldStyle(.plain)
                     .addressFieldInput()

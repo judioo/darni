@@ -100,8 +100,9 @@ public struct TabGroupChipLayout: Equatable, Sendable {
 /// page, whatever is typed.
 ///
 /// - **Tab**: enters the site search the field offers ("Search … Tab");
-///   else takes the inline completion, as Right Arrow does; else, with
-///   nothing typed and Tab Groups shown, moves into the chips; else nothing.
+///   else takes the completion into the field ("inst" becomes
+///   "instagram.com", the row with the Tab keycap); else, with nothing typed
+///   and Tab Groups shown, moves into the chips; else nothing.
 /// - **In the chips** (the field keeps the keyboard; one chip is
 ///   highlighted): Tab and ⇧Tab step to the next and the previous chip and
 ///   leave past either end, the arrows move between chips and lines, Return
@@ -115,17 +116,18 @@ public enum CommandBarKeys {
     public struct State: Equatable, Sendable {
         /// The field shows "Search …  Tab" (a shortcut's keyword, or a site it completes to).
         public var offersSiteSearch: Bool
-        /// Grey text follows the caret.
-        public var hasInlineCompletion: Bool
+        /// The typed text is the start of a site, or with a chip of an
+        /// earlier query: Tab takes the rest into the field.
+        public var hasCompletion: Bool
         public var fieldIsEmpty: Bool
         /// The Tab Groups chips on show; nil or empty when there are none.
         public var chips: TabGroupChipLayout?
         public var highlightedChip: Int?
 
-        public init(offersSiteSearch: Bool = false, hasInlineCompletion: Bool = false, fieldIsEmpty: Bool = true,
+        public init(offersSiteSearch: Bool = false, hasCompletion: Bool = false, fieldIsEmpty: Bool = true,
                     chips: TabGroupChipLayout? = nil, highlightedChip: Int? = nil) {
             self.offersSiteSearch = offersSiteSearch
-            self.hasInlineCompletion = hasInlineCompletion
+            self.hasCompletion = hasCompletion
             self.fieldIsEmpty = fieldIsEmpty
             self.chips = chips
             self.highlightedChip = highlightedChip
@@ -165,7 +167,7 @@ public enum CommandBarKeys {
         switch key {
         case .tab:
             if state.offersSiteSearch { return .enterSiteSearch }
-            if state.hasInlineCompletion { return .acceptCompletion }
+            if state.hasCompletion { return .acceptCompletion }
             if state.fieldIsEmpty, count > 0 { return .highlightChip(0) }
             return .consume
         case .backTab:

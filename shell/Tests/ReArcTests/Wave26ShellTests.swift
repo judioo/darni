@@ -185,22 +185,28 @@ final class Wave26ShellTests: XCTestCase {
                          characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 59)!
     }
 
-    func testInlineCompletionAcceptsAndBackspaceSuppressesIt() {
+    func testTheCompletionIsARowAndTabTakesIt() {
         let model = makeModel()
         model.newTab()
         model.commandBarText = "git"
-        XCTAssertEqual(model.commandBarInlineCompletion, "github.com")
-        XCTAssertEqual(model.commandBarInlineSuffix, "hub.com")
-        XCTAssertEqual(model.commandBarResults.first?.destinationURL, URL(string: "https://github.com/"))
+        XCTAssertEqual(model.commandBarCompletion, "github.com")
+        XCTAssertEqual(model.commandBarCompletionSuffix, "hub.com")
+        XCTAssertEqual(model.commandBarText, "git", "the field holds what was typed")
+        XCTAssertEqual(model.commandBarResults.first?.kind, .search, "Return searches \"git\"")
+        XCTAssertEqual(model.commandBarResults[1].destinationURL, URL(string: "https://github.com/"), "github.com is one ↓ away")
+        XCTAssertNotNil(model.commandBarSiteSearchSuggestion, "the field offers Search GitHub: Tab is that")
+        XCTAssertNil(model.commandBarTabCompletionRowID, "so no row shows a Tab keycap")
         model.commandBarText = "gi"
-        XCTAssertNil(model.commandBarInlineSuffix, "deleting turns the completion off")
+        XCTAssertEqual(model.commandBarCompletionSuffix, "thub.com", "a row stays through a deletion: nothing is filled in to fight it")
         model.commandBarText = "gith"
-        XCTAssertEqual(model.commandBarInlineSuffix, "ub.com", "typing brings it back")
-        XCTAssertTrue(model.acceptCommandBarInlineCompletion())
+        XCTAssertEqual(model.commandBarCompletionSuffix, "ub.com")
+        XCTAssertTrue(model.acceptCommandBarCompletion())
         XCTAssertEqual(model.commandBarText, "github.com")
-        XCTAssertFalse(model.acceptCommandBarInlineCompletion())
+        XCTAssertEqual(model.commandBarResults.first?.kind, .openURL, "now the typed text is the address")
+        XCTAssertNil(model.commandBarTabCompletionRowID)
+        XCTAssertFalse(model.acceptCommandBarCompletion())
         model.commandBarText = ">git"
-        XCTAssertNil(model.commandBarInlineCompletion, "commands do not complete")
+        XCTAssertNil(model.commandBarCompletion, "commands do not complete")
     }
 
     func testRoutingModifiersOpenNewTabSplitAndLittleArc() throws {
