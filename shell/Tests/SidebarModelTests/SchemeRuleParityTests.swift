@@ -76,8 +76,8 @@ final class SchemeRuleParityTests: XCTestCase {
             XCTAssertNil(URLEntry.scheme(of: typed), typed)
         }
         // Not a port: the name is a scheme when nothing in the text is whitespace.
-        for typed in ["nas:0", "nas:65536", "nas:99999", "nas:8080x", "nas:port", "someapp:8080:1", "user:secret@example.com",
-                      "C:\\Users\\someone", "std::vector"] {
+        for typed in ["nas:0", "nas:65536", "nas:99999", "localhost:99999", "nas:8080x", "nas:port", "someapp:8080:1",
+                      "user:secret@example.com", "C:\\Users\\someone"] {
             XCTAssertNotNil(URLEntry.scheme(of: typed), typed)
             XCTAssertNil(URLEntry.resolve(typed, provider: provider), "\(typed) opens nothing and is no search")
         }
@@ -86,6 +86,13 @@ final class SchemeRuleParityTests: XCTestCase {
             XCTAssertNil(URLEntry.scheme(of: typed), typed)
             XCTAssertEqual(URLEntry.typed(typed, provider: provider), .search(provider.searchURL(for: typed)!), typed)
         }
+        // A name and two colons is code: words, with the search first.
+        for typed in ["std::vector", "std::vector<int>", "Foo::bar()", "ns::", "a::b::c"] {
+            XCTAssertNil(URLEntry.scheme(of: typed), typed)
+            XCTAssertEqual(URLEntry.typed(typed, provider: provider), .search(provider.searchURL(for: typed)!), typed)
+        }
+        // Only for a name that is no scheme by an earlier step: a known scheme stays one.
+        XCTAssertEqual(URLEntry.scheme(of: "mailto::x"), "mailto")
         // A name and a colon with nothing after it is still being typed: words, unless the name is known.
         XCTAssertNil(URLEntry.scheme(of: "localhost:"))
         XCTAssertNil(URLEntry.scheme(of: "someapp:"))

@@ -218,7 +218,7 @@ final class CommandBarSearchFirstShellTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(SchemeRuleParity.refused(\.mac).count, 20)
         for typed in ["facetime:+15550100", "skype:12345", "tel:5551234", "someapp:x", "magnet:?xt=urn:btih:c12fe1c06bba254a9dc9f519b335aa7c1367a88a",
                       "mailto:someone@example.com?subject=Contract draft", "javascript:alert(document.cookie) // test",
-                      "java\tscript:alert(1)", "mailto:a@b.c\n?subject=x"] {
+                      "java\tscript:alert(1)", "mailto:a@b.c\n?subject=x", "user:secret@host"] {
             XCTAssertTrue(refused.contains(typed), typed)
         }
     }

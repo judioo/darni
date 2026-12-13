@@ -109,6 +109,10 @@ enum SchemeRuleParity {
         Case("zoommtg:join", rule: 5, scheme: "zoommtg", .refused("zoommtg")),
         // Not a port (too big), so not step 4.
         Case("someapp:99999", rule: 5, scheme: "someapp", .refused("someapp")),
+        // A user name and a password before a host: refused, and never sent for suggestions.
+        Case("user:secret@host", rule: 5, scheme: "user", .refused("user")),
+        // A name and two colons is code, not an address (security's answer on step 5, 2026-12-14).
+        Case("std::vector", rule: 5, scheme: nil, .search),
         Case("note: buy milk", rule: 5, scheme: nil, .search),
         Case("todo:call mum tomorrow", rule: 5, scheme: nil, .search),
 

@@ -163,8 +163,10 @@ public enum URLEntry {
     ///    "nas:8080/files". Step 2 comes first, so "skype:12345" and
     ///    "tel:5551234" are schemes;
     /// 5. any other name, a colon and something after it is a scheme when
-    ///    the whole text has no whitespace ("someapp:x", "zoommtg:join"),
-    ///    and words when it has ("note: buy milk", "todo:call mum tomorrow").
+    ///    the whole text has no whitespace ("someapp:x", "zoommtg:join",
+    ///    "user:secret@host"), and words when it has ("note: buy milk",
+    ///    "todo:call mum tomorrow"). A name and two colons is words too:
+    ///    "std::vector" is code, not an address.
     ///
     /// A name is a letter, then letters, digits, `+`, `-` or `.`, all ASCII.
     ///
@@ -184,7 +186,7 @@ public enum URLEntry {
         if searchOperators.contains(name) { return nil }
         let digits = rest.prefix(while: \.isASCIIDigit)
         if isPort(digits), rest.dropFirst(digits.count).first.map({ "/?#".contains($0) }) ?? true { return nil }
-        return rest.isEmpty || trimmed.contains(where: \.isWhitespace) ? nil : name
+        return rest.isEmpty || rest.hasPrefix(":") || trimmed.contains(where: \.isWhitespace) ? nil : name
     }
 
     /// `text` without the tabs and line breaks in it. A browser drops them
