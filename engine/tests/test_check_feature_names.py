@@ -37,6 +37,36 @@ def every_listed_name(text):
     return found
 
 
+class DefinitionFormsTests(unittest.TestCase):
+    """Chromium 160 defines features with more than `BASE_FEATURE(`: a reader that knows only
+    that form reported AutofillAmbientAutofill (on Darni's off list) as gone from the tree."""
+
+    def test_plain_and_named_forms(self):
+        self.assertEqual(names.parse_definition("BASE_FEATURE(kGlic, base::FEATURE_DISABLED_BY_DEFAULT);"), ("Glic", "off"))
+        self.assertEqual(names.parse_definition('BASE_FEATURE(kEnableComposeSavedStateNudge, "ComposeNudge", base::FEATURE_ENABLED_BY_DEFAULT); BASE_FEATURE(kOther, base::FEATURE_DISABLED_BY_DEFAULT);'),
+                         ("ComposeNudge", "on"))
+        self.assertEqual(names.parse_definition("BASE_FEATURE(kByPlatform, #if BUILDFLAG(IS_MAC) base::FEATURE_ENABLED_BY_DEFAULT #else base::FEATURE_DISABLED_BY_DEFAULT #endif );")[1],
+                         "by platform")
+
+    def test_the_country_form_is_a_definition(self):
+        name, default = names.parse_definition(
+            'BASE_FEATURE_WITH_COUNTRY_RESTRICTIONS(kAutofillAmbientAutofill, base::FEATURE_ENABLED_FOR_COUNTRIES, "us");')
+        self.assertEqual(name, "AutofillAmbientAutofill")
+        self.assertEqual(default, "by country (off with no country known)")
+        self.assertEqual(names.parse_definition(
+            "BASE_FEATURE_WITH_COUNTRY_RESTRICTIONS(kAutofillAiWalletPrivatePasses, base::FEATURE_DISABLED_FOR_COUNTRIES, WALLET_UNSUPPORTED_COUNTRIES);"),
+            ("AutofillAiWalletPrivatePasses", "by country (on with no country known)"))
+
+    def test_a_files_own_defining_macro_is_a_definition(self):
+        self.assertEqual(names.parse_definition("DEFINE_SYNC_AUTOFILL_AI_FEATURE(kSyncAccountSettings);"),
+                         ("SyncAccountSettings", "by platform"))
+
+    def test_declarations_and_parameters_are_not_definitions(self):
+        self.assertIsNone(names.parse_definition("BASE_DECLARE_FEATURE(kGlic);"))
+        self.assertIsNone(names.parse_definition("BASE_FEATURE_PARAM(int, kGlicMaxTabs, &kGlic, \"max\", 3);"))
+        self.assertIsNone(names.parse_definition("DECLARE_SYNC_AUTOFILL_AI_FEATURE(kSyncAccountSettings);"))
+
+
 class ReadersSeeEveryNameTests(unittest.TestCase):
     def setUp(self):
         self.text = SWIFT.read_text()
