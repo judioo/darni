@@ -2,6 +2,7 @@
 ~/Library/Caches is never touched. The jobs are `sh` one-liners; nothing heavy runs."""
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import tempfile
@@ -747,7 +748,7 @@ echo "after: $("{HEAVY_JOB}" --status) held=${{DARNI_HEAVY_JOB_HELD-unset}}"''')
         self.assertIn("DARNI_HEAVY_JOB_ASLEEP", result.stdout)
         self.assertIn("count from the moment the hold", result.stdout)
         self.assertIn("opens a window with nothing in it", result.stdout)
-        self.assertTrue(result.stdout.rstrip().endswith("1 --release refused."), "the whole comment, and no more")
+        self.assertTrue(result.stdout.rstrip().endswith("70 no result, 75 --timeout."), "the whole comment, and no more")
         self.assertNotIn("_hj_lock", result.stdout)
 
     def test_the_default_lock_is_in_the_users_caches(self):
@@ -762,6 +763,270 @@ echo "after: $("{HEAVY_JOB}" --status) held=${{DARNI_HEAVY_JOB_HELD-unset}}"''')
         self.assertEqual(sorted(path.name for path in self.lock.iterdir()), ["owner"])
         go.touch()
         self.assertEqual(second.wait(timeout=20), 0)
+
+
+class HandOverRaceTests(HeavyJobCase):
+    """A waiter that looks at the holder just as it frees the lock, and another job makes the lock
+    again before it has written its owner file: the waiter must not take that fresh lock over as
+    stale (both ran at once, test_old_and_new_jobs_together_never_run_two_at_once, 2026-12-07)."""
+
+    def test_a_holder_that_frees_the_lock_while_it_is_looked_at_is_not_stale(self):
+        self.stale_lock(os.getpid(), name="leaving", pstart=started(os.getpid()))
+        path = self.dir / "racer.sh"
+        path.write_text(f'''#!/usr/bin/env bash
+source "{HEAVY_JOB}"
+# The holder leaves between the look at its owner file and the check of its pid, and the next
+# job makes the lock at once.
+_hj_alive() {{ mv "$DARNI_HEAVY_JOB_LOCK" "$DARNI_HEAVY_JOB_LOCK.gone"; mkdir "$DARNI_HEAVY_JOB_LOCK"; return 1; }}
+_hj_take racer run "" "true"
+echo "take=$?"
+''')
+        path.chmod(0o755)
+        result = subprocess.run([str(path)], capture_output=True, text=True, timeout=20, env=self.env)
+        self.assertEqual(result.stdout, "take=1\n", result.stderr)
+        self.assertEqual(list(self.lock.iterdir()), [], "no takeover and no owner file in the other job's fresh lock")
+        self.assertNotIn("took over", result.stderr)
+
+
+class RecordsAndAwaitTests(HeavyJobCase):
+    """The history beside the lock, the per-job .run and .done files, --detach, --await and the
+    run times --status gives from the history."""
+
+    def setUp(self):
+        super().setUp()
+        self.history = self.dir / "heavy.history.tsv"
+        self.jobs = self.dir / "heavy.jobs"
+
+    def rows(self):
+        lines = self.history.read_text().splitlines() if self.history.exists() else []
+        if lines:
+            self.assertEqual(lines[0], "name\tkind\tstart\twait_s\trun_s\texit")
+        return [dict(zip(("name", "kind", "start", "wait", "run", "exit"), line.split("\t"))) for line in lines[1:]]
+
+    def done(self, name):
+        found = sorted(self.jobs.glob(f"{name}.*.done"))
+        return [path.read_text() for path in found]
+
+    def detach(self, name, *command, **env):
+        result = self.heavy("--detach", str(self.dir / f"{name}.log"), name, "--", *command, **env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        job = re.search(r"--await (\S+)$", result.stdout.strip()).group(1)
+        process = int(re.search(r"\(pid (\d+)\)", result.stdout).group(1))
+        self.addCleanup(kill_quietly, process)
+        return job, process
+
+    # The history
+
+    def test_each_finished_job_is_one_line_of_the_history_beside_the_lock(self):
+        self.assertEqual(self.heavy("build", "--", "sh", "-c", "sleep 1.1; exit 7").returncode, 7)
+        self.assertEqual(self.heavy("test", "--", "true").returncode, 0)
+        rows = self.rows()
+        self.assertEqual([(row["name"], row["kind"], row["exit"]) for row in rows], [("build", "run", "7"), ("test", "run", "0")])
+        self.assertRegex(rows[0]["start"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d{4}$")
+        self.assertEqual(rows[0]["wait"], "0")
+        self.assertIn(rows[0]["run"], ("1", "2"))
+        self.assertFalse(self.lock.exists(), "nothing is left in the lock: the older script removes it whole")
+
+    def test_the_history_counts_the_wait_apart_from_the_run(self):
+        first, go = self.hold_open("first")
+        second = self.queued("second")
+        time.sleep(2.2)
+        go.touch()
+        self.assertEqual(second.wait(timeout=20), 0)
+        row = [row for row in self.rows() if row["name"] == "second"][0]
+        self.assertGreaterEqual(int(row["wait"]), 2)
+        self.assertLessEqual(int(row["run"]), 1)
+
+    def test_a_job_that_did_not_get_the_lock_is_not_in_the_history(self):
+        first, go = self.hold_open("first")
+        self.assertEqual(self.heavy("--try", "second", "--", "true").returncode, 75)
+        self.assertEqual(self.done("second"), ["75\n"], "but its .done file says it gave up")
+        go.touch()
+        first.wait(timeout=10)
+        self.assertEqual([row["name"] for row in self.rows()], ["first"])
+
+    def test_a_job_inside_a_hold_and_the_hold_itself_are_in_the_history(self):
+        self.assertEqual(self.heavy("--hold", "release", "60").returncode, 0)
+        self.assertEqual(self.heavy("release", "--", "sh", "-c", "exit 3").returncode, 3)
+        self.assertEqual(self.heavy("--release", "release").returncode, 0)
+        self.wait_for(lambda: len(self.rows()) == 2, "the hold's line")
+        self.assertEqual([(row["name"], row["kind"], row["exit"]) for row in self.rows()],
+                         [("release", "join", "3"), ("release", "hold", "0")])
+
+    def test_a_sourcing_script_is_in_the_history_with_its_exit_status(self):
+        path = self.dir / "caller.sh"
+        path.write_text(f'#!/usr/bin/env bash\nsource "{HEAVY_JOB}"\nheavy_job_begin nightly\nexit 4\n')
+        path.chmod(0o755)
+        self.assertEqual(subprocess.run([str(path)], env=self.env, timeout=20).returncode, 4)
+        self.assertEqual([(row["name"], row["exit"]) for row in self.rows()], [("nightly", "4")])
+        self.assertEqual(self.done("nightly"), ["4\n"])
+
+    def test_a_job_run_inside_another_writes_no_record_of_its_own(self):
+        self.assertEqual(self.heavy("outer", "--", str(HEAVY_JOB), "inner", "--", "true").returncode, 0)
+        self.assertEqual([row["name"] for row in self.rows()], ["outer"])
+        self.assertEqual(self.done("inner"), [])
+
+    def test_the_history_survives_the_older_script_on_the_same_lock(self):
+        # The older script knows nothing of it: it neither writes nor removes it.
+        self.assertEqual(self.heavy("build", "--", "true").returncode, 0)
+        self.assertEqual(len(self.rows()), 1)
+
+    # The job files
+
+    def test_a_job_writes_a_run_file_when_it_asks_and_a_done_file_when_it_ends(self):
+        first, go = self.hold_open("first")
+        second = self.queued("second")
+        run = list(self.jobs.glob("second.*.run"))
+        self.assertEqual(len(run), 1)
+        self.assertRegex(run[0].name, rf"^second\.\d+\.{second.pid}\.run$")
+        text = run[0].read_text()
+        self.assertIn(f"pid={second.pid}\n", text)
+        self.assertIn("name=second\n", text)
+        self.assertIn("command=sh -c echo second", text)
+        self.assertEqual(self.done("second"), [])
+        go.touch()
+        self.assertEqual(second.wait(timeout=20), 0)
+        self.assertEqual(self.done("second"), ["0\n"])
+        self.assertEqual(self.done("first"), ["0\n"])
+
+    def test_a_waiter_that_is_stopped_writes_its_status(self):
+        first, go = self.hold_open("first")
+        second = self.queued("second")
+        second.terminate()
+        second.wait(timeout=10)
+        self.assertEqual(self.done("second"), ["143\n"])
+        go.touch()
+        first.wait(timeout=10)
+
+    def test_job_files_older_than_a_week_are_removed(self):
+        self.jobs.mkdir()
+        old = self.jobs / "build.1000000000.1.done"
+        old.write_text("0\n")
+        os.utime(old, (time.time() - 8 * 86400,) * 2)
+        recent = self.jobs / "build.1000000001.2.done"
+        recent.write_text("0\n")
+        self.assertEqual(self.heavy("test", "--", "true").returncode, 0)
+        self.assertFalse(old.exists())
+        self.assertTrue(recent.exists())
+
+    # --detach and --await
+
+    def test_detach_returns_at_once_and_await_gives_the_jobs_status_once(self):
+        first, go = self.hold_open("first")
+        began = time.monotonic()
+        job, _ = self.detach("tests", "sh", "-c", 'echo ran; exit 6')
+        self.assertLess(time.monotonic() - began, 5, "--detach does not wait for the lock")
+        self.assertRegex(job, r"^tests\.\d+\.\d+$")
+        waiter = self.start("--await", "tests")
+        time.sleep(0.5)
+        self.assertIsNone(waiter.poll(), "--await waits while the job waits for the lock")
+        go.touch()
+        self.assertEqual(waiter.wait(timeout=20), 6)
+        self.assertEqual(waiter.stdout.read(), f"heavy-job: {job} ended with exit 6\n", "one line, at the end")
+        self.assertEqual(waiter.stderr.read(), "")
+        self.assertTrue((self.dir / "tests.log").read_text().endswith("\nran\n"), "the job's output, after the waiting lines")
+        self.assertEqual(self.heavy("--await", job).returncode, 6, "the id --detach printed works too")
+
+    def test_await_follows_the_newest_job_of_the_name(self):
+        self.assertEqual(self.heavy("build", "--", "sh", "-c", "exit 2").returncode, 2)
+        time.sleep(1.1)   # job ids count in whole seconds
+        go = self.dir / "go"
+        job, _ = self.detach("build", "sh", "-c", 'while [ ! -e "$0" ]; do sleep 0.05; done; exit 0', str(go))
+        waiter = self.start("--await", "build")
+        time.sleep(0.5)
+        self.assertIsNone(waiter.poll(), "not the older job's result")
+        go.touch()
+        self.assertEqual(waiter.wait(timeout=20), 0)
+
+    def test_await_does_not_take_a_longer_name_for_the_name(self):
+        self.assertEqual(self.heavy("build.ios", "--", "sh", "-c", "exit 9").returncode, 9)
+        self.assertEqual(self.heavy("build", "--", "sh", "-c", "exit 3").returncode, 3)
+        time.sleep(1.1)
+        self.assertEqual(self.heavy("build.ios", "--", "sh", "-c", "exit 9").returncode, 9)
+        self.assertEqual(self.heavy("--await", "build").returncode, 3)
+
+    def test_await_of_no_such_job_gives_up_after_the_grace(self):
+        result = self.heavy("--await", "nothing", DARNI_HEAVY_JOB_AWAIT_GRACE="1")
+        self.assertEqual(result.returncode, 66)
+        self.assertIn("no job named nothing", result.stderr)
+
+    def test_await_waits_for_a_job_that_is_about_to_start(self):
+        waiter = self.start("--await", "late", DARNI_HEAVY_JOB_AWAIT_GRACE="20")
+        time.sleep(0.5)
+        self.assertEqual(self.heavy("late", "--", "sh", "-c", "exit 5").returncode, 5)
+        self.assertEqual(waiter.wait(timeout=20), 5)
+
+    def test_await_with_a_timeout_is_75_and_the_job_keeps_running(self):
+        go = self.dir / "go"
+        job, process = self.detach("long", "sh", "-c", 'while [ ! -e "$0" ]; do sleep 0.05; done', str(go))
+        result = self.heavy("--timeout", "1", "--await", "long")
+        self.assertEqual(result.returncode, 75)
+        self.assertIn("keeps running", result.stderr)
+        self.assertTrue(self.status().startswith("held by long "))
+        go.touch()
+        self.assertEqual(self.heavy("--await", job).returncode, 0)
+
+    def test_await_of_a_job_killed_without_a_word_is_70(self):
+        job, process = self.detach("killed", "sleep", "30")
+        self.wait_for(lambda: self.status().startswith("held by killed "), "the job to run")
+        os.kill(process, signal.SIGKILL)
+        result = self.heavy("--await", job)
+        self.assertEqual(result.returncode, 70)
+        self.assertIn("without a result", result.stderr)
+
+    def test_detach_passes_try_on_and_refuses_inside_a_heavy_job(self):
+        first, go = self.hold_open("first")
+        result = self.heavy("--try", "--detach", str(self.dir / "eager.log"), "eager", "--", "true")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.heavy("--await", "eager").returncode, 75)
+        inside = self.heavy("--detach", str(self.dir / "x.log"), "x", "--", "true", DARNI_HEAVY_JOB_HELD="first")
+        self.assertEqual(inside.returncode, 64)
+        go.touch()
+        first.wait(timeout=10)
+
+    def test_detach_and_await_usage(self):
+        self.assertEqual(self.heavy("--detach").returncode, 64)
+        self.assertEqual(self.heavy("--detach", str(self.dir / "l"), "x").returncode, 64, "no command")
+        self.assertEqual(self.heavy("--await").returncode, 64)
+        self.assertEqual(self.heavy("--await", "bad name").returncode, 64)
+
+    # Run times in --status
+
+    def write_history(self, *rows):
+        self.history.write_text("name\tkind\tstart\twait_s\trun_s\texit\n" + "".join(
+            f"{name}\t{kind}\t2026-12-01T10:00:00+0400\t0\t{run}\t{code}\n" for name, kind, run, code in rows))
+
+    def test_status_gives_the_median_run_time_of_successful_runs(self):
+        self.write_history(("first", "run", 60, 0), ("first", "run", 600, 0), ("first", "run", 120, 0), ("first", "run", 5, 1),
+                           ("second", "run", 1800, 0), ("other", "run", 9, 0))
+        first, go = self.hold_open("first")
+        second = self.queued("second")
+        third = self.queued("third")
+        lines = self.status().splitlines()
+        self.assertRegex(lines[1], r"^  usually runs 2 min \(median of 3 runs\); about (2|1) min left$")
+        self.assertEqual(lines[2], "waiting, in this order:")
+        self.assertRegex(lines[3], rf"^  1\. second \(pid {second.pid}\), waiting since .*; usually 30 min$")
+        self.assertRegex(lines[4], rf"^  2\. third \(pid {third.pid}\), waiting since [-0-9 :]+$")
+        self.assertEqual(len(lines), 5, "no time for the whole queue: third has no history")
+        third.terminate()
+        third.wait(timeout=10)
+        lines = self.status().splitlines()
+        self.assertRegex(lines[-1], r"^the queue is through in about 3[12] min$")
+        go.touch()
+
+    def test_the_median_is_of_the_last_twenty_runs(self):
+        self.write_history(*[("build", "run", 1000, 0)] * 30, *[("build", "run", 60, 0)] * 11)
+        first, go = self.hold_open("first")
+        self.queued("build")
+        self.assertIn("usually 60 s", self.status())
+        go.touch()
+
+
+def kill_quietly(pid):
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
 
 
 class WithTheOlderScriptTests(HeavyJobCase):
