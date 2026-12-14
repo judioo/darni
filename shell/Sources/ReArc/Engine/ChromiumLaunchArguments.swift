@@ -181,19 +181,25 @@ enum ChromiumLaunchArguments {
     ///   `PreconnectToSearchDesktop` study, which only sets its two parameters; security EG-04,
     ///   ruled 2026-12-14 in security/PRE-drm-widevine.md, for the next nightly). With it,
     ///   Chromium's `SearchEnginePreconnector` opens a connection to the default search engine's
-    ///   origin (`https://www.google.com` on a new profile) about 5 s after each profile starts,
-    ///   and again whenever that connection closes while Darni is in use: a TLS or QUIC
+    ///   origin (`https://www.google.com` on a new profile) about 5 s after a profile starts,
+    ///   and again whenever that connection closes while the browser is in use: a TLS or QUIC
     ///   connection with credentials allowed and no HTTP request, traffic annotation
-    ///   `search_engine_preconnect`. It told the chosen search engine, from each Mac's address,
-    ///   when Darni started and that it was in use, before the person searched; every release
-    ///   before this entry did it. It is the class of `Prewarm` above. The one feature gates it:
+    ///   `search_engine_preconnect`. It tells the chosen search engine, from the Mac's address,
+    ///   when the browser started and that it is in use, before the person searches: the class
+    ///   of `Prewarm` above. Seen in the engine run as headless Chromium with main's lists of
+    ///   2026-12-14 (one preconnect job 4.9 s after the start). Not seen from one of Darni's own
+    ///   tabs: the preconnector waits for a visible tab, hears of one only from a helper of
+    ///   Chrome's own tabs, and a bridge tab has no such helper (17 s off screen with the feature
+    ///   left on: no job). Whether a shipped build ever made the connection depends on whether
+    ///   a tab of Chrome's own kind was ever visible in it, which was not established; the entry
+    ///   relies on neither answer. The one feature gates it:
     ///   `SearchEnginePreconnector::PreconnectDSE` returns before it reads anything, and the
     ///   refresh of the search engine's device-bound sessions that rides on it
     ///   (`DeviceBoundSessionsDsePrewarmer`, on for the Mac in the testing config) is made only
     ///   after that gate, in the mode the testing config leaves it in. Off, the first connection
-    ///   to the search engine is the one a search makes. Nothing on disk changes; an older build
-    ///   connects again. Check: `scripts/check-search-preconnect-egress.py` (headless, with a
-    ///   control that leaves the feature on).
+    ///   to the search engine is the one a search makes. Nothing on disk changes.
+    ///   Check: `scripts/check-search-preconnect-egress.py` (headless, with a control that
+    ///   leaves the feature on).
     /// - The engine's AI features, `noAIEngineFeatureNames` (security NA-01).
     static let disabledEngineFeatureNames: [String] = ["SafeBrowsingLocalListsUseSBv5", "LazyBrowserInterfaceBroker", "PreemptiveSodaDownload",
                                                        "RemoveOldDownloadsFromHistory", "TriggerNetworkDataMigration",

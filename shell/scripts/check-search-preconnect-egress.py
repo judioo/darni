@@ -26,10 +26,16 @@ shows it still is: if the control's preconnect goes elsewhere, the check fails a
                 release's), to see what that release does. One launch, "darni"; no control.
 
 This is the engine as headless Chromium with Darni's lists: Chrome's own profile services, which
-is where the preconnector lives (one per profile, made with it). The net-log reading, the launch
-and the exit statuses are check-autofill-server-egress.py's (security EG-02); read its header for
-the resolver rules and why EXCLUDE 127.0.0.1 matters. Only loopback is reached: the launch carries
---host-resolver-rules="MAP * ~NOTFOUND, EXCLUDE 127.0.0.1", which no option removes.
+is where the preconnector lives (one per profile, made with it), and Chrome's own tabs, whose
+helper tells it that a tab is visible (it skips the preconnect while none is). One of Darni's
+bridge tabs has no such helper: with the feature left on, a bridge tab made no preconnect in 17 s
+(run_c_abi.py no_dns_probe, 2026-12-14; docs/releases/next/eg-04-search-preconnect.md). So this
+check shows that the feature is what gates it in the engine, not what a Darni tab does.
+
+The net-log reading, the launch and the exit statuses are check-autofill-server-egress.py's
+(security EG-02); read its header for the resolver rules and why EXCLUDE 127.0.0.1 matters. Only
+loopback is reached: the launch carries --host-resolver-rules="MAP * ~NOTFOUND, EXCLUDE
+127.0.0.1", which no option removes.
 
 scripts/release.sh runs it on the release engine before a DMG is made, with --out-dir only, and
 stops on any exit status but 0.
