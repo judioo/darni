@@ -268,7 +268,7 @@ final class CleanLinkCopyTests: XCTestCase {
     }
 
     /// ⇧⌘C, ⌥⇧⌘C and ⌃⇧⌘C in a key Little Darni copied the browser window's page.
-    func testTheCopyURLItemsCopyTheKeyLittleDarnisPage() {
+    @MainActor func testTheCopyURLItemsCopyTheKeyLittleDarnisPage() {
         let (model, record) = makeMainAndLittleDarni()
         model.keyLittleArcID = record.id
         let items = ShellMenus.copyLink(model)[0]
@@ -293,7 +293,7 @@ final class CleanLinkCopyTests: XCTestCase {
     }
 
     /// The control: with no Little Darni key, the same items copy the browser window's page.
-    func testTheCopyURLItemsCopyTheBrowserWindowsPageWithNoLittleDarniKey() {
+    @MainActor func testTheCopyURLItemsCopyTheBrowserWindowsPageWithNoLittleDarniKey() {
         let (model, _) = makeMainAndLittleDarni()
         model.keyLittleArcID = nil
         let items = ShellMenus.copyLink(model)[0]
