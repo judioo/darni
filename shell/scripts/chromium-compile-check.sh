@@ -5,42 +5,46 @@
 #
 # Usage: scripts/chromium-compile-check.sh [log]
 #
-# It copies rearc_engine_abi.h, rearc_engine_entry_mac.h and module.modulemap from the main
-# checkout's engine/chromium/src/chrome/browser/rearc_bridge into shell/.build-chromium/include and
-# runs `swift build --scratch-path shell/.build-chromium --target ReArc` with REARC_CHROMIUM_OUT
-# (default: the main checkout's out/ReArc-codecs-arm64, the release engine). The check passes when
-# no `<file>.swift:<line>:<col>: error` line is printed; a link error (`ld: framework 'Chromium
-# Framework' not found` with a dev engine) is not a Swift error. Package.resolved is put back if
-# the build changed it. Take the heavy-job lock around it (it is a build).
+# The same setup as bundle-chromium.sh (engine-build-env.sh: the bridge headers from the main
+# checkout's engine/chromium/src/chrome/browser/rearc_bridge into shell/.build-chromium/include,
+# REARC_CHROMIUM_OUT and REARC_ENGINE_INCLUDE), then `swift build --scratch-path
+# shell/.build-chromium --target ReArc`. The check passes when no `<file>.swift:<line>:<col>:
+# error` line is printed; a link error (`ld: framework 'Chromium Framework' not found` with a dev
+# engine) is not a Swift error. Package.resolved is kept as it was (package-resolved.sh).
+# It builds in bundle-chromium.sh's scratch folder: run it under the heavy-job lock.
+#
+# The engine is the release engine, out/ReArc-codecs-arm64, where bundle-chromium.sh's default is
+# the dev engine (out/ReArc-dev-arm64): the release engine is the one built for every pinned
+# Chromium (the shipped one), while a dev engine is built only now and then (none at 160, 2026-12-13),
+# and a check against an older engine's headers says nothing about main.
 #
 # Environment: DARNI_MAIN_CHECKOUT  the checkout whose engine is used (default: this repository's
-#                                   main working tree, from `git worktree list`)
+#                                   main working tree)
 #              DARNI_SHELL_DIR      another checkout's shell/ to compile (the train's)
 #              REARC_CHROMIUM_OUT   another engine out dir
 # Exit status: 0 no Swift error; 1 Swift errors (counted and listed); 2 no engine to check against.
 set -uo pipefail
-SHELL_DIR="${DARNI_SHELL_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=engine-build-env.sh
+. "$SCRIPTS/engine-build-env.sh"
+# shellcheck source=package-resolved.sh
+. "$SCRIPTS/package-resolved.sh"
+SHELL_DIR="${DARNI_SHELL_DIR:-$(cd "$SCRIPTS/.." && pwd)}"
 REPO="$(cd "$SHELL_DIR/.." && pwd)"
-LOG="${1:-$SHELL_DIR/.build-chromium/compile-check.log}"
-MAIN="${DARNI_MAIN_CHECKOUT:-$(git -C "$REPO" worktree list --porcelain | sed -n '1s/^worktree //p')}"
+SCRATCH="$SHELL_DIR/.build-chromium"
+LOG="${1:-$SCRATCH/compile-check.log}"
+MAIN="${DARNI_MAIN_CHECKOUT:-$(darni_main_checkout "$REPO")}"
 SRC="$MAIN/engine/chromium/src"
-BRIDGE="$SRC/chrome/browser/rearc_bridge"
 OUT="${REARC_CHROMIUM_OUT:-$SRC/out/ReArc-codecs-arm64}"
-for file in "$BRIDGE/rearc_engine_abi.h" "$BRIDGE/rearc_engine_entry_mac.h" "$BRIDGE/module.modulemap"; do
-  [[ -f $file ]] || { echo "compile check: no $file" >&2; exit 2; }
-done
 [[ -d $OUT/Chromium.app ]] || { echo "compile check: no engine at $OUT" >&2; exit 2; }
-INCLUDE="$SHELL_DIR/.build-chromium/include"
-mkdir -p "$INCLUDE" "$(dirname "$LOG")"
-cp "$BRIDGE/rearc_engine_abi.h" "$BRIDGE/rearc_engine_entry_mac.h" "$BRIDGE/module.modulemap" "$INCLUDE/"
-resolved_clean=0
-git -C "$REPO" diff --quiet -- shell/Package.resolved && resolved_clean=1
+mkdir -p "$SCRATCH" "$(dirname "$LOG")"
+engine_build_env "$SRC/chrome/browser/rearc_bridge" "$OUT" "$SCRATCH" || { echo "compile check: no engine headers" >&2; exit 2; }
+keep_package_resolved "$REPO" "$SCRATCH"
 echo "compile check: $(git -C "$SRC" rev-parse --short HEAD 2>/dev/null || echo '?') headers, engine $OUT"
 began=$(date +%s)
-(cd "$SHELL_DIR" && REARC_CHROMIUM_OUT="$OUT" REARC_ENGINE_INCLUDE="$INCLUDE" \
-  swift build --scratch-path "$SHELL_DIR/.build-chromium" --target ReArc) >"$LOG" 2>&1
+(cd "$SHELL_DIR" && swift build --scratch-path "$SCRATCH" --target ReArc) >"$LOG" 2>&1
 build=$?
-[[ $resolved_clean == 0 ]] || git -C "$REPO" checkout -- shell/Package.resolved 2>/dev/null
+put_back_package_resolved
 errors="$(grep -E '\.swift:[0-9]+:[0-9]+: error' "$LOG" | sort -u)"
 count=0
 [[ -z $errors ]] || count="$(printf '%s\n' "$errors" | wc -l | tr -d ' ')"

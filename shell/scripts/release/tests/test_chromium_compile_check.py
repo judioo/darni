@@ -21,7 +21,8 @@ class CompileCheckTests(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.repo = self.root / "repo"
         (self.repo / "shell/scripts").mkdir(parents=True)
-        shutil.copy(SCRIPTS / "chromium-compile-check.sh", self.repo / "shell/scripts/")
+        for name in ("chromium-compile-check.sh", "engine-build-env.sh", "package-resolved.sh"):
+            shutil.copy(SCRIPTS / name, self.repo / "shell/scripts/")
         (self.repo / "shell/Package.resolved").write_text('{ "pins": ["sparkle"] }\n')
         for arguments in (["init", "-q", "-b", "main"], ["add", "."], ["commit", "-q", "-m", "base"]):
             git_isolation.run(["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *arguments],

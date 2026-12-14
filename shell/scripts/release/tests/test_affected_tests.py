@@ -57,7 +57,7 @@ class AffectedTestsCase(unittest.TestCase):
         self.repo = self.root / "repo"
         for path, text in FILES.items():
             self.write(path, text)
-        for name in ("affected-tests.sh", "affected_tests.py", "heavy-job.sh"):
+        for name in ("affected-tests.sh", "affected_tests.py", "heavy-job.sh", "package-resolved.sh"):
             shutil.copy(SCRIPTS / name, self.repo / "shell/scripts" / name)
         self.git("init", "-q", "-b", "main")
         self.git("add", ".")

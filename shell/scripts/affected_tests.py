@@ -388,19 +388,18 @@ def report(plan: Plan, base: str, head: str | None, out=sys.stdout):
 def runner(repo: Path, plan: Plan) -> str:
     """One bash script for one heavy job: the swift filters, then the release modules."""
     lines = ["set -u", "status=0", f"cd {shlex.quote(str(repo))}",
-             "resolved_clean=0; git diff --quiet -- shell/Package.resolved && resolved_clean=1"]
+             # swift test drops the Sparkle pin: Package.resolved is kept as it was
+             '. shell/scripts/package-resolved.sh', 'keep=$(mktemp -d)', 'keep_package_resolved "$PWD" "$keep"']
     filters = plan.filters()
     if filters:
         arguments = " ".join(f"--filter {shlex.quote(name)}" for name in filters)
-        lines += ["(cd shell && swift test " + arguments + ") || status=1",
-                  # swift test drops the Sparkle pin; never leave Package.resolved changed
-                  "[ $resolved_clean = 0 ] || git checkout -- shell/Package.resolved"]
+        lines += ["(cd shell && swift test " + arguments + ") || status=1", "put_back_package_resolved"]
     if plan.release:
         modules = " ".join(shlex.quote(test) for test in plan.release)
         lines += [f"(cd shell/scripts/release/tests && python3 -B -m unittest {modules}) || status=1"]
     if plan.compile:
         lines += ["shell/scripts/chromium-compile-check.sh || status=1"]
-    lines += ["exit $status"]
+    lines += ['rm -rf "$keep"', "exit $status"]
     return "\n".join(lines) + "\n"
 
 

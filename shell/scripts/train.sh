@@ -13,7 +13,7 @@
 #  3. Runs, in ONE heavy-job.sh job named train-<YYYYMMDD-HHMM>: the full `swift test` in shell/,
 #     the REARC_CHROMIUM compile check (scripts/chromium-compile-check.sh) and the release-script
 #     suite (`python3 -B -m unittest discover -s tests -p 'test_*.py'` in shell/scripts/release).
-#     All three run even when one fails. Package.resolved is put back if swift test changed it.
+#     All three run even when one fails. Package.resolved is kept as it was (package-resolved.sh).
 #  4. Writes the summary, summary.md, beside the logs in $DARNI_TRAIN_RECORDS/<stamp> (default
 #     ~/Library/Caches/darni-trains/<stamp>): the totals, each branch's result, and on a
 #     failure, for each branch, the failing tests its affected-tests mapping covers (the likely
@@ -31,17 +31,20 @@ set -uo pipefail
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
 SCRIPTS="$(dirname "$SELF")"
 say() { echo "train: $*" >&2; }
+# shellcheck source=package-resolved.sh
+. "$SCRIPTS/package-resolved.sh"
+# shellcheck source=engine-build-env.sh
+. "$SCRIPTS/engine-build-env.sh"
 
 # --checks <records> <worktree>: step 3 and 4, run by heavy-job.sh inside the lock.
 if [[ ${1:-} == --checks ]]; then
   RECORDS="$2" TREE="$3"
   cd "$TREE" || exit 1
-  resolved_clean=0
-  git diff --quiet -- shell/Package.resolved && resolved_clean=1
+  keep_package_resolved "$TREE" "$RECORDS"
   began=$(date +%s)
   (cd shell && swift test) >"$RECORDS/swift.log" 2>&1
   echo $? >"$RECORDS/swift.exit"
-  [[ $resolved_clean == 0 ]] || git checkout -- shell/Package.resolved 2>/dev/null
+  put_back_package_resolved
   DARNI_SHELL_DIR="$TREE/shell" "$SCRIPTS/chromium-compile-check.sh" "$RECORDS/compile-build.log" >"$RECORDS/compile.log" 2>&1
   echo $? >"$RECORDS/compile.exit"
   (cd shell/scripts/release && python3 -B -m unittest discover -s tests -p 'test_*.py') >"$RECORDS/release.log" 2>&1
@@ -66,7 +69,7 @@ done
 (( ${#branches[@]} > 0 )) || { say "name the branches to merge, in order"; exit 64; }
 
 REPO="$(git -C "$SCRIPTS" rev-parse --show-toplevel)" || exit 64
-MAIN_TREE="$(git -C "$REPO" worktree list --porcelain | sed -n '1s/^worktree //p')"
+MAIN_TREE="$(darni_main_checkout "$REPO")"
 tree="${tree:-$(dirname "$MAIN_TREE")/darni-train}"
 stamp="${DARNI_TRAIN_STAMP:-$(date +%Y%m%d-%H%M)}"
 train="train/$stamp"
