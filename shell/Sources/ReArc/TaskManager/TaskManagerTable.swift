@@ -329,7 +329,7 @@ final class TaskManagerTableController: NSObject, NSTableViewDataSource, NSTable
         let cell = tableView.makeView(withIdentifier: Self.figureCellID, owner: nil) as? TaskManagerFigureCell ?? TaskManagerFigureCell()
         let tip: String?
         switch column {
-        case .state: tip = item.sleep?.state.explanation
+        case .state: tip = item.sleep?.explanation
         case .idle: tip = item.text(for: .idle) == TaskManagerHelp.notOpened ? TaskManagerHelp.notOpenedTip : nil
         case .memoryFootprint, .cpu, .network: tip = item.isEstimate ? TaskManagerHelp.estimateCell : nil
         default: tip = nil

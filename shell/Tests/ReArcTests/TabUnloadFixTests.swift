@@ -702,8 +702,10 @@ final class TabUnloadFixTests: XCTestCase {
         XCTAssertEqual(Set(model.runAutoUnload(now: closed.addingTimeInterval(4 * hour))), ids(w, ["one", "two", "earlier"]))
     }
 
-    /// A tab kept from Auto-Archive has no short wait: it keeps the usual four hours.
-    func testATabKeptFromAutoArchiveIsNotUnloadedForItsWindowsClose() {
+    /// Keep from Auto-Archive on a tab stops the automatic unload for it: not for its
+    /// window's close, and not at the threshold. It may still sleep, the person's own Unload
+    /// still applies, and once it is let go it is unloaded like any other.
+    func testATabThePersonKeepsIsNeverUnloadedByItself() {
         let w = makeTwoWindows(inSecond: ["keeper", "plain"])
         let model = w.model
         let kept = w.tabs["keeper"]!
@@ -711,11 +713,124 @@ final class TabUnloadFixTests: XCTestCase {
         XCTAssertTrue(model.store.isKeptFromAutoArchive(kept.id))
         let closed = Date()
         model.forgetBrowserWindow(w.second, at: closed)
-        XCTAssertEqual(Set(model.tabWindowClosedAt.keys), ids(w, ["plain"]))
+        XCTAssertEqual(Set(model.tabWindowClosedAt.keys), ids(w, ["keeper", "plain"]), "the close is noted; the policy keeps the tab")
         XCTAssertEqual(model.runAutoUnload(now: closed.addingTimeInterval(10 * minute)), [w.tabs["plain"]!.id])
         XCTAssertFalse(model.isTabUnloaded(kept.id))
         XCTAssertEqual(w.engines["keeper"]!.calls, [])
-        XCTAssertEqual(model.runAutoUnload(now: closed.addingTimeInterval(hour)), [])
+
+        // Past the four hours, and two days on: still loaded. Frozen, as any tab left unseen.
+        XCTAssertEqual(model.runAutoUnload(now: closed.addingTimeInterval(4 * hour)), [w.tabs["earlier"]!.id])
+        XCTAssertEqual(model.runAutoUnload(now: closed.addingTimeInterval(48 * hour)), [])
+        XCTAssertEqual(model.runAutoFreeze(now: closed.addingTimeInterval(48 * hour)), [kept.id])
+        XCTAssertEqual(w.engines["keeper"]!.calls, ["freeze"])
+        XCTAssertFalse(model.isTabUnloaded(kept.id))
+        XCTAssertTrue(model.canUnloadTab(kept.id), "the person's own Unload Tab is still offered")
+
+        // Let go: unloaded at the next check.
+        XCTAssertNotNil(model.store.toggleKeptFromAutoArchive(for: [kept.id]))
+        XCTAssertFalse(model.store.isKeptFromAutoArchive(kept.id))
+        XCTAssertEqual(model.runAutoUnload(now: closed.addingTimeInterval(48 * hour + 300)), [kept.id])
+        XCTAssertTrue(model.isTabUnloaded(kept.id))
+    }
+
+    /// A kept tab whose page the engine will not discard is not asked to close either,
+    /// also when it is kept while the engine is still being asked.
+    func testAKeptTabsPageIsNotAskedToClose() {
+        let now = Date()
+        let (model, tabs, engines) = makeOneWindow(["mail", "late"], guarded: ["mail", "late"], shown: 48 * 3600, now: now)
+        model.discardRetryDelays = [0.05, 0.05, 0.05]
+        for name in ["mail", "late"] { engines[name]!.pageCloseAnswer = true }
+        XCTAssertNotNil(model.store.toggleKeptFromAutoArchive(for: [tabs["mail"]!.id]))
+        XCTAssertEqual(model.runAutoUnload(now: now), [tabs["late"]!.id], "the kept tab is not due")
+        // Kept during the retries.
+        XCTAssertNotNil(model.store.toggleKeptFromAutoArchive(for: [tabs["late"]!.id]))
+        settle(0.6)
+        XCTAssertEqual(engines["mail"]!.calls, [])
+        XCTAssertEqual(engines["late"]!.count("closeQuietly"), 0)
+        for name in ["mail", "late"] { XCTAssertFalse(model.isTabUnloaded(tabs[name]!.id), name) }
+    }
+
+    // MARK: What the Task Manager says
+
+    /// A tab whose page asked to stay, and a kept tab: the Task Manager's State says why
+    /// each is still in memory, from the same candidate the checks read.
+    func testTheTaskManagerSaysWhyATabTheUnloadLeftIsInMemory() {
+        let now = Date()
+        let (model, tabs, engines) = makeOneWindow(["draft", "kept", "plain"], guarded: ["draft"], now: now)
+        engines["draft"]!.pageCloseAnswer = false
+        XCTAssertNotNil(model.store.toggleKeptFromAutoArchive(for: [tabs["kept"]!.id]))
+        XCTAssertEqual(Set(model.runAutoUnload(now: now)), [tabs["draft"]!.id, tabs["plain"]!.id])
+        XCTAssertTrue(waitUntil { model.tabsThatAskedToStay.contains(tabs["draft"]!.id) })
+        XCTAssertEqual(Set(model.runAutoFreeze(now: now)), [tabs["draft"]!.id, tabs["kept"]!.id])
+
+        let byTab = model.taskManagerTabSleep(now: now).byTab
+        let draft = byTab[tabs["draft"]!.id], kept = byTab[tabs["kept"]!.id]
+        XCTAssertEqual(draft?.unloadHold, .unsavedChanges)
+        XCTAssertEqual(draft?.title, "\(draft!.state.title): unsaved changes")
+        XCTAssertEqual(kept?.unloadHold, .keptFromAutoArchive)
+        XCTAssertEqual(kept?.title, "\(kept!.state.title): kept")
+        XCTAssertEqual(byTab[tabs["plain"]!.id]?.state, .unloaded)
+        XCTAssertNil(byTab[tabs["plain"]!.id]?.shownUnloadHold)
+        XCTAssertNil(byTab[tabs["front"]!.id]?.unloadHold)
+
+        // Shown again: the draft is no longer held. The kept tab is, but on screen says nothing of it.
+        model.selectTab(tabs["draft"]!.id)
+        model.noteVisibleTabsShown(at: now)
+        XCTAssertNil(model.taskManagerTabSleep(now: now).byTab[tabs["draft"]!.id]?.unloadHold)
+        model.selectTab(tabs["kept"]!.id)
+        let shown = model.taskManagerTabSleep(now: now).byTab[tabs["kept"]!.id]
+        XCTAssertEqual(shown?.unloadHold, .keptFromAutoArchive)
+        XCTAssertEqual(shown?.title, "Active")
+    }
+
+    // MARK: Forgetting a tab
+
+    /// `forgetTabSleepState`: a page that goes takes its notes with it (asked to stay, asked
+    /// to close, its window's close); a tab that leaves the sidebar takes when and where it
+    /// was last shown too. An unloaded tab keeps its idle time.
+    func testTabSleepForgetsAPagesNotesWithItAndATabsWithTheTab() {
+        let now = Date()
+        let (model, tabs, _) = makeOneWindow(["draft", "gone"], now: now)
+        let window = SidebarWindowID()
+        func note(_ id: Tab.ID) {
+            model.tabsThatAskedToStay.insert(id)
+            model.tabsAskedToCloseForUnload.insert(id)
+            model.tabWindowClosedAt[id] = now
+            model.tabLastShownWindow[id] = window
+        }
+        let draft = tabs["draft"]!.id, gone = tabs["gone"]!.id
+        note(draft)
+        note(gone)
+
+        // Unloaded by dropping its engine: the page's notes go, the tab's stay.
+        model.dropEngineAsUnloaded(draft, cause: .automatic)
+        XCTAssertFalse(model.tabsThatAskedToStay.contains(draft))
+        XCTAssertFalse(model.tabsAskedToCloseForUnload.contains(draft))
+        XCTAssertNil(model.tabWindowClosedAt[draft])
+        XCTAssertEqual(model.tabLastShownWindow[draft], window)
+        XCTAssertNotNil(model.tabLastShown[draft], "its idle time stays")
+
+        // Closed: everything goes.
+        model.deleteTabNow(gone)
+        for (name, noted) in [("asked to stay", model.tabsThatAskedToStay.contains(gone)),
+                              ("asked to close", model.tabsAskedToCloseForUnload.contains(gone)),
+                              ("window closed", model.tabWindowClosedAt[gone] != nil),
+                              ("last window", model.tabLastShownWindow[gone] != nil),
+                              ("last shown", model.tabLastShown[gone] != nil)] {
+            XCTAssertFalse(noted, name)
+        }
+
+        // A tab that left the sidebar some other way: the next check forgets it the same way.
+        let other = model.store.addTab(kind: .today, title: "other", url: URL(string: "https://other.test/")!)
+        note(other.id)
+        model.tabLastShown[other.id] = now
+        model.store.closeTab(other.id)
+        model.runAutoUnload(now: now)
+        XCTAssertFalse(model.tabsThatAskedToStay.contains(other.id))
+        XCTAssertFalse(model.tabsAskedToCloseForUnload.contains(other.id))
+        XCTAssertNil(model.tabWindowClosedAt[other.id])
+        XCTAssertNil(model.tabLastShownWindow[other.id])
+        XCTAssertNil(model.tabLastShown[other.id])
     }
 
     /// The last window closes: nothing is on screen, and the tab it showed goes with the others.

@@ -1394,10 +1394,8 @@ final class BrowserViewModel {
         if store.tab(withID: id) == nil { taskManager.noteTabControl(.closed, sidebarID: id.uuidString, cause: .closed) }
         reader.forget(tabID: id)
         endPageReturn(id)
-        // What tab sleep noted of the page that is going.
-        tabsThatAskedToStay.remove(id)
-        tabsAskedToCloseForUnload.remove(id)
-        tabWindowClosedAt[id] = nil
+        // What tab sleep noted of the page that is going, and of the tab if it left the sidebar.
+        forgetTabSleepState(id)
         faviconObservedEngines[id] = nil
         titleObservedEngines[id] = nil
         observedPageTitles[id] = nil

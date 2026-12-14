@@ -117,11 +117,16 @@ public struct TabUnloadCandidate: Equatable, Sendable {
     /// `TabUnloadPolicy.closedWindowWait` from the close and not the whole
     /// threshold from when the tab was last shown.
     public var windowClosedAt: Date?
+    /// The person keeps this tab (Keep from Auto-Archive,
+    /// `SidebarStore.isKeptFromAutoArchive`): it may sleep, and it is never
+    /// unloaded by itself, at the threshold or for a closed window
+    /// (`windowClosedAt` is not read for it). Their own Unload still applies.
+    public var isKeptFromAutoArchive: Bool
 
     public init(tabID: Tab.ID, lastActive: Date, isVisible: Bool = false, isAudible: Bool = false,
                 isUnloaded: Bool = false, hasPendingPrompt: Bool = false, isCapturing: Bool = false,
                 isShared: Bool = false, hasDownload: Bool = false, isTransient: Bool = false, isFrozen: Bool = false,
-                askedToStay: Bool = false, windowClosedAt: Date? = nil) {
+                askedToStay: Bool = false, windowClosedAt: Date? = nil, isKeptFromAutoArchive: Bool = false) {
         self.tabID = tabID
         self.lastActive = lastActive
         self.isVisible = isVisible
@@ -135,6 +140,7 @@ public struct TabUnloadCandidate: Equatable, Sendable {
         self.isFrozen = isFrozen
         self.askedToStay = askedToStay
         self.windowClosedAt = windowClosedAt
+        self.isKeptFromAutoArchive = isKeptFromAutoArchive
     }
 
     /// In use: neither frozen nor unloaded, however long ago it was shown.
@@ -149,6 +155,16 @@ public struct TabUnloadCandidate: Equatable, Sendable {
         if isVisible { return .onScreen }
         if let reason = keptAwakeReason { return .keptAwake(reason) }
         if isTransient { return .transient }
+        return nil
+    }
+
+    /// Why the automatic unload leaves this tab loaded though it may sleep;
+    /// nil when it doesn't. Not a hold on freezing: the page may still be
+    /// frozen, and the person's own Unload still applies. The Task Manager's
+    /// State column and the inspector tell it (`TaskManagerTabSleep.unloadHold`).
+    public var unloadHold: TabUnloadHold? {
+        if askedToStay { return .unsavedChanges }
+        if isKeptFromAutoArchive { return .keptFromAutoArchive }
         return nil
     }
 
@@ -172,6 +188,34 @@ public enum TabSleepHold: Equatable, Sendable {
     case transient
 }
 
+/// Why the automatic unload leaves a tab in memory that may still sleep
+/// (`TabUnloadCandidate.unloadHold`), the first that holds.
+public enum TabUnloadHold: Equatable, Sendable {
+    /// The page answered the automatic unload with "Leave site?": it has
+    /// something unsaved. It unloads after it has been shown again.
+    case unsavedChanges
+    /// The person keeps the tab (Keep from Auto-Archive).
+    case keptFromAutoArchive
+
+    /// After the state in the Task Manager's State column ("Sleeping: unsaved changes").
+    public var title: String {
+        switch self {
+        case .unsavedChanges: return "unsaved changes"
+        case .keptFromAutoArchive: return "kept"
+        }
+    }
+
+    /// Why the tab is still in memory, after the state's own tooltip.
+    public var explanation: String {
+        switch self {
+        case .unsavedChanges:
+            return "Kept in memory: the page has something unsaved. It unloads after you've shown it again."
+        case .keptFromAutoArchive:
+            return "Kept in memory: you chose Keep from Auto-Archive for this tab, so it isn't unloaded by itself."
+        }
+    }
+}
+
 /// What keeps a hidden tab awake (`TabUnloadCandidate.keptAwakeReason`).
 public enum TabKeptAwakeReason: Equatable, Sendable {
     case playingSound, capturing, shared, downloading, waitingForAnswer
@@ -187,13 +231,14 @@ public enum TabUnloadPolicy {
     /// `closedWindowWait` ago. Whether the page froze, is still falling
     /// asleep (asked to freeze, and running) or was never asked makes no
     /// difference: only the unload gives its memory back. Never unloads
-    /// nothing, a closed window's tabs neither. A page that asked to stay
-    /// (`askedToStay`) is left.
+    /// nothing, a closed window's tabs neither. A tab with an `unloadHold` (a
+    /// page that asked to stay, a tab the person keeps) is left, whatever its
+    /// `windowClosedAt`.
     public static func tabsToUnload(_ candidates: [TabUnloadCandidate], threshold: TabUnloadThreshold, now: Date,
                                     closedWindowWait: TimeInterval = TabUnloadPolicy.closedWindowWait) -> [Tab.ID] {
         guard let interval = threshold.interval else { return [] }
         return candidates
-            .filter { !$0.isUnloaded && !$0.isInUse && !$0.askedToStay }
+            .filter { !$0.isUnloaded && !$0.isInUse && $0.unloadHold == nil }
             .filter { candidate in
                 if now.timeIntervalSince(candidate.lastActive) >= interval { return true }
                 guard let closed = candidate.windowClosedAt else { return false }

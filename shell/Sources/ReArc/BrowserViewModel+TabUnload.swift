@@ -355,7 +355,8 @@ extension BrowserViewModel {
                 isTransient: engine.pagePrompts.role != .tab,
                 isFrozen: (engine as? TabFreezing)?.isFreezeRequested ?? false,
                 askedToStay: tabsThatAskedToStay.contains(id),
-                windowClosedAt: tabWindowClosedAt[id]
+                windowClosedAt: tabWindowClosedAt[id],
+                isKeptFromAutoArchive: store.isKeptFromAutoArchive(id)
             ))
         }
         return candidates
@@ -371,6 +372,12 @@ extension BrowserViewModel {
     /// This path never drops an engine that said "not now". A page the engine
     /// will not discard is asked to close (`unloadThroughItsPage`), and one
     /// with unsaved input, which asks "Leave site?", stays loaded.
+    ///
+    /// Two ways to stop it are the person's: the setting's Never, and Keep
+    /// from Auto-Archive on a tab (`SidebarStore.isKeptFromAutoArchive`, a
+    /// Today tab's). A kept tab may sleep and is never unloaded by itself:
+    /// a page with no beforeunload handler loses typed input when it is
+    /// unloaded, and the release note names Keep as the way to keep one tab.
     @discardableResult
     func runAutoUnload(now: Date = Date()) -> [Tab.ID] {
         noteVisibleTabsShown(at: now)
@@ -380,12 +387,27 @@ extension BrowserViewModel {
             guard let tab = store.tab(withID: id), let engine = engineHost.engine(forTabID: id, profileID: profileID(for: tab)) else { continue }
             unloadEngine(engine, tabID: id, askingThePageIfRefused: true, cause: .automatic)
         }
-        tabLastShown = tabLastShown.filter { store.tab(withID: $0.key) != nil }
-        tabLastShownWindow = tabLastShownWindow.filter { store.tab(withID: $0.key) != nil }
-        tabWindowClosedAt = tabWindowClosedAt.filter { store.tab(withID: $0.key) != nil }
-        tabsThatAskedToStay = tabsThatAskedToStay.filter { store.tab(withID: $0) != nil }
+        // A tab that left the sidebar without its engine going through `releaseEngine`.
+        let noted = Set(tabLastShown.keys).union(tabLastShownWindow.keys).union(tabWindowClosedAt.keys)
+            .union(tabsThatAskedToStay).union(tabsAskedToCloseForUnload)
+        for id in noted where store.tab(withID: id) == nil { forgetTabSleepState(id) }
         unloadedTabIDs = unloadedTabIDs.filter { store.tab(withID: $0) != nil }
         return due
+    }
+
+    /// What tab sleep noted of a tab, forgotten in one place: as its page
+    /// goes (`releaseEngine`, for a close, an archive or an unload's drop) and
+    /// in `runAutoUnload`'s prune. The page's notes always go: it asked to
+    /// stay, it was asked to close, its window closed. When and in which
+    /// window the tab was last shown go only once the tab has left the
+    /// sidebar: an unloaded tab keeps its idle time.
+    func forgetTabSleepState(_ id: Tab.ID) {
+        tabsThatAskedToStay.remove(id)
+        tabsAskedToCloseForUnload.remove(id)
+        tabWindowClosedAt[id] = nil
+        guard store.tab(withID: id) == nil else { return }
+        tabLastShown[id] = nil
+        tabLastShownWindow[id] = nil
     }
 
     /// The automatic unload of a page the engine will not discard: the page
@@ -403,7 +425,7 @@ extension BrowserViewModel {
     func unloadThroughItsPage(_ engine: any WebEngine, tabID: Tab.ID, cause: TaskManagerTabEvent.Cause = .automatic) {
         guard !tabsAskedToCloseForUnload.contains(tabID), let page = engine as? PageClosing,
               let candidate = tabSleepCandidatesByTab()[tabID],
-              !candidate.isInUse, !candidate.isUnloaded, !candidate.askedToStay else { return }
+              !candidate.isInUse, !candidate.isUnloaded, candidate.unloadHold == nil else { return }
         tabsAskedToCloseForUnload.insert(tabID)
         let asked = page.requestPageClose(askingThePerson: false) { [weak self, weak engine] closed in
             guard let self else { return }
@@ -440,9 +462,11 @@ extension BrowserViewModel {
     /// The same holds as any automatic unload: a tab that plays, is in a
     /// call, is shared, downloads or waits for an answer stays, and so does a
     /// tab shown in a window again. Pinned tabs and Favourites are included:
-    /// unloaded, they keep their rows and load when chosen. Not with the
-    /// unload set to Never, and not a tab kept from Auto-Archive
-    /// (`SidebarStore.isKeptFromAutoArchive`): those keep the usual rule.
+    /// unloaded, they keep their rows and load when chosen. This notes the
+    /// close (`tabWindowClosedAt`) and `TabUnloadPolicy.tabsToUnload`
+    /// decides: a tab kept from Auto-Archive stays (`TabUnloadCandidate.unloadHold`).
+    /// A close under Never is not noted at all, so turning the unload on
+    /// later starts no ten-minute wait for it: those tabs get the threshold.
     func noteTabsLeft(byClosing window: SidebarWindowID, at date: Date = Date()) {
         // What it shows as it closes was on screen until now.
         for id in visibleTabIDs(in: window) {
@@ -453,8 +477,7 @@ extension BrowserViewModel {
         var left = false
         for (id, last) in tabLastShownWindow where last == window {
             tabLastShownWindow[id] = nil
-            guard tabUnloadThreshold != .never, !elsewhere.contains(id), !store.isKeptFromAutoArchive(id),
-                  liveEngine(for: id) != nil, !isTabUnloaded(id) else { continue }
+            guard tabUnloadThreshold != .never, !elsewhere.contains(id), liveEngine(for: id) != nil, !isTabUnloaded(id) else { continue }
             tabWindowClosedAt[id] = date
             left = true
         }

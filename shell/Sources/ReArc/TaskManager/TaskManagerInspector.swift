@@ -79,7 +79,7 @@ struct TaskManagerInspector: View {
         var parts: [String] = []
         if let host = URL(string: stack.site)?.host { parts.append(host) }
         if let sleep = stack.sleep {
-            parts.append(sleep.state.title)
+            parts.append(sleep.title)
             if !sleep.isOnScreen, sleep.idle != nil, sleep.openedInDarni { parts.append("idle \(TaskManagerFormat.idle(sleep.idle))") }
             if sleep.isOnScreen { parts.append("on screen") }
             if !sleep.openedInDarni { parts.append(TaskManagerHelp.notOpenedInDarni.lowercased()) }
@@ -332,8 +332,8 @@ struct TaskManagerTabControlsCard: View {
                     Image(systemName: Self.symbol(state))
                         .foregroundStyle(state == .sleeping || state == .unloaded ? ink.accent : Color.secondary)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(state.title).font(.callout.weight(.medium))
-                        Text(state.explanation).font(.caption).foregroundStyle(.secondary)
+                        Text(stack.sleep?.title ?? state.title).font(.callout.weight(.medium))
+                        Text(stack.sleep?.explanation ?? state.explanation).font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 .accessibilityElement(children: .combine)
@@ -344,7 +344,7 @@ struct TaskManagerTabControlsCard: View {
                     .help(controller.canSleep(stack) ? TabSleepUnavailable.sleepHelp : Self.unavailable(stack, action: "sleep"))
                 Button { controller.unload(stack) } label: { Label("Unload", systemImage: "arrow.down.to.line") }
                     .disabled(!controller.canUnload(stack))
-                    .help(controller.canUnload(stack) ? "Takes the page out of memory now. It loads again when you show it."
+                    .help(controller.canUnload(stack) ? Self.unloadHelp(stack)
                           : Self.unavailable(stack, action: "unload"))
             }
             .controlSize(.small)
@@ -414,6 +414,12 @@ struct TaskManagerTabControlsCard: View {
         }
     }
 
+    /// Unload's tooltip when it applies, with what it costs a page holding unsaved input.
+    static func unloadHelp(_ stack: TaskManagerStack) -> String {
+        let help = "Takes the page out of memory now. It loads again when you show it."
+        return stack.sleep?.unloadHelp(help) ?? help
+    }
+
     /// Why Sleep or Unload is off for this tab.
     static func unavailable(_ stack: TaskManagerStack, action: String) -> String {
         guard let sleep = stack.sleep else { return "Only a tab of a space can \(action) from here." }
@@ -425,7 +431,7 @@ struct TaskManagerTabControlsCard: View {
         case .notLoaded: return "Not loaded: nothing in memory to unload."
         case .keptAwake, .inUse: return sleep.state.explanation
         case .active where sleep.isOnScreen: return "On screen. A tab unloads once you leave it."
-        case .sleeping, .fallingAsleep, .active: return "Can't unload this tab now."
+        case .sleeping, .fallingAsleep, .active: return sleep.shownUnloadHold?.explanation ?? "Can't unload this tab now."
         }
     }
 

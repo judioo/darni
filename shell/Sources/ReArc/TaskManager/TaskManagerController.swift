@@ -699,7 +699,8 @@ extension BrowserViewModel {
                 candidate, isDiscarded: isTabUnloaded(id), isPageFrozen: (liveEngine(for: id) as? TabFreezing)?.isPageFrozen
             )
             let since = tabLastShown[id] ?? store.tab(withID: id)?.lastActiveAt
-            byTab[id] = TaskManagerTabSleep(state: state, idle: candidate.isVisible ? 0 : idle(id, since: since), isOnScreen: candidate.isVisible)
+            byTab[id] = TaskManagerTabSleep(state: state, idle: candidate.isVisible ? 0 : idle(id, since: since), isOnScreen: candidate.isVisible,
+                                            unloadHold: candidate.unloadHold)
         }
         var unloaded: [TaskManagerUnloadedTab] = []
         var listed: Set<Tab.ID> = []
