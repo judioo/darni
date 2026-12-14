@@ -193,13 +193,21 @@ enum ChromiumLaunchArguments {
     ///   left on: no job). Whether a shipped build ever made the connection depends on whether
     ///   a tab of Chrome's own kind was ever visible in it, which was not established; the entry
     ///   relies on neither answer. The one feature gates it:
-    ///   `SearchEnginePreconnector::PreconnectDSE` returns before it reads anything, and the
-    ///   refresh of the search engine's device-bound sessions that rides on it
-    ///   (`DeviceBoundSessionsDsePrewarmer`, on for the Mac in the testing config) is made only
-    ///   after that gate, in the mode the testing config leaves it in. Off, the first connection
-    ///   to the search engine is the one a search makes. Nothing on disk changes.
-    ///   Check: `scripts/check-search-preconnect-egress.py` (headless, with a control that
-    ///   leaves the feature on).
+    ///   `SearchEnginePreconnector::PreconnectDSE` returns before it reads anything. Off, the
+    ///   first connection to the search engine is the one a search makes. Nothing on disk
+    ///   changes. Check: `scripts/check-search-preconnect-egress.py` (headless, with a control
+    ///   that leaves the feature on).
+    /// - `DeviceBoundSessionsDsePrewarmer` (off by default in Chromium on the Mac, turned on for
+    ///   the Mac by 160's testing config; security EG-04's second lock, ruled 2026-12-14 in
+    ///   security/MERGE-490cba630..567ef9bc9-eg-04-search-preconnect.md). It rides on the
+    ///   preconnector above: with each preconnect it asks the network service to refresh the
+    ///   device-bound sessions registered for the search engine's site, a request to that site
+    ///   before the person goes there, when such a session exists. In its default mode it is made
+    ///   only after the `PreconnectToSearch` gate, so that entry already stops it; its "sticky"
+    ///   mode (a parameter the testing config does not set today) starts before that gate and
+    ///   does not ask the feature. Off, no prewarmer is made in any mode
+    ///   (`MaybeCreateDeviceBoundSessionPrewarmer` returns first). By reading: nothing was run
+    ///   with a device-bound session. Nothing on disk changes.
     /// - The engine's AI features, `noAIEngineFeatureNames` (security NA-01).
     static let disabledEngineFeatureNames: [String] = ["SafeBrowsingLocalListsUseSBv5", "LazyBrowserInterfaceBroker", "PreemptiveSodaDownload",
                                                        "RemoveOldDownloadsFromHistory", "TriggerNetworkDataMigration",
@@ -218,7 +226,7 @@ enum ChromiumLaunchArguments {
                                                        "PrivateInsightsFeature", "PrivateInsightsUploadTaskPipeline",
                                                        "PrivateInsightsStorageAccess",
                                                        "AutofillServerCommunication",
-                                                       "PreconnectToSearch"]
+                                                       "PreconnectToSearch", "DeviceBoundSessionsDsePrewarmer"]
         + noAIEngineFeatureNames
     /// Darni ships no AI, so every launch, shipped or not, turns off the engine's AI features:
     /// the list and the ruling are security's, `security/NA-01-no-ai-engine-features.md`

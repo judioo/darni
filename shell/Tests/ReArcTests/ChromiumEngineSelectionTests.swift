@@ -274,7 +274,7 @@ final class ReleaseLaunchSecurityTests: XCTestCase {
             + "SearchEnginePrewarmDictionaryOnPreconnect,AutofillOnTypingIgnoresAutocompleteOff,"
             + "AutofillShowGmailOtpSuggestions,AutofillOtpCoordinator,SiteTokenProviderEnabled,"
             + "PrivateInsightsFeature,PrivateInsightsUploadTaskPipeline,PrivateInsightsStorageAccess,"
-            + "AutofillServerCommunication,PreconnectToSearch,"
+            + "AutofillServerCommunication,PreconnectToSearch,DeviceBoundSessionsDsePrewarmer,"
             + ChromiumLaunchArguments.noAIEngineFeatureNames.joined(separator: ",")
         XCTAssertTrue(feature.contains("PrepopulatedEnginesMigration") && feature.contains("ApplySearchEngineTypeMigration"))
         XCTAssertEqual(ChromiumLaunchArguments.disabledEngineFeatures, shipped)
@@ -897,9 +897,13 @@ final class ReleaseLaunchSecurityTests: XCTestCase {
                 }
             }
         }
-        // The search engine's other ahead-of-time paths, each with its own ruling (160 bump).
-        for name in ["Prewarm", "PrewarmPageLoadAndTabSwitchAfterPaintTrigger", "SearchEnginePrewarmDictionaryOnPreconnect"] {
+        // The search engine's other ahead-of-time paths, each with its own ruling: the 160 bump's
+        // three, and EG-04's second lock, the refresh of the search engine's device-bound
+        // sessions that rides on the preconnector (its "sticky" mode does not ask the feature).
+        for name in ["Prewarm", "PrewarmPageLoadAndTabSwitchAfterPaintTrigger", "SearchEnginePrewarmDictionaryOnPreconnect",
+                     "DeviceBoundSessionsDsePrewarmer"] {
             XCTAssertTrue(ChromiumLaunchArguments.disabledEngineFeatureNames.contains(name), name)
+            XCTAssertFalse((ChromiumLaunchArguments.persistedProfileFeatureNames + ChromiumLaunchArguments.enabledEngineFeatureNames).contains(name), name)
         }
     }
 
