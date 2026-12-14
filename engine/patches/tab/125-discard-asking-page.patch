@@ -1,0 +1,519 @@
+From: ReArc Authors
+Subject: [PATCH] P-TAB-001 ABI 1.84 ReArcTabDiscardAskingPage: a discard that asks a page with a handler for leaving it
+
+The owner asked that a tab the automatic unload puts to sleep keeps its back and forward history.
+Security's should in MERGE-9f451c7ac..b8088c27d-tab-unload-fix.md; design in
+docs/releases/next/tab-unload-keep-history.md; security PRE-tab-discard-asking-page.md (SOUND
+with conditions). ReArcTabDiscard refuses any page with a beforeunload, unload, pagehide or
+visibilitychange handler, so the shell unloaded those pages through ReArcTabClose, which destroys
+the WebContents and with it the navigation entries.
+
+ReArcTabDiscardAskingPage (feature tab_discard_asking) has ReArcTabDiscard's checks except the
+handler check (they move into one function, CheckDiscardable; ReArcTabDiscard is unchanged):
+
+- No beforeunload handler in any live frame (NeedToFireBeforeUnload false: unload, pagehide or
+  visibilitychange handlers only, or none): WebContents::Discard now, completion OK posted.
+- A beforeunload handler: the freeze vote is dropped (a frozen page answers nothing, as for a
+  close), the ask is noted with the content generation and the committed entry's unique id, and
+  DispatchBeforeUnload(auto_cancel=true), content's DISCARD type: a page whose handler wants
+  "Leave site?" is answered stay inside RenderFrameHostImpl::RunBeforeUnloadConfirm, before any
+  request reaches the delegate's JavaScriptDialogManager. TabBeforeUnloadFired
+  (close_controller.cc) hands every answer to DiscardAskBeforeUnloadFired first; the answer is
+  settled on a posted task:
+  - stay: completion CANCELLED; the page stays loaded and the engine does not ask it again;
+  - leave: the checks again, the same generation and committed entry, then the discard: OK, or
+    INVALID_STATE when the tab changed (shown, loading, another page);
+  - a "leave" that comes 500 ms or more after the ask is taken as no answer (CANCELLED): content's
+    beforeunload hang timer (kUnloadTimeout) answers "proceed" for a page that has not answered by
+    then, and the delegate cannot tell the two apart. Never a discard without the page's answer;
+  - no answer in 10 s: CANCELLED.
+- A close always wins: RequestTabClose, ForceCloseTab, TabCloseContents (and DidDestroyTab, as a
+  safety net) end a pending ask with INVALID_STATE, posted with ABIPost so the host has it before
+  tab.closed. When the ask's beforeunload is still running, content sends no second one; that
+  answer (auto-cancelled) is not the close's, so the close asks the page again (TAB_CLOSE) and
+  the person's "Leave site?" path is unchanged.
+- Each completion is posted exactly once (one place, EndAsk, removes the ask and posts it); a
+  second ask of the same tab while one is pending answers BUSY; refusals call nothing.
+
+ABI 1.84, bridge 0.98.0. One export, one callback type that returns nothing, no struct, no switch,
+no network path, nothing persisted. C-ABI kind discard_asking and check_abi184_imports.py.
+---
+diff --git a/chrome/app/framework.exports b/chrome/app/framework.exports
+index 333531f7d1..fc723274a5 100644
+--- a/chrome/app/framework.exports
++++ b/chrome/app/framework.exports
+@@ -86,6 +86,7 @@ _ReArcTabGroupsGet
+ _ReArcEngineSetTabGroupAskCallback
+ _ReArcTabClearSiteData
+ _ReArcTabGetConnectionInfo
++_ReArcTabDiscardAskingPage
+ _ReArcEngineSetDownloadHistoryCallback
+ _ReArcDownloadSetHistoryPolicy
+ _ReArcDownloadLoadHistory
+diff --git a/chrome/app/framework.order b/chrome/app/framework.order
+index 1f6438ccb6..1b7fede163 100644
+--- a/chrome/app/framework.order
++++ b/chrome/app/framework.order
+@@ -95,6 +95,7 @@ _ReArcTabGroupsGet
+ _ReArcEngineSetTabGroupAskCallback
+ _ReArcTabClearSiteData
+ _ReArcTabGetConnectionInfo
++_ReArcTabDiscardAskingPage
+ _ReArcEngineSetDownloadHistoryCallback
+ _ReArcDownloadSetHistoryPolicy
+ _ReArcDownloadLoadHistory
+diff --git a/chrome/browser/rearc_bridge/close_controller.cc b/chrome/browser/rearc_bridge/close_controller.cc
+index 0eac95dec0..e2484bbe2b 100644
+--- a/chrome/browser/rearc_bridge/close_controller.cc
++++ b/chrome/browser/rearc_bridge/close_controller.cc
+@@ -45,6 +45,10 @@ struct PendingClose {
+   Phase phase = Phase::kBeforeUnload;
+   TabClosedReason reason = TabClosedReason::kShell;
+   bool teardown_started = false;
++  // The close began while a discard ask's beforeunload (auto-cancel) was still
++  // running: content sends one beforeunload at a time, so that ask's "stay" is
++  // not this close's answer. The page is asked again, for a close.
++  bool ask_again_for_close = false;
+   CloseCallback callback;
+   base::OneShotTimer deadline;
+ };
+@@ -116,6 +120,15 @@ void CompleteCancellation(uint64_t tab_id, uint64_t generation) {
+   }
+ }
+ 
++void AskAgainForClose(uint64_t tab_id, uint64_t generation) {
++  PendingClose* pending = FindPending(tab_id, generation);
++  TabSession* session = TabRegistry::Get().FindSession(tab_id);
++  if (pending && pending->phase == Phase::kBeforeUnload && session &&
++      session->content_generation() == generation) {
++    session->web_contents()->DispatchBeforeUnload(/*auto_cancel=*/false);
++  }
++}
++
+ void RunClosePage(uint64_t tab_id, uint64_t generation) {
+   PendingClose* pending = FindPending(tab_id, generation);
+   TabSession* session = TabRegistry::Get().FindSession(tab_id);
+@@ -138,10 +151,13 @@ CloseRequestResult RequestTabClose(uint64_t tab_id,
+   if (!session || session->close_state() != TabSession::CloseState::kOpen) {
+     return CloseRequestResult::kTabNotFound;
+   }
++  // A close always wins over a discard ask (ABI 1.84).
++  const bool ask_running = EndDiscardAskForClose(tab_id);
+   // A frozen page answers no beforeunload: it thaws before it is asked.
+   ABIDropFreezeVote(tab_id);
+   PendingClose& pending =
+       AddPending(*session, TabClosedReason::kShell, std::move(callback));
++  pending.ask_again_for_close = ask_running;
+   if (force || IsHostedDevTools(session->web_contents())) {
+     ScheduleDestruction(*session, pending);
+   } else {
+@@ -181,6 +197,7 @@ void ForceCloseTab(uint64_t tab_id) {
+   if (!session) {
+     return;
+   }
++  EndDiscardAskForClose(tab_id);
+   PendingClose* pending = FindPending(tab_id, session->content_generation());
+   if (!pending) {
+     pending = &AddPending(*session, TabClosedReason::kEngine);
+@@ -196,12 +213,24 @@ void TabBeforeUnloadFired(uint64_t tab_id,
+   // We own the explicit, posted ClosePage. Returning true here would cause
+   // RenderFrameHostManager::BeforeUnloadCompleted to fire it a second time.
+   *proceed_to_fire_unload = false;
++  if (DiscardAskBeforeUnloadFired(tab_id, contents, proceed)) {
++    return;
++  }
+   TabSession* session = MatchContents(tab_id, contents);
+   PendingClose* pending =
+       session ? FindPending(tab_id, session->content_generation()) : nullptr;
+   if (!pending || pending->phase != Phase::kBeforeUnload) {
+     return;
+   }
++  if (!proceed && pending->ask_again_for_close) {
++    // The discard ask's answer, asked with auto-cancel: not this close's.
++    pending->ask_again_for_close = false;
++    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE,
++        base::BindOnce(&AskAgainForClose, tab_id, pending->generation));
++    return;
++  }
++  pending->ask_again_for_close = false;
+   if (!proceed) {
+     pending->phase = Phase::kCancelled;
+     pending->deadline.Stop();
+@@ -224,6 +253,7 @@ void TabCloseContents(uint64_t tab_id, content::WebContents* contents) {
+   if (!session) {
+     return;
+   }
++  EndDiscardAskForClose(tab_id);
+   PendingClose* pending = FindPending(tab_id, session->content_generation());
+   if (!pending) {
+     // Renderer window.close has already passed content's eligibility checks
+@@ -266,6 +296,8 @@ void DidDestroyTab(uint64_t tab_id, uint64_t content_generation) {
+   CHECK(pthread_main_np());
+   PendingClose* pending = FindPending(tab_id, content_generation);
+   CHECK(pending && pending->teardown_started);
++  // Normally ended when the close began; never answered after tab.closed.
++  EndDiscardAskForClose(tab_id);
+   const TabClosedReason reason = pending->reason;
+   const uint64_t profile_id = pending->profile_id;
+   CloseCallback callback = std::move(pending->callback);
+diff --git a/chrome/browser/rearc_bridge/close_controller.h b/chrome/browser/rearc_bridge/close_controller.h
+index 078d9675b3..35ea39d432 100644
+--- a/chrome/browser/rearc_bridge/close_controller.h
++++ b/chrome/browser/rearc_bridge/close_controller.h
+@@ -47,6 +47,17 @@ void TabCloseContents(uint64_t tab_id, content::WebContents* contents);
+ // Registry-only completion, after the unique_ptr has actually been destroyed.
+ void DidDestroyTab(uint64_t tab_id, uint64_t content_generation);
+ 
++// ABI 1.84 (tab/125, discard_adapter.cc): ReArcTabDiscardAskingPage's ask.
++// TabBeforeUnloadFired hands every answer here first; true when it was the
++// pending ask's (then the close path ignores it).
++bool DiscardAskBeforeUnloadFired(uint64_t tab_id,
++                                 content::WebContents* contents,
++                                 bool proceed);
++// A close of the tab began, or it is being destroyed: a pending ask ends with
++// REARC_INVALID_STATE, posted before tab.closed. True when the page had not
++// answered yet (its beforeunload, asked with auto-cancel, is still running).
++bool EndDiscardAskForClose(uint64_t tab_id);
++
+ }  // namespace rearc
+ 
+ #endif  // CHROME_BROWSER_REARC_BRIDGE_CLOSE_CONTROLLER_H_
+diff --git a/chrome/browser/rearc_bridge/discard_adapter.cc b/chrome/browser/rearc_bridge/discard_adapter.cc
+index 97b758c28c..ec8b40b466 100644
+--- a/chrome/browser/rearc_bridge/discard_adapter.cc
++++ b/chrome/browser/rearc_bridge/discard_adapter.cc
+@@ -3,38 +3,50 @@
+ // found in the LICENSE file.
+ 
+ #include <pthread.h>
++
++#include <map>
++#include <memory>
++#include <utility>
++
+ #include "chrome/browser/rearc_bridge/rearc_devtools.h"
+ #include "base/check.h"
+ #include "base/feature_list.h"
++#include "base/functional/bind.h"
+ #include "base/functional/callback_helpers.h"
++#include "base/logging.h"
++#include "base/memory/raw_ptr.h"
++#include "base/no_destructor.h"
++#include "base/task/sequenced_task_runner.h"
++#include "base/time/time.h"
++#include "base/timer/timer.h"
++#include "chrome/browser/rearc_bridge/close_controller.h"
+ #include "chrome/browser/rearc_bridge/rearc_abi_internal.h"
++#include "chrome/browser/rearc_bridge/tab_registry.h"
+ #include "chrome/browser/rearc_bridge/tab_session.h"
+ #include "content/public/browser/navigation_controller.h"
++#include "content/public/browser/navigation_entry.h"
+ #include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/visibility.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/common/content_features.h"
+ 
+-ReArcStatus ReArcTabGetDiscardState(uint64_t tab, bool* discarded) {
+-  CHECK(pthread_main_np());
+-  if (discarded) *discarded = false;
+-  if (!discarded) return REARC_INVALID_ARGUMENT;
+-  rearc::TabSession* session;
+-  if (auto status = rearc::ABICheckTab(tab, &session)) return status;
+-  *discarded = session->web_contents()->WasDiscarded();
+-  return REARC_OK;
+-}
+-ReArcStatus ReArcTabDiscard(uint64_t tab) {
+-  rearc::TabSession* session;
+-  if (auto status = rearc::ABICheckTab(tab, &session)) return status;
++namespace rearc {
++namespace {
++
++// The checks of ReArcTabDiscard. `ask_page` (ReArcTabDiscardAskingPage, ABI
++// 1.84) leaves out the one for a handler of leaving the page: that page is
++// asked instead.
++ReArcStatus CheckDiscardable(uint64_t tab, TabSession** out, bool ask_page) {
++  TabSession* session;
++  if (auto status = ABICheckTab(tab, &session)) return status;
+   // Run enables the preserving path in embedded mode. An explicit host
+   // --disable-features=WebContentsDiscard remains authoritative.
+   if (!base::FeatureList::IsEnabled(features::kWebContentsDiscard))
+     return REARC_UNSUPPORTED;
+   auto* contents = session->web_contents();
+-  if (rearc::IsHostedDevTools(contents)) return REARC_UNSUPPORTED;
++  if (IsHostedDevTools(contents)) return REARC_UNSUPPORTED;
+   auto& controller = contents->GetController();
+-  if (contents->WasDiscarded() || rearc::ABIHasVisibilityIntent(tab) ||
++  if (contents->WasDiscarded() || ABIHasVisibilityIntent(tab) ||
+       contents->GetVisibility() != content::Visibility::HIDDEN ||
+       contents->IsLoading() || controller.GetPendingEntry() ||
+       contents->HasUncommittedNavigationInPrimaryMainFrame() ||
+@@ -42,12 +54,194 @@ ReArcStatus ReArcTabDiscard(uint64_t tab) {
+       !contents->GetPrimaryMainFrame()->IsRenderFrameLive() ||
+       contents->IsBeingCaptured() || contents->IsCurrentlyAudible() ||
+       contents->HasPictureInPictureVideo() || contents->HasPictureInPictureDocument() ||
+-      contents->IsFullscreen() || contents->NeedToFireBeforeUnloadOrUnloadEvents())
++      contents->IsFullscreen() ||
++      (!ask_page && contents->NeedToFireBeforeUnloadOrUnloadEvents()))
+     return REARC_INVALID_STATE;
+-  if (rearc::ABIDiscardServicesBusy(tab)) return REARC_BUSY;
+-  // Never kill a RenderProcessHost: unrelated tabs may share its process.
+-  // Preserving discard releases the document asynchronously and flushes BFCache
+-  // while keeping navigation entries, helpers and the stable native container.
++  if (ABIDiscardServicesBusy(tab)) return REARC_BUSY;
++  *out = session;
++  return REARC_OK;
++}
++
++// Never kill a RenderProcessHost: unrelated tabs may share its process.
++// Preserving discard releases the document asynchronously and flushes BFCache
++// while keeping navigation entries, helpers and the stable native container.
++ReArcStatus DiscardNow(content::WebContents* contents) {
+   contents->Discard(base::DoNothing());
+   return contents->WasDiscarded() ? REARC_OK : REARC_BUSY;
+ }
++
++// No answer from the page in this time is no answer: CANCELLED, never a
++// discard (security PRE-tab-discard-asking-page.md).
++constexpr base::TimeDelta kAskDeadline = base::Seconds(10);
++// Content's beforeunload hang timer (kUnloadTimeout in
++// render_frame_host_impl.cc) answers "proceed" for a page that has not
++// answered 500 ms after it was asked, and the delegate cannot tell that answer
++// from the page's. A "proceed" that comes this late is taken as no answer.
++// A real one cannot come later than the timer's while the timer runs, so only
++// a page that took about that long, or one whose hang monitor is off, is
++// counted as having asked to stay when it had not: it is asked again later.
++constexpr base::TimeDelta kLatestTrustedProceed = base::Milliseconds(500);
++
++// One discard ask of ReArcTabDiscardAskingPage, pending its page's answer
++// (`answered` false) or the posted task that settles it.
++struct DiscardAsk {
++  uint64_t serial = 0;
++  uint64_t generation = 0;
++  int entry_id = 0;
++  base::TimeTicks asked_at;
++  bool answered = false;
++  ReArcDiscardCallback completion = nullptr;
++  raw_ptr<void> context = nullptr;
++  base::OneShotTimer deadline;
++};
++
++using AskMap = std::map<uint64_t, std::unique_ptr<DiscardAsk>>;
++AskMap& Asks() {
++  static base::NoDestructor<AskMap> asks;
++  return *asks;
++}
++uint64_t g_last_ask_serial = 0;
++
++// Posts the host's completion (never run from inside content's callback or
++// the call), in order with the tab events: an ask ended by a close is answered
++// before that close's tab.closed.
++void Complete(ReArcDiscardCallback completion, void* context, ReArcStatus status) {
++  ABIPost(base::BindOnce(completion, context, status));
++}
++
++// Ends the tab's ask (any ask when serial is 0) with `status`. The one place a
++// completion is posted for a pending ask, and the ask is forgotten here, so it
++// is posted exactly once. True when an ask ended whose page had not answered.
++bool EndAsk(uint64_t tab, uint64_t serial, ReArcStatus status) {
++  auto it = Asks().find(tab);
++  if (it == Asks().end() || (serial && it->second->serial != serial)) {
++    return false;
++  }
++  std::unique_ptr<DiscardAsk> ask = std::move(it->second);
++  Asks().erase(it);
++  VLOG(1) << "rearc: tab.discard_asking.reply tab_id=" << tab
++          << " status=" << status << " answered=" << ask->answered;
++  Complete(ask->completion, ask->context.get(), status);
++  return !ask->answered;
++}
++
++void AskDeadlineExpired(uint64_t tab, uint64_t serial) {
++  EndAsk(tab, serial, REARC_CANCELLED);
++}
++
++// The page answered (`proceed` already false for an answer that came too
++// late). Stay: CANCELLED, and the page is left as it is. Leave: the checks
++// again, the same page as asked, then the discard.
++void SettleAsk(uint64_t tab, uint64_t serial, bool proceed) {
++  auto it = Asks().find(tab);
++  if (it == Asks().end() || it->second->serial != serial) {
++    return;  // A close ended it meanwhile, with its own answer.
++  }
++  if (!proceed) {
++    EndAsk(tab, serial, REARC_CANCELLED);
++    return;
++  }
++  const DiscardAsk& ask = *it->second;
++  TabSession* session = nullptr;
++  ReArcStatus status = CheckDiscardable(tab, &session, /*ask_page=*/true);
++  if (status == REARC_OK) {
++    auto* contents = session->web_contents();
++    auto* entry = contents->GetController().GetLastCommittedEntry();
++    status = session->content_generation() == ask.generation && entry &&
++                     entry->GetUniqueID() == ask.entry_id
++                 ? DiscardNow(contents)
++                 : REARC_INVALID_STATE;
++  }
++  EndAsk(tab, serial, status == REARC_OK ? REARC_OK : REARC_INVALID_STATE);
++}
++
++}  // namespace
++
++bool DiscardAskBeforeUnloadFired(uint64_t tab_id,
++                                 content::WebContents* contents,
++                                 bool proceed) {
++  CHECK(pthread_main_np());
++  auto it = Asks().find(tab_id);
++  if (it == Asks().end()) {
++    return false;
++  }
++  DiscardAsk& ask = *it->second;
++  TabSession* session = TabRegistry::Get().FindSession(tab_id);
++  if (ask.answered || !session || session->web_contents() != contents ||
++      session->content_generation() != ask.generation) {
++    return false;
++  }
++  ask.answered = true;
++  ask.deadline.Stop();
++  const bool trusted =
++      proceed && base::TimeTicks::Now() - ask.asked_at < kLatestTrustedProceed;
++  VLOG(1) << "rearc: tab.discard_asking.answer tab_id=" << tab_id
++          << " proceed=" << proceed << " trusted=" << trusted;
++  // Never re-enter content from its own callback.
++  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++      FROM_HERE, base::BindOnce(&SettleAsk, tab_id, ask.serial, trusted));
++  return true;
++}
++
++bool EndDiscardAskForClose(uint64_t tab_id) {
++  CHECK(pthread_main_np());
++  return EndAsk(tab_id, 0, REARC_INVALID_STATE);
++}
++
++}  // namespace rearc
++
++ReArcStatus ReArcTabGetDiscardState(uint64_t tab, bool* discarded) {
++  CHECK(pthread_main_np());
++  if (discarded) *discarded = false;
++  if (!discarded) return REARC_INVALID_ARGUMENT;
++  rearc::TabSession* session;
++  if (auto status = rearc::ABICheckTab(tab, &session)) return status;
++  *discarded = session->web_contents()->WasDiscarded();
++  return REARC_OK;
++}
++ReArcStatus ReArcTabDiscard(uint64_t tab) {
++  rearc::TabSession* session;
++  if (auto status = rearc::CheckDiscardable(tab, &session, /*ask_page=*/false))
++    return status;
++  return rearc::DiscardNow(session->web_contents());
++}
++ReArcStatus ReArcTabDiscardAskingPage(uint64_t tab,
++                                      ReArcDiscardCallback completion,
++                                      void* context) {
++  CHECK(pthread_main_np());
++  rearc::TabSession* session;
++  if (auto status = rearc::ABICheckTab(tab, &session)) return status;
++  if (!completion) return REARC_INVALID_ARGUMENT;
++  if (rearc::Asks().contains(tab)) return REARC_BUSY;
++  if (auto status = rearc::CheckDiscardable(tab, &session, /*ask_page=*/true))
++    return status;
++  auto* contents = session->web_contents();
++  if (!contents->NeedToFireBeforeUnload()) {
++    // No page of the tab can ask to stay: unload, pagehide or
++    // visibilitychange handlers only, or none. Discarded now, answered on a
++    // later task.
++    if (auto status = rearc::DiscardNow(contents)) return status;
++    rearc::Complete(completion, context, REARC_OK);
++    return REARC_OK;
++  }
++  // A frozen page answers no beforeunload: it thaws before it is asked, as for
++  // a close. Not frozen again by the engine on its own afterwards.
++  rearc::ABIDropFreezeVote(tab);
++  auto ask = std::make_unique<rearc::DiscardAsk>();
++  ask->serial = ++rearc::g_last_ask_serial;
++  ask->generation = session->content_generation();
++  ask->entry_id = contents->GetController().GetLastCommittedEntry()->GetUniqueID();
++  ask->asked_at = base::TimeTicks::Now();
++  ask->completion = completion;
++  ask->context = context;
++  ask->deadline.Start(FROM_HERE, rearc::kAskDeadline,
++                      base::BindOnce(&rearc::AskDeadlineExpired, tab, ask->serial));
++  rearc::Asks().emplace(tab, std::move(ask));
++  VLOG(1) << "rearc: tab.discard_asking.ask tab_id=" << tab;
++  // auto_cancel true is content's DISCARD: a page whose beforeunload wants a
++  // dialog is answered stay at once in RenderFrameHostImpl, before any request
++  // reaches the delegate's JavaScriptDialogManager. Its answer comes to
++  // TabBeforeUnloadFired (close_controller.cc), posted.
++  contents->DispatchBeforeUnload(/*auto_cancel=*/true);
++  return REARC_OK;
++}
+diff --git a/chrome/browser/rearc_bridge/rearc_engine_abi.h b/chrome/browser/rearc_bridge/rearc_engine_abi.h
+index 6be0409719..e408714aca 100644
+--- a/chrome/browser/rearc_bridge/rearc_engine_abi.h
++++ b/chrome/browser/rearc_bridge/rearc_engine_abi.h
+@@ -42,7 +42,7 @@ enum {
+   REARC_SCRIPT_ERROR = 17,
+   REARC_TIMEOUT = 18
+ };
+-enum { REARC_ABI_VERSION = 1, REARC_ABI_MINOR_VERSION = 83, REARC_MAX_BLOB_BYTES = 16777216 };
++enum { REARC_ABI_VERSION = 1, REARC_ABI_MINOR_VERSION = 84, REARC_MAX_BLOB_BYTES = 16777216 };
+ 
+ // kind: 0 created, 1 updated, 2 closed, 3 navigation committed, 4 failed.
+ // ABI 1.25 adds kind 5 discarded, 6 discard cleared (also on state refresh).
+@@ -460,6 +460,30 @@ REARC_ENGINE_EXPORT ReArcStatus ReArcTabActivate(uint64_t tab_id);
+ REARC_ENGINE_EXPORT ReArcStatus ReArcTabDiscard(uint64_t tab_id);
+ REARC_ENGINE_EXPORT ReArcStatus ReArcTabGetDiscardState(uint64_t tab_id,
+                                                         bool* discarded);
++// tab_discard_asking (ABI 1.84, tab/125): ReArcTabDiscard for a page with a
++// handler for leaving it. The same checks as ReArcTabDiscard except that one.
++// A page with a beforeunload handler is asked first, as for a discard: a page
++// that would ask "Leave site?" is answered stay by the engine, no dialog is
++// requested from the host, and it stays loaded; the engine does not ask it
++// again on its own. Otherwise the page is discarded in place as by
++// ReArcTabDiscard: WebContents, navigation entries with their page state,
++// services and attachment identity are kept.
++// completion runs exactly once, posted (never inside this call or a content
++// callback), and before tab.closed:
++//   REARC_OK             discarded;
++//   REARC_CANCELLED      the page asked to stay, or gave no answer in time
++//                        (500 ms, content's beforeunload hang timer; 10 s,
++//                        the engine's deadline): no discard without an answer;
++//   REARC_INVALID_STATE  the tab changed meanwhile (shown, loading, another
++//                        page) or a close began; a close always wins.
++// Any other return calls nothing: TAB_NOT_FOUND, INVALID_ARGUMENT (null
++// completion), UNSUPPORTED, INVALID_STATE and BUSY as for ReArcTabDiscard,
++// and BUSY while an ask of the tab is pending.
++typedef void (*ReArcDiscardCallback)(void* context, ReArcStatus status);
++REARC_ENGINE_EXPORT ReArcStatus
++ReArcTabDiscardAskingPage(uint64_t tab_id,
++                          ReArcDiscardCallback completion,
++                          void* context);
+ // tab_freeze (ABI 1.71, tab/103): the step before a discard. A frozen page
+ // stays in memory with its scripts and timers stopped (page lifecycle
+ // "frozen"); showing the tab resumes it at once, with no reload and no
+diff --git a/chrome/browser/rearc_bridge/rearc_engine_abi.mm b/chrome/browser/rearc_bridge/rearc_engine_abi.mm
+index a03aeeb691..65438d143e 100644
+--- a/chrome/browser/rearc_bridge/rearc_engine_abi.mm
++++ b/chrome/browser/rearc_bridge/rearc_engine_abi.mm
+@@ -948,6 +948,7 @@ bool ReArcEngineHasFeature(const char* feature) {
+          std::string(feature) == "context_menu" ||
+          std::string(feature) == "password_prompts" ||
+          std::string(feature) == "tab_discard" ||
++         std::string(feature) == "tab_discard_asking" ||
+          std::string(feature) == "tab_freeze" ||
+          std::string(feature) == "tab_freeze_now" ||
+          std::string(feature) == "html_fullscreen" ||
+diff --git a/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm b/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm
+index e2a6a029ee..1c8193c69b 100644
+--- a/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm
++++ b/chrome/browser/rearc_bridge/rearc_engine_entry_mac.mm
+@@ -45,7 +45,7 @@ bool HandleTerminateCancel() override {
+ 
+ const char* ReArcEngineBridgeVersion(void) {
+   CHECK([NSThread isMainThread]);
+-  return "0.97.0";
++  return "0.98.0";
+ }
+ 
+ void ReArcEngineSetLifecycleCallbacks(
