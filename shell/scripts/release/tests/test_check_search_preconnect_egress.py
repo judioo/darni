@@ -336,5 +336,70 @@ class GateStatusTests(unittest.TestCase):
         self.assertIn("options.only, bool(options.lists), feature=FEATURE)", text)
 
 
+class ReleaseGateTests(unittest.TestCase):
+    """release.sh runs the check on the release engine beside the Autofill server one, and any
+    exit status but 0 stops the release."""
+    RELEASE = SCRIPTS / "release.sh"
+
+    def gate(self):
+        """The gate's own lines of release.sh: the command and what follows a failure."""
+        lines = self.RELEASE.read_text().split("\n")
+        start = [index for index, line in enumerate(lines) if "check-search-preconnect-egress.py" in line]
+        self.assertEqual(len(start), 1, "release.sh runs the check once")
+        self.assertTrue(lines[start[0]].rstrip().endswith("\\"), lines[start[0]])
+        return lines[start[0]], lines[start[0] + 1]
+
+    def test_it_runs_on_the_release_engine_with_no_option_that_skips_a_launch(self):
+        command, failure = self.gate()
+        self.assertEqual(command.strip(), 'python3 -I -B "$SHELL_DIR/scripts/check-search-preconnect-egress.py" --out-dir "$OUT" \\')
+        for option in ("--only", "--lists", "--seconds", "--scratch"):
+            self.assertNotIn(option, command)
+        self.assertTrue(failure.strip().startswith('|| die "'), failure)
+        self.assertIn("security EG-04", failure)
+        self.assertNotIn("|| true", command + failure)
+
+    def test_it_stands_with_the_engine_gates_of_a_dmg_build(self):
+        release = self.RELEASE.read_text()
+        at = release.index("check-search-preconnect-egress.py")
+        self.assertLess(release.index("if [[ $DMG == 1 ]]; then"), at)
+        self.assertLess(release.index("check-autofill-server-egress.py"), at, "after the Autofill server gate")
+        self.assertLess(at, release.index("check_feature_names.py"), "before the feature-name gate")
+        self.assertLess(at, release.index("bundle-chromium.sh\" --release"), "before anything is bundled")
+        # No allow-switch of release.sh turns it off.
+        before = release[release.rindex("\n", 0, release.rindex("\n", 0, at)):at]
+        self.assertNotIn("ALLOW_", before)
+        self.assertNotIn("VERIFY", before)
+
+    def run_gate(self, exit_status):
+        """The gate's lines in bash, with release.sh's own die and a stand-in for the script."""
+        release = self.RELEASE.read_text()
+        die = re.search(r"^die\(\) \{.*?\}$", release, re.M | re.S)
+        self.assertIsNotNone(die, "release.sh's die")
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        shell = Path(temp.name) / "shell"
+        (shell / "scripts").mkdir(parents=True)
+        (shell / "scripts/check-search-preconnect-egress.py").write_text(
+            "import sys\nprint('stand-in ran with', sys.argv[1:])\nsys.exit(%d)\n" % exit_status)
+        script = "set -euo pipefail\n%s\nSHELL_DIR=%s\nOUT=/engine/out\n%s\necho AFTER-THE-GATE\n" % (
+            die.group(0), shlex.quote(str(shell)), "\n".join(self.gate()))
+        return subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+
+    def test_a_pass_lets_the_release_go_on(self):
+        result = self.run_gate(0)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("stand-in ran with ['--out-dir', '/engine/out']", result.stdout)
+        self.assertIn("AFTER-THE-GATE", result.stdout)
+
+    def test_every_failure_stops_the_release(self):
+        # 1 darni preconnected; 2 usage or no engine; 3 the method; 4 the control saw nothing; 143 stopped.
+        for exit_status in (1, 2, 3, 4, 143):
+            result = self.run_gate(exit_status)
+            self.assertNotEqual(result.returncode, 0, exit_status)
+            self.assertNotIn("AFTER-THE-GATE", result.stdout, exit_status)
+            self.assertIn("search engine", result.stderr, exit_status)
+            self.assertIn("security EG-04", result.stderr, exit_status)
+
+
 if __name__ == "__main__":
     unittest.main()

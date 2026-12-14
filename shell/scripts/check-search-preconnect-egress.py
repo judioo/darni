@@ -31,6 +31,9 @@ and the exit statuses are check-autofill-server-egress.py's (security EG-02); re
 the resolver rules and why EXCLUDE 127.0.0.1 matters. Only loopback is reached: the launch carries
 --host-resolver-rules="MAP * ~NOTFOUND, EXCLUDE 127.0.0.1", which no option removes.
 
+scripts/release.sh runs it on the release engine before a DMG is made, with --out-dir only, and
+stops on any exit status but 0.
+
 Usage: python3 scripts/check-search-preconnect-egress.py [options]
   --out-dir DIR   default: <main checkout>/engine/chromium/src/out/ReArc-codecs-arm64, the
                   release engine. REARC_ENGINE_OUT names another.
