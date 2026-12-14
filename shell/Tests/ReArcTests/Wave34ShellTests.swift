@@ -204,9 +204,11 @@ final class Wave34ShellTests: XCTestCase {
     // MARK: Space-switch retention (§4 item 4)
 
     /// Leaving a space keeps its selected pinned tab loaded on the same
-    /// engine. Idle unload counts each space's selected tab as on screen
-    /// (`visibleTabIDs`), so it never unloads it for the switch; a tab
-    /// that is not selected in that space unloads on its usual timer.
+    /// engine: the switch unloads nothing, and coming back shows the same
+    /// live page. Left for the unload's own wait, it is unloaded like any
+    /// other tab no window shows. Until 2026-12-14 the tab a space off
+    /// screen remembers counted as on screen and was never unloaded (the
+    /// owner's mail tabs, "Active / Now" for days: `TabUnloadFixTests`).
     func testASelectedPinnedTabStaysLoadedAcrossASpaceSwitch() throws {
         var pinned: Tab!, background: Tab!
         let model = makeModel { store in
@@ -226,20 +228,28 @@ final class Wave34ShellTests: XCTestCase {
         XCTAssertFalse(model.isTabUnloaded(pinned.id), "the switch itself unloads nothing")
         XCTAssertTrue(model.engineHost.engine(forTabID: pinned.id, profileID: model.profileID(for: pinned)) === engine)
 
-        // Both last shown well past the threshold: only the unselected tab goes.
-        let now = Date()
-        model.tabLastShown[pinned.id] = now.addingTimeInterval(-5 * 3600)
-        model.tabLastShown[background.id] = now.addingTimeInterval(-5 * 3600)
+        // An hour in the other space, with checks every five minutes: nothing of it goes,
+        // and the checks do not count it as shown.
+        let left = Date()
+        model.tabLastShown[pinned.id] = left
+        model.tabLastShown[background.id] = left.addingTimeInterval(-5 * 3600)
         model.tabUnloadThreshold = .fourHours
-        XCTAssertEqual(model.runAutoUnload(now: now), [background.id])
+        XCTAssertEqual(model.runAutoUnload(now: left.addingTimeInterval(3600)), [background.id], "only the tab unseen for five hours")
         XCTAssertTrue(model.isTabUnloaded(background.id))
         XCTAssertFalse(model.isTabUnloaded(pinned.id))
-        XCTAssertEqual(model.runAutoUnload(now: now.addingTimeInterval(24 * 3600)), [], "still kept a day later")
+        XCTAssertEqual(model.tabLastShown[pinned.id], left)
 
         model.selectSpace(main)
         XCTAssertEqual(store.selectedTabID, pinned.id, "coming back shows it selected")
         XCTAssertTrue(model.engineHost.engine(forTabID: pinned.id, profileID: model.profileID(for: pinned)) === engine,
                       "the same live page, no reload")
         XCTAssertFalse(model.isTabUnloaded(pinned.id))
+
+        // Left again for the four hours: it is unloaded, selected in its space or not.
+        model.selectSpace(work)
+        let leftAgain = Date()
+        model.tabLastShown[pinned.id] = leftAgain
+        XCTAssertEqual(model.runAutoUnload(now: leftAgain.addingTimeInterval(4 * 3600 - 1)), [])
+        XCTAssertEqual(model.runAutoUnload(now: leftAgain.addingTimeInterval(4 * 3600)), [pinned.id])
     }
 }

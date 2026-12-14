@@ -418,9 +418,11 @@ final class UnloadToBlankTests: XCTestCase {
         XCTAssertEqual(model.store.selectedItemID, shown.id)
     }
 
-    /// The automatic unload keeps the wider rule: a tab that became a space's own tab (an
-    /// extension made it active there) before the retry stays loaded, window or not.
-    func testTheAutomaticUnloadsRetryStillLeavesATabASpaceOffScreenWouldShow() {
+    /// The automatic unload's retry has the same rule since 2026-12-14: only a window that
+    /// shows the tab keeps its page. A tab that became a space's own tab before the retry (an
+    /// extension made it active there) is on no screen while no window shows that space; the
+    /// wider rule kept one tab of every space nobody was looking at loaded for good.
+    func testTheAutomaticUnloadsRetryGoesOnForATabOnlyASpaceOffScreenWouldShow() {
         let store = SidebarStore(spaces: [Space(name: "A", sortRank: "a")])
         let model = makeBareModel(store)
         model.tabUnloadThreshold = .fourHours
@@ -441,12 +443,31 @@ final class UnloadToBlankTests: XCTestCase {
         XCTAssertEqual(model.runAutoUnload(now: now), [idle.id])
         XCTAssertTrue(store.selectTabInItsSpace(idle.id), "now the tab B shows when it comes back")
         XCTAssertFalse(model.isTabInAWindow(idle.id))
+        XCTAssertTrue(model.isTabVisible(idle.id))
         engines[2].discardAnswer = .discarded
+        waitUntil { engines[2].isDiscarded }
+        XCTAssertTrue(engines[2].isDiscarded, "discarded on a retry")
+        XCTAssertTrue(model.isTabUnloaded(idle.id))
+        XCTAssertEqual(engines[1].count("discard"), 0, "the tab B showed before was seen a moment ago")
+    }
+
+    /// A window shows the tab again before the automatic unload's retry: the page stays.
+    func testTheAutomaticUnloadsRetryLeavesATabAWindowShowsAgain() {
+        let (model, tabs, engines) = makeModel(["shown", "idle"])
+        model.tabUnloadThreshold = .fourHours
+        let idle = tabs["idle"]!, engine = engines["idle"]!
+        let now = Date()
+        model.tabLastShown[idle.id] = now.addingTimeInterval(-6 * 3600)
+        engine.discardAnswer = .refusedForNow
+        model.discardRetryDelays = [0.05, 0.05, 0.05]
+        XCTAssertEqual(model.runAutoUnload(now: now), [idle.id])
+        model.selectTab(idle.id)
+        engine.discardAnswer = .discarded
         let waited = expectation(description: "the retries' time has passed")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { waited.fulfill() }
         wait(for: [waited], timeout: 5)
-        XCTAssertEqual(engines[2].count("discard"), 1)
-        XCTAssertFalse(engines[2].isDiscarded, "left loaded")
+        XCTAssertEqual(engine.count("discard"), 1, "not asked again while a window shows it")
+        XCTAssertFalse(engine.isDiscarded, "left loaded")
     }
 
     // MARK: What stays as it was

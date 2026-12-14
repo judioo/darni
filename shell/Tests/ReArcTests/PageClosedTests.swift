@@ -132,7 +132,7 @@ private final class RuntimeEngine: WebEngine, PageCloseReporting, PageClosing {
     }
 
     /// "Leave site?" answered Leave: the shell's own close of this page.
-    func requestPageClose(_ completion: @escaping (Bool) -> Void) -> Bool {
+    func requestPageClose(askingThePerson: Bool, _ completion: @escaping (Bool) -> Void) -> Bool {
         guard tabID != 0 else { return false }
         pageCloseRequested = true
         runtime.close(tabID, reason: 0)

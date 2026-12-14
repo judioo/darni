@@ -108,10 +108,20 @@ public struct TabUnloadCandidate: Equatable, Sendable {
     public var isTransient: Bool
     /// The engine already holds a request to freeze the page.
     public var isFrozen: Bool
+    /// The page answered the automatic unload with "Leave site?": it has
+    /// something unsaved. It may sleep; it is not unloaded until it has been
+    /// shown again.
+    public var askedToStay: Bool
+    /// When the window that showed the tab last closed, if it did and no
+    /// window has shown the tab since: the unload then waits
+    /// `TabUnloadPolicy.closedWindowWait` from the close and not the whole
+    /// threshold from when the tab was last shown.
+    public var windowClosedAt: Date?
 
     public init(tabID: Tab.ID, lastActive: Date, isVisible: Bool = false, isAudible: Bool = false,
                 isUnloaded: Bool = false, hasPendingPrompt: Bool = false, isCapturing: Bool = false,
-                isShared: Bool = false, hasDownload: Bool = false, isTransient: Bool = false, isFrozen: Bool = false) {
+                isShared: Bool = false, hasDownload: Bool = false, isTransient: Bool = false, isFrozen: Bool = false,
+                askedToStay: Bool = false, windowClosedAt: Date? = nil) {
         self.tabID = tabID
         self.lastActive = lastActive
         self.isVisible = isVisible
@@ -123,6 +133,8 @@ public struct TabUnloadCandidate: Equatable, Sendable {
         self.hasDownload = hasDownload
         self.isTransient = isTransient
         self.isFrozen = isFrozen
+        self.askedToStay = askedToStay
+        self.windowClosedAt = windowClosedAt
     }
 
     /// In use: neither frozen nor unloaded, however long ago it was shown.
@@ -166,9 +178,29 @@ public enum TabKeptAwakeReason: Equatable, Sendable {
 }
 
 public enum TabUnloadPolicy {
-    /// Tabs to unload now, least recently shown first.
-    public static func tabsToUnload(_ candidates: [TabUnloadCandidate], threshold: TabUnloadThreshold, now: Date) -> [Tab.ID] {
-        due(candidates.filter { !$0.isUnloaded }, after: threshold.interval, now: now)
+    /// How long after its window closed a tab is unloaded, when no other
+    /// window shows it (`TabUnloadCandidate.windowClosedAt`).
+    public static let closedWindowWait: TimeInterval = 10 * 60
+
+    /// Tabs to unload now, least recently shown first: loaded, not in use,
+    /// and unseen for the threshold, or left by a window that closed
+    /// `closedWindowWait` ago. Whether the page froze, is still falling
+    /// asleep (asked to freeze, and running) or was never asked makes no
+    /// difference: only the unload gives its memory back. Never unloads
+    /// nothing, a closed window's tabs neither. A page that asked to stay
+    /// (`askedToStay`) is left.
+    public static func tabsToUnload(_ candidates: [TabUnloadCandidate], threshold: TabUnloadThreshold, now: Date,
+                                    closedWindowWait: TimeInterval = TabUnloadPolicy.closedWindowWait) -> [Tab.ID] {
+        guard let interval = threshold.interval else { return [] }
+        return candidates
+            .filter { !$0.isUnloaded && !$0.isInUse && !$0.askedToStay }
+            .filter { candidate in
+                if now.timeIntervalSince(candidate.lastActive) >= interval { return true }
+                guard let closed = candidate.windowClosedAt else { return false }
+                return now.timeIntervalSince(closed) >= closedWindowWait
+            }
+            .sorted { $0.lastActive < $1.lastActive }
+            .map(\.tabID)
     }
 
     /// Tabs to freeze now, least recently shown first: loaded, not in use,

@@ -177,7 +177,10 @@ final class ChromiumEngine: WebEngine, NavigationCommitReporting, FirstPaintRepo
     /// What the engine holds for this page's site (ABI 1.67); without the feature it reports nothing.
     @ObservationIgnored private(set) lazy var siteAccess: SiteAccessModel = makeSiteAccessModel()
     /// A normal close (beforeunload) is in flight.
-    @ObservationIgnored private(set) var pageCloseRequested = false
+    var pageCloseRequested: Bool { pageClose.isRequested }
+    /// The close in flight: the person's, or the automatic unload's, whose "Leave site?"
+    /// is answered Stay with nothing shown (`PageCloseInFlight`).
+    @ObservationIgnored private var pageClose = PageCloseInFlight()
     /// The last committed main-frame URL (`currentURL` runs ahead while a navigation is pending).
     @ObservationIgnored private(set) var committedURL: URL?
     /// The context menu request awaiting its command; every menu ends with one (dismiss included).
@@ -1656,6 +1659,13 @@ extension ChromiumEngine: PageClosing {
         let id = event.identity.requestID
         if event.identity.isCancellation { return pagePrompts.cancelDialog(id: id) }
         let leaving = event.request.kind == .beforeUnload
+        if leaving, pageClose.answersLeaveSiteWithStay {
+            // The automatic unload asked the page to close, and the page has something unsaved.
+            // Nobody is at it to answer: it stays, and no question shows or brings its window forward.
+            ChromiumLog.info("tab \(tabID) asks \"Leave site?\" at the automatic unload: it stays loaded")
+            runtime.respondDialog(id, JavaScriptDialogReply(accept: false))
+            return
+        }
         pagePrompts.presentDialog(event.request) { [weak self, weak runtime] reply in
             runtime?.respondDialog(id, reply)
             if leaving, !reply.accept { self?.navigationVetoed() }
@@ -1800,20 +1810,26 @@ extension ChromiumEngine: PageClosing {
 
     /// `ReArcTabClose(tab, false)`: Chromium runs beforeunload, which may ask
     /// "Leave site?" through the dialog channel; Stay vetoes (OK, cancelled).
-    func requestPageClose(_ completion: @escaping (Bool) -> Void) -> Bool {
+    /// The engine thaws a frozen page before it asks it.
+    ///
+    /// `askingThePerson` false (the automatic unload): the question is
+    /// answered Stay here (`handleDialog`), and the page stays.
+    func requestPageClose(askingThePerson: Bool, _ completion: @escaping (Bool) -> Void) -> Bool {
         guard runtime.capabilities.javascriptDialogs, tabID != 0, runtime.isReady, !runtime.isStopping else { return false }
-        // A second close while one waits on the page changes nothing.
-        guard !pageCloseRequested else { return true }
+        switch pageClose.start(askingThePerson: askingThePerson, completion) {
+        case .waits: return true
+        case .refused: return false
+        case .ask: break
+        }
         let tab = tabID
-        pageCloseRequested = true
         let status = runtime.callAsync({ [weak self] status, cancelled in
-            self?.pageCloseRequested = false
             ChromiumLog.trace("tab \(tab) normal close -> \(status.rearcName) vetoed \(cancelled)")
             // A failed close (tab already gone) still lets the shell drop the tab.
-            completion(status != .rearcOK || !cancelled)
+            let closed = status != .rearcOK || !cancelled
+            for heard in self?.pageClose.finished() ?? [completion] { heard(closed) }
         }) { ReArcTabClose(tab, false, $1, $0) }
         if status != .rearcOK {
-            pageCloseRequested = false
+            pageClose.rejected()
             ChromiumLog.info("tab \(tab) normal close rejected: \(status.rearcName)")
             return false
         }
