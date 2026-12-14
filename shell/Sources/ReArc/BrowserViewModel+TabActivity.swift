@@ -148,7 +148,16 @@ extension BrowserViewModel {
             let tab = window.selectedTab
             guard !tab.isBlank, let pageURL = tab.engine.currentURL else { return }
             let (url, cleaned) = linkForCopying(pageURL)
-            return copyPageLink(url: url, cleaned: cleaned, title: tab.title, engine: tab.engine, format: format, showsToast: false)
+            return copyPageLink(url: url, cleaned: cleaned, title: tab.title, engine: tab.engine, format: format, toast: .none)
+        }
+        // In a key Little Darni window, its own page's link (the address its toolbar's Copy Link
+        // copies), with the toast in that window. The browser window's tab used to be copied
+        // (owner, 2026-12-14).
+        if tabID == nil, let id = keyLittleArcID, let record = store.littleArcWindow(withID: id) {
+            let engine = littleArcEngine(for: id)
+            let (url, cleaned) = linkForCopying(engine.currentURL ?? record.url)
+            return copyPageLink(url: url, cleaned: cleaned, title: engine.pageTitle ?? record.title, engine: engine,
+                                format: format, toast: .littleArc(id))
         }
         // A Peek over the key window is the page in front: its link, not the tab's under it.
         if tabID == nil, let peek = keyWindowPeek, let peekURL = peekPageURL {
@@ -166,30 +175,42 @@ extension BrowserViewModel {
         copyPageLink(url: url, cleaned: cleaned, title: title, engine: engine, format: format)
     }
 
+    /// Where a copy's toast shows: the browser window's, a Little Darni window's, or
+    /// none (a private window has no toast of its own; the browser window's would show beside it).
+    private enum CopyToastPlace {
+        case browserWindow
+        case littleArc(LittleArcWindow.ID)
+        case none
+    }
+
     /// Writes one page's link in `format`; a quote reads the page's selection first.
     private func copyPageLink(url: URL, cleaned: Bool, title: String, engine: (any WebEngine)?, format: PageLinkCopyFormat,
-                              showsToast: Bool = true) {
+                              toast place: CopyToastPlace = .browserWindow) {
         guard format == .quote, let reader = engine as? PageSelectionReading else {
-            writeToPasteboard(format.text(url: url, title: title), toast: showsToast ? format : nil, cleaned: cleaned, url: url)
+            writeToPasteboard(format.text(url: url, title: title), format: format, toast: place, cleaned: cleaned, url: url)
             return
         }
         Task { @MainActor [weak self] in
             let selection = await reader.selectedText()
-            self?.writeToPasteboard(format.text(url: url, title: title, selection: selection), toast: showsToast ? format : nil,
+            self?.writeToPasteboard(format.text(url: url, title: title, selection: selection), format: format, toast: place,
                                     cleaned: cleaned, url: url)
         }
     }
 
-    /// The last text a copy command wrote (the self-test reads it back). `format` nil: no toast.
-    private func writeToPasteboard(_ text: String, toast format: PageLinkCopyFormat?, cleaned: Bool, url: URL) {
+    /// The last text a copy command wrote (the self-test reads it back), and its toast in `place`.
+    private func writeToPasteboard(_ text: String, format: PageLinkCopyFormat, toast place: CopyToastPlace, cleaned: Bool, url: URL) {
         writeCopiedLinks(text)
-        guard let format else { return }
-        // Arc's Copied Current URL toast carries a share button (§6).
-        if cleaned, format != .quote {
-            showToast(PageLinkCopyFormat.cleanConfirmation, systemImage: "checkmark.shield.fill", action: .share(url))
-        } else {
-            showToast(format.confirmation, systemImage: format == .quote ? "quote.bubble.fill" : "link",
-                      action: format == .quote ? nil : .share(url))
+        let message = cleaned && format != .quote ? PageLinkCopyFormat.cleanConfirmation : format.confirmation
+        let image = cleaned && format != .quote ? "checkmark.shield.fill" : format == .quote ? "quote.bubble.fill" : "link"
+        switch place {
+        case .none:
+            return
+        case .littleArc(let id):
+            // A Little Darni's toast has no share button, as its toolbar's Copy Link's has none.
+            showLittleArcToast(message, systemImage: image, in: id)
+        case .browserWindow:
+            // Arc's Copied Current URL toast carries a share button (§6).
+            showToast(message, systemImage: image, action: format == .quote ? nil : .share(url))
         }
     }
 
