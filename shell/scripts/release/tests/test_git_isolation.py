@@ -10,6 +10,7 @@ security/INCIDENT-2026-12-14-test-loop-git-dir.md).
   pinned below, and a train on a made-up repository moves no ref but its own train branch
   (test_train.TrainSafetyTests).
 """
+import ast
 import os
 from pathlib import Path
 import re
@@ -50,7 +51,9 @@ class StaticTests(unittest.TestCase):
             with self.subTest(path.name):
                 self.assertIsNone(raw.search(text), "git only as git_isolation.run([\"git\", \"-C\", <own folder>, …])")
                 if '"git"' in text or "'git'" in text:
-                    self.assertIn("import git_isolation", text)
+                    tree = ast.parse(text)   # a module-level import, not text inside a string
+                    imported = {alias.name for node in tree.body if isinstance(node, ast.Import) for alias in node.names}
+                    self.assertIn("git_isolation", imported)
 
     def test_run_refuses_git_without_a_folder(self):
         for command in (["git", "status"], ["git", "clone", "a", "b"], ["sh", "-c", "git status"]):

@@ -11,6 +11,8 @@ import subprocess
 import tempfile
 import unittest
 
+import git_isolation  # first: no GIT_DIR or the like reaches any git these tests run
+
 import window_fakes
 
 SCRIPTS = Path(__file__).resolve().parents[2]
@@ -60,8 +62,6 @@ class Wiring(unittest.TestCase):
 
 FAKE_PERF = '''import os, sys
 from pathlib import Path
-
-import git_isolation  # first: no GIT_DIR or the like reaches any git these tests run
 what = sys.argv[1]
 owner = ""
 try:
