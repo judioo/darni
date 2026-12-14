@@ -470,6 +470,46 @@ final class DarniSheetsTests: XCTestCase {
         XCTAssertEqual(clicks, 1)
     }
 
+    /// Settings › Profiles › Download location (consistency review of 9f451c7ac..f423c202a,
+    /// should 1): its rows are more than choices, so it is the menu button with its own rows
+    /// in a Settings pop-up's face. The folder's icon and the off row's reason are kept.
+    func testTheDownloadLocationPopUpIsTheMenuButtonInASettingsPopUpsFace() throws {
+        let row = try T.code("ReArc/Settings/ProfileSearchEngineViews.swift", from: "struct DownloadLocationRowContent")
+        XCTAssertTrue(row.contains("DarniMenuButton(label: DownloadLocationRow.label, items: {"))
+        XCTAssertTrue(row.contains("SettingsPopUpLabel(title: title, titleMaxWidth: Self.titleMaxWidth)"))
+        for byHand in ["DarniMenuHost(", ".onKeyPress(", "chevron.up.chevron.down", "SettingsColors.button", "accessibilityAction(.showMenu"] {
+            XCTAssertFalse(row.contains(byHand), "\(byHand) is the shared button's or the shared face's")
+        }
+        let chrome = try DarniMenuTesting.code("ReArc/Settings/SettingsChrome.swift")
+        XCTAssertTrue(try T.code("ReArc/Settings/SettingsChrome.swift", from: "struct SettingsPopUp<", to: "struct SettingsPopUpLabel")
+            .contains("SettingsPopUpLabel(title: options.first { $0.value == selection }?.title ?? \"——\", minWidth: minWidth)"))
+        XCTAssertEqual(T.count("chevron\\.up\\.chevron\\.down", in: chrome), 1, "a Settings pop-up's face is drawn in one place")
+
+        var chosen: [DownloadLocationChoice] = []
+        let host = mount(SettingsGroup {
+            DownloadLocationRowContent(folderName: "Downloads", asks: false, canAsk: false) { chosen.append($0) }
+        }.frame(width: 341), width: 341, height: 120)
+        let popUp = try T.button(DownloadLocationRow.label, in: host)
+        XCTAssertEqual(DarniMenuTesting.value(of: popUp), "Downloads", "VoiceOver reads the choice in effect")
+        XCTAssertEqual(DarniMenuTesting.menuHosts(in: host).count, 1)
+        try T.press(DownloadLocationRow.label, in: host)
+        let menu = try XCTUnwrap(DarniMenuPresenter.shared.state, "a press opens Darni's menu")
+        XCTAssertEqual(menu.label, DownloadLocationRow.label)
+        XCTAssertEqual(DarniMenuTesting.titles(menu.items), ["Downloads", DownloadLocationMenu.otherTitle, "—", DownloadLocationMenu.askTitle])
+        let folder = try DarniMenuTesting.item("Downloads", in: menu.items)
+        XCTAssertEqual(folder.systemImage, "folder", "the folder keeps its icon")
+        XCTAssertTrue(folder.isChecked)
+        let ask = try DarniMenuTesting.item(DownloadLocationMenu.askTitle, in: menu.items)
+        XCTAssertFalse(ask.isEnabled)
+        XCTAssertEqual(ask.help, "This engine cannot ask where to save a download", "the off row still says why")
+        menu.pick(1)
+        XCTAssertEqual(chosen, [.other])
+
+        XCTAssertTrue((popUp.accessibilityPerformShowMenu?() as Bool?) ?? false, "VoiceOver's Show Menu opens it too")
+        DarniMenuTesting.settle(host)
+        XCTAssertNotNil(DarniMenuPresenter.shared.state)
+    }
+
     func testAPopUpListsWhatItOffersBesidesAChoiceUnderALine() {
         var chosen: [Int] = []
         var made = 0
