@@ -65,7 +65,6 @@ extension BrowserViewModel {
     func copyLinkAddress(_ link: String, from prompts: PagePromptCenter) -> Bool {
         guard let clean = cleanLinkText(link) else { return false }
         writeCopiedLinks(clean)
-        switch prompts.role {
         let place: CopyToastPlace
         switch prompts.role {
         case .tab, .peek: place = .browserWindow
