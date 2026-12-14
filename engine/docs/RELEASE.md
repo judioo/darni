@@ -56,7 +56,7 @@ engine on 2026-12-14, docs/releases/next/verify-bundle-id-160.md):
 | Privacy grants (TCC) | A verify copy has none of the person's Darni's. The self-test reads what macOS already allows (`SelfTestPermissions`, preflight calls only) and skips a step that would need a new grant; it never asks. A prompt macOS raises for a verify copy (Local Network, for example) asks about `com.rearc.browser.verify` and decides nothing for the person's Darni. It is still on their screen: the window watch (`release/prompt-window-watch.py`, security PT-01) stops the run on it all the same, and nobody answers it. |
 | Default browser | A verify copy never offers itself as the default browser and never counts as it. |
 | Updates | A verify copy has no updater: Sparkle starts only in a release bundle whose identifier is `com.rearc.browser` (`BundleIdentity.startsUpdater`), so a verify copy never asks the update feed, shows no update window, and cannot be replaced by the product through an update (security/RULING-verify-bundle-id-160-port.md, Q4). No Check for Updates… item and no Updates section in Settings. The copies of the update step keep the product's identifier and their updater. |
-| After every run | `release/verify-bundle.sh cleanup APP`: unregisters the copy from LaunchServices (`lsregister -u`, by its path) and removes the `com.rearc.browser.verify` defaults domain, caches, saved state, HTTP storage, WebKit folder and default data folder. `release.sh`, `check-launch.sh` and `check-safe-browsing-lists.sh` do it themselves; after a manual run of a `--qa` bundle, run it by hand. |
+| After every run | `release/verify-bundle.sh cleanup APP`: unregisters the copy from LaunchServices (`lsregister -u`, by its path) and removes the `com.rearc.browser.verify` defaults domain, caches, saved state, HTTP storage, WebKit folder, default data folder and the engine's code-sign clone folder (`com.rearc.browser.verify.code_sign_clone` in the user's cleanup-on-boot temporary folder, by that exact name). `release.sh`, `check-launch.sh` and `check-safe-browsing-lists.sh` do it themselves; after a manual run of a `--qa` bundle, run it by hand. |
 | The self-test's first lines | `bundle: …`, `keychain: …`, `updater: …` and `TCC steps skipped: …`. Quote them in the release record. A copy that is not the product's and has an updater fails the self-test before its first step. |
 
 The copies that keep `com.rearc.browser` are listed in `release/real-id-exceptions.txt`:
@@ -68,6 +68,7 @@ The copies that keep `com.rearc.browser` are listed in `release/real-id-exceptio
 | `rename-update` | `check-rename-update.sh` | Sparkle finds the update inside an archive by its bundle identifier. |
 | `onscreen-check` | `applescript/onscreen-check.sh` | Apple Events to the product, and its switch in the `com.rearc.browser` defaults. |
 | `cloudkit-dev` | CloudKit steps | The iCloud entitlements need the App ID's profile. |
+| `perf` | `perf-check.sh --build NNNN`: the measured copy of a shipped build | The real Keychain read is part of the numbers. Security's conditions (2026-12-14): started through the start guard with `DARNI_REAL_ID_FOR=perf` and under the window watch, on a break only, on a made-up home, with the defaults export and restore, and the copy removed after the run. |
 
 ### Starting a copy: the start guard
 
@@ -82,7 +83,7 @@ Every script that starts a copy gives the whole command to `qa_start_guard`
    signature that ships (`shipped`) and for a `--qa --real-id-for NAME` bundle; a launcher
    written by hand exports the same name it built the bundle with. The name must be one whole
    name of the list, and the guard prints the name it accepted, so the run's log says why a copy
-   with the product's identifier ran. The list has five names; a sixth is security's to review.
+   with the product's identifier ran. The list has six names; another is security's to review.
 
 So a QA or clip launcher that sources the guard runs a verify copy unless it says which listed
 step needs the product's identifier. A development bundle (no `ReArcRelease`) is not judged by
@@ -124,8 +125,8 @@ exception: no clip copy has the product's identifier.
 
 | Copy | Why it is not a verify copy | What to do around it |
 | --- | --- | --- |
-| A development (debug) bundle: `bundle-chromium.sh` without `--release`, `bundle-webkit-dev.sh` | `verify-bundle.sh` stamps only a release bundle in verification mode, and a debug bundle is signed for development with the App ID's profile when iCloud work needs it. It has its own switch for the mock keychain (`--dev-mock-keychain`). | It shares the person's defaults domain and privacy decisions: the 2026-12-03 protocol (a fresh `REARC_DATA_DIR`, loopback pages, a defaults export before and after, no prompt answered). |
-| `perf-check.sh --build NNNN`: the copy of a shipped build it measures (`dist/perf-NNNN`) | It is the shipped bundle given the verification key and signed again with the product's identifier and profile, so the numbers are those of what people got, real Keychain included. | The perf chip's rules. Whether it becomes a verify copy is its decision with security: the keychain read at start would go from the measurement. |
+| A development (debug) bundle: `bundle-chromium.sh` without `--release`, `bundle-webkit-dev.sh` | `verify-bundle.sh` stamps only a release bundle in verification mode, and a debug bundle is signed for development with the App ID's profile when iCloud work needs it. It has its own switch for the mock keychain (`--dev-mock-keychain`). | It shares the person's defaults domain and privacy decisions. Security (2026-12-14): it should get the verify identifier too, in a next round; until then it is started on a break only, on a made-up home, with the defaults export, compare and restore, and never with a sync UI. |
+| `perf-check.sh --build NNNN`: the copy of a shipped build it measures (`dist/perf-NNNN`) | It is the shipped bundle given the verification key and signed again with the product's identifier and profile, so the numbers are those of what people got, real Keychain included. | On the list as `perf` since 2026-12-14, but the script does not meet the conditions yet: it starts its copy through ArcBench's probe, not through the start guard and the window watch. Owed by the perf chip before its next run. |
 
 `release.sh --qa --no-verify --no-probe` builds a `--qa` bundle without starting it at all (for a
 build made while the screen belongs to someone else); run `check-launch.sh` on it later.

@@ -14,3 +14,4 @@ upgrade           check-upgrade.sh, check-upgrade-data.py and upgrade-bundles.sh
 rename-update     check-rename-update.sh: Sparkle finds the update inside an archive by its bundle identifier
 onscreen-check    applescript/onscreen-check.sh: Apple Events to the product, and its switch in the com.rearc.browser defaults
 cloudkit-dev      CloudKit steps: the iCloud entitlements need the App ID's profile; Development environment and an account that is not the owner's
+perf              perf-check.sh --build NNNN, the measured copy of a shipped build: the real Keychain read is part of the numbers. Started through the start guard with DARNI_REAL_ID_FOR=perf and under the prompt watch, on a break only, on a made-up home, with the defaults export and restore, and the copy removed after the run (security, 2026-12-14)

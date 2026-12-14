@@ -214,7 +214,7 @@ class ReleaseHarness(Wiring):
             stub(self.bin / tool, tool, 'echo "' + tool + '-call $*" >> "$STUB_CALLS"\n')
         home = self.root / "home"
         (home / "Library").mkdir(parents=True)
-        self.env.update(HOME=str(home), REARC_LSREGISTER=str(self.bin / "lsregister"))
+        self.env.update(HOME=str(home), REARC_LSREGISTER=str(self.bin / "lsregister"), REARC_CODE_SIGN_CLONE_DIR=str(self.root / "X"))
         self.owner = self.root / "owner-data"
         self.env["DARNI_OWNER_DATA_FOLDER"] = str(self.owner)
         (self.scripts / "release" / "signing-env.sh").write_text('load_signing_env() { :; }\nrelease_identity() { printf "Test Identity"; }\n')

@@ -26,8 +26,9 @@
 #   verify-bundle.sh cleanup APP          after every run of a verify copy: unregisters it from
 #                                         LaunchServices (so `open` and links never pick a stale
 #                                         copy) and removes the com.rearc.browser.verify defaults
-#                                         domain, caches, saved state, HTTP storage, WebKit folder
-#                                         and default data folder. Nothing for another identifier.
+#                                         domain, caches, saved state, HTTP storage, WebKit folder,
+#                                         default data folder and the engine's code-sign clone
+#                                         folder. Nothing for another identifier.
 #   verify-bundle.sh require-real APP WHO exit 1, with the reason, when APP is a verify copy: WHO
 #                                         is a step on the exceptions list
 #   verify-bundle.sh exceptions           prints the names on the exceptions list
@@ -35,6 +36,8 @@
 #
 # The exceptions list, real-id-exceptions.txt, names the copies that keep com.rearc.browser.
 # Environment: REARC_LSREGISTER  another lsregister (tests)
+#              REARC_CODE_SIGN_CLONE_DIR  the folder the engine keeps its code-sign clones in,
+#                                         in place of this user's (tests)
 set -euo pipefail
 
 VERIFY_ID="com.rearc.browser.verify"
@@ -119,7 +122,19 @@ case "${1:-}" in
     # (ShellDataLocation.defaultRoot); it never uses the person's "Application Support/ReArc".
     rm -rf "$library/Caches/$domain" "$library/Saved Application State/$domain.savedState" \
       "$library/HTTPStorages/$domain" "$library/WebKit/$domain" "$library/Application Support/$domain"
-    echo "verify-bundle: cleaned up after $domain (LaunchServices, defaults domain, caches, saved state, default data folder)"
+    # The engine's code-sign clones (chrome/browser/mac/code_sign_clone_manager.mm): one folder,
+    # "<the app's identifier>.code_sign_clone", in this user's cleanup-on-boot temporary folder
+    # (the "X" beside the temporary folder "T"). This exact name and no other: nothing is
+    # matched by its beginning, so com.rearc.browser's and com.rearc.browser.preview's stay
+    # (security/RULING-verify-bundle-id-160-port.md, condition 3). A link there is removed and
+    # not followed.
+    clones="${REARC_CODE_SIGN_CLONE_DIR:-}"
+    if [[ -z $clones ]]; then
+      user_temp="$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)"
+      [[ -z $user_temp ]] || clones="$(dirname "$user_temp")/X"
+    fi
+    [[ -z $clones || ! -d $clones ]] || rm -rf "$clones/$domain.code_sign_clone"
+    echo "verify-bundle: cleaned up after $domain (LaunchServices, defaults domain, caches, saved state, default data folder, code-sign clones)"
     ;;
   require-real)
     [[ $# == 3 ]] || die "$usage"
@@ -139,7 +154,7 @@ case "${1:-}" in
     names | grep -qxF -- "$2"
     ;;
   -h|--help)
-    sed -n '2,37p' "${BASH_SOURCE[0]}"
+    sed -n '2,40p' "${BASH_SOURCE[0]}"
     ;;
   *) die "$usage" ;;
 esac

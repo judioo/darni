@@ -126,7 +126,8 @@ class CheckLaunchTests(unittest.TestCase):
         kept = home / "Library" / "Caches" / "com.rearc.browser"
         for folder in [left, kept]:
             folder.mkdir(parents=True)
-        result = self.run_check(HOME=str(home), REARC_LSREGISTER=str(root / "bin" / "lsregister"), DARNI_REAL_ID_FOR="")
+        result = self.run_check(HOME=str(home), REARC_LSREGISTER=str(root / "bin" / "lsregister"), DARNI_REAL_ID_FOR="",
+                                REARC_CODE_SIGN_CLONE_DIR=str(root / "X"))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("a verify copy (com.rearc.browser.verify)", result.stdout)
         self.assertEqual(calls.read_text().splitlines(), [f"lsregister -u {self.app}", "defaults delete com.rearc.browser.verify"])

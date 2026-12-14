@@ -171,7 +171,7 @@ class GuardTests(unittest.TestCase):
         real = self.bundle("real", "com.rearc.browser")
         names = [line.split()[0] for line in (SCRIPTS / "release" / "real-id-exceptions.txt").read_text().splitlines()
                  if line.strip() and not line.startswith("#")]
-        self.assertEqual(names, ["shipped", "upgrade", "rename-update", "onscreen-check", "cloudkit-dev"])
+        self.assertEqual(names, ["shipped", "upgrade", "rename-update", "onscreen-check", "cloudkit-dev", "perf"])
         words = self.starts_of(real)[1]
         for shell in ["bash", "zsh"]:
             for name in names:

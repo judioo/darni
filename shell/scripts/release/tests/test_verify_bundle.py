@@ -85,7 +85,9 @@ class Case(unittest.TestCase):
         shutil.copytree(RELEASE_DIR / "entitlements", self.scripts / "release/entitlements")
 
     def env(self, **extra):
-        return self.fakes.env(HOME=str(self.home), REARC_LSREGISTER=str(self.fakes.bin / "lsregister"), **extra)
+        # The engine's code-sign clones are in a made-up folder too: no test removes one of this Mac's.
+        return self.fakes.env(**{"HOME": str(self.home), "REARC_LSREGISTER": str(self.fakes.bin / "lsregister"),
+                                 "REARC_CODE_SIGN_CLONE_DIR": str(self.root / "X"), **extra})
 
     def calls(self):
         return self.fakes.log.read_text().splitlines()
@@ -237,6 +239,50 @@ class CleanupTests(Case):
         self.assertEqual([path for path in own if path.exists()], [], "the verify copy's folders are removed")
         self.assertEqual([path for path in person if not path.exists()], [], "the person's are never touched")
         self.assertEqual([line for line in self.calls() if line.startswith("defaults:") and line != f"defaults:delete {VERIFY}"], [])
+
+    def clone(self, name, folder="X"):
+        """A folder of code-sign clones as the engine leaves one: <name>/code_sign_clone.<suffix>/<a file>."""
+        clone = self.root / folder / name
+        (clone / "code_sign_clone.tKdILk").mkdir(parents=True)
+        (clone / "code_sign_clone.tKdILk" / "ReArc").write_text("x")
+        return clone
+
+    def test_cleanup_removes_the_verify_copys_code_sign_clones_by_their_exact_name(self):
+        # security/RULING-verify-bundle-id-160-port.md, condition 3: the engine names the folder
+        # by the app's identifier. The exact name, never a match by its beginning.
+        own = self.clone(f"{VERIFY}.code_sign_clone")
+        kept = [self.clone(name) for name in [
+            f"{PRODUCT}.code_sign_clone", "com.rearc.browser.preview.code_sign_clone", f"{VERIFY}2.code_sign_clone",
+            f"{VERIFY}.code_sign_clone.old", f"{VERIFY}.helper.code_sign_clone", f"x.{VERIFY}.code_sign_clone", "com.google.Chrome.code_sign_clone"]]
+        result = self.tool("cleanup", self.bundle("a", bundle_id=VERIFY))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(own.exists())
+        self.assertEqual([path.name for path in kept if not (path / "code_sign_clone.tKdILk" / "ReArc").exists()], [])
+        self.assertIn("code-sign clones", result.stdout)
+        # After the copy is gone, too.
+        own = self.clone(f"{VERIFY}.code_sign_clone")
+        self.assertEqual(self.tool("cleanup", self.root / "gone/Darni.app").returncode, 0)
+        self.assertFalse(own.exists())
+        self.assertTrue(all(path.exists() for path in kept))
+
+    def test_cleanup_removes_a_link_in_place_of_the_clones_and_does_not_follow_it(self):
+        persons = self.clone(f"{PRODUCT}.code_sign_clone")
+        link = self.root / "X" / f"{VERIFY}.code_sign_clone"
+        link.symlink_to(persons, target_is_directory=True)
+        self.assertEqual(self.tool("cleanup", self.bundle("a", bundle_id=VERIFY)).returncode, 0)
+        self.assertFalse(link.is_symlink())
+        self.assertTrue((persons / "code_sign_clone.tKdILk" / "ReArc").exists(), "what the link named is untouched")
+
+    def test_cleanup_leaves_the_clones_alone_for_any_other_bundle_and_without_their_folder(self):
+        own = self.clone(f"{VERIFY}.code_sign_clone")
+        for bundle_id in (PRODUCT, "com.rearc.browser.preview"):
+            self.assertEqual(self.tool("cleanup", self.bundle(f"b-{bundle_id}", bundle_id=bundle_id)).returncode, 0)
+            self.assertTrue(own.exists(), bundle_id)
+        # No folder of clones at all (a Mac where no engine ever ran): nothing to remove, no failure.
+        result = subprocess.run([str(VERIFY_BUNDLE), "cleanup", str(self.bundle("c", bundle_id=VERIFY))], capture_output=True, text=True,
+                                env=self.env(REARC_CODE_SIGN_CLONE_DIR=str(self.root / "no-such-folder")), timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(own.exists())
 
     def test_cleanup_never_touches_the_previews_identifier(self):
         # Darni Preview is a long-lived app with an identifier of its own, com.rearc.browser.preview
@@ -494,10 +540,10 @@ class ExceptionsTests(Case):
 
     def test_the_list_names_what_keeps_the_products_identifier(self):
         names = self.tool("exceptions").stdout.split()
-        self.assertEqual(names, ["shipped", "upgrade", "rename-update", "onscreen-check", "cloudkit-dev"])
+        self.assertEqual(names, ["shipped", "upgrade", "rename-update", "onscreen-check", "cloudkit-dev", "perf"])
         for name in names:
             self.assertEqual(self.tool("exception", name).returncode, 0, name)
-        for name in ("selftest", "launch-check", "qa", "safe-browsing", "", "shipped x"):
+        for name in ("selftest", "launch-check", "qa", "safe-browsing", "", "shipped x", "clip", "bench", "perf-check", "per"):
             self.assertEqual(self.tool("exception", name).returncode, 1, name)
         # One whole name: a word with a line break in it is several patterns to grep, and matched.
         for name in ("shipped\nupgrade", "shipped\nnothing", "nothing\nshipped", "shipped\n", "Shipped", ".*", "*"):

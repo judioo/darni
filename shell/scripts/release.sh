@@ -58,7 +58,8 @@
 #                     identifier com.rearc.browser.verify, no provisioning profile, no iCloud.
 #                     After each run of it: scripts/release/verify-bundle.sh cleanup APP
 #   --real-id-for NAME  with --qa: keep com.rearc.browser, for the step NAME of
-#                     scripts/release/real-id-exceptions.txt (onscreen-check, cloudkit-dev).
+#                     scripts/release/real-id-exceptions.txt (onscreen-check, cloudkit-dev;
+#                     the other names are of copies other scripts make).
 #                     Such a bundle shares the person's defaults domain and reads the real
 #                     Safe Storage item
 #   --no-probe        with --qa --no-verify: do not start the bundle at all (a build made
@@ -138,7 +139,7 @@ while [[ $# -gt 0 ]]; do
     --qa) QA=1 ;;
     --real-id-for) REAL_ID_FOR="${2:?--real-id-for needs a name from scripts/release/real-id-exceptions.txt}"; shift ;;
     --no-probe) PROBE=0 ;;
-    -h|--help) sed -n '2,69p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,70p' "$0"; exit 0 ;;
     *) die "unknown option: $1" ;;
   esac
   shift
