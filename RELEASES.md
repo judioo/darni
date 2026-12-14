@@ -24,7 +24,7 @@ that adds the entry, so write it as the last commit before the release, with
 Merged since the last release and not yet in a build. The next release's entry takes these
 lines and this section starts empty again.
 
-## Darni 2026.1215.2699 — 2026-12-15
+## Darni 2026.1215.2701 — 2026-12-15
 
 **New**
 - A download now shows that it started: its file icon drops into the Library button at the
