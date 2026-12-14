@@ -182,6 +182,19 @@ if [[ $DMG == 1 ]]; then
   # only; it takes no option here, so neither launch can be skipped.
   python3 -I -B "$SHELL_DIR/scripts/check-autofill-server-egress.py" --out-dir "$OUT" \
     || die "the release engine asked Google's Autofill server about a page's forms, or the check could not show that it does not (security EG-02); see the output above"
+  # Nothing connects to the search engine before the person searches (security EG-04, 2026-12-14).
+  # Chromium's SearchEnginePreconnector opens a connection to the default search engine's origin
+  # about 5 s after a profile starts; the shell turns that off with one feature,
+  # PreconnectToSearch. The check starts this engine headless twice on a loopback page, 30 s
+  # each, and reads the net logs: with the shell's lists there must be no preconnect job to the
+  # search engine or to any origin outside this Mac, and no event that names the search engine's
+  # host; in the control, the same launch with that feature left on, there must be one (failed
+  # at the name lookup), so a check that sees nothing fails too. Its other exits stop the
+  # release as well: the page did not load, something reached outside this Mac, or it was not
+  # launched. Off-screen and loopback only; it takes no option here, so neither launch can be
+  # skipped.
+  python3 -I -B "$SHELL_DIR/scripts/check-search-preconnect-egress.py" --out-dir "$OUT" \
+    || die "the release engine connected to the search engine before a search, or the check could not show that it does not (security EG-04); see the output above"
   # Every feature named on a command line (the shell's, the test runner's, the bridge's) and its
   # parameters, on the same tree. The floor stops a reader that quietly reads fewer names
   # (engine/tests/test_check_feature_names.py keeps it honest).

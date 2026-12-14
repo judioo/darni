@@ -274,7 +274,7 @@ final class ReleaseLaunchSecurityTests: XCTestCase {
             + "SearchEnginePrewarmDictionaryOnPreconnect,AutofillOnTypingIgnoresAutocompleteOff,"
             + "AutofillShowGmailOtpSuggestions,AutofillOtpCoordinator,SiteTokenProviderEnabled,"
             + "PrivateInsightsFeature,PrivateInsightsUploadTaskPipeline,PrivateInsightsStorageAccess,"
-            + "AutofillServerCommunication,"
+            + "AutofillServerCommunication,PreconnectToSearch,DeviceBoundSessionsDsePrewarmer,"
             + ChromiumLaunchArguments.noAIEngineFeatureNames.joined(separator: ",")
         XCTAssertTrue(feature.contains("PrepopulatedEnginesMigration") && feature.contains("ApplySearchEngineTypeMigration"))
         XCTAssertEqual(ChromiumLaunchArguments.disabledEngineFeatures, shipped)
@@ -864,6 +864,47 @@ final class ReleaseLaunchSecurityTests: XCTestCase {
         let autofillNames = ChromiumLaunchArguments.disabledEngineFeatureNames(isShipped: false).filter { $0.hasPrefix("Autofill") }
         XCTAssertEqual(Set(autofillNames), ["AutofillAmbientAutofill", "AutofillOnTypingIgnoresAutocompleteOff", "AutofillShowGmailOtpSuggestions",
                                             "AutofillOtpCoordinator", "AutofillAiWalletPrivatePasses", feature])
+    }
+
+    /// Security EG-04 (security/PRE-drm-widevine.md, addendum 2026-12-14): Chromium's
+    /// `SearchEnginePreconnector` opened a connection to the default search engine about 5 s after
+    /// a profile started and again while Darni was in use, before the person searched (traffic
+    /// annotation `search_engine_preconnect`). One feature gates it, `PreconnectToSearch`: it is
+    /// in the last `--disable-features` of every launch (shipped, verification and development,
+    /// the bench, and the self-test, whose own switch replaces the launch's), whatever argv
+    /// carried, and no `--enable-features` names it. The engine side is
+    /// `shell/scripts/check-search-preconnect-egress.py`.
+    func testNoLaunchConnectsToTheSearchEngineBeforeASearch() throws {
+        let feature = "PreconnectToSearch"
+        XCTAssertTrue(ChromiumLaunchArguments.disabledEngineFeatureNames.contains(feature), "the shipped list itself, not only the unshipped one")
+        for isShipped in [true, false] {
+            XCTAssertTrue(ChromiumLaunchArguments.disabledEngineFeatureNames(isShipped: isShipped).contains(feature))
+        }
+        XCTAssertFalse((ChromiumLaunchArguments.persistedProfileFeatureNames + ChromiumLaunchArguments.enabledEngineFeatureNames).contains(feature))
+        for argv in [["ReArc"], ["ReArc", "--disable-features=Other"], ["ReArc", "--enable-features=\(feature)"],
+                     ["ReArc", "--enable-features=\(feature):startup_delay_ms/0/skip_in_background/false"]] {
+            for (isRelease, isShipped) in [(false, false), (true, false), (true, true)] {
+                let launch = ChromiumLaunchArguments.engineArguments(argv, defaultUserDataDir: { "/data" },
+                                                                     keychain: .system, isRelease: isRelease, isShipped: isShipped)
+                for (kind, arguments) in [("launch", launch), ("bench", ChromiumLaunchArguments.benchArguments(launch)),
+                                          ("self-test", ChromiumLaunchArguments.selfTestArguments(launch)),
+                                          ("self-test with extensions", ChromiumLaunchArguments.selfTestArguments(launch, extensionDirs: ["/tmp/a"]))] {
+                    let last = try XCTUnwrap(arguments.last { $0.hasPrefix("--disable-features=") })
+                    let off = last.dropFirst("--disable-features=".count).split(separator: ",").map(String.init)
+                    XCTAssertTrue(off.contains(feature), "\(kind): argv \(argv), release \(isRelease), shipped \(isShipped): \(last)")
+                    let on = try XCTUnwrap(arguments.last { $0.hasPrefix("--enable-features=") })
+                    XCTAssertFalse(on.contains(feature), "\(kind): argv \(argv), release \(isRelease), shipped \(isShipped): \(on)")
+                }
+            }
+        }
+        // The search engine's other ahead-of-time paths, each with its own ruling: the 160 bump's
+        // three, and EG-04's second lock, the refresh of the search engine's device-bound
+        // sessions that rides on the preconnector (its "sticky" mode does not ask the feature).
+        for name in ["Prewarm", "PrewarmPageLoadAndTabSwitchAfterPaintTrigger", "SearchEnginePrewarmDictionaryOnPreconnect",
+                     "DeviceBoundSessionsDsePrewarmer"] {
+            XCTAssertTrue(ChromiumLaunchArguments.disabledEngineFeatureNames.contains(name), name)
+            XCTAssertFalse((ChromiumLaunchArguments.persistedProfileFeatureNames + ChromiumLaunchArguments.enabledEngineFeatureNames).contains(name), name)
+        }
     }
 
     /// The self-test adds its own `--disable-features` after the launch's, which replaces it
