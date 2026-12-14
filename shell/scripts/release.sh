@@ -583,10 +583,16 @@ if [[ $DMG == 1 ]]; then
     # REARC_UPGRADE_PROFILES: extra saved data directories of older builds, colon-separated.
     IFS=: read -r -a upgrade_profiles <<<"${REARC_UPGRADE_PROFILES:-}"
     prompt_watch_begin "upgrade check"
-    "$SHELL_DIR/scripts/release/check-upgrade.sh" "$APP" "$PREVIOUS_APP" ${upgrade_profiles[@]+"${upgrade_profiles[@]}"} 2>&1 \
+    # Under scripts/release/screen-run-guard.sh the upgrade checks write the path of each copy of
+    # the previous release they make to the guard's file (upgrade-bundles.sh,
+    # REARC_UPGRADE_COPY_LIST). The guard's looks while the checks run excuse exactly those
+    # copies' own windows from the title rule, and no other program in the temporary folder.
+    upgrade_check=(env)
+    [[ -z ${SCREEN_RUN_PROMPT_OWN_APPS:-} ]] || upgrade_check+=(REARC_UPGRADE_COPY_LIST="$SCREEN_RUN_PROMPT_OWN_APPS")
+    "${upgrade_check[@]}" "$SHELL_DIR/scripts/release/check-upgrade.sh" "$APP" "$PREVIOUS_APP" ${upgrade_profiles[@]+"${upgrade_profiles[@]}"} 2>&1 \
       | tee "$DIST/check-upgrade.log" || die_after_look "upgrade check" "the upgrade check failed (log $DIST/check-upgrade.log)"
     # Opening is not enough: 605 opened every older profile and read its site data as empty.
-    "$SHELL_DIR/scripts/release/check-upgrade-data.py" "$PREVIOUS_APP" "$APP" 2>&1 \
+    "${upgrade_check[@]}" "$SHELL_DIR/scripts/release/check-upgrade-data.py" "$PREVIOUS_APP" "$APP" 2>&1 \
       | tee "$DIST/check-upgrade-data.log" || die_after_look "upgrade check" "stored site data did not survive the upgrade (log $DIST/check-upgrade-data.log)"
     # REARC_UPGRADE_DATA_PROFILES: data directories saved with check-upgrade-data.py --keep
     # (for example a chain that ran 605), colon-separated; this build must read back what each
@@ -595,7 +601,7 @@ if [[ $DMG == 1 ]]; then
     n=0
     for profile in ${data_profiles[@]+"${data_profiles[@]}"}; do
       n=$((n + 1))
-      "$SHELL_DIR/scripts/release/check-upgrade-data.py" --profile "$profile" "$APP" 2>&1 \
+      "${upgrade_check[@]}" "$SHELL_DIR/scripts/release/check-upgrade-data.py" --profile "$profile" "$APP" 2>&1 \
         | tee "$DIST/check-upgrade-data-$n.log" || die_after_look "upgrade check" "stored site data in $profile did not survive the upgrade (log $DIST/check-upgrade-data-$n.log)"
     done
     prompt_watch_check "upgrade check" || prompt_watch_failed "upgrade check"

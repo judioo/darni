@@ -205,11 +205,14 @@ class ScreenRunGuardTests(unittest.TestCase):
         self.reach_selftest(1)
         self.watching()
         bundle = (self.work / "attempt-1" / "Darni.app" / "Contents" / "MacOS" / "ReArc").resolve()
-        previous = (self.dir / "tmp" / "rearc-upgrade.Ab12Cd" / "previous" / "ReArc.app" / "Contents" / "MacOS" / "ReArc").resolve()
+        # A copy of the previous release, as upgrade-bundles.sh makes and names it for the guard.
+        copy = self.previous_copy("rearc-upgrade.Ab12Cd", "2565")
+        self.name_copies(copy)
         self.add_window(window_fakes.window(810, "Darni", "ReArc Chromium selftest", exe=str(bundle)))
-        self.add_window(window_fakes.window(811, "Darni", "Darni", exe=str(previous)))
+        self.add_window(window_fakes.window(811, "Darni", "Darni", exe=str(copy / "Contents" / "MacOS" / "ReArc")))
         self.looks()
         self.assertNotIn("PROMPT attempt", self.log_text())
+        self.assertNotIn("not excused", self.log_text())
         # The person's own Darni opening a window in the run: a link that went to it, or the person.
         self.add_window(window_fakes.window(812, "Darni", "Little Darni", exe="/Applications/ReArc.app/Contents/MacOS/ReArc"))
         self.assertEqual(self.guard.wait(timeout=20), 77, self.log_text())
@@ -218,6 +221,86 @@ class ScreenRunGuardTests(unittest.TestCase):
         self.assertIn("its title names Darni", log)
         self.assertNotIn("FAIL new window: Darni (program ReArc) \"ReArc Chromium selftest\"", log)
         self.assert_tree_gone(1)
+
+    def previous_copy(self, work, build, name="ReArc.app"):
+        copy = self.dir / "tmp" / work / f"previous-app-{build}" / name
+        (copy / "Contents" / "MacOS").mkdir(parents=True)
+        return copy.resolve()
+
+    def name_copies(self, *lines):
+        """The step names its copies, as upgrade-bundles.sh does before it signs and starts one.
+        A copy's window comes seconds after its name; here, after the guard's next look."""
+        with open(self.work / "attempt-1.prompt-own-apps", "a") as names:
+            names.write("".join(f"{line}\n" for line in lines))
+        self.looks(1.5)
+
+    def test_a_program_in_the_temporary_folder_that_is_no_named_copy_is_not_excused(self):
+        # Security's narrowing: only the exact copies the upgrade checks made, never all of TMPDIR.
+        self.added = []
+        self.reach_build(1)
+        self.reach_selftest(1)
+        self.watching()
+        named = self.previous_copy("rearc-upgrade.Ab12Cd", "2565")
+        other = self.previous_copy("someone-elses-qa.Zz99", "2565")      # the same shape, never named
+        self.name_copies(named)
+        self.add_window(window_fakes.window(830, "Darni", "Darni", exe=str(named / "Contents" / "MacOS" / "ReArc")))
+        self.looks()
+        self.assertNotIn("PROMPT attempt", self.log_text())
+        self.add_window(window_fakes.window(831, "Darni", "Darni", exe=str(other / "Contents" / "MacOS" / "ReArc")))
+        self.assertEqual(self.guard.wait(timeout=20), 77, self.log_text())
+        log = self.log_text()
+        self.assertIn("id 831", log)
+        self.assertNotIn("id 830", log)
+        self.assert_tree_gone(1)
+
+    def test_only_a_copy_of_the_shape_the_upgrade_checks_make_is_taken(self):
+        self.added = []
+        self.reach_build(1)
+        self.reach_selftest(1)
+        self.watching()
+        tmp = (self.dir / "tmp").resolve()
+        loose = tmp / "loose" / "Darni.app"                              # an app, in no previous-app-<build> folder
+        (loose / "Contents" / "MacOS").mkdir(parents=True)
+        gone = tmp / "rearc-upgrade.Gone" / "previous-app-2565" / "ReArc.app"        # the shape, and not there
+        link = tmp / "rearc-upgrade.Link" / "previous-app-2565" / "ReArc.app"        # the shape, and a link to another app
+        link.parent.mkdir(parents=True)
+        link.symlink_to(loose)
+        self.name_copies(tmp, "/", "/Applications/ReArc.app", loose, gone, link, f"{tmp}/x/../rearc-upgrade.Link/previous-app-2565/ReArc.app",
+                         "relative/previous-app-1/ReArc.app")
+        self.add_window(window_fakes.window(840, "Finder", "Downloads"))
+        self.looks()
+        log = self.log_text()
+        for refused in [tmp, "/Applications/ReArc.app", loose, gone, link]:
+            self.assertEqual(log.count(f"not excused: {refused}\n"), 1, f"{refused}: said once")
+        self.assertNotIn("PROMPT attempt", log)
+        # None of them excuses anything: a window of a program in the temporary folder stops the run.
+        self.add_window(window_fakes.window(841, "Darni", "Darni", exe=str(loose / "Contents" / "MacOS" / "ReArc")))
+        self.assertEqual(self.guard.wait(timeout=20), 77, self.log_text())
+        self.assertIn("id 841", self.log_text())
+
+    def test_a_prompt_owners_window_inside_a_named_copy_still_stops_it(self):
+        self.added = []
+        self.reach_build(1)
+        self.reach_selftest(1)
+        self.watching()
+        copy = self.previous_copy("rearc-upgrade.Ab12Cd", "2565")
+        self.name_copies(copy)
+        self.add_window(window_fakes.window(850, "Little Snitch Agent", "", exe=str(copy / "Contents" / "MacOS" / "Little Snitch Agent")))
+        self.assertEqual(self.guard.wait(timeout=20), 77, self.log_text())
+        self.assertIn("owned by Little Snitch Agent", self.log_text())
+
+    def test_the_guard_excuses_no_folder_by_itself_but_the_attempts(self):
+        code = [line for line in GUARD.read_text().splitlines() if not line.lstrip().startswith("#")]
+        compares = [line for line in code if "compare --before" in line]
+        self.assertEqual(len(compares), 1)
+        self.assertIn('--own-app "$dir" ${OWN_APPS[@]+"${OWN_APPS[@]}"}', compares[0])
+        self.assertNotIn("TMPDIR", compares[0])
+        self.assertEqual([line.strip() for line in code if "OWN_APPS+=" in line], ['OWN_APPS+=(--own-app "$line")'])
+        release = RELEASE.read_text()
+        self.assertIn('[[ -z ${SCREEN_RUN_PROMPT_OWN_APPS:-} ]] || upgrade_check+=(REARC_UPGRADE_COPY_LIST="$SCREEN_RUN_PROMPT_OWN_APPS")', release)
+        for check in ['check-upgrade.sh" "$APP" "$PREVIOUS_APP"', 'check-upgrade-data.py" "$PREVIOUS_APP" "$APP"',
+                      'check-upgrade-data.py" --profile "$profile" "$APP"']:
+            self.assertIn('"${upgrade_check[@]}" "$SHELL_DIR/scripts/release/' + check, release)
 
     def test_a_prompt_owners_window_inside_the_runs_folder_still_stops_it(self):
         self.added = []

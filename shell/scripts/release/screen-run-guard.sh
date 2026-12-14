@@ -33,10 +33,16 @@
 #   after its last. While the file is there the guard runs the watch's `compare --keep` on it
 #   every SCREEN_GUARD_PROMPT_POLL seconds. So the guard and the step agree on which windows
 #   were already there, and the hours of a build, with no copy running, are not watched. The
-#   windows of the run's own copies are no prompt: a program inside the attempt's folder, or
-#   inside the temporary folder (where the upgrade checks put their copies of the previous
-#   release). A prompt owner's window is never excused. A step that writes no look is not
-#   watched this way; its own looks still are taken (qa_start_guard starts no copy without one).
+#   windows of the run's own copies are no prompt, for the title rule only: a program inside the
+#   attempt's folder, and a program inside one of the copies of the previous release that the
+#   upgrade checks make. Those copies are named one by one, never by the folder they are in
+#   (security MERGE-eae75a852..4dbef5db2-pt-01-prompt-window-guard.md, addendum 2 (a)): attempt
+#   N runs with SCREEN_RUN_PROMPT_OWN_APPS=DIR/attempt-N.prompt-own-apps, release.sh hands that
+#   file to its upgrade checks, and upgrade-bundles.sh writes the path of each copy it makes
+#   there, one a line. The guard takes a line only when it is a folder of the shape that script
+#   makes (…/previous-app-<build>/<name>.app); any other line is logged and ignored. A prompt
+#   owner's window is never excused. A step that writes no look is not watched this way; its own
+#   looks still are taken (qa_start_guard starts no copy without one).
 #   Read-only: the watch reads the window list and the process list.
 # screen-run-guard.sh STEP (one argument, not an option): the check of point 3, for release.sh
 #   --screen-check "$SCREEN_RUN_CHECK" (needs the SCREEN_GUARD_* environment the guard exports).
@@ -179,14 +185,35 @@ input_seen() {
   fi
 }
 
-# The windows against the step's first look (point 7). $1 = the look, $2 = the attempt folder.
+# The copies of the previous release the step named ($1 = its list, one path a line), as the
+# watch's options: `--own-app PATH` for each line that is a folder of the shape
+# upgrade-bundles.sh makes. Any other line is logged once and ignored: no folder that merely
+# holds copies (the temporary folder), no other app.
+OWN_APPS=() OWN_APPS_REFUSED=""
+own_apps() {
+  local list=$1 line
+  OWN_APPS=()
+  [[ -f $list ]] || return 0
+  while IFS= read -r line; do
+    [[ -n $line ]] || continue
+    if [[ $line =~ ^/.*/previous-app-[0-9]+/[^/]+\.app$ && $line != *"/../"* && -d $line && ! -L $line ]]; then
+      OWN_APPS+=(--own-app "$line")
+    elif [[ $'\n'"$OWN_APPS_REFUSED" != *$'\n'"$line"$'\n'* ]]; then
+      OWN_APPS_REFUSED+="$line"$'\n'
+      log "PROMPT WATCH: not a copy the upgrade checks made (or no longer there), not excused: $line"
+    fi
+  done <"$list"
+}
+
+# The windows against the step's first look (point 7). $1 = the look, $2 = the attempt folder;
+# OWN_APPS holds the step's copies of the previous release (own_apps, just before).
 # Prints nothing and returns 0 when there is no look (no copy is running) or no new prompt window.
 # Otherwise prints what the watch said and returns its status: 77 a new prompt window, 2 or 3
 # the windows or their titles could not be read.
 prompt_seen() {
   local look=$1 dir=$2 out status
   [[ -s $look ]] || return 0
-  out=$(python3 -I "$PROMPT_WATCH" compare --before "$look" --keep --own-app "$dir" --own-app "${TMPDIR:-/tmp}" 2>&1)
+  out=$(python3 -I "$PROMPT_WATCH" compare --before "$look" --keep --own-app "$dir" ${OWN_APPS[@]+"${OWN_APPS[@]}"} 2>&1)
   status=$?
   [[ $status == 0 ]] && return 0
   # The step removed its look while we were reading it: its last start is behind.
@@ -254,9 +281,11 @@ while true; do
   mkdir -p "$dir"
   log "START attempt $attempt in $dir"
   look="$WORK/attempt-$attempt.prompt-look.json"
-  rm -f "$look"
+  own="$WORK/attempt-$attempt.prompt-own-apps"
+  rm -f "$look" "$own"
+  OWN_APPS_REFUSED=""
   set -m
-  SCREEN_RUN_DIR="$dir" SCREEN_RUN_CHECK="$SELF" SCREEN_RUN_PROMPT_LOOK="$look" "$@" &
+  SCREEN_RUN_DIR="$dir" SCREEN_RUN_CHECK="$SELF" SCREEN_RUN_PROMPT_LOOK="$look" SCREEN_RUN_PROMPT_OWN_APPS="$own" "$@" &
   root=$!
   set +m
   seen="" prompt="" prompt_status=0 prompt_last=$SECONDS watching=0
@@ -274,6 +303,7 @@ while true; do
     fi
     if (( watching == 1 && SECONDS - prompt_last >= PROMPT_POLL )); then
       prompt_last=$SECONDS
+      own_apps "$own"
       prompt=$(prompt_seen "$look" "$dir"); prompt_status=$?
       [[ $prompt_status != 0 ]] && break
     fi
@@ -288,7 +318,7 @@ while true; do
     while IFS= read -r line; do log "  $line"; done <<<"$prompt"
     stop_run "$root" "$dir"
     wait "$root" 2>/dev/null
-    rm -f "$look"
+    rm -f "$look" "$own"
     log "STOPPED attempt $attempt; nothing is started again (status $prompt_status)"
     exit "$prompt_status"
   fi
@@ -296,7 +326,7 @@ while true; do
     log "STOP attempt $attempt: $seen"
     stop_run "$root" "$dir"
     wait "$root" 2>/dev/null
-    rm -f "$look"
+    rm -f "$look" "$own"
     log "STOPPED attempt $attempt"
     [[ $seen == "the deadline passed" ]] && exit 4
     stops=$((stops + 1))
@@ -305,7 +335,7 @@ while true; do
     continue
   fi
   wait "$root"; status=$?
-  rm -f "$look"
+  rm -f "$look" "$own"
   # The step has ended: nothing of it may be left running (point 1, to the last process).
   left=$(run_pids "$root" "$dir" | grep -vx "$root")
   if [[ -n $left ]]; then

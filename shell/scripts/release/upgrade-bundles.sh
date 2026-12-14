@@ -15,6 +15,7 @@
 #     Prints the bundle to launch for APP. A shipped APP after LAST_DATA_DIR_BUILD is copied
 #     into WORK_DIR/previous-app-<build>, given the verification key and signed again with the
 #     release identity (sign-release.sh, or REARC_UPGRADE_SIGN); the original is untouched.
+#     With REARC_UPGRADE_COPY_LIST=FILE the copy's path is also added to FILE (see below).
 set -euo pipefail
 
 # The last shipped build that honours REARC_DATA_DIR: 608 (hotfix-605-storage) has none of the
@@ -56,6 +57,13 @@ case "${1:-}" in
     rm -rf "$(dirname "$copy")"
     mkdir -p "$(dirname "$copy")"
     cp -Rc "$app" "$copy" 2>/dev/null || cp -R "$app" "$copy"
+    # Under scripts/release/screen-run-guard.sh, release.sh names a file for the copies this run
+    # makes (REARC_UPGRADE_COPY_LIST): the guard looks at the windows while the copy runs, and a
+    # window of this exact copy is the run's own, not a prompt. One path a line, written before
+    # the copy is signed or started.
+    if [[ -n ${REARC_UPGRADE_COPY_LIST:-} ]]; then
+      printf '%s\n' "$(cd "$copy" && pwd -P)" >>"$REARC_UPGRADE_COPY_LIST"
+    fi
     plutil -insert ReArcReleaseVerification -bool true "$copy/Contents/Info.plist"
     sign="${REARC_UPGRADE_SIGN:-$(cd "$(dirname "$0")/.." && pwd)/sign-release.sh}"
     "$sign" "$copy" >"$work/sign-previous-$build.log" 2>&1 \
