@@ -341,13 +341,50 @@ final class SiteControlsMenuShellTests: XCTestCase {
         XCTAssertTrue(chromium.contains(#"static let symbols = ["ReArcTabClearSiteData", "ReArcTabGetConnectionInfo"]"#))
     }
 
-    func testAReleaseVerificationRunRequiresAnEngineThatClears() {
+    /// A gap a release must not have fails a release verification run, and only that run.
+    func testAReleaseVerificationRunFailsOnAGapItMustNotHave() {
         let key = EngineLaunchOptions.releaseVerificationEnvironmentKey
-        XCTAssertTrue(SiteDataReleaseRule.isRequired(environment: [key: "1"]))
+        let gap = SiteDataReleaseRule.gap(missingSymbols: [])
+        XCTAssertEqual(ABIGap.outcome(gap, requiredOnRelease: true, environment: [key: "1"]),
+                       .fail("a release engine must not have this gap: \(gap)"))
         for environment in [[:], [key: "0"], [key: ""], ["REARC_SELFTEST": "1"]] {
-            XCTAssertFalse(SiteDataReleaseRule.isRequired(environment: environment), "\(environment)")
+            XCTAssertEqual(ABIGap.outcome(gap, requiredOnRelease: true, environment: environment), .log("ABI-GAP \(gap)"), "\(environment)")
+            XCTAssertFalse(EngineLaunchOptions.isReleaseVerificationRun(environment: environment), "\(environment)")
         }
+        XCTAssertTrue(EngineLaunchOptions.isReleaseVerificationRun(environment: [key: "1"]))
+        // Every other gap is a line in the log on any run, a release's too.
+        XCTAssertEqual(ABIGap.outcome("favicon not advertised", requiredOnRelease: false, environment: [key: "1"]),
+                       .log("ABI-GAP favicon not advertised"))
+    }
+
+    /// The rule's minor is the capabilities table's, written once.
+    func testTheSiteDataGapNamesTheMinorFromTheCapabilitiesTable() throws {
         XCTAssertEqual(SiteDataReleaseRule.firstABIMinor, 83)
+        XCTAssertEqual(SiteDataReleaseRule.firstABIMinor, ChromiumCapabilities.introducedIn[ChromiumCapabilities.siteDataFeature])
+        XCTAssertEqual(SiteDataReleaseRule.gap(missingSymbols: []),
+                       "site_data not advertised (ABI 1.83): Clear Cache and Clear Cookies are listed off, and Secure shows no certificate")
+        XCTAssertEqual(SiteDataReleaseRule.gap(missingSymbols: ["ReArcTabClearSiteData"]),
+                       "site_data not advertised (missing ReArcTabClearSiteData) (ABI 1.83): Clear Cache and Clear Cookies are listed off, and Secure shows no certificate")
+        let rule = try DarniMenuTesting.code("ReArc/BrowserViewModel+SiteData.swift")
+        XCTAssertTrue(rule.contains("ChromiumCapabilities.introducedIn[ChromiumCapabilities.siteDataFeature]"))
+        XCTAssertFalse(rule.contains("= 83"), "the minor is not written a second time")
+    }
+
+    /// The release variable is read in one place: what a bundle may do with it and what a
+    /// release engine must have both ask `isReleaseVerificationRun`.
+    func testTheReleaseVerificationVariableIsReadInOnePlace() throws {
+        let root = DarniMenuTesting.sources.appendingPathComponent("ReArc")
+        let files = try XCTUnwrap(FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil))
+            .compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" }
+        var readers: [String] = []
+        for url in files {
+            let path = String(url.path.dropFirst(root.path.count + 1))
+            let code = try DarniMenuTesting.code("ReArc/" + path)
+            if code.range(of: #"\[(EngineLaunchOptions\.)?releaseVerificationEnvironmentKey\]"#, options: .regularExpression) != nil { readers.append(path) }
+        }
+        XCTAssertEqual(readers, ["Engine/EngineLaunchOptions.swift"])
+        let options = try DarniMenuTesting.code("ReArc/Engine/EngineLaunchOptions.swift")
+        XCTAssertTrue(options.contains("ShippedBuild.isVerificationBundle(infoDictionary: infoDictionary) && isReleaseVerificationRun(environment: environment)"))
     }
 
     /// The self-test is not compiled by `swift test` (REARC_CHROMIUM), so its step is read:
@@ -359,10 +396,18 @@ final class SiteControlsMenuShellTests: XCTestCase {
         let end = try XCTUnwrap(code.range(of: #"let cookie = "darni_selftest_clear""#, range: start.upperBound ..< code.endIndex))
         let step = String(code[start.lowerBound ..< end.lowerBound])
         let unusable = try XCTUnwrap(step.range(of: "guard ChromiumSiteDataChannel.isUsable else {"))
-        let asks = try XCTUnwrap(step.range(of: "if SiteDataReleaseRule.isRequired(environment: ProcessInfo.processInfo.environment) {"))
-        let fails = try XCTUnwrap(step.range(of: "throw Failure(description: \"site data: a release engine must clear one site's data"))
-        let logs = try XCTUnwrap(step.range(of: "return log(\"ABI-GAP "))
-        XCTAssertTrue(unusable.lowerBound < asks.lowerBound && asks.lowerBound < fails.lowerBound && fails.lowerBound < logs.lowerBound)
+        let reports = try XCTUnwrap(step.range(of: "return try abiGap(SiteDataReleaseRule.gap(missingSymbols: ChromiumSiteDataCalls.missingSymbols), requiredOnRelease: true)"))
+        XCTAssertTrue(unusable.lowerBound < reports.lowerBound, "the step ends at the gap, as one a release must not have")
+
+        // The helper: a gap that is required on a release throws what `ABIGap` decided, and every gap line goes through it.
+        let helper = try XCTUnwrap(code.range(of: "private func abiGap(_ text: String, requiredOnRelease: Bool) throws {"))
+        let body = String(code[helper.upperBound...].prefix(400))
+        XCTAssertTrue(body.contains("switch ABIGap.outcome(text, requiredOnRelease: requiredOnRelease, environment: ProcessInfo.processInfo.environment) {"))
+        XCTAssertTrue(body.contains("case .fail(let why): throw Failure(description: why)"))
+        XCTAssertTrue(body.contains("case .log(let line): log(line)"))
+        XCTAssertTrue(code.contains("private func abiGap(_ text: String) {\n        log(ABIGap.prefix + text)"))
+        XCTAssertFalse(code.contains("log(\"ABI-GAP "), "every gap line is written through abiGap")
+        XCTAssertGreaterThan(code.components(separatedBy: "abiGap(\"").count, 50)
 
         let release = try String(contentsOf: DarniMenuTesting.sources.deletingLastPathComponent().appendingPathComponent("scripts/release.sh"), encoding: .utf8)
         let started = try XCTUnwrap(release.range(of: #"start=\(env [^\n]*REARC_RELEASE_VERIFICATION=1[^)]*--rearc-selftest "#, options: .regularExpression),

@@ -278,16 +278,16 @@ struct LibraryMediaPage: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .controlSize(.small)
-                Menu {
-                    Button(CaptureCommandTitle.visibleArea) { captureFromLibrary(.visible) }
-                    Button(CaptureCommandTitle.fullPage) { captureFromLibrary(.fullPage) }
-                } label: {
+                // A Darni menu under the camera, never a stock one.
+                DarniMenuButton(label: Self.captureLabel, items: {
+                    [DarniMenuItem(CaptureCommandTitle.visibleArea) { captureFromLibrary(.visible) },
+                     DarniMenuItem(CaptureCommandTitle.fullPage) { captureFromLibrary(.fullPage) }]
+                }) {
                     Image(systemName: "camera")
                 }
-                .menuStyle(.borderlessButton)
+                .buttonStyle(.borderless)
                 .fixedSize()
-                .darniHelp("Capture")
-                .accessibilityLabel("Capture")
+                .darniHelp(Self.captureLabel)
                 .disabled(model.store.selectedTab == nil)
             }
             .padding(.horizontal, LibraryColumnMetrics.inset)
@@ -343,21 +343,47 @@ struct LibraryMediaPage: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
         }
-        .contextMenu {
-            Button("Preview") { previewRecord = record }
-            Button("Copy") { model.copyCaptureToClipboard(record) }
-            Menu("Add to Easel") {
-                ForEach(model.store.allEaselRefs(), id: \.id) { ref in
-                    Button(model.easelTitle(for: ref)) { model.insertCapture(record, intoEasel: ref.easelDocumentID) }
-                }
-                Divider()
-                Button("New Easel") { model.insertCaptureIntoNewEasel(record) }
-            }
-            Button("Open Page") { model.openCaptureSource(record) }
-                .disabled(record.sourceURL == nil)
-            Divider()
-            Button("Delete", role: .destructive) { model.deleteCapture(record) }
+        // One element for VoiceOver, so Show Menu has a home: its press is the tile's click.
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Self.tileMenuLabel(for: record))
+        .accessibilityValue(subtitle(item))
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { previewRecord = record }
+        // Darni's own right-click menu, never a stock one.
+        .darniMenu(Self.tileMenuLabel(for: record)) {
+            Self.tileMenuItems(for: record, model: model) { previewRecord = record }
         }
+    }
+
+    static let captureLabel = "Capture"
+    static let previewTitle = "Preview"
+    static let openPageTitle = "Open Page"
+
+    static func tileMenuLabel(for record: CaptureRecord) -> String {
+        record.sourceTitle.isEmpty ? "Capture" : record.sourceTitle
+    }
+
+    /// A row that adds the capture to an Easel, in the tile's menu: the card's row with what it does in its title.
+    static func addToEaselTitle(_ row: String) -> String { "Add to \(row)" }
+
+    /// A tile's right-click menu, as a Darni menu: Preview, Copy and Open
+    /// Page; the Easels the capture can go in, a group of their own; Delete.
+    /// The Easel rows are the card's (`CapturePreviewSheet.easelMenuItems`),
+    /// so both places list the same Easels and New Easel. A Darni menu has no
+    /// submenu, so each of those rows says "Add to" itself.
+    @MainActor
+    static func tileMenuItems(for record: CaptureRecord, model: BrowserViewModel, preview: @escaping () -> Void) -> [DarniMenuItem] {
+        let easels = CapturePreviewSheet.easelMenuItems(for: record, model: model) {}.filter { !$0.isSeparator }.map { row in
+            var row = row
+            row.title = addToEaselTitle(row.title)
+            return row
+        }
+        return [DarniMenuItem(previewTitle, action: preview),
+                DarniMenuItem(CapturePreviewSheet.copyTitle) { model.copyCaptureToClipboard(record) },
+                DarniMenuItem(openPageTitle, isEnabled: record.sourceURL != nil) { model.openCaptureSource(record) },
+                .separator]
+            + easels
+            + [.separator, DarniMenuItem(CapturePreviewSheet.deleteTitle) { model.deleteCapture(record) }]
     }
 
     private func subtitle(_ item: LibraryMediaItem) -> String {

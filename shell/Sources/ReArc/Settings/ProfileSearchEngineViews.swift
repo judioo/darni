@@ -95,7 +95,6 @@ struct DownloadLocationRowContent: View {
     var asks = false
     var canAsk = true
     let choose: (DownloadLocationChoice) -> Void
-    @State private var opener = DarniMenuOpener()
 
     static let detail = "Shared by every profile."
     /// The most the pop-up's title takes: beside the pop-up, "Download
@@ -119,37 +118,19 @@ struct DownloadLocationRowContent: View {
     var body: some View {
         let title = DownloadLocationMenu.buttonTitle(folderName: folderName, asks: asks, canAsk: canAsk)
         SettingsLabeledRow(label: DownloadLocationRow.label, detail: Self.detail) {
-            // Darni's own menu under Darni's own button, as `SettingsPopUp`: never a stock pop-up.
-            Button(action: open) {
-                HStack(spacing: 8) {
-                    Text(title)
-                        .font(.system(size: 13))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .frame(maxWidth: Self.titleMaxWidth, alignment: .leading)
-                        .fixedSize()
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold))
-                }
-                .padding(.horizontal, 10)
-                .frame(minWidth: 110, minHeight: 24)
-                .background(SettingsColors.button, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .contentShape(Rectangle())
+            // Darni's own menu under Darni's own button, never a stock pop-up. Its rows are more than
+            // choices (Other…, the folder's icon, why Ask is off), so it is the menu button with the
+            // rows above, in a Settings pop-up's face: the keys and the look are written once.
+            DarniMenuButton(label: DownloadLocationRow.label, items: {
+                Self.items(folderName: folderName, asks: asks, canAsk: canAsk, choose: choose)
+            }) {
+                SettingsPopUpLabel(title: title, titleMaxWidth: Self.titleMaxWidth)
             }
             .buttonStyle(.plain)
-            .background(DarniMenuHost(opener: opener).accessibilityHidden(true))
-            .onKeyPress(.downArrow) { open(); return .handled }
-            .onKeyPress(.upArrow) { open(); return .handled }
             .help(title)
-            .accessibilityLabel(DownloadLocationRow.label)
             .accessibilityValue(title)
-            .accessibilityAction(.showMenu, open)
             .fixedSize()
             .layoutPriority(1)
         }
-    }
-
-    private func open() {
-        opener.view?.openBelow(Self.items(folderName: folderName, asks: asks, canAsk: canAsk, choose: choose), label: DownloadLocationRow.label)
     }
 }

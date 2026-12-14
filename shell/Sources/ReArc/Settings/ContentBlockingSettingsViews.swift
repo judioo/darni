@@ -47,7 +47,8 @@ struct ContentBlockingSettingsGroup: View {
 }
 
 /// Advanced: each list on or off, the profile's own rules, and the sites
-/// blocking is off for, each with a remove button.
+/// blocking is off for, each with a remove button. Done and Add are Darni's
+/// sheet buttons (`DarniSheetButtons`, `.darniSheet`); Return is Done.
 struct ContentBlockingAdvancedView: View {
     let model: BrowserViewModel
     let profileID: Profile.ID
@@ -68,17 +69,14 @@ struct ContentBlockingAdvancedView: View {
             ownRules
             Divider()
             exceptions
-            HStack {
-                Spacer()
-                Button("Done") {
-                    model.setContentBlockingOwnRules(rules, for: profileID)
-                    dismiss()
-                }
-                .keyboardShortcut(.defaultAction)
-            }
+            DarniSheetButtons(primary: DarniSheetButton("Done") {
+                model.setContentBlockingOwnRules(rules, for: profileID)
+                dismiss()
+            })
         }
         .padding(18)
         .frame(width: 520)
+        .darniSheetChrome()
         .onAppear {
             rules = settings.ownRules
             conversion = ContentBlockingRuleConverter.convert(rules)
@@ -169,6 +167,7 @@ struct ContentBlockingAdvancedView: View {
                     }
                     .accessibilityLabel("Site to turn blocking off for")
                 Button("Add", action: addException)
+                    .buttonStyle(.darniSheet)
                     .disabled(newException.trimmingCharacters(in: .whitespaces).isEmpty)
             }
             if let exceptionRefusal {

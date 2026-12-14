@@ -450,43 +450,95 @@ private struct DarniMenuModifier: ViewModifier {
 enum DarniPopUp {
     /// A pop-up's rows: every choice in its order, the one in effect checked,
     /// the ones that cannot be chosen now off.
+    /// `more`: rows that are no choice, after the choices and a line.
     static func items<Value: Hashable>(_ options: [(value: Value, title: String)], selection: Value,
-                                       unavailable: Set<Value> = [], choose: @escaping (Value) -> Void) -> [DarniMenuItem] {
-        options.map { option in
+                                       unavailable: Set<Value> = [], more: [DarniMenuItem] = [],
+                                       choose: @escaping (Value) -> Void) -> [DarniMenuItem] {
+        let choices = options.map { option in
             DarniMenuItem(option.title, isEnabled: !unavailable.contains(option.value), isChecked: option.value == selection) {
                 choose(option.value)
             }
         }
+        return more.isEmpty ? choices : choices + (choices.isEmpty ? [] : [.separator]) + more
+    }
+}
+
+/// A button that opens a Darni menu of actions under itself, in place of a
+/// stock `Menu`: the one place that holds the menu's host and its keys. A
+/// click opens the menu; so do Space, ↓ and ↑ while the keyboard is on the
+/// button, and VoiceOver's press and Show Menu. `items` is read as the menu
+/// opens. VoiceOver reads `label`. The button's look is the caller's
+/// (`buttonStyle` on this view), as are its help, identifier and value.
+struct DarniMenuButton<Content: View>: View {
+    let label: String
+    /// The open menu's own label, where it says more than the button's (a Site Controls row's state).
+    var menuLabel: String?
+    /// A ⌄ after the content: a push button that opens a menu (Add to Easel).
+    var chevron = false
+    /// What a click does in place of the menu, for a control with one thing to do (a Site Controls row with one action).
+    var click: (() -> Void)?
+    let items: () -> [DarniMenuItem]
+    @ViewBuilder var content: () -> Content
+    @State private var opener = DarniMenuOpener()
+
+    static var chevronSymbol: String { "chevron.down" }
+
+    var body: some View {
+        if click == nil {
+            button
+                .onKeyPress(.downArrow) { open(); return .handled }
+                .onKeyPress(.upArrow) { open(); return .handled }
+                .accessibilityAction(.showMenu, open)
+        } else {
+            // One thing to do and no menu: no key opens one and VoiceOver is offered none.
+            button
+        }
+    }
+
+    private var button: some View {
+        Button(action: click ?? open) {
+            if chevron {
+                HStack(spacing: 5) {
+                    content()
+                    Image(systemName: Self.chevronSymbol)
+                        .font(.system(size: 9, weight: .bold))
+                        .accessibilityHidden(true)
+                }
+            } else {
+                content()
+            }
+        }
+        .background(DarniMenuHost(opener: opener).accessibilityHidden(true))
+        .accessibilityLabel(label)
+    }
+
+    private func open() {
+        opener.view?.openBelow(items(), label: menuLabel ?? label)
     }
 }
 
 /// A button that opens a Darni menu of choices under itself, in place of a
-/// stock pop-up button (`Menu` with a `Picker`). A click opens it; so do
-/// Space, ↓ and ↑ while the keyboard is on the button, and VoiceOver's press
-/// and Show Menu. VoiceOver reads `label` and the choice in effect as its value.
+/// stock pop-up button (`Menu` with a `Picker`): `DarniMenuButton` with the
+/// choices as its rows, the one in effect checked. VoiceOver reads `label`
+/// and the choice in effect as its value. `more` are rows after the choices,
+/// under a line: what the pop-up offers besides a choice (New Profile…).
 struct DarniPopUpButton<Value: Hashable, Content: View>: View {
     let label: String
     @Binding var selection: Value
     let options: [(value: Value, title: String)]
     var unavailable: Set<Value> = []
+    var more: [DarniMenuItem] = []
     @ViewBuilder var content: () -> Content
-    @State private var opener = DarniMenuOpener()
 
     var body: some View {
-        Button(action: open) { content() }
-            .buttonStyle(.plain)
-            .background(DarniMenuHost(opener: opener).accessibilityHidden(true))
-            .onKeyPress(.downArrow) { open(); return .handled }
-            .onKeyPress(.upArrow) { open(); return .handled }
-            .accessibilityLabel(label)
-            .accessibilityValue(options.first { $0.value == selection }?.title ?? "")
-            .accessibilityAction(.showMenu, open)
-    }
-
-    private func open() {
         let selection = $selection
-        opener.view?.openBelow(DarniPopUp.items(options, selection: selection.wrappedValue, unavailable: unavailable) {
-            selection.wrappedValue = $0
-        }, label: label)
+        let options = options
+        let unavailable = unavailable
+        let more = more
+        DarniMenuButton(label: label, items: {
+            DarniPopUp.items(options, selection: selection.wrappedValue, unavailable: unavailable, more: more) { selection.wrappedValue = $0 }
+        }, content: content)
+            .buttonStyle(.plain)
+            .accessibilityValue(options.first { $0.value == selection.wrappedValue }?.title ?? "")
     }
 }
