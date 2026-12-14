@@ -43,7 +43,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --pid) PID="${2:-}"; shift 2 || die "--pid needs a process number" ;;
     --app) APP="${2:-}"; shift 2 || die "--app needs the copy's path" ;;
-    -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,33p' "$0"; exit 0 ;;
     -*) die "unknown option $1" ;;
     *) LINKS+=("$1"); shift ;;
   esac
