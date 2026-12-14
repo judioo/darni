@@ -154,6 +154,7 @@ app="$dist/Darni.app/Contents"
 mkdir -p "$app/MacOS" "$app/Resources/Blocklists"
 plutil -create xml1 "$app/Info.plist"
 plutil -insert CFBundleIdentifier -string com.rearc.browser "$app/Info.plist"
+plutil -insert ReArcRelease -bool true "$app/Info.plist"
 cat > "$app/MacOS/ReArc" <<'APP'
 #!/bin/bash
 bundle="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -209,9 +210,6 @@ class ReleaseHarness(Wiring):
             shutil.copy(SCRIPTS / "release" / name, self.scripts / "release" / name)
         (self.scripts / "release" / "check-verify-bundle.py").write_text(
             "import os, sys\nopen(os.environ['STUB_CALLS'], 'a').write('verify-check ' + sys.argv[1] + '\\n')\n")
-        # Step 15b's fixture host is built by a script of its own before the self-test starts;
-        # here a stub that prints "<home folder><TAB><cdhash>" as that script does.
-        stub(self.scripts / "release" / "selftest-openai-host.sh", "openai-host", 'printf \'%s/home\\tstub-cdhash\\n\' "$1"\n')
         for tool in ("lsregister", "defaults"):
             stub(self.bin / tool, tool, 'echo "' + tool + '-call $*" >> "$STUB_CALLS"\n')
         home = self.root / "home"
@@ -224,6 +222,7 @@ class ReleaseHarness(Wiring):
         stub(self.scripts / "release" / "check-rename.sh", "rename-gate")
         stub(self.scripts / "sign-release.sh", "sign", APP_NOTE.format(what="sign"))
         stub(self.scripts / "check-launch.sh", "launch-check", APP_NOTE.format(what="launch-check") + 'echo "launch-check-look ${DARNI_PROMPT_WATCH:-none}" >> "$STUB_CALLS"\n'
+             'echo "launch-check-real-id ${DARNI_REAL_ID_FOR-unset}" >> "$STUB_CALLS"\n'
              '[[ -z ${STUB_LAUNCH_RAISES:-} ]] || python3 -I "$STUB_ADD_WINDOW" "$DARNI_WINDOW_LIST_FILE" "$STUB_LAUNCH_RAISES"\n'
              '[[ -z ${STUB_LAUNCH_FAILS:-} ]] || exit 1\n')
         # The self-test's fixture host (release/selftest-openai-host.sh): "<home folder><TAB><cdhash>".
@@ -304,8 +303,9 @@ class ReleaseTests(ReleaseHarness):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         log = (self.dist / "prompt-window-watch.log").read_text()
         self.assertEqual(log.count("first look: 5 window(s)"), 1, "one first look, before the first start")
-        self.assertIn(f"[launch check] prompt windows: first look: 5 window(s), every layer, on screen and off, titles read; 1 known", log)
-        for what in ["launch check", "self-test"]:
+        # The first start is the launch probe of the signature that ships (the product's identifier).
+        self.assertIn(f"[launch probe] prompt windows: first look: 5 window(s), every layer, on screen and off, titles read; 1 known", log)
+        for what in ["launch probe", "launch check", "self-test"]:
             self.assertIn(f"[{what}] {self.KNOWN}", log)
             self.assertIn(f"[{what}] prompt windows: PASS: no new prompt window", log)
         # Before the build, the run says whether it can look at all.
@@ -340,7 +340,7 @@ class ReleaseTests(ReleaseHarness):
         self.assertIn("release: a prompt window appeared during the self-test", result.stderr)
         self.assertIn("answer none of them", result.stderr)
         self.assertNotIn("self-test passed", result.stdout)
-        self.assertEqual(self.seen_by("sign"), ["held=release owner=release"], "nothing is signed to ship")
+        self.assertEqual(self.seen_by("sign"), ["held=release owner=release"] * 2, "the bundle and its verify copy; nothing is signed to ship")
         self.assertEqual(list((self.root / "tmp").glob("rearc-prompt-watch.*")), [])
         self.assertFalse(self.lock.exists())
 

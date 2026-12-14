@@ -133,6 +133,9 @@ case "${1:-}" in
     ;;
   exception)
     [[ $# == 2 ]] || die "$usage"
+    # One whole name, as the list writes them. grep reads a pattern with a line break in it as
+    # several patterns, so "shipped<newline>anything" would have matched.
+    [[ $2 =~ ^[a-z][a-z0-9-]*$ ]] || exit 1
     names | grep -qxF -- "$2"
     ;;
   -h|--help)

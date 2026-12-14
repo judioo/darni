@@ -176,6 +176,87 @@ class VerifyCopyReleaseTests(wiring.ReleaseHarness):
         self.assertIn("--real-id-for is for a --qa bundle", result.stderr)
         self.assertEqual(self.seen_by("bundle"), [])
 
+    # The starts of a copy with the product's identifier, and the guards around them.
+
+    def test_the_screen_check_is_asked_before_the_probe_of_the_signature_that_ships(self):
+        # That probe is a start of Darni, and the first one of a release run: a screen check that
+        # refuses stops the run before it (status 76), as before the launch check and the self-test.
+        asked = self.root / "asked.txt"
+        check = self.root / "screen-check.sh"
+        check.write_text(f'#!/bin/bash\necho "$1" >> "{asked}"\nexit "${{STUB_SCREEN_REFUSES:-0}}"\n')
+        check.chmod(0o755)
+        result = self.release("--screen-check", str(check), STUB_SCREEN_REFUSES="1")
+        self.assertEqual(result.returncode, 76, result.stdout + result.stderr)
+        self.assertEqual(asked.read_text().splitlines(), ["launch probe"])
+        self.assertEqual(self.ran("probe") + self.ran("launch-check") + self.ran("selftest"), [], "nothing was started")
+        self.assertFalse(self.lock.exists())
+        asked.write_text("")
+        self.calls.write_text("")
+        result = self.release("--screen-check", str(check))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(asked.read_text().splitlines(), ["launch probe", "launch check", "self-test"])
+
+    def test_the_probe_of_the_signature_that_ships_runs_between_the_looks(self):
+        self.owner.mkdir()
+        (self.owner / "sidebar.json").write_text("{}")
+        result = self.release()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for log in ["owner-data-watch.log", "prompt-window-watch.log"]:
+            text = (self.dist / log).read_text()
+            self.assertIn("[launch probe] ", text, log)
+            self.assertIn("PASS", [line for line in text.splitlines() if line.startswith("[launch probe] ")][-1], log)
+        # And a prompt it raised stops the run before the verify copy is even made.
+        self.calls.write_text("")
+        raised = wiring.window_fakes.local_network_prompt(number=512401)
+        result = self.release(STUB_PROBE_RAISES=wiring.json.dumps(raised))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("release: a prompt window appeared during the launch probe", result.stderr)
+        self.assertIn("answer none of them", result.stderr)
+        self.assertEqual(self.ran("sign"), [(PRODUCT, str(self.app))], "no verify copy was made or signed")
+        self.assertEqual(self.ran("launch-check") + self.ran("selftest"), [])
+
+    def test_the_start_guard_takes_the_probe_of_the_signature_that_ships_only_by_its_name(self):
+        # The harness runs the real start guard on a release bundle with the product's identifier.
+        # release.sh names the exception "shipped" for that one start; without the name it is refused.
+        script = self.scripts / "release.sh"
+        text = script.read_text()
+        self.assertEqual(text.count("  DARNI_REAL_ID_FOR=shipped\n"), 1)
+        script.write_text(text.replace("  DARNI_REAL_ID_FOR=shipped\n", ""))
+        result = self.release()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(f"qa-start-guard: refused: {self.app} has the bundle identifier 'com.rearc.browser', not a verify copy's", result.stderr)
+        self.assertIn("the launch probe was not started", result.stderr)
+        self.assertEqual(self.ran("probe") + self.ran("launch-check") + self.ran("selftest"), [])
+
+    def test_only_the_option_names_an_exception_to_the_checks(self):
+        # The verify copy's checks hear of no exception, whatever the caller's environment says.
+        result = self.release(DARNI_REAL_ID_FOR="shipped")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.seen_by("launch-check-real-id"), ["unset"])
+        self.calls.write_text("")
+        result = self.release("--qa", DARNI_REAL_ID_FOR="onscreen-check")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.seen_by("launch-check-real-id"), ["unset"])
+        self.assertEqual(self.ran("launch-check"), [(VERIFY, str(self.app))])
+        # --real-id-for NAME: every start of that bundle is for the step named.
+        self.calls.write_text("")
+        result = self.release("--qa", "--real-id-for", "cloudkit-dev")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.seen_by("launch-check-real-id"), ["cloudkit-dev"])
+        self.assertEqual(self.ran("selftest"), [(PRODUCT, str(self.app))], "the start guard let the self-test's start through")
+
+    def test_the_verify_copys_own_windows_are_no_prompt_and_another_programs_are(self):
+        # A window titled Darni that the verify copy's own program shows is the run's own
+        # (prompt-window-watch.py --own-app, now for both of the run's bundles).
+        own = wiring.window_fakes.window(710, "Darni", "Darni", exe=f"{self.copy.resolve()}/Contents/MacOS/ReArc")
+        result = self.release(STUB_SELFTEST_RAISES=wiring.json.dumps(own))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        wiring.window_fakes.write_list(self.windows, wiring.window_fakes.desktop())
+        other = wiring.window_fakes.window(711, "Darni", "Darni", exe="/Applications/ReArc.app/Contents/MacOS/ReArc")
+        result = self.release(STUB_SELFTEST_RAISES=wiring.json.dumps(other))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("its title names Darni", result.stdout)
+
     def test_the_dmg_steps_name_the_right_bundle(self):
         # The DMG gates cannot run in this harness; their bundle is read from the script.
         text = (SCRIPTS / "release.sh").read_text()

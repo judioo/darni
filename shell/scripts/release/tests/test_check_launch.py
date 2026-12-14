@@ -100,8 +100,38 @@ class CheckLaunchTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("shipped release bundle", result.stderr)
         self.assertFalse(self.baseline.exists(), "refused before the crash baseline or any launch")
-        (self.app / "Contents" / "Info.plist").write_text(SHIPPED_PLIST % "<key>ReArcReleaseVerification</key><true/>")
-        self.assertEqual(self.run_check().returncode, 0, "the bundle release.sh is verifying runs")
+        # The bundle release.sh is verifying runs: a copy with the product's identifier for a step on
+        # the exceptions list, said by name (qa-start-guard.sh, rule 3), and for no other reason.
+        real = "<key>ReArcReleaseVerification</key><true/><key>CFBundleIdentifier</key><string>com.rearc.browser</string>"
+        (self.app / "Contents" / "Info.plist").write_text(SHIPPED_PLIST % real)
+        self.assertEqual(self.run_check(DARNI_REAL_ID_FOR="onscreen-check").returncode, 0)
+        result = self.run_check(DARNI_REAL_ID_FOR="")
+        self.assertEqual(result.returncode, 64, "nothing is started")
+        self.assertIn("has the bundle identifier 'com.rearc.browser', not a verify copy's", result.stderr)
+
+    def test_a_verify_copy_runs_and_is_cleaned_up_after(self):
+        # What release.sh gives the launch check: com.rearc.browser.verify. When the check ends it
+        # is unregistered by its path and its defaults domain is removed (verify-bundle.sh cleanup,
+        # here with a stub lsregister and defaults and a throwaway home).
+        root = Path(self.temp.name)
+        verify = "<key>ReArcReleaseVerification</key><true/><key>CFBundleIdentifier</key><string>com.rearc.browser.verify</string>"
+        (self.app / "Contents" / "Info.plist").write_text(SHIPPED_PLIST % verify)
+        calls = root / "cleanup-calls.txt"
+        for tool in ["lsregister", "defaults"]:
+            stub = root / "bin" / tool
+            stub.write_text(f'#!/bin/bash\necho "{tool} $*" >> "{calls}"\n')
+            stub.chmod(0o755)
+        home = root / "home"
+        left = home / "Library" / "Caches" / "com.rearc.browser.verify"
+        kept = home / "Library" / "Caches" / "com.rearc.browser"
+        for folder in [left, kept]:
+            folder.mkdir(parents=True)
+        result = self.run_check(HOME=str(home), REARC_LSREGISTER=str(root / "bin" / "lsregister"), DARNI_REAL_ID_FOR="")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("a verify copy (com.rearc.browser.verify)", result.stdout)
+        self.assertEqual(calls.read_text().splitlines(), [f"lsregister -u {self.app}", "defaults delete com.rearc.browser.verify"])
+        self.assertFalse(left.exists())
+        self.assertTrue(kept.exists(), "nothing of the product's identifier is touched")
 
     def test_a_helper_minidump_in_crashpad_fails(self):
         # RC-0.1.0-602 T-11: renderer and GPU crashes go to Crashpad, not DiagnosticReports.

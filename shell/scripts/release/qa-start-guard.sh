@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Every start of a test copy names a mode or a data folder (security QD-01,
-# MERGE-2bc5a20fe..cdf447605 decision 2), and is made between two looks at this Mac's windows
-# (security PT-01, RC-2026.1214.2606).
+# MERGE-2bc5a20fe..cdf447605 decision 2), is made between two looks at this Mac's windows
+# (security PT-01, RC-2026.1214.2606), and is the start of a verify copy unless the step is on
+# the exceptions list (security/PRE-verify-bundle-identifier.md).
 #
 # A copy that is not a shipped one, started with no mode and no REARC_DATA_DIR, runs on the
 # person's own data: their sidebar, their windows, their engine profile. That is right for a
@@ -13,7 +14,7 @@
 #   qa_start_guard "${start[@]}" || die "…"
 #   "${start[@]}" >"$LOG" 2>&1 &
 #
-# It passes when both of these hold.
+# It passes when all three of these hold.
 #
 # 1. One of the words is a mode (`--rearc-selftest`, `--rearc-launch-probe=PATH`,
 #    `--rearc-bench` or `--rearc-bench=SUITES`: each gets a data folder of its own from
@@ -22,10 +23,10 @@
 #    it on. `--user-data-dir` alone does not count either: it names the engine's folder only.
 #
 # 2. DARNI_PROMPT_WATCH names a first look at this Mac's windows
-#    (scripts/release/prompt-window-watch.py). A test copy has the bundle identifier of the
-#    person's own Darni, so a privacy prompt or a Little Snitch alert it raises asks about their
-#    app. With no look from before the start, a prompt the copy raised cannot be told from one
-#    that was already there, and "no prompt appeared" is not shown. The look comes from one of:
+#    (scripts/release/prompt-window-watch.py). A prompt a copy raises is on the person's screen,
+#    and one raised by a copy with the product's identifier asks about their own Darni. With no
+#    look from before the start, a prompt the copy raised cannot be told from one that was
+#    already there, and "no prompt appeared" is not shown. The look comes from one of:
 #      - `qa_under_prompt_watch "$0" "$@"` just after sourcing this file: with no look in the
 #        environment the script runs itself again under `prompt-window-watch.py run`, which
 #        takes the first look, runs the script and takes the last look when it has ended
@@ -36,6 +37,17 @@
 #        --own-app APP` before every take and `compare --before FILE --own-app APP` after the
 #        copy has quit. A status of 77 stops the run: the prompt is left unanswered for the
 #        owner (security QD-05).
+#
+# 3. The copy is a verify copy (bundle identifier com.rearc.browser.verify,
+#    scripts/release/verify-bundle.sh): what `release.sh --qa` builds. A release bundle in
+#    verification mode that keeps the product's identifier, com.rearc.browser, shares the
+#    person's defaults domain, reads their "ReArc Safe Storage" item, and any privacy prompt it
+#    raises is answered for their own Darni (security QD-05, VB-01). Such a start passes only
+#    when DARNI_REAL_ID_FOR names the step it is for, a name on
+#    scripts/release/real-id-exceptions.txt (`release.sh --qa --real-id-for NAME` builds the
+#    bundle; export the same name before the start). The bundle is the first word that names
+#    an .app or a program inside one. A development bundle (no ReArcRelease in its Info.plist)
+#    is not judged here.
 #
 # Returns 0, or 64 with the reason on standard error. Nothing is started here.
 
@@ -77,6 +89,32 @@ qa_start_guard() {
       echo "qa-start-guard:   $*"
     } >&2
     return 64
+  fi
+  local bundle="" plist identifier
+  for word in "$@"; do
+    # Not an option, and not NAME=value (a data folder may end in .app).
+    if [[ $word == -* || $word =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then continue; fi
+    case "$word" in
+      *.app/Contents/MacOS/*) bundle="${word%%.app/Contents/MacOS/*}.app"; break ;;
+      *.app|*.app/) bundle="${word%/}"; break ;;
+    esac
+  done
+  plist="$bundle/Contents/Info.plist"
+  if [[ -n $bundle && -f $plist && "$(plutil -extract ReArcRelease raw "$plist" 2>/dev/null || true)" == true ]]; then
+    identifier="$(plutil -extract CFBundleIdentifier raw "$plist" 2>/dev/null || true)"
+    if [[ $identifier != com.rearc.browser.verify ]] \
+      && ! { [[ -n ${DARNI_REAL_ID_FOR:-} ]] && "$QA_START_GUARD_DIR/verify-bundle.sh" exception "$DARNI_REAL_ID_FOR" 2>/dev/null; }; then
+      {
+        echo "qa-start-guard: refused: $bundle has the bundle identifier '$identifier', not a verify copy's"
+        echo "qa-start-guard: (com.rearc.browser.verify). A copy with the product's identifier shares the person's defaults"
+        echo "qa-start-guard: domain and Safe Storage item, and a privacy prompt it raises is answered for their own Darni"
+        echo "qa-start-guard: (security QD-05). Build the copy with scripts/release.sh --qa, or, for a step on"
+        echo "qa-start-guard: scripts/release/real-id-exceptions.txt, with --qa --real-id-for NAME and export"
+        echo "qa-start-guard: DARNI_REAL_ID_FOR=NAME (now '${DARNI_REAL_ID_FOR:-}'):"
+        echo "qa-start-guard:   $*"
+      } >&2
+      return 64
+    fi
   fi
   return 0
 }

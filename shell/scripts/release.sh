@@ -157,6 +157,10 @@ SELFTEST_TIMEOUT=$(( SELFTEST_TIMEOUT + (PRIVATE_RETURN_LOOP - 1) * 8 ))
 [[ $CRITICAL == 0 && -z $REQUIRED_BELOW || -n $APPCAST ]] || die "--critical and --required-below require --appcast DIR"
 [[ $QA == 0 || ( $DMG == 0 && $NOTARIZE == 0 ) ]] || die "--qa makes a test bundle that is never distributed: no --dmg, --appcast or --notarize"
 [[ -z $REAL_ID_FOR || $QA == 1 ]] || die "--real-id-for is for a --qa bundle; every other bundle already keeps com.rearc.browser"
+# Every start of that bundle in this run is for the step named: the start guard asks
+# (scripts/release/qa-start-guard.sh, rule 3). Only the option says so, never the caller's environment.
+unset DARNI_REAL_ID_FOR
+[[ -z $REAL_ID_FOR ]] || export DARNI_REAL_ID_FOR="$REAL_ID_FOR"
 [[ -z $REAL_ID_FOR ]] || "$SHELL_DIR/scripts/release/verify-bundle.sh" exception "$REAL_ID_FOR" \
   || die "--real-id-for $REAL_ID_FOR: not on the exceptions list (scripts/release/real-id-exceptions.txt: $("$SHELL_DIR/scripts/release/verify-bundle.sh" exceptions | tr '\n' ' '))"
 # A feed is published only from a fully gated run (security RC-0.1.0-544 N-04).
@@ -536,7 +540,10 @@ fi
 # It starts Darni, so --screen-check is asked first, as before the launch check and the self-test.
 if [[ $QA == 0 && $VERIFY == 1 ]]; then
   screen_check "launch probe"
+  # The one start here of a copy with the product's identifier: said to the start guard.
+  DARNI_REAL_ID_FOR=shipped
   launch_probe "$DIST/launch-probe.log" "launch probe" "the bundle signed as it ships (com.rearc.browser, with its profile)" ready-only
+  unset DARNI_REAL_ID_FOR
 fi
 
 # 4b. The verify copy for the checks of steps 5 and 5b: a clone of the signed bundle with the

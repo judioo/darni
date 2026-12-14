@@ -24,6 +24,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import window_fakes  # noqa: E402
 from keychain_fakes import RELEASE, TEAM, VERIFICATION, FakeSigning, profile_grants  # noqa: E402
 
 SCRIPTS = Path(__file__).resolve().parents[2]
@@ -293,14 +294,20 @@ class CleanupTests(Case):
         (self.fakes.bin / "open").chmod(0o755)
         reports = self.root / "reports"
         reports.mkdir()
-        for bundle_id, expected in ((VERIFY, True), (PRODUCT, False)):
+        # A first look at the windows is in the environment, as release.sh has taken one: the check
+        # does not run itself under the watch, and no test reads this Mac's real window list.
+        look = window_fakes.first_look(self.root / "prompt-look.json")
+        # A copy with the product's identifier runs only for a step on the exceptions list
+        # (qa-start-guard.sh, rule 3).
+        for bundle_id, expected, named in ((VERIFY, True, ""), (PRODUCT, False, "onscreen-check")):
             with self.subTest(bundle_id):
                 self.fakes.log.write_text("")
                 app = self.bundle(f"launch-{expected}", bundle_id=bundle_id)
                 (app / "Contents/MacOS/ReArc").write_text(stub)
                 result = subprocess.run(["bash", str(SCRIPTS / "check-launch.sh"), str(app)], capture_output=True, text=True, timeout=120,
                                         env=self.env(REARC_CRASH_REPORTS=str(reports), REARC_TEST_REPORTS=str(reports),
-                                                     REARC_CRASHPAD_DIRS=str(self.root / "crashpad")))
+                                                     REARC_CRASHPAD_DIRS=str(self.root / "crashpad"), DARNI_PROMPT_WATCH=look,
+                                                     DARNI_REAL_ID_FOR=named))
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(f"lsregister:-u {app}" in self.calls(), expected)
                 self.assertEqual(f"defaults:delete {VERIFY}" in self.calls(), expected)
@@ -492,6 +499,9 @@ class ExceptionsTests(Case):
             self.assertEqual(self.tool("exception", name).returncode, 0, name)
         for name in ("selftest", "launch-check", "qa", "safe-browsing", "", "shipped x"):
             self.assertEqual(self.tool("exception", name).returncode, 1, name)
+        # One whole name: a word with a line break in it is several patterns to grep, and matched.
+        for name in ("shipped\nupgrade", "shipped\nnothing", "nothing\nshipped", "shipped\n", "Shipped", ".*", "*"):
+            self.assertEqual(self.tool("exception", name).returncode, 1, repr(name))
 
     def test_require_real_refuses_a_verify_copy_and_takes_the_product(self):
         self.assertEqual(self.tool("require-real", self.bundle("real"), "a step").returncode, 0)
