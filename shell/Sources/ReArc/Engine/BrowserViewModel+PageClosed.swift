@@ -87,10 +87,11 @@ extension BrowserViewModel {
     /// ⇧⌘T, the usual next tab selected and shown). When the tab is the one the key window
     /// shows and the tab that opened it is still there, the window shows that one instead,
     /// as Back from a link-opened tab does (`returnToOpener`), and as Chrome does when a
-    /// popup tab closes itself.
+    /// popup tab closes itself. Not an opener whose page was unloaded meanwhile: a close
+    /// never loads a page (owner, 2026-12-14), so the usual rule picks the tab shown.
     private func closeTabWhosePageClosed(_ id: Tab.ID) {
         if store.selectedTabID == id, store.splitContaining(tabID: id) == nil,
-           let opener = tabOpeners.opener(of: id), store.tab(withID: opener) != nil {
+           let opener = tabOpeners.opener(of: id), store.tab(withID: opener) != nil, canUnloadTab(opener) {
             if let space = store.spaceContaining(tabID: opener), space != store.activeSpaceID { store.selectSpace(space) }
             selectTab(opener)
         }

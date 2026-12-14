@@ -1075,9 +1075,10 @@ final class BrowserViewModel {
         engineHost.linkRouter = self
         installTidyDownloads()
         installDownloadStartNotes()
-        // A close or unload never hands the selection to a saved pin or
-        // favorite without a live page: selecting it would load it. A space
-        // coming back on screen asks the same of every row.
+        // A close or unload never hands the selection to a row without a
+        // live page (a saved pin, a favorite, an unloaded Today tab):
+        // selecting it would load it. A space coming back on screen asks the
+        // same of every row.
         self.store.isTabOpen = { [weak self] id in self?.canUnloadTab(id) ?? false }
         self.store.newTabPosition = newTabPosition
         shortcutRouter.binding = { [weak self] key, modifiers in
