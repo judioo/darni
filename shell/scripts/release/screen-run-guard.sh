@@ -18,6 +18,13 @@
 #      MERGE-eae75a852..4dbef5db2-pt-01-prompt-window-guard.md, "should, next round"). Nothing is
 #      started again after that: the prompt is the owner's to answer, and a new attempt's first
 #      look would take it for one that was already there.
+#   8. A new window of a prompt owner stops the run when it is there at two of those looks in a
+#      row, not at the first (security's ruling, the same file, addendum 2 (c), after the trial
+#      run of 2026-12-14: docs/releases/next/guard-trial-1214.md). One of the system's prompt
+#      owners shows a window for a fraction of a second when a newly signed copy of the previous
+#      release is first started; a prompt stays. The rule is the watch's (`compare --twice`): no
+#      owner is excused, every other failure of a look still stops the run at once, and a window
+#      seen once is logged. release.sh's own look after each step does not wait a look.
 #
 # Usage: screen-run-guard.sh --work DIR --log FILE [--deadline EPOCH] [--max-attempts N] -- CMD…
 #   Runs CMD (one step) until it ends. Attempt N runs with SCREEN_RUN_DIR=DIR/attempt-N (a new,
@@ -31,7 +38,8 @@
 #   A step that starts a copy of Darni writes its first look there (release.sh does:
 #   scripts/release/prompt-window-watch.py snapshot) just before its first start, and removes it
 #   after its last. While the file is there the guard runs the watch's `compare --keep` on it
-#   every SCREEN_GUARD_PROMPT_POLL seconds. So the guard and the step agree on which windows
+#   every SCREEN_GUARD_PROMPT_POLL seconds (with `--twice DIR/attempt-N.prompt-seen-once.json`,
+#   point 8: what each look tells the next). So the guard and the step agree on which windows
 #   were already there, and the hours of a build, with no copy running, are not watched. The
 #   windows of the run's own copies are no prompt, for the title rule only: a program inside the
 #   attempt's folder, and a program inside one of the copies of the previous release that the
@@ -222,25 +230,31 @@ own_apps() {
 
 # The windows against the step's first look (point 7). $1 = the look, $2 = the attempt folder;
 # OWN_APPS holds the step's copies of the previous release (own_apps, just before).
-# Prints nothing and returns 0 when there is no look (no copy is running) or no new prompt window.
-# Otherwise prints what the watch said and returns its status: 77 a new prompt window, 2 or 3
-# the windows or their titles could not be read.
+# $3 = what each of these looks tells the next (point 8): a new window of a prompt owner fails at
+# the second look in a row that finds it, and is printed (ONCE) at the first.
+# Returns 0 when there is no look (no copy is running) or the look passed, and then prints only
+# the watch's lines about a prompt owner's window seen once. Otherwise prints what the watch said
+# and returns its status: 77 a new prompt window, 2 or 3 the windows or their titles could not
+# be read.
 prompt_seen() {
-  local look=$1 dir=$2 out status
+  local look=$1 dir=$2 once=$3 out status
   [[ -s $look ]] || return 0
-  out=$(python3 -I "$PROMPT_WATCH" compare --before "$look" --keep --own-app "$dir" ${OWN_APPS[@]+"${OWN_APPS[@]}"} 2>&1)
+  out=$(python3 -I "$PROMPT_WATCH" compare --before "$look" --keep --twice "$once" --own-app "$dir" ${OWN_APPS[@]+"${OWN_APPS[@]}"} 2>&1)
   status=$?
-  [[ $status == 0 ]] && return 0
   # The step removed its look while we were reading it: its last start is behind.
   [[ -s $look ]] || return 0
-  grep -E "FAIL|NOTE" <<<"$out"
+  if [[ $status == 0 ]]; then
+    grep -E "prompt windows: (ONCE|NOTE: .* is no memory)" <<<"$out"
+    return 0
+  fi
+  grep -E "FAIL|NOTE|ONCE" <<<"$out"
   return "$status"
 }
 
 # The attempt has ended and nothing of it runs: its look, its list of copies and its folder for
 # the upgrade checks (the guard's own mktemp folder, and nothing else) are removed.
 attempt_files_gone() {
-  rm -f "$look" "$own"
+  rm -f "$look" "$own" "$once"
   [[ -n ${upgrade_tmp:-} && $upgrade_tmp == */rearc-guard-upgrade.* && -d $upgrade_tmp ]] && rm -rf "$upgrade_tmp"
   upgrade_tmp=""
 }
@@ -306,7 +320,8 @@ while true; do
   log "START attempt $attempt in $dir"
   look="$WORK/attempt-$attempt.prompt-look.json"
   own="$WORK/attempt-$attempt.prompt-own-apps"
-  rm -f "$look" "$own"
+  once="$WORK/attempt-$attempt.prompt-seen-once.json"
+  rm -f "$look" "$own" "$once"
   OWN_APPS_REFUSED=""
   # The attempt's own folder for the upgrade checks' copies of the previous release: new, the
   # guard's, and known by its real path. Only a copy inside it can be named as the run's own.
@@ -317,24 +332,36 @@ while true; do
     SCREEN_RUN_UPGRADE_TMP="$upgrade_tmp" "$@" &
   root=$!
   set +m
-  seen="" prompt="" prompt_status=0 prompt_last=$SECONDS watching=0
+  seen="" prompt="" prompt_status=0 prompt_last=$SECONDS watching=0 looks=0 seen_once=0
   while kill -0 "$root" 2>/dev/null; do
     seen=$(input_seen "$dir")
     [[ -n $seen ]] && break
     if (( DEADLINE > 0 && $(date +%s) > DEADLINE )); then seen="the deadline passed"; break; fi
     # Point 7: the windows, every PROMPT_POLL seconds while the step has a first look.
     if [[ -s $look && $watching == 0 ]]; then
-      watching=1; prompt_last=$((SECONDS - PROMPT_POLL))
+      # A new first look: no look before it has seen anything.
+      watching=1; prompt_last=$((SECONDS - PROMPT_POLL)); looks=0; seen_once=0
+      rm -f "$once"
       log "PROMPT WATCH on: the step took its first look ($look); the windows are compared with it every ${PROMPT_POLL} s"
     elif [[ ! -s $look && $watching == 1 ]]; then
       watching=0
-      log "PROMPT WATCH off: the step removed its first look (its last start is behind)"
+      log "PROMPT WATCH off: the step removed its first look (its last start is behind); $looks look(s), none found a prompt window, $seen_once time(s) a prompt owner's window was seen at one look only"
     fi
     if (( watching == 1 && SECONDS - prompt_last >= PROMPT_POLL )); then
       prompt_last=$SECONDS
       own_apps "$own" "$upgrade_tmp"
-      prompt=$(prompt_seen "$look" "$dir"); prompt_status=$?
+      prompt=$(prompt_seen "$look" "$dir" "$once"); prompt_status=$?
       [[ $prompt_status != 0 ]] && break
+      looks=$((looks + 1))
+      # Point 8: a prompt owner's window seen at this look and not at the one before. Logged;
+      # the run goes on, and stops at the next look if the window is still there.
+      if [[ -n $prompt ]]; then
+        while IFS= read -r line; do
+          [[ $line == *"ONCE new window"* ]] && seen_once=$((seen_once + 1))
+          log "PROMPT WATCH: $line"
+        done <<<"$prompt"
+        prompt=""
+      fi
     fi
     sleep "$POLL"
   done

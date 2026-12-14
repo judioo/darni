@@ -70,6 +70,9 @@ extension BrowserViewModel {
     }
 }
 
+/// Create Profile and Edit Profile. Its buttons are Darni's sheet buttons
+/// (`DarniSheetButtons`, `.darniSheet`): Escape cancels, Return creates or
+/// saves. The avatar's right-click menu is a Darni menu.
 struct ProfileEditorView: View {
     @State var draft: ProfileDraft
     let isCreating: Bool
@@ -85,7 +88,9 @@ struct ProfileEditorView: View {
             Text(isCreating ? "Create Profile" : "Edit Profile").font(.headline)
             HStack(spacing: 10) {
                 avatarPreview
+                // Return in the name is the sheet's answer (the row gives Return to a field that has the keyboard).
                 TextField("Profile name", text: $draft.name).textFieldStyle(.roundedBorder)
+                    .onSubmit(save)
             }
             imageRow
             // Choosing a symbol or emoji replaces the picture.
@@ -94,21 +99,23 @@ struct ProfileEditorView: View {
                 set: { draft.avatar = ProfileAvatarDescriptor(kind: $0) }
             ))
             ChooseThemeRow(theme: $draft.themeColor, title: "Color")
-            HStack {
-                Spacer()
-                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(isCreating ? "Create Profile" : "Save") {
-                    if onSave(draft) { dismiss() }
-                }
-                .keyboardShortcut(.defaultAction)
-                .disabled(!draft.canSave || isReadingImage)
-            }
+            DarniSheetButtons(cancel: DarniSheetButton("Cancel") { dismiss() },
+                              primary: DarniSheetButton(isCreating ? "Create Profile" : "Save", isEnabled: canSave, action: save))
         }
         .padding(20)
         .frame(width: 360)
+        .darniSheetChrome()
+        .onExitCommand { dismiss() }
         .onPasteCommand(of: ProfileAvatarImageIntake.dropTypes) { providers in
             _ = ProfileAvatarImageIntake.loadSource(from: providers) { if let source = $0 { adopt(source) } }
         }
+    }
+
+    private var canSave: Bool { draft.canSave && !isReadingImage }
+
+    private func save() {
+        guard canSave else { return }
+        if onSave(draft) { dismiss() }
     }
 
     private var avatarPreview: some View {
@@ -117,13 +124,12 @@ struct ProfileEditorView: View {
             .onDrop(of: ProfileAvatarImageIntake.dropTypes, isTargeted: $isDropTargeted) { providers in
                 ProfileAvatarImageIntake.loadSource(from: providers) { if let source = $0 { adopt(source) } }
             }
-            .contextMenu {
-                Button("Choose Image…", action: chooseImage)
-                Button("Paste Image", action: pasteImage)
-                if draft.avatar.image != nil { Button("Remove Image") { draft.avatar.image = nil } }
-            }
-            .help("Drop or paste an image here to use it as the avatar")
+            .darniHelp("Drop or paste an image here to use it as the avatar")
+            // One element for VoiceOver, so the menu's Show Menu has a home.
+            .accessibilityElement(children: .ignore)
             .accessibilityLabel("Avatar")
+            .accessibilityAddTraits(.isImage)
+            .darniMenu("Avatar") { avatarMenuItems }
     }
 
     private var imageRow: some View {
@@ -139,6 +145,7 @@ struct ProfileEditorView: View {
                 }
                 if isReadingImage { ProgressView().controlSize(.small) }
             }
+            .buttonStyle(.darniSheet)
             .disabled(isReadingImage)
             Group {
                 if let imageProblem {
@@ -152,6 +159,13 @@ struct ProfileEditorView: View {
             .font(.caption)
             .fixedSize(horizontal: false, vertical: true)
         }
+    }
+
+    /// The avatar's right-click menu, a Darni menu: what the row of buttons under it offers.
+    private var avatarMenuItems: [DarniMenuItem] {
+        var items = [DarniMenuItem("Choose Image…", action: chooseImage), DarniMenuItem("Paste Image", action: pasteImage)]
+        if draft.avatar.image != nil { items.append(DarniMenuItem("Remove Image") { draft.avatar.image = nil }) }
+        return items
     }
 
     private func chooseImage() {

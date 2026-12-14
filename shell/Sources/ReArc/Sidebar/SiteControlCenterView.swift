@@ -621,7 +621,6 @@ struct SiteControlsSettingRowView: View {
     /// closes it, apart from the row's own click.
     var disclosure: Binding<Bool>?
     let perform: (SiteControlCenter.SettingAction) -> Void
-    @State private var opener = DarniMenuOpener()
     @State private var isHovering = false
 
     private static let disc = Color(.sRGB, red: 0.80, green: 0.76, blue: 0.72)
@@ -659,7 +658,10 @@ struct SiteControlsSettingRowView: View {
     }
 
     private var rowButton: some View {
-        Button(action: click) {
+        // One action: the click does it. More: a Darni menu of them under the row.
+        DarniMenuButton(label: row.isOn == nil ? "\(row.title), \(row.state)" : row.title, menuLabel: "\(row.title), \(row.state)",
+                        click: row.actions.count == 1 ? { perform(row.actions[0]) } : nil,
+                        items: { Self.menuItems(for: row, perform: perform) }) {
             HStack(spacing: 10) {
                 Image(systemName: row.symbol)
                     .font(.system(size: 13, weight: .semibold))
@@ -683,22 +685,16 @@ struct SiteControlsSettingRowView: View {
             .padding(.horizontal, 4)
             .background(Color.primary.opacity(isHovering && !row.actions.isEmpty ? 0.05 : 0), in: RoundedRectangle(cornerRadius: 8))
             .contentShape(Rectangle())
+            // The hover wash reaches 4 pt past the row's own edges; the menu opens under the row's.
+            .padding(.horizontal, -4)
         }
         .buttonStyle(.plain)
-        .padding(.horizontal, -4)
         .disabled(row.actions.isEmpty)
-        .background(DarniMenuHost(opener: opener).accessibilityHidden(true))
         .onHover { isHovering = $0 }
         .darniHelp(row.actions.count == 1 ? row.actions[0].title : "\(row.title): \(row.state)")
-        .accessibilityLabel(row.isOn == nil ? "\(row.title), \(row.state)" : row.title)
         .accessibilityValue(row.isOn == nil ? "" : row.state)
         .accessibilityAddTraits(row.isOn == nil ? [] : .isToggle)
         .accessibilityIdentifier(row.isOn == nil ? "site-controls-setting-row" : "site-controls-switch-row")
-    }
-
-    private func click() {
-        if row.actions.count == 1 { return perform(row.actions[0]) }
-        opener.view?.openBelow(Self.menuItems(for: row, perform: perform), label: "\(row.title), \(row.state)")
     }
 }
 
@@ -926,10 +922,11 @@ private struct SiteControlsMoreButton: View {
     let engine: any WebEngine
     let site: SiteControlCenter.Site
     let dismiss: () -> Void
-    @State private var opener = DarniMenuOpener()
 
     var body: some View {
-        Button(action: showMenu) {
+        // The rows are built at the click, so the panel observes none of them.
+        DarniMenuButton(label: SiteControlsMoreMenu.label,
+                        items: { SiteControlsMoreMenu.items(model: model, engine: engine, site: site, dismiss: dismiss) }) {
             Image(systemName: "ellipsis")
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.primary.opacity(0.75))
@@ -938,17 +935,8 @@ private struct SiteControlsMoreButton: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .background(DarniMenuHost(opener: opener).accessibilityHidden(true))
         .darniHelp(SiteControlsMoreMenu.label)
-        .accessibilityLabel(SiteControlsMoreMenu.label)
-        .accessibilityAction(.showMenu, showMenu)
         .accessibilityIdentifier("site-controls-more")
-    }
-
-    /// Built at the click, so the panel observes none of it.
-    private func showMenu() {
-        opener.view?.openBelow(SiteControlsMoreMenu.items(model: model, engine: engine, site: site, dismiss: dismiss),
-                               label: SiteControlsMoreMenu.label)
     }
 }
 

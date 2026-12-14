@@ -125,6 +125,20 @@ final class ChromiumSelfTest {
         fflush(stdout)
     }
 
+    /// A feature this engine does not have: an `ABI-GAP` line, and the run goes on.
+    private func abiGap(_ text: String) {
+        log(ABIGap.prefix + text)
+    }
+
+    /// The same, for a feature that must not ship off (`requiredOnRelease`): a release
+    /// verification run fails here instead of going on (`ABIGap.outcome`).
+    private func abiGap(_ text: String, requiredOnRelease: Bool) throws {
+        switch ABIGap.outcome(text, requiredOnRelease: requiredOnRelease, environment: ProcessInfo.processInfo.environment) {
+        case .log(let line): log(line)
+        case .fail(let why): throw Failure(description: why)
+        }
+    }
+
     private func check(_ condition: Bool, _ message: @autoclosure () -> String) throws {
         guard condition else { throw Failure(description: message()) }
     }
@@ -213,7 +227,7 @@ final class ChromiumSelfTest {
             try check(lead > 0, "the early_window callback did not run before ready")
             log(String(format: "PASS early_window callback ran once, %.0f ms before ready", lead))
         } else {
-            log("ABI-GAP early_window not advertised (ABI minor \(capabilities.abiMinorVersion.map(String.init) ?? "absent") < 45): "
+            abiGap("early_window not advertised (ABI minor \(capabilities.abiMinorVersion.map(String.init) ?? "absent") < 45): "
                 + "the browser window waits for ready")
         }
 
@@ -250,7 +264,7 @@ final class ChromiumSelfTest {
                 log("PASS evaluation on the data: document (main world): document.title = '\(title)'")
             }
         } else {
-            log("ABI-GAP data: URL navigation rejected synchronously: \(dataStatus.rearcName) (engine lacks navigation_extended); using a loopback http fixture instead")
+            abiGap("data: URL navigation rejected synchronously: \(dataStatus.rearcName) (engine lacks navigation_extended); using a loopback http fixture instead")
             try check(dataStatus == ReArcStatus(REARC_INVALID_URL), "unexpected data: URL status \(dataStatus.rearcName)")
         }
 
@@ -324,7 +338,7 @@ final class ChromiumSelfTest {
             log("PASS favicon: icon_ref \(engine.faviconRef ?? "-") -> ReArcFaviconGet \(icon.count)-byte PNG; "
                 + "stale ref -> \(staleStatus.rearcName)")
         } else {
-            log("ABI-GAP favicon not advertised: sidebar rows keep letter tokens on Chromium")
+            abiGap("favicon not advertised: sidebar rows keep letter tokens on Chromium")
         }
         let png = try await engine.captureSnapshot(scope: .visible)
         try check(png.count > 24 && Array(png.prefix(4)) == pngSignature, "viewport snapshot is not a PNG (\(png.count) bytes)")
@@ -413,31 +427,31 @@ final class ChromiumSelfTest {
             if capabilities.scriptEvaluationIdentity {
                 try await identityMismatchCheck(engine: engine, base: base)
             } else {
-                log("ABI-GAP script_evaluation_identity not advertised: results are checked by content generation only")
+                abiGap("script_evaluation_identity not advertised: results are checked by content generation only")
             }
         } else {
-            log("ABI-GAP script_evaluation not advertised: boost editor and element picker stay WebKit-only")
+            abiGap("script_evaluation not advertised: boost editor and element picker stay WebKit-only")
         }
 
         // 11. Page zoom round trip, and the picker's zoom-corrected coordinates.
         if capabilities.pageZoom {
             try await zoomChecks(engine: engine)
         } else {
-            log("ABI-GAP page_zoom not advertised: zoom commands are inert on Chromium")
+            abiGap("page_zoom not advertised: zoom commands are inert on Chromium")
         }
 
         // 12. Isolated-world page messages (boost and editor worlds), never the main world.
         if capabilities.isolatedPageMessages, capabilities.scriptEvaluation {
             try await pageMessageChecks(engine: engine, window: window)
         } else {
-            log("ABI-GAP isolated_page_messages not advertised: the picker uses the native overlay only")
+            abiGap("isolated_page_messages not advertised: the picker uses the native overlay only")
         }
 
         // 12b. Find in page (ABI 1.16) through the shell's find bar model, on the attached tab.
         if capabilities.findInPage {
             try await findInPageChecks(engine: engine, base: base)
         } else {
-            log("ABI-GAP find_in_page not advertised (ABI minor \(capabilities.abiMinorVersion.map(String.init) ?? "absent") < 16): Cmd+F is hidden on Chromium")
+            abiGap("find_in_page not advertised (ABI minor \(capabilities.abiMinorVersion.map(String.init) ?? "absent") < 16): Cmd+F is hidden on Chromium")
         }
 
         // 12c. Downloads (ABI 1.17) into a temporary policy directory, through the tray's controller.
@@ -445,7 +459,7 @@ final class ChromiumSelfTest {
             try await downloadChecks(engine: engine, base: base)
             try await pendingLoadRedirectChecks(engine: engine, base: base)
         } else {
-            log("ABI-GAP downloads not advertised (ABI minor \(capabilities.abiMinorVersion.map(String.init) ?? "absent") < 17): the tray shows WebKit downloads only")
+            abiGap("downloads not advertised (ABI minor \(capabilities.abiMinorVersion.map(String.init) ?? "absent") < 17): the tray shows WebKit downloads only")
         }
 
         // 12c-2. The address before a load commits (security, 2026-12-03).
@@ -458,12 +472,12 @@ final class ChromiumSelfTest {
         if capabilities.printing {
             try await printingChecks(engine: engine, base: base, window: window)
         } else {
-            log("ABI-GAP printing not advertised (ABI minor \(capabilities.abiMinorVersion.map(String.init) ?? "absent") < 28): Print and Export as PDF are hidden on Chromium")
+            abiGap("printing not advertised (ABI minor \(capabilities.abiMinorVersion.map(String.init) ?? "absent") < 28): Print and Export as PDF are hidden on Chromium")
         }
         if capabilities.pageDrops {
             try await pageDropChecks(engine: engine, base: base, window: window)
         } else {
-            log("ABI-GAP page_drops not advertised (ABI minor \(capabilities.abiMinorVersion.map(String.init) ?? "absent") < 29): drops into pages stay aborted")
+            abiGap("page_drops not advertised (ABI minor \(capabilities.abiMinorVersion.map(String.init) ?? "absent") < 29): drops into pages stay aborted")
         }
         engine.load(URL(string: "\(base)/a")!)
         try await wait("page A after the wave 24 page checks") { engine.pageTitle == Self.titleA && !engine.isLoading }
@@ -491,10 +505,10 @@ final class ChromiumSelfTest {
             if capabilities.profileDirectory {
                 try await profileDirectoryChecks()
             } else {
-                log("ABI-GAP profile_directory not advertised: the startup Default directory is not adopted")
+                abiGap("profile_directory not advertised: the startup Default directory is not adopted")
             }
         } else {
-            log("ABI-GAP profiles not advertised: every shell profile shares the startup profile")
+            abiGap("profiles not advertised: every shell profile shares the startup profile")
         }
 
         // 15b. OpenAI's native host behind its switch (security PRE-openai-native-host.md, self-test step).
@@ -654,7 +668,7 @@ final class ChromiumSelfTest {
         // and nothing is written; what is shown is the engine's side, that turning the extension off
         // is heard without a relaunch. Last: the fixture stays off (nothing turns an extension on).
         guard runtime.capabilities.extensionDisable else {
-            return log("ABI-GAP extension_disable not advertised: the OpenAI host's check on an extension change is not exercised")
+            return abiGap("extension_disable not advertised: the OpenAI host's check on an extension change is not exercised")
         }
         let controller = PinnedNativeHostController(host: host, userDataDir: data, mode: .qaOverride, sources: [sources],
                                                     requirement: testRequirement, home: home.path, forbidden: forbidden)
@@ -1127,7 +1141,7 @@ final class ChromiumSelfTest {
     @MainActor
     private func pendingAddressChecks(engine: ChromiumEngine, base: String) async throws {
         guard engine.supportsScriptEvaluation else {
-            log("ABI-GAP script evaluation not advertised: the address before a commit is not checked")
+            abiGap("script evaluation not advertised: the address before a commit is not checked")
             return
         }
         let shown = try XUnwrap(URL(string: "\(base)/a"), "url")
@@ -2049,7 +2063,7 @@ final class ChromiumSelfTest {
         if runtime.capabilities.tabDiscard {
             try await discardChecks(model: model, shown: tabA, shownEngine: engineA, hidden: tabB, hiddenEngine: engineB)
         } else {
-            log("ABI-GAP tab_discard not advertised: Unload Tab drops the engine")
+            abiGap("tab_discard not advertised: Unload Tab drops the engine")
         }
         try await passkeyHiddenTabChecks(model: model, store: store, base: base)
         try await passkeyStaleSheetChecks(model: model, store: store, base: base)
@@ -2072,10 +2086,10 @@ final class ChromiumSelfTest {
                                           path: "/pip-mse")
                 try await privateLiveVideoChecks(model: model, base: base, window: first)
             } else {
-                log("ABI-GAP pip_embedded not advertised (ABI minor < 43): PiP uses Chromium's window and strips have no track state")
+                abiGap("pip_embedded not advertised (ABI minor < 43): PiP uses Chromium's window and strips have no track state")
             }
         } else {
-            log("ABI-GAP picture_in_picture not advertised (ABI minor \(runtime.capabilities.abiMinorVersion.map(String.init) ?? "absent") < 30): Picture in Picture is WebKit-only")
+            abiGap("picture_in_picture not advertised (ABI minor \(runtime.capabilities.abiMinorVersion.map(String.init) ?? "absent") < 30): Picture in Picture is WebKit-only")
         }
         try await codecChecks(model: model, store: store)
         try await prerenderChecks(model: model, store: store)
@@ -2117,7 +2131,7 @@ final class ChromiumSelfTest {
         if runtime.capabilities.htmlFullscreen {
             try await fullscreenChecks(model: model, shell: shell, window: first, tab: tabA, engine: engineA, base: base)
         } else {
-            log("ABI-GAP html_fullscreen not advertised: page fullscreen requests are refused")
+            abiGap("html_fullscreen not advertised: page fullscreen requests are refused")
         }
 
         // Private window: PrivateWindowModel on an off-the-record profile under the
@@ -2648,7 +2662,7 @@ final class ChromiumSelfTest {
     private func tabFreezeChecks(model: BrowserViewModel, store: SidebarStore, base: String) async throws {
         guard runtime.capabilities.tabFreeze, ChromiumTabFreezeCalls.shared != nil else {
             let missing = ChromiumTabFreezeCalls.missingSymbols
-            return log("ABI-GAP \(ChromiumCapabilities.tabFreezeFeature) not advertised"
+            return abiGap("\(ChromiumCapabilities.tabFreezeFeature) not advertised"
                 + (missing.isEmpty ? "" : " (missing \(missing.joined(separator: ", ")))") + ": pages run until they are unloaded")
         }
         let previous = store.selectedTab?.id
@@ -2796,7 +2810,7 @@ final class ChromiumSelfTest {
     @MainActor
     private func tabFreezeNowChecks(model: BrowserViewModel, store: SidebarStore, base: String) async throws {
         guard runtime.capabilities.tabFreezeNow, ChromiumTabFreezeCalls.shared?.freezeNow != nil else {
-            return log("ABI-GAP \(ChromiumCapabilities.tabFreezeNowFeature) not advertised: the person's Sleep waits as tab sleep's rule does")
+            return abiGap("\(ChromiumCapabilities.tabFreezeNowFeature) not advertised: the person's Sleep waits as tab sleep's rule does")
         }
         let previous = store.selectedTab?.id
         let savedDefaults = model.tabUnloadDefaults
@@ -2894,7 +2908,7 @@ final class ChromiumSelfTest {
     @MainActor
     private func nativeMessagingFolderChecks() throws {
         guard let state = ChromiumEngineDiagnostics.nativeMessagingState() else {
-            return log("ABI-GAP \(EngineDiagnostics.nativeMessagingFeature) not advertised: the engine also reads Chromium's "
+            return abiGap("\(EngineDiagnostics.nativeMessagingFeature) not advertised: the engine also reads Chromium's "
                        + "system-wide folder for native messaging hosts")
         }
         guard let userDataDir = runtime.userDataDir else { throw Failure(description: "native messaging folder: the runtime has no engine data folder") }
@@ -2916,7 +2930,7 @@ final class ChromiumSelfTest {
     @MainActor
     private func externalExtensionsFolderChecks() throws {
         guard let state = ChromiumEngineDiagnostics.externalExtensionsState() else {
-            return log("ABI-GAP \(EngineDiagnostics.externalExtensionsFeature) not advertised: the engine also reads Google Chrome's "
+            return abiGap("\(EngineDiagnostics.externalExtensionsFeature) not advertised: the engine also reads Google Chrome's "
                        + "system-wide folder for external extensions")
         }
         guard let userDataDir = runtime.userDataDir else { throw Failure(description: "external extensions folder: the runtime has no engine data folder") }
@@ -2937,7 +2951,7 @@ final class ChromiumSelfTest {
     @MainActor
     private func safeBrowsingTabChecks(model: BrowserViewModel, store: SidebarStore) async throws {
         guard ReArcEngineHasFeature(EngineDiagnostics.safeBrowsingTabStateFeature) else {
-            return log("ABI-GAP \(EngineDiagnostics.safeBrowsingTabStateFeature) not advertised: the engine cannot say which Safe Browsing "
+            return abiGap("\(EngineDiagnostics.safeBrowsingTabStateFeature) not advertised: the engine cannot say which Safe Browsing "
                        + "helpers a tab holds")
         }
         try await withFixtureTab(model, store, title: "Safe Browsing", path: "/a") { _, engine in
@@ -2994,7 +3008,7 @@ final class ChromiumSelfTest {
 
         guard runtime.capabilities.localPasskeys, let calls = ChromiumLocalPasskeyCalls.resolve() else {
             let missing = ChromiumLocalPasskeyCalls.missingSymbols
-            return log("ABI-GAP \(ChromiumCapabilities.localPasskeysFeature) not advertised\(missing.isEmpty ? "" : " (missing \(missing.joined(separator: ", ")))"): "
+            return abiGap("\(ChromiumCapabilities.localPasskeysFeature) not advertised\(missing.isEmpty ? "" : " (missing \(missing.joined(separator: ", ")))"): "
                 + "Settings has no list of this Mac's passkeys")
         }
         let verification = ShippedBuild.isVerificationBundle(infoDictionary: Bundle.main.infoDictionary)
@@ -3039,7 +3053,7 @@ final class ChromiumSelfTest {
     private func websiteDarkModeChecks(model: BrowserViewModel, store: SidebarStore, base: String) async throws {
         guard model.websiteDarkMode.isAvailable else {
             let missing = ChromiumWebsiteDarkModeCalls.missingSymbols
-            return log("ABI-GAP \(ChromiumCapabilities.websiteDarkModeFeature) not advertised\(missing.isEmpty ? "" : " (missing \(missing.joined(separator: ", ")))"): "
+            return abiGap("\(ChromiumCapabilities.websiteDarkModeFeature) not advertised\(missing.isEmpty ? "" : " (missing \(missing.joined(separator: ", ")))"): "
                 + "the dark mode setting is hidden and pages are as before")
         }
         let suite = "rearc-selftest-dark-\(UUID().uuidString)"
@@ -3218,7 +3232,7 @@ final class ChromiumSelfTest {
             log("PASS dark mode sites follow the history: with Clear Browsing Data open, a site without a visit lost its choice "
                 + "and a visited one kept it")
         } else {
-            log("ABI-GAP \(ChromiumCapabilities.historyQueryFeature) not advertised or no settings page: dark mode sites are not checked against the history")
+            abiGap("\(ChromiumCapabilities.historyQueryFeature) not advertised or no settings page: dark mode sites are not checked against the history")
         }
 
         model.closeTab(tab.id)
@@ -3255,7 +3269,7 @@ final class ChromiumSelfTest {
             let missing = ChromiumScreenShareCalls.missingSymbols
             let gap = !runtime.capabilities.screenSharing ? ChromiumCapabilities.displayCaptureFeature
                 : ChromiumCapabilities.displayCaptureHiddenTabFeature
-            return log("ABI-GAP \(gap) not advertised\(missing.isEmpty ? "" : " (missing \(missing.joined(separator: ", ")))"): "
+            return abiGap("\(gap) not advertised\(missing.isEmpty ? "" : " (missing \(missing.joined(separator: ", ")))"): "
                 + "a page's request to share a tab, a window or the screen fails at once")
         }
         let previous = store.selectedTab?.id
@@ -3545,7 +3559,7 @@ final class ChromiumSelfTest {
     @MainActor
     private func passkeyHiddenTabChecks(model: BrowserViewModel, store: SidebarStore, base: String) async throws {
         guard ChromiumPasskeyChannel.calls != nil else {
-            return log("ABI-GAP webauthn_prompts not advertised: a passkey request shows no sheet")
+            return abiGap("webauthn_prompts not advertised: a passkey request shows no sheet")
         }
         // An IP address is no relying party: the page is on localhost.
         let url = URL(string: base.replacingOccurrences(of: "127.0.0.1", with: "localhost") + "/a")!
@@ -4157,9 +4171,8 @@ final class ChromiumSelfTest {
     @MainActor
     private func siteDataChecks(model: BrowserViewModel, engine: ChromiumEngine, site: SiteControlCenter.Site, base: String) async throws {
         guard ChromiumSiteDataChannel.isUsable else {
-            let missing = ChromiumSiteDataCalls.missingSymbols
-            return log("ABI-GAP \(ChromiumCapabilities.siteDataFeature) not advertised\(missing.isEmpty ? "" : " (missing \(missing.joined(separator: ", ")))"): "
-                + "Clear Cache and Clear Cookies are listed off, and Secure shows no certificate")
+            // A release's engine has the calls since Chromium 160: without them the two rows ship greyed out again.
+            return try abiGap(SiteDataReleaseRule.gap(missingSymbols: ChromiumSiteDataCalls.missingSymbols), requiredOnRelease: true)
         }
         let cookie = "darni_selftest_clear"
         func page(_ script: String) async -> String { ((try? await engine.evaluate(script, in: .page)) as? String) ?? "" }
@@ -4692,7 +4705,7 @@ final class ChromiumSelfTest {
             }
             log("PASS daily WebUI committed (webui_daily_pages): \(committed.joined(separator: ", "))")
         } else {
-            log("ABI-GAP webui_daily_pages not advertised: History, Downloads, Passwords and Extensions stay hidden")
+            abiGap("webui_daily_pages not advertised: History, Downloads, Passwords and Extensions stay hidden")
         }
 
         var rejected: [String] = []
@@ -4960,28 +4973,28 @@ extension ChromiumSelfTest {
         if capabilities.fileChooser {
             try await fileInputChecks(engine: engine, base: base, window: window)
         } else {
-            log("ABI-GAP file_chooser not advertised (ABI minor \(minor) < 19): file inputs are cancelled")
+            abiGap("file_chooser not advertised (ABI minor \(minor) < 19): file inputs are cancelled")
         }
         if capabilities.contextMenu {
             try await contextMenuChecks(engine: engine, base: base, window: window)
         } else {
-            log("ABI-GAP context_menu not advertised (ABI minor \(minor) < 21): no page menu on Chromium")
+            abiGap("context_menu not advertised (ABI minor \(minor) < 21): no page menu on Chromium")
         }
         if capabilities.passwordPrompts {
             try await passwordChecks(engine: engine, base: base, window: window)
         } else {
-            log("ABI-GAP password_prompts not advertised (ABI minor \(minor) < 22): no save-password offers")
+            abiGap("password_prompts not advertised (ABI minor \(minor) < 22): no save-password offers")
         }
         if capabilities.javascriptDialogs {
             try await beforeUnloadChecks(engine: engine, base: base, window: window)
             try await dialogChecks(engine: engine, base: base, window: window)
         } else {
-            log("ABI-GAP javascript_dialogs not advertised (ABI minor \(minor) < 18): pages get Chromium's no-host cancel")
+            abiGap("javascript_dialogs not advertised (ABI minor \(minor) < 18): pages get Chromium's no-host cancel")
         }
         if capabilities.permissionPrompts {
             try await permissionChecks(engine: engine, base: base)
         } else {
-            log("ABI-GAP permission_prompts not advertised (ABI minor \(minor) < 20): requests are dismissed")
+            abiGap("permission_prompts not advertised (ABI minor \(minor) < 20): requests are dismissed")
         }
         engine.load(URL(string: "\(base)/a")!)
         try await wait("page A after the prompt channels") { engine.pageTitle == Self.titleA && !engine.isLoading }
@@ -6135,7 +6148,7 @@ extension ChromiumSelfTest {
             if engine.pageTitle == "prerender-activated" {
                 log("PASS prerender: a speculation rule prerendered /prerender-to and the link click activated it; renderer alive")
             } else {
-                log("ABI-GAP prerender: not prerendered (ReArcTabDelegate keeps IsPrerender2Supported's default, unsupported); the target loaded normally, renderer fine")
+                abiGap("prerender: not prerendered (ReArcTabDelegate keeps IsPrerender2Supported's default, unsupported); the target loaded normally, renderer fine")
             }
         }
     }
@@ -6161,7 +6174,7 @@ extension ChromiumSelfTest {
     private func readerViewChecks(model: BrowserViewModel, store: SidebarStore) async throws {
         typealias Fixture = SelfTestReaderFixture
         guard runtime.capabilities.scriptEvaluation else {
-            log("ABI-GAP script_evaluation not advertised: the reader view has no button and its menu item is off")
+            abiGap("script_evaluation not advertised: the reader view has no button and its menu item is off")
             return
         }
         @MainActor func readerText(_ tab: Tab) async throws -> (text: String, names: Set<String>) {
@@ -6499,7 +6512,7 @@ extension ChromiumSelfTest {
 
             // 2. A blocked host stays blocked, with the built-in blocker.
             guard model.contentBlocking.isAvailable, model.contentBlocking.bundle != nil else {
-                log("ABI-GAP reader lazy pictures: no built-in blocking on this engine, so a blocked host is not checked here")
+                abiGap("reader lazy pictures: no built-in blocking on this engine, so a blocked host is not checked here")
                 return
             }
             let profileID = model.profileID(for: tab)
@@ -6593,7 +6606,7 @@ extension ChromiumSelfTest {
     @MainActor
     private func contentBlockingChecks(model: BrowserViewModel, store: SidebarStore) async throws {
         guard model.contentBlocking.isAvailable else {
-            log("ABI-GAP content_blocking not advertised (ABI minor \(runtime.capabilities.abiMinorVersion.map(String.init) ?? "absent") < 66): "
+            abiGap("content_blocking not advertised (ABI minor \(runtime.capabilities.abiMinorVersion.map(String.init) ?? "absent") < 66): "
                 + "Block ads and trackers is hidden in Settings and the site controls, and no install is offered it")
             try check(!model.contentBlocking.showsOffer, "the blocking offer is up without an engine that can block")
             try check(model.contentBlocking.bundle == nil, "a blocklist bundle was loaded without an engine that can block")
@@ -6779,7 +6792,7 @@ extension ChromiumSelfTest {
         // Without blocking the gap is already logged (contentBlockingChecks).
         guard model.contentBlocking.isAvailable else { return }
         guard model.contentBlocking.blockedHosts != nil, let call = ChromiumBlockedHostsCall.resolve() else {
-            log("ABI-GAP content_blocking_hosts not advertised (ABI minor \(runtime.capabilities.abiMinorVersion.map(String.init) ?? "absent") < 69): "
+            abiGap("content_blocking_hosts not advertised (ABI minor \(runtime.capabilities.abiMinorVersion.map(String.init) ?? "absent") < 69): "
                 + "the site controls row shows how many requests were blocked and cannot list their sites")
             return
         }
@@ -7052,7 +7065,7 @@ extension ChromiumSelfTest {
     @MainActor
     private func hostSitesChecks() throws {
         guard runtime.capabilities.hostSites, let names = SiteNames.shared else {
-            log("ABI-GAP host_sites not advertised (ABI minor \(runtime.capabilities.abiMinorVersion.map(String.init) ?? "absent") < 69): "
+            abiGap("host_sites not advertised (ABI minor \(runtime.capabilities.abiMinorVersion.map(String.init) ?? "absent") < 69): "
                 + "the shell names a site by its own rules (the page's exact host for a blocking exception, its guess elsewhere)")
             return
         }
@@ -7825,7 +7838,7 @@ extension ChromiumSelfTest {
         } else {
             let browser = manager.rows.dropFirst().first
             try check(browser?.text(for: .network) == "–", "Network without task_manager shows \(browser?.text(for: .network) ?? "nil")")
-            log("ABI-GAP task_manager not advertised (ABI minor \(runtime.capabilities.abiMinorVersion.map(String.init) ?? "absent") < 65): "
+            abiGap("task_manager not advertised (ABI minor \(runtime.capabilities.abiMinorVersion.map(String.init) ?? "absent") < 65): "
                 + "the Task Manager's Network column shows –, a tab is listed in every process with one of its frames, "
                 + "and extensions and the spare renderer have no names")
         }
@@ -8215,7 +8228,7 @@ extension ChromiumSelfTest {
             if engine.pageTitle == "codecs-err:no-mp4-recorder" {
                 let release = ShippedBuild.isRelease(infoDictionary: Bundle.main.infoDictionary)
                 try check(!release, "release engine has no H.264 MediaRecorder (proprietary codecs off?)")
-                log("ABI-GAP codecs: this engine records no H.264 MP4 (built without proprietary codecs)")
+                abiGap("codecs: this engine records no H.264 MP4 (built without proprietary codecs)")
                 return
             }
             let json = (try? await engine.evaluate("JSON.stringify(window.codecs)", in: .page)) as? String ?? "{}"
@@ -8901,7 +8914,7 @@ extension ChromiumSelfTest {
     @MainActor
     fileprivate func leakDetectionChecks() throws {
         guard runtime.capabilities.passwordLeakDetection else {
-            log("ABI-GAP password_leak_detection not advertised (ABI minor \(minorText) < 35): no Check Passwords for Leaks toggle")
+            abiGap("password_leak_detection not advertised (ABI minor \(minorText) < 35): no Check Passwords for Leaks toggle")
             return
         }
         let profile = runtime.defaultProfileID
@@ -9207,7 +9220,7 @@ extension ChromiumSelfTest {
     private func devToolsChecks(model: BrowserViewModel, store: SidebarStore, shell: ChromiumShell, tab: Tab,
                                 engine: ChromiumEngine, base: String, window: NSWindow) async throws {
         guard runtime.capabilities.devTools else {
-            log("ABI-GAP devtools not advertised (ABI minor \(minorText) < 40): Inspect and ⌥⌘I stay off")
+            abiGap("devtools not advertised (ABI minor \(minorText) < 40): Inspect and ⌥⌘I stay off")
             return
         }
         let viewMenu = NSApp.mainMenu?.items.first { $0.title == "View" }?.submenu
@@ -9274,7 +9287,7 @@ extension ChromiumSelfTest {
     @MainActor
     private func clientCertificateChecks(model: BrowserViewModel, store: SidebarStore) async throws {
         guard runtime.capabilities.clientCertificates else {
-            log("ABI-GAP client_certificates not advertised (ABI minor \(minorText) < 41): sites asking for one fail")
+            abiGap("client_certificates not advertised (ABI minor \(minorText) < 41): sites asking for one fail")
             return
         }
         guard let mtls = SelfTestMutualTLS.shared else {
@@ -9352,7 +9365,7 @@ extension ChromiumSelfTest {
     private func extensionChecks(model: BrowserViewModel, store: SidebarStore, shell: ChromiumShell, tab: Tab, engine: ChromiumEngine) async throws {
         let capabilities = runtime.capabilities
         guard capabilities.extensionActions, let host = shell.extensionHost else {
-            log("ABI-GAP extension_actions not advertised (ABI minor \(minorText) < 33): no extensions toolbar on Chromium")
+            abiGap("extension_actions not advertised (ABI minor \(minorText) < 33): no extensions toolbar on Chromium")
             return
         }
         let controller = model.extensions
@@ -9425,7 +9438,7 @@ extension ChromiumSelfTest {
 
         // tabs.create from the click fixture, through the host's tab request (ABI 1.36).
         guard capabilities.extensionWindows else {
-            log("ABI-GAP extension_windows not advertised (ABI minor \(minorText) < 36): extension tabs.create fails")
+            abiGap("extension_windows not advertised (ABI minor \(minorText) < 36): extension tabs.create fails")
             controller.togglePin(popupAction.id)
             return
         }
@@ -10050,7 +10063,7 @@ extension ChromiumSelfTest {
     private func privateWindowExtensionChecks(model: BrowserViewModel, store: SidebarStore, shell: ChromiumShell, tab: Tab,
                                               engine: ChromiumEngine, base: String) async throws {
         guard runtime.capabilities.extensionActions, runtime.capabilities.profileOffTheRecord, let host = shell.extensionHost else {
-            log("ABI-GAP extension_actions or profile_off_the_record not advertised: no extensions in a private window")
+            abiGap("extension_actions or profile_off_the_record not advertised: no extensions in a private window")
             return
         }
         let controller = model.extensions
@@ -10332,7 +10345,7 @@ extension ChromiumSelfTest {
                                       engine: ChromiumEngine, base: String) async throws {
         let capabilities = runtime.capabilities
         guard capabilities.extensionActions, capabilities.extensionWindows, capabilities.profiles, let host = shell.extensionHost else {
-            log("ABI-GAP extension_windows or profiles not advertised (ABI minor \(minorText)): extensions in two profiles are not exercised")
+            abiGap("extension_windows or profiles not advertised (ABI minor \(minorText)): extensions in two profiles are not exercised")
             return
         }
         let controller = model.extensions
@@ -10436,17 +10449,17 @@ extension ChromiumSelfTest {
         if runtime.capabilities.debuggerSessions {
             try await debuggerMarkerChecks(model: model, store: store, tab: tab, engine: engine, base: base)
         } else {
-            log("ABI-GAP debugger_sessions not advertised: nothing marks a tab an extension debugs (DB-01)")
+            abiGap("debugger_sessions not advertised: nothing marks a tab an extension debugs (DB-01)")
         }
         if runtime.capabilities.extensionTabGroupsHost {
             try await extensionTabGroupChecks(model: model, store: store, tab: tab, engine: engine)
         } else {
-            log("ABI-GAP extension_tab_groups_host not advertised: an extension's tab group is not shown (tab/116)")
+            abiGap("extension_tab_groups_host not advertised: an extension's tab group is not shown (tab/116)")
         }
         if runtime.capabilities.extensionTabGroupAsk {
             try await extensionTabGroupAskChecks(model: model, store: store, shell: shell, tab: tab, engine: engine, base: base)
         } else {
-            log("ABI-GAP extension_tab_group_ask not advertised: an extension's tabs.group on a pane of a split or on a pinned tab is not "
+            abiGap("extension_tab_group_ask not advertised: an extension's tabs.group on a pane of a split or on a pinned tab is not "
                 + "refused at the API; the sidebar refuses to show it (tab/122)")
         }
         try await extensionTabsRemoveChecks(model: model, store: store, tab: tab, engine: engine, base: base)
@@ -10876,7 +10889,7 @@ extension ChromiumSelfTest {
             model.closePrivateWindow(privateWindow)
             try await showMainTab("after step 2")
         } else {
-            log("ABI-GAP extension_current_window_incognito not advertised: an extension's tabs.remove on a private tab is not checked")
+            abiGap("extension_current_window_incognito not advertised: an extension's tabs.remove on a private tab is not checked")
         }
 
         // 3. A Today tab whose page closes itself.
@@ -11118,7 +11131,7 @@ extension ChromiumSelfTest {
             }
             log("PASS debugger marker (5b): Stop ends the private tab's session and its mark goes")
         } else {
-            log("ABI-GAP extension_current_window_incognito not advertised: the private window's debugger mark is not checked")
+            abiGap("extension_current_window_incognito not advertised: the private window's debugger mark is not checked")
         }
 
         // 6. Turn Off (tab/115), last: the fixture attaches again (it was stopped before), the strip
@@ -11142,7 +11155,7 @@ extension ChromiumSelfTest {
             }
             log("PASS debugger marker (6): Turn Off disables the extension in the session's profile; its session ends and its action leaves the toolbar")
         } else {
-            log("ABI-GAP extension_disable not advertised: Turn Off opens the extension's page (tab/115)")
+            abiGap("extension_disable not advertised: Turn Off opens the extension's page (tab/115)")
         }
     }
 
@@ -11316,7 +11329,7 @@ extension ChromiumSelfTest {
     @MainActor
     private func autofillChecks(model: BrowserViewModel, store: SidebarStore, tab: Tab, engine: ChromiumEngine, base: String, window: NSWindow) async throws {
         guard runtime.capabilities.autofillSuggestions else {
-            log("ABI-GAP autofill_suggestions not advertised (ABI minor \(minorText) < 34): no suggestions UI on Chromium")
+            abiGap("autofill_suggestions not advertised (ABI minor \(minorText) < 34): no suggestions UI on Chromium")
             return
         }
         let unknown = runtime.acceptAutofill(UInt64.max, index: 0)
@@ -11387,7 +11400,7 @@ extension ChromiumSelfTest {
     @MainActor
     private func addressSaveChecks(model: BrowserViewModel, tab: Tab, engine: ChromiumEngine, base: String, window: NSWindow) async throws {
         guard runtime.capabilities.autofillSavePrompts else {
-            log("ABI-GAP autofill_save_prompts not advertised (ABI minor \(minorText) < 37): no card or address save offers")
+            abiGap("autofill_save_prompts not advertised (ABI minor \(minorText) < 37): no card or address save offers")
             return
         }
         let unknown = runtime.respondAutofillSave(UInt64.max, .ignore)
@@ -11742,7 +11755,7 @@ extension ChromiumSelfTest {
     private func linkOpenChecks(model: BrowserViewModel, store: SidebarStore, tab: Tab, engine: ChromiumEngine, base: String,
                                 window: NSWindow) async throws {
         guard runtime.capabilities.linkOpenRequests else {
-            log("ABI-GAP link_open_requests not advertised (ABI minor \(minorText) < 39): ⌘-click on ordinary links opens nothing")
+            abiGap("link_open_requests not advertised (ABI minor \(minorText) < 39): ⌘-click on ordinary links opens nothing")
             return
         }
         let unknown = runtime.respondLinkOpen(UInt64.max, tab: 0)
@@ -11917,7 +11930,7 @@ extension ChromiumSelfTest {
     @MainActor
     private func httpAuthChecks(model: BrowserViewModel, tab: Tab, engine: ChromiumEngine, base: String) async throws {
         guard runtime.capabilities.httpAuth else {
-            log("ABI-GAP http_auth not advertised (ABI minor \(minorText) < 38): sign-in challenges are cancelled")
+            abiGap("http_auth not advertised (ABI minor \(minorText) < 38): sign-in challenges are cancelled")
             return
         }
         let unknown = runtime.respondHTTPAuth(UInt64.max, credentials: nil)
@@ -12089,7 +12102,7 @@ extension ChromiumSelfTest {
 
         guard runtime.capabilities.searchEngines else {
             try check(model.searchEngineSettings == nil, "a search engine list without search_engines")
-            log("ABI-GAP search_engines not advertised: Settings › Profiles has no search engine pop-up")
+            abiGap("search_engines not advertised: Settings › Profiles has no search engine pop-up")
             return
         }
         try check(model.searchEngineSettings is ChromiumSearchEngineSettings,
@@ -12265,7 +12278,7 @@ extension ChromiumSelfTest {
     private func shortcutChecks(model: BrowserViewModel, store: SidebarStore, tab: Tab, engine: ChromiumEngine, base: String,
                                 window: NSWindow) async throws {
         guard runtime.capabilities.keyEquivalentEvents else {
-            log("ABI-GAP key_equivalent_events not advertised (ABI minor \(runtime.capabilities.abiMinorVersion.map(String.init) ?? "absent") < 42): "
+            abiGap("key_equivalent_events not advertised (ABI minor \(runtime.capabilities.abiMinorVersion.map(String.init) ?? "absent") < 42): "
                 + "only Arc-wins shortcuts work while a page has focus")
             return
         }
@@ -12648,7 +12661,7 @@ extension ChromiumSelfTest {
     private func shownTabKeyboardChecks(model: BrowserViewModel, store: SidebarStore, shell: ChromiumShell, tab: Tab, engine: ChromiumEngine,
                                         base: String, window: NSWindow) async throws {
         guard runtime.capabilities.keyEquivalentEvents else {
-            log("ABI-GAP key_equivalent_events not advertised: the shown tab's keyboard is not checked")
+            abiGap("key_equivalent_events not advertised: the shown tab's keyboard is not checked")
             return
         }
         let delivery: KeyDelivery = await bringToFront(window, for: "the shown tab's keyboard") ? .appKit : .direct
