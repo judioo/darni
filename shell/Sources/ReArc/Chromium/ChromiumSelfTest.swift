@@ -4040,8 +4040,13 @@ final class ChromiumSelfTest {
     private func siteDataChecks(model: BrowserViewModel, engine: ChromiumEngine, site: SiteControlCenter.Site, base: String) async throws {
         guard ChromiumSiteDataChannel.isUsable else {
             let missing = ChromiumSiteDataCalls.missingSymbols
-            return log("ABI-GAP \(ChromiumCapabilities.siteDataFeature) not advertised\(missing.isEmpty ? "" : " (missing \(missing.joined(separator: ", ")))"): "
-                + "Clear Cache and Clear Cookies are listed off, and Secure shows no certificate")
+            let gap = "\(ChromiumCapabilities.siteDataFeature) not advertised\(missing.isEmpty ? "" : " (missing \(missing.joined(separator: ", ")))"): "
+                + "Clear Cache and Clear Cookies are listed off, and Secure shows no certificate"
+            // A release's engine has the calls since Chromium 160: without them the two rows ship greyed out again.
+            if SiteDataReleaseRule.isRequired(environment: ProcessInfo.processInfo.environment) {
+                throw Failure(description: "site data: a release engine must clear one site's data (ABI 1.\(SiteDataReleaseRule.firstABIMinor)): \(gap)")
+            }
+            return log("ABI-GAP \(gap)")
         }
         let cookie = "darni_selftest_clear"
         func page(_ script: String) async -> String { ((try? await engine.evaluate(script, in: .page)) as? String) ?? "" }
