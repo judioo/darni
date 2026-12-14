@@ -494,8 +494,16 @@ if [[ $VERIFY == 1 ]]; then
   # Step 15b's fixture host, built and signed here and not by Darni (whose files are quarantined,
   # so Gatekeeper would ask a person). The self-test gets only its folder; it reads the cdhash
   # from the file itself (security MERGE-openai-native-host.md).
-  IFS=$'\t' read -r FIXTURE_HOME FIXTURE_CDHASH < <("$LIVE_SHELL/scripts/release/selftest-openai-host.sh" "$RUN_DIR/fixture") \
+  # Its output is captured, not read through a process substitution (`< <(…)`): that child ends
+  # by itself some time after its line is read, and its end can interrupt one of this script's
+  # next writes to a pipe ("echo: write error: Interrupted system call", status 1 under set -e,
+  # seen once on 2026-12-14 on the echo below). With `$(…)` the shell has waited for the child
+  # before it goes on, and the child's own status counts as well.
+  fixture="$("$LIVE_SHELL/scripts/release/selftest-openai-host.sh" "$RUN_DIR/fixture")" \
     || die "the self-test's OpenAI host fixture did not build (scripts/release/selftest-openai-host.sh)"
+  IFS=$'\t' read -r FIXTURE_HOME FIXTURE_CDHASH <<<"$fixture"
+  [[ -n $FIXTURE_HOME && -n $FIXTURE_CDHASH ]] \
+    || die "the self-test's OpenAI host fixture printed no home folder and cdhash (scripts/release/selftest-openai-host.sh)"
   echo "==> self-test fixture host: cdhash $FIXTURE_CDHASH"
   screen_check "self-test"
   # --private-return-loop N: the step N times, said to the self-test by its own flag; no flag for one time.
