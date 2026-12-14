@@ -156,6 +156,7 @@ cat > "$app/MacOS/ReArc" <<'APP'
 ''' + NOTE.format(what="selftest") + '''[[ -z ${STUB_SELFTEST_WRITES:-} ]] || echo "a line" >> "$STUB_SELFTEST_WRITES"
 [[ -z ${STUB_SELFTEST_RAISES:-} ]] || python3 -I "$STUB_ADD_WINDOW" "$DARNI_WINDOW_LIST_FILE" "$STUB_SELFTEST_RAISES"
 echo "selftest-arguments $*" >> "$STUB_CALLS"
+echo "selftest-environment ${REARC_SELFTEST_OPENAI_HOST_HOME:-}" >> "$STUB_CALLS"
 for word in "$@"; do [[ $word != --rearc-launch-probe=* ]] || echo "ready=1" > "${word#*=}"; done
 [[ -z ${STUB_SELFTEST_SAYS:-} ]] || echo "[selftest  1.00s] $STUB_SELFTEST_SAYS"
 echo "[selftest] passed"
@@ -195,7 +196,13 @@ class ReleaseTests(Wiring):
              '[[ -z ${STUB_LAUNCH_RAISES:-} ]] || python3 -I "$STUB_ADD_WINDOW" "$DARNI_WINDOW_LIST_FILE" "$STUB_LAUNCH_RAISES"\n'
              '[[ -z ${STUB_LAUNCH_FAILS:-} ]] || exit 1\n')
         # The self-test's fixture host (release/selftest-openai-host.sh): "<home folder><TAB><cdhash>".
-        stub(self.scripts / "release" / "selftest-openai-host.sh", "fixture-host", 'printf "%s\\t%s\\n" "$1/home" "0000000000000000000000000000000000000000"\n')
+        # STUB_FIXTURE_LINGERS: it goes on for that long after its line (its output closed), then
+        # notes its end. STUB_FIXTURE_SAYS: another line. STUB_FIXTURE_FAILS: its status.
+        stub(self.scripts / "release" / "selftest-openai-host.sh", "fixture-host",
+             'if [[ -n ${STUB_FIXTURE_SAYS+set} ]]; then printf "%s" "$STUB_FIXTURE_SAYS"\n'
+             'else printf "%s\\t%s\\n" "$1/home" "0000000000000000000000000000000000000000"; fi\n'
+             'if [[ -n ${STUB_FIXTURE_LINGERS:-} ]]; then exec >&-; sleep "$STUB_FIXTURE_LINGERS"; echo "fixture-host-ended" >> "$STUB_CALLS"; fi\n'
+             'exit "${STUB_FIXTURE_FAILS:-0}"\n')
         # The keychain access group gate of the bundle as it ships (python3 -I, so a Python stub).
         (self.scripts / "release" / "check-keychain-groups.py").write_text(
             "import sys\nsys.argv[1:] = ['keychain-groups-' + sys.argv[1]]\n" + FAKE_PERF.replace("import os, sys\n", "import os\n"))
@@ -334,6 +341,41 @@ class ReleaseTests(Wiring):
         log = (self.dist / "prompt-window-watch.log").read_text()
         self.assertIn("[qa launch probe] prompt windows: first look: 5 window(s)", log)
         self.assertIn("[qa launch probe] prompt windows: PASS", log)
+
+    # The self-test's fixture host: built by a script whose output release.sh captures.
+
+    def test_the_fixture_script_has_ended_before_the_release_goes_on(self):
+        # Read through a process substitution, its line was enough to go on, and its end came at
+        # any moment after: among the next echoes, where it can interrupt a write to a pipe
+        # ("echo: write error: Interrupted system call", 2026-12-14).
+        result = self.release(STUB_FIXTURE_LINGERS="1.5")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        calls = [line.split(" ", 1)[0] for line in self.seen()]
+        self.assertIn("fixture-host-ended", calls)
+        self.assertLess(calls.index("fixture-host-ended"), calls.index("selftest"), "the self-test started while the script was still running")
+        self.assertIn("==> self-test fixture host: cdhash 0000000000000000000000000000000000000000", result.stdout)
+        home = next(line for line in self.seen_by("selftest-environment"))
+        self.assertTrue(home.endswith("/fixture/home"), home)
+
+    def test_release_sh_reads_no_process_substitution(self):
+        code = [line for line in (SCRIPTS / "release.sh").read_text().splitlines() if not line.lstrip().startswith("#")]
+        self.assertEqual([line.strip() for line in code if "<(" in line or ">(" in line], [],
+                         "a child that ends by itself can interrupt a later write of the script")
+
+    def test_a_fixture_script_that_fails_stops_the_release_whatever_it_printed(self):
+        for env in [{"STUB_FIXTURE_FAILS": "1"}, {"STUB_FIXTURE_FAILS": "3", "STUB_FIXTURE_SAYS": ""}]:
+            result = self.release(**env)
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn("the self-test's OpenAI host fixture did not build", result.stderr)
+            self.assertEqual(self.seen_by("selftest"), [], "the self-test never started")
+            self.assertFalse(self.lock.exists())
+
+    def test_a_fixture_script_that_prints_no_home_and_cdhash_stops_the_release(self):
+        for says in ["", "\n", "/only/a/home\n", "/a/home\t\n"]:
+            result = self.release(STUB_FIXTURE_SAYS=says)
+            self.assertEqual(result.returncode, 1, f"{says!r}: {result.stdout + result.stderr}")
+            self.assertIn("printed no home folder and cdhash", result.stderr)
+            self.assertEqual(self.seen_by("selftest"), [])
 
     def test_a_self_test_start_without_its_mode_is_refused(self):
         script = self.scripts / "release.sh"
