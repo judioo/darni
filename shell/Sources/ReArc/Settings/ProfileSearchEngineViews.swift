@@ -76,7 +76,7 @@ struct ProfileSearchEngineGroup: View {
 struct DownloadLocationRow: View {
     let downloads: DownloadsController
 
-    static let label = "Download location"
+    static let label = DownloadLocationMenu.label
 
     var body: some View {
         DownloadLocationRowContent(folderName: DownloadLocationText.folderName(downloads.directory),
@@ -101,28 +101,15 @@ struct DownloadLocationRowContent: View {
     /// location" still has its 112 pt in the 341 pt box.
     static let titleMaxWidth: CGFloat = 104
 
-    /// The pop-up's rows as a Darni menu's (`DownloadLocationMenu`).
-    static func items(folderName: String, asks: Bool, canAsk: Bool, choose: @escaping (DownloadLocationChoice) -> Void) -> [DarniMenuItem] {
-        var items: [DarniMenuItem] = []
-        for row in DownloadLocationMenu.rows(folderName: folderName, asks: asks, canAsk: canAsk) {
-            if row.startsGroup { items.append(.separator) }
-            let systemImage: String? = row.choice == .folder ? "folder" : nil
-            items.append(DarniMenuItem(row.title, systemImage: systemImage, isEnabled: row.isEnabled, isChecked: row.isChecked,
-                                       help: row.isEnabled ? nil : "This engine cannot ask where to save a download") {
-                choose(row.choice)
-            })
-        }
-        return items
-    }
-
     var body: some View {
         let title = DownloadLocationMenu.buttonTitle(folderName: folderName, asks: asks, canAsk: canAsk)
         SettingsLabeledRow(label: DownloadLocationRow.label, detail: Self.detail) {
             // Darni's own menu under Darni's own button, never a stock pop-up. Its rows are more than
             // choices (Other…, the folder's icon, why Ask is off), so it is the menu button with the
-            // rows above, in a Settings pop-up's face: the keys and the look are written once.
+            // model's rows (`DownloadLocationMenu`, the downloads tray's too), in a Settings pop-up's
+            // face: the keys and the look are written once.
             DarniMenuButton(label: DownloadLocationRow.label, items: {
-                Self.items(folderName: folderName, asks: asks, canAsk: canAsk, choose: choose)
+                DownloadLocationMenu.items(folderName: folderName, asks: asks, canAsk: canAsk, choose: choose)
             }) {
                 SettingsPopUpLabel(title: title, titleMaxWidth: Self.titleMaxWidth)
             }
