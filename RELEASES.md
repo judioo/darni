@@ -24,6 +24,64 @@ that adds the entry, so write it as the last commit before the release, with
 Merged since the last release and not yet in a build. The next release's entry takes these
 lines and this section starts empty again.
 
+## Darni 2026.1215.2699 — 2026-12-15
+
+**New**
+- A download now shows that it started: its file icon drops into the Library button at the
+  sidebar's bottom left, and a ring runs round that button while it downloads. The list of recent
+  downloads over that button sits on a solid panel. Settings › Profiles › Download location has Ask
+  every time, for a save panel before each download. If the same file starts again within a few
+  seconds, a toast says another copy is downloading.
+
+**Changed**
+- A tab you haven't looked at for a while now goes to sleep even if its page didn't want to. If a
+  page asks you to confirm leaving it, it stays awake. Otherwise, when you come back, the tab
+  reloads: anything you'd typed into it without saving, and its back and forward history, is gone.
+  Set Unload tabs to Never, or choose Keep on a tab, to stop this. Darni now gives the memory of
+  those tabs back, and the Task Manager names a tab that is kept awake and why.
+- Sheets have Darni's buttons. Edit Space, Create and Edit Profile, the Legacy Boost editor, the
+  extensions-to-install list, Content blocking's Advanced, Passkeys on This Mac, Add an Assistant
+  and New Boost drew the system's push buttons; they now draw the buttons of Darni's own prompts.
+  Return and Escape do what they did, and Return in a text box inside a sheet is a new line, never
+  the sheet's Save or Done. A space's Profile is a Darni pop-up, and the Library's capture tiles
+  and camera open Darni menus.
+- A link meant for another app is no longer searched for by accident. If you type or paste a
+  FaceTime, Skype, calendar, map or magnet link, or any other app's own address (such as
+  `facetime:+15550100`), the first row of the command bar says Darni doesn't open it, and Return
+  does nothing. Nothing is sent to your search engine, and nothing is sent for suggestions as you
+  type. The search for that text is the row below, if you want it.
+- Darni's engine is Chromium 160 (160.0.8195.20), as in the last release.
+
+**Privacy**
+- Downloads from a private window were also listed in your other windows, and stayed in Darni's
+  downloads list after the private window closed. They no longer do: a private window's downloads
+  are shown only in that window and forgotten when it closes. Downloads from private windows before
+  this version may still be in the list. Remove them with Clear in the Downloads list. The files
+  themselves stay wherever they were saved.
+- Chromium's search-engine preconnect is switched off in Darni's engine. Chromium can open a
+  connection to your default search engine a few seconds after it starts, and keep one open while
+  you browse, so that a first search is a little faster. No search goes over it, but the
+  connection itself shows the search engine your network address and that the browser is open. In
+  our tests Darni's own tabs did not set it off, and Chrome's own kind of tab did, so it is now off
+  outright: the first connection to your search engine is the one your search makes.
+
+**Fixed**
+- Closing a tab no longer loads the tab below it. Darni shows the nearest tab that's already open,
+  or an empty window.
+- In a Little Darni window, Copy Link (⇧⌘C) copies that window's page, not the main window's.
+- The card that shows a capture has Darni's buttons. After Capture Full Page, Capture Visible Area
+  or Capture in Portrait Mode, and when you open a capture in the Library, Copy, Add to Easel and
+  Delete are now Darni's own buttons, and Add to Easel opens a Darni menu of your Easels.
+- Clear Cache and Clear Cookies in a site's menu work. They have since 2026.1213.2565, but older
+  builds showed them greyed out. Clear Cookies signs you out of that site and clears only that
+  site's cookies. In a private window, it clears only that window's cookies for the site.
+
+**Known issues**
+- As in the last two releases, for anyone updating from Darni 2026.1208.2501 or older: going back
+  from this build to one of those older builds erases saved autofill addresses, payment cards, form
+  entries and custom search engines. Builds before Chromium 160 can't read its copy of them. Your
+  passwords, history, bookmarks, cookies and tabs are kept.
+
 ## Darni 2026.1214.2606 — 2026-12-14
 
 **New**
