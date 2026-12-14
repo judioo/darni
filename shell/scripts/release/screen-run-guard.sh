@@ -39,8 +39,13 @@
 #   (security MERGE-eae75a852..4dbef5db2-pt-01-prompt-window-guard.md, addendum 2 (a)): attempt
 #   N runs with SCREEN_RUN_PROMPT_OWN_APPS=DIR/attempt-N.prompt-own-apps, release.sh hands that
 #   file to its upgrade checks, and upgrade-bundles.sh writes the path of each copy it makes
-#   there, one a line. The guard takes a line only when it is a folder of the shape that script
-#   makes (…/previous-app-<build>/<name>.app); any other line is logged and ignored. A prompt
+#   there, one a line. The guard takes a line only when, with every link in it followed, it is
+#   a folder of the shape that script makes (<work folder>/previous-app-<build>/<name>.app)
+#   inside the attempt's own folder for the upgrade checks: a new folder the guard makes for each
+#   attempt (SCREEN_RUN_UPGRADE_TMP), which release.sh gives its upgrade checks as their
+#   temporary folder. So a line whose previous-app-<build> folder is a link to /Applications
+#   excuses nothing (security's review of f22140812..7b9335b30). Any other line is logged and
+#   ignored. The guard removes that folder when the attempt has ended. A prompt
 #   owner's window is never excused. A step that writes no look is not watched this way; its own
 #   looks still are taken (qa_start_guard starts no copy without one).
 #   Read-only: the watch reads the window list and the process list.
@@ -185,19 +190,25 @@ input_seen() {
   fi
 }
 
-# The copies of the previous release the step named ($1 = its list, one path a line), as the
-# watch's options: `--own-app PATH` for each line that is a folder of the shape
-# upgrade-bundles.sh makes. Any other line is logged once and ignored: no folder that merely
-# holds copies (the temporary folder), no other app.
+# The copies of the previous release the step named ($1 = its list, one path a line; $2 = the
+# attempt's own folder for the upgrade checks, a real path), as the watch's options:
+# `--own-app PATH` for each line that names a copy upgrade-bundles.sh made there. The line is
+# resolved first, every link in it followed (a link at the line, or at any folder above it),
+# and it is the resolved path that must be a folder, lie inside $2, and have the shape
+# <work folder>/previous-app-<build>/<name>.app from $2 down. It is the resolved path that is
+# excused. Any other line is logged once and ignored: no folder that merely holds copies, no
+# app reached through a link, no other app.
 OWN_APPS=() OWN_APPS_REFUSED=""
 own_apps() {
-  local list=$1 line
+  local list=$1 inside=$2 line real
   OWN_APPS=()
-  [[ -f $list ]] || return 0
+  [[ -f $list && -n $inside ]] || return 0
   while IFS= read -r line; do
     [[ -n $line ]] || continue
-    if [[ $line =~ ^/.*/previous-app-[0-9]+/[^/]+\.app$ && $line != *"/../"* && -d $line && ! -L $line ]]; then
-      OWN_APPS+=(--own-app "$line")
+    real=""
+    [[ $line == /* ]] && real=$(cd "$line" 2>/dev/null && pwd -P)
+    if [[ -n $real && $real == "$inside"/* && ${real#"$inside"/} =~ ^[^/]+/previous-app-[0-9]+/[^/]+\.app$ ]]; then
+      OWN_APPS+=(--own-app "$real")
     elif [[ $'\n'"$OWN_APPS_REFUSED" != *$'\n'"$line"$'\n'* ]]; then
       OWN_APPS_REFUSED+="$line"$'\n'
       log "PROMPT WATCH: not a copy the upgrade checks made (or no longer there), not excused: $line"
@@ -222,11 +233,20 @@ prompt_seen() {
   return "$status"
 }
 
+# The attempt has ended and nothing of it runs: its look, its list of copies and its folder for
+# the upgrade checks (the guard's own mktemp folder, and nothing else) are removed.
+attempt_files_gone() {
+  rm -f "$look" "$own"
+  [[ -n ${upgrade_tmp:-} && $upgrade_tmp == */rearc-guard-upgrade.* && -d $upgrade_tmp ]] && rm -rf "$upgrade_tmp"
+  upgrade_tmp=""
+}
+
 # Every process of the run: descendants and process-group members of $1, and every process whose
-# executable is inside $2.
+# executable is inside $2 or inside the attempt's folder for the upgrade checks (a copy of the
+# previous release, which LaunchServices starts and is no child of the step).
 run_pids() {
   local root=$1 dir=$2
-  ps -axo pid=,ppid=,pgid=,comm= | awk -v root="$root" -v dir="$dir/" -v self="$$" '
+  ps -axo pid=,ppid=,pgid=,comm= | awk -v root="$root" -v dir="$dir/" -v copies="${upgrade_tmp:+$upgrade_tmp/}" -v self="$$" '
     { pid[NR] = $1; ppid[NR] = $2; pgid[NR] = $3; line = $0; sub(/^ *[0-9]+ +[0-9]+ +[0-9]+ +/, "", line); comm[NR] = line }
     END {
       inrun[root] = 1
@@ -234,7 +254,7 @@ run_pids() {
         changed = 0
         for (i = 1; i <= NR; i++) if (!(pid[i] in inrun) && (ppid[i] in inrun || pgid[i] == root)) { inrun[pid[i]] = 1; changed = 1 }
       }
-      for (i = 1; i <= NR; i++) if (index(comm[i], dir) == 1) inrun[pid[i]] = 1
+      for (i = 1; i <= NR; i++) if (index(comm[i], dir) == 1 || (copies != "" && index(comm[i], copies) == 1)) inrun[pid[i]] = 1
       for (p in inrun) if (p != self && p > 1) print p
     }'
 }
@@ -272,7 +292,7 @@ wait_away() {
 }
 
 log "GUARD armed for: $*"
-attempt=0 stops=0
+attempt=0 stops=0 upgrade_tmp=""
 while true; do
   wait_away || exit 4
   attempt=$((attempt + 1))
@@ -284,8 +304,13 @@ while true; do
   own="$WORK/attempt-$attempt.prompt-own-apps"
   rm -f "$look" "$own"
   OWN_APPS_REFUSED=""
+  # The attempt's own folder for the upgrade checks' copies of the previous release: new, the
+  # guard's, and known by its real path. Only a copy inside it can be named as the run's own.
+  upgrade_tmp=$(mktemp -d "${TMPDIR:-/tmp}/rearc-guard-upgrade.XXXXXX") && upgrade_tmp=$(cd "$upgrade_tmp" && pwd -P)
+  [[ -n $upgrade_tmp && -d $upgrade_tmp ]] || { log "no folder for the upgrade checks' copies could be made; nothing was started"; exit 2; }
   set -m
-  SCREEN_RUN_DIR="$dir" SCREEN_RUN_CHECK="$SELF" SCREEN_RUN_PROMPT_LOOK="$look" SCREEN_RUN_PROMPT_OWN_APPS="$own" "$@" &
+  SCREEN_RUN_DIR="$dir" SCREEN_RUN_CHECK="$SELF" SCREEN_RUN_PROMPT_LOOK="$look" SCREEN_RUN_PROMPT_OWN_APPS="$own" \
+    SCREEN_RUN_UPGRADE_TMP="$upgrade_tmp" "$@" &
   root=$!
   set +m
   seen="" prompt="" prompt_status=0 prompt_last=$SECONDS watching=0
@@ -303,7 +328,7 @@ while true; do
     fi
     if (( watching == 1 && SECONDS - prompt_last >= PROMPT_POLL )); then
       prompt_last=$SECONDS
-      own_apps "$own"
+      own_apps "$own" "$upgrade_tmp"
       prompt=$(prompt_seen "$look" "$dir"); prompt_status=$?
       [[ $prompt_status != 0 ]] && break
     fi
@@ -318,7 +343,7 @@ while true; do
     while IFS= read -r line; do log "  $line"; done <<<"$prompt"
     stop_run "$root" "$dir"
     wait "$root" 2>/dev/null
-    rm -f "$look" "$own"
+    attempt_files_gone
     log "STOPPED attempt $attempt; nothing is started again (status $prompt_status)"
     exit "$prompt_status"
   fi
@@ -326,7 +351,7 @@ while true; do
     log "STOP attempt $attempt: $seen"
     stop_run "$root" "$dir"
     wait "$root" 2>/dev/null
-    rm -f "$look" "$own"
+    attempt_files_gone
     log "STOPPED attempt $attempt"
     [[ $seen == "the deadline passed" ]] && exit 4
     stops=$((stops + 1))
@@ -335,13 +360,13 @@ while true; do
     continue
   fi
   wait "$root"; status=$?
-  rm -f "$look" "$own"
   # The step has ended: nothing of it may be left running (point 1, to the last process).
   left=$(run_pids "$root" "$dir" | grep -vx "$root")
   if [[ -n $left ]]; then
     log "the step ended with processes left: $(echo $left)"
     stop_run "$root" "$dir"
   fi
+  attempt_files_gone
   if [[ $status == 76 ]]; then
     log "REFUSED attempt $attempt: the screen check before a step failed; waiting to start again"
     stops=$((stops + 1))

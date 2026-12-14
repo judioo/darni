@@ -25,6 +25,7 @@ AWAY = "200000 200000 5 0 {front} Terminal"   # 200 s idle (any type, and the se
 STEP = r"""#!/bin/bash
 # A release.sh in miniature. $1 = the test's folder.
 T=$1; D=$SCREEN_RUN_DIR
+echo "$SCREEN_RUN_UPGRADE_TMP" > "$T/upgrade-tmp-$(basename "$D")"
 echo build > "$T/phase-$(basename "$D")"
 # The build: a child, and a grandchild under a subshell.
 sleep 300 & echo $! >> "$D/pids"
@@ -222,8 +223,14 @@ class ScreenRunGuardTests(unittest.TestCase):
         self.assertNotIn("FAIL new window: Darni (program ReArc) \"ReArc Chromium selftest\"", log)
         self.assert_tree_gone(1)
 
-    def previous_copy(self, work, build, name="ReArc.app"):
-        copy = self.dir / "tmp" / work / f"previous-app-{build}" / name
+    def upgrade_tmp(self, attempt=1):
+        """The folder the guard made for this attempt's upgrade checks, as the step was told."""
+        return Path((self.dir / f"upgrade-tmp-attempt-{attempt}").read_text().strip())
+
+    def previous_copy(self, work, build, name="ReArc.app", inside=None):
+        """A copy as upgrade-bundles.sh makes it: <inside>/<work>/previous-app-<build>/<name>;
+        in the attempt's own folder for the upgrade checks unless another is given."""
+        copy = (inside or self.upgrade_tmp()) / work / f"previous-app-{build}" / name
         (copy / "Contents" / "MacOS").mkdir(parents=True)
         return copy.resolve()
 
@@ -241,7 +248,7 @@ class ScreenRunGuardTests(unittest.TestCase):
         self.reach_selftest(1)
         self.watching()
         named = self.previous_copy("rearc-upgrade.Ab12Cd", "2565")
-        other = self.previous_copy("someone-elses-qa.Zz99", "2565")      # the same shape, never named
+        other = self.previous_copy("someone-elses-qa.Zz99", "2565", inside=self.dir / "tmp")   # the same shape, never named
         self.name_copies(named)
         self.add_window(window_fakes.window(830, "Darni", "Darni", exe=str(named / "Contents" / "MacOS" / "ReArc")))
         self.looks()
@@ -253,24 +260,111 @@ class ScreenRunGuardTests(unittest.TestCase):
         self.assertNotIn("id 830", log)
         self.assert_tree_gone(1)
 
+    def test_a_named_copy_outside_the_attempts_own_upgrade_folder_is_not_excused(self):
+        # Another run's copy: the same shape, in the temporary folder, and named. It is not this attempt's.
+        self.added = []
+        self.reach_build(1)
+        self.reach_selftest(1)
+        self.watching()
+        mine = self.upgrade_tmp()
+        self.assertRegex(str(mine), r"/rearc-guard-upgrade\.[^/]+$")
+        self.assertTrue(mine.is_dir() and mine == mine.resolve() and str(mine).startswith(str((self.dir / "tmp").resolve()) + "/"))
+        elsewhere = self.previous_copy("rearc-upgrade.Other", "2565", inside=self.dir / "tmp")
+        self.name_copies(elsewhere)
+        self.assertEqual(self.log_text().count(f"not excused: {elsewhere}\n"), 1)
+        self.add_window(window_fakes.window(860, "Darni", "Darni", exe=str(elsewhere / "Contents" / "MacOS" / "ReArc")))
+        self.assertEqual(self.guard.wait(timeout=20), 77, self.log_text())
+        self.assertIn("id 860", self.log_text())
+        self.assertFalse(mine.exists(), "the guard removes the folder it made")
+
+    def test_a_named_copy_reached_through_a_linked_folder_is_not_excused(self):
+        # Security's review of f22140812..7b9335b30: the line itself is no link, its
+        # previous-app-<build> folder is, to the folder the person's own app is in.
+        self.added = []
+        self.reach_build(1)
+        self.reach_selftest(1)
+        self.watching()
+        applications = (self.dir / "Applications").resolve()             # stands for /Applications
+        persons = applications / "ReArc.app"
+        (persons / "Contents" / "MacOS").mkdir(parents=True)
+        work = self.upgrade_tmp() / "rearc-upgrade.Ab12Cd"
+        work.mkdir()
+        (work / "previous-app-1").symlink_to(applications)
+        through_parent = work / "previous-app-1" / "ReArc.app"
+        self.assertTrue(through_parent.is_dir() and not through_parent.is_symlink(), "a folder, and no link itself")
+        # The work folder a link: the shape is elsewhere, outside the attempt's folder.
+        outside = self.dir / "tmp" / "outside"
+        self.previous_copy("x", "7", inside=outside).parent.parent.rename(outside / "work")
+        (self.upgrade_tmp() / "rearc-upgrade.Linked").symlink_to(outside / "work")
+        through_work = self.upgrade_tmp() / "rearc-upgrade.Linked" / "previous-app-7" / "ReArc.app"
+        self.assertTrue(through_work.is_dir())
+        self.name_copies(through_parent, through_work)
+        log = self.log_text()
+        for refused in [through_parent, through_work]:
+            self.assertEqual(log.count(f"not excused: {refused}\n"), 1, refused)
+        self.add_window(window_fakes.window(861, "Darni", "Darni", exe=str(persons / "Contents" / "MacOS" / "ReArc")))
+        self.assertEqual(self.guard.wait(timeout=20), 77, self.log_text())
+        log = self.log_text()
+        self.assertIn("id 861", log)
+        self.assertIn("its title names Darni", log)
+        self.assertTrue(persons.is_dir(), "what a link pointed at is never removed with the guard's folder")
+        self.assertTrue((outside / "work" / "previous-app-7" / "ReArc.app").is_dir())
+
+    def test_a_link_to_a_copy_inside_the_attempts_folder_names_that_copy(self):
+        self.added = []
+        self.reach_build(1)
+        self.reach_selftest(1)
+        self.watching()
+        copy = self.previous_copy("rearc-upgrade.Ab12Cd", "2565")
+        alias = self.dir / "tmp" / "alias.app"
+        alias.symlink_to(copy)
+        self.name_copies(alias)
+        self.assertNotIn("not excused", self.log_text())
+        self.add_window(window_fakes.window(862, "Darni", "Darni", exe=str(copy / "Contents" / "MacOS" / "ReArc")))
+        self.looks()
+        self.assertNotIn("PROMPT attempt", self.log_text())
+        self.finish(0)
+
+    def test_a_copy_running_from_the_attempts_upgrade_folder_is_stopped_with_the_run(self):
+        # LaunchServices starts a copy of the previous release: it is no child of the step and
+        # its program is not in the attempt's folder. It is in the folder the guard made.
+        self.added = []
+        self.reach_build(1)
+        self.reach_selftest(1)
+        self.watching()
+        copy = self.previous_copy("rearc-upgrade.Ab12Cd", "2565")
+        program = copy / "Contents" / "MacOS" / "ReArc"
+        shutil.copy(self.dir / "sleeper", program)
+        running = subprocess.Popen([str(program), "300"], start_new_session=True)
+        self.addCleanup(lambda: (running.poll() is None and running.kill(), running.wait()))
+        self.name_copies(copy)
+        self.add_window(window_fakes.local_network_prompt(number=512400))
+        self.assertEqual(self.guard.wait(timeout=20), 77, self.log_text())
+        self.assertIn(f"stopping {running.pid} {program}", self.log_text())
+        self.wait_for("the copy's end", lambda: running.poll() is not None, timeout=10)
+        self.assertFalse(self.upgrade_tmp().exists(), "and the folder is removed once it has gone")
+
     def test_only_a_copy_of_the_shape_the_upgrade_checks_make_is_taken(self):
         self.added = []
         self.reach_build(1)
         self.reach_selftest(1)
         self.watching()
         tmp = (self.dir / "tmp").resolve()
-        loose = tmp / "loose" / "Darni.app"                              # an app, in no previous-app-<build> folder
+        mine = self.upgrade_tmp()
+        loose = mine / "loose" / "Darni.app"                             # an app, in no previous-app-<build> folder
         (loose / "Contents" / "MacOS").mkdir(parents=True)
-        gone = tmp / "rearc-upgrade.Gone" / "previous-app-2565" / "ReArc.app"        # the shape, and not there
-        link = tmp / "rearc-upgrade.Link" / "previous-app-2565" / "ReArc.app"        # the shape, and a link to another app
+        deep = mine / "a" / "b" / "previous-app-2565" / "ReArc.app"      # the shape, one folder too deep
+        (deep / "Contents" / "MacOS").mkdir(parents=True)
+        gone = mine / "rearc-upgrade.Gone" / "previous-app-2565" / "ReArc.app"       # the shape, and not there
+        link = mine / "rearc-upgrade.Link" / "previous-app-2565" / "ReArc.app"       # the shape, and a link to another app
         link.parent.mkdir(parents=True)
         link.symlink_to(loose)
-        self.name_copies(tmp, "/", "/Applications/ReArc.app", loose, gone, link, f"{tmp}/x/../rearc-upgrade.Link/previous-app-2565/ReArc.app",
-                         "relative/previous-app-1/ReArc.app")
+        self.name_copies(tmp, mine, "/", "/Applications/ReArc.app", loose, deep, gone, link,
+                         f"{mine}/x/../rearc-upgrade.Link/previous-app-2565/ReArc.app", "relative/previous-app-1/ReArc.app")
         self.add_window(window_fakes.window(840, "Finder", "Downloads"))
         self.looks()
         log = self.log_text()
-        for refused in [tmp, "/Applications/ReArc.app", loose, gone, link]:
+        for refused in [tmp, mine, "/Applications/ReArc.app", loose, deep, gone, link]:
             self.assertEqual(log.count(f"not excused: {refused}\n"), 1, f"{refused}: said once")
         self.assertNotIn("PROMPT attempt", log)
         # None of them excuses anything: a window of a program in the temporary folder stops the run.
@@ -295,8 +389,10 @@ class ScreenRunGuardTests(unittest.TestCase):
         self.assertEqual(len(compares), 1)
         self.assertIn('--own-app "$dir" ${OWN_APPS[@]+"${OWN_APPS[@]}"}', compares[0])
         self.assertNotIn("TMPDIR", compares[0])
-        self.assertEqual([line.strip() for line in code if "OWN_APPS+=" in line], ['OWN_APPS+=(--own-app "$line")'])
+        self.assertEqual([line.strip() for line in code if "OWN_APPS+=" in line], ['OWN_APPS+=(--own-app "$real")'],
+                         "the resolved path is the one excused, never the line as written")
         release = RELEASE.read_text()
+        self.assertIn('[[ -z ${SCREEN_RUN_UPGRADE_TMP:-} ]] || upgrade_check+=(TMPDIR="$SCREEN_RUN_UPGRADE_TMP")', release)
         self.assertIn('[[ -z ${SCREEN_RUN_PROMPT_OWN_APPS:-} ]] || upgrade_check+=(REARC_UPGRADE_COPY_LIST="$SCREEN_RUN_PROMPT_OWN_APPS")', release)
         for check in ['check-upgrade.sh" "$APP" "$PREVIOUS_APP"', 'check-upgrade-data.py" "$PREVIOUS_APP" "$APP"',
                       'check-upgrade-data.py" --profile "$profile" "$APP"']:

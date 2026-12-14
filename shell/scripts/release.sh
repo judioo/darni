@@ -587,8 +587,11 @@ if [[ $DMG == 1 ]]; then
     # the previous release they make to the guard's file (upgrade-bundles.sh,
     # REARC_UPGRADE_COPY_LIST). The guard's looks while the checks run excuse exactly those
     # copies' own windows from the title rule, and no other program in the temporary folder.
+    # The checks make their copies in the folder the guard made for this attempt
+    # (SCREEN_RUN_UPGRADE_TMP, as their TMPDIR): the guard takes a named copy only inside it.
     upgrade_check=(env)
     [[ -z ${SCREEN_RUN_PROMPT_OWN_APPS:-} ]] || upgrade_check+=(REARC_UPGRADE_COPY_LIST="$SCREEN_RUN_PROMPT_OWN_APPS")
+    [[ -z ${SCREEN_RUN_UPGRADE_TMP:-} ]] || upgrade_check+=(TMPDIR="$SCREEN_RUN_UPGRADE_TMP")
     "${upgrade_check[@]}" "$SHELL_DIR/scripts/release/check-upgrade.sh" "$APP" "$PREVIOUS_APP" ${upgrade_profiles[@]+"${upgrade_profiles[@]}"} 2>&1 \
       | tee "$DIST/check-upgrade.log" || die_after_look "upgrade check" "the upgrade check failed (log $DIST/check-upgrade.log)"
     # Opening is not enough: 605 opened every older profile and read its site data as empty.

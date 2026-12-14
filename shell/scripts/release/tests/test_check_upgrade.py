@@ -99,7 +99,11 @@ class CheckUpgradeTests(unittest.TestCase):
         copy = next(c for c in calls if c.startswith("sign:"))[len("sign:"):]
         self.assertEqual(names.read_text(), f"{copy}\n", "the copy that was signed and opened, one line")
         self.assertRegex(copy, r"^/.*/rearc-upgrade\.[^/]+/previous-app-2606/Darni\.app$")
-        self.assertTrue(copy.startswith(str((self.root / "tmp").resolve()) + "/"))
+        # From the temporary folder down, the shape screen-run-guard.sh takes: it gives the checks a
+        # folder of its own as TMPDIR and excuses a named copy only at <work>/previous-app-<build>/<name>.app in it.
+        tmp = str((self.root / "tmp").resolve()) + "/"
+        self.assertTrue(copy.startswith(tmp))
+        self.assertRegex(copy[len(tmp):], r"^[^/]+/previous-app-[0-9]+/[^/]+\.app$")
 
     def test_a_previous_release_launched_as_it_is_names_no_copy(self):
         names = self.root / "attempt-1.prompt-own-apps"
