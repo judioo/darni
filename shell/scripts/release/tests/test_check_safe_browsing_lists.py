@@ -130,7 +130,7 @@ class CheckSafeBrowsingTests(unittest.TestCase):
         # `open` starts nothing here. Until 2026-12-14 this test let an instance appear after 2 s and
         # exit at once: the script looks once a second, and when a look fell in the 50 ms the
         # instance lived it said "exited before any list arrived" instead, which is also right.
-        # That case, either message, is test_fails_when_the_instance_exits_early.
+        # That case, either message, is test_an_instance_that_appears_late_and_exits_at_once_fails_either_way.
         with tempfile.TemporaryDirectory(prefix="rearc-sb-test-") as temp:
             result, calls, _ = self.run_check(Path(temp), OPEN_NEVER="1")
             self.assertEqual(result.returncode, 1, result.stderr)
