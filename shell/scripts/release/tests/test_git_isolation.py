@@ -60,6 +60,25 @@ class StaticTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 git_isolation.run(command)
 
+    def test_outside_a_temporary_folder_only_reads_run(self):
+        checkout = TESTS.parents[3]
+        self.assertFalse(git_isolation.is_temporary(checkout))
+        self.assertEqual(git_isolation.READ_SUBCOMMANDS, ("ls-files", "rev-parse", "show", "log", "cat-file", "grep", "diff"))
+        for read in (["rev-parse", "HEAD"], ["-c", "core.quotepath=off", "ls-files", "-z"], ["diff", "--stat", "HEAD"],
+                     ["log", "-1"], ["cat-file", "-t", "HEAD"], ["show", "-s", "HEAD"], ["grep", "-q", "heavy-job"]):
+            with self.subTest(read):
+                git_isolation.run(["git", "-C", str(checkout), *read], capture_output=True)
+        for write in (["commit", "-m", "x"], ["tag", "x"], ["update-ref", "refs/heads/x", "HEAD"], ["checkout", "-b", "x"],
+                      ["-c", "user.name=t", "commit", "--allow-empty", "-m", "x"], ["init"], ["add", "-A"], ["branch", "x"],
+                      ["reset"], ["diff", "--output=/tmp/x", "HEAD"], ["clone", ".", "/tmp/x"], ["worktree", "add", "/tmp/x"]):
+            with self.subTest(write), self.assertRaises(ValueError):
+                git_isolation.run(["git", "-C", str(checkout), *write], capture_output=True)
+
+    def test_in_a_temporary_folder_writes_run(self):
+        with tempfile.TemporaryDirectory(prefix="darni-git-isolation-") as folder:
+            self.assertTrue(git_isolation.is_temporary(folder))
+            self.assertEqual(git_isolation.run(["git", "-C", folder, "init", "-q"], capture_output=True).returncode, 0)
+
     def test_importing_it_scrubs_this_process(self):
         for name in git_isolation.GIT_LOCATION_VARIABLES:
             self.assertNotIn(name, os.environ)
