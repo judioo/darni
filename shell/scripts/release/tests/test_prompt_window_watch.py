@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import window_fakes as fakes
 
@@ -286,6 +287,52 @@ class WhatIsKept(Lists):
         shared = fakes.WATCH.with_name("private_file.py").read_text()
         self.assertIn("os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600", shared)
         self.assertEqual(watch.private_file.write_private.__module__, "darni_private_file")
+    def test_the_first_look_is_written_whole_or_not_at_all(self):
+        # screen-run-guard.sh reads a run's first look while the run goes on.
+        self.windows(fakes.desktop())
+        looks = self.root / "looks"
+        looks.mkdir()
+        result = self.run_watch("snapshot", "--out", str(looks / "before.json"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([path.name for path in looks.iterdir()], ["before.json"], "nothing is left beside it")
+        self.assertEqual(json.loads((looks / "before.json").read_text())["what"], "darni prompt window look")
+        # A second look onto the same path takes its place.
+        self.windows(fakes.desktop() + [fakes.local_network_prompt()])
+        self.assertEqual(self.run_watch("snapshot", "--out", str(looks / "before.json")).returncode, 0)
+        self.assertEqual(len(json.loads((looks / "before.json").read_text())["named"]), 1)
+        self.assertEqual(stat.S_IMODE((looks / "before.json").stat().st_mode), 0o600)
+        result = self.run_watch("snapshot", "--out", str(self.root / "no-such-folder" / "before.json"))
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("could not be written", result.stderr)
+
+    def test_a_reader_never_finds_part_of_a_look(self):
+        # The file is moved into place whole: a reader that opens it again and again while it is
+        # written again and again finds one whole text or the other, and never none.
+        import threading
+        path = self.root / "look.json"
+        texts = [json.dumps({"what": "a", "fill": "x" * 200_000}), json.dumps({"what": "b", "fill": "y" * 300_000})]
+        watch.private_file.write_private(str(path), texts[0])
+        seen, stop = [], threading.Event()
+
+        def read():
+            while not stop.is_set():
+                try:
+                    seen.append(path.read_text())
+                except OSError as error:
+                    seen.append(error)
+
+        reader = threading.Thread(target=read)
+        reader.start()
+        try:
+            for turn in range(200):
+                watch.private_file.write_private(str(path), texts[turn % 2])
+        finally:
+            stop.set()
+            reader.join()
+        self.assertGreater(len(seen), 50)
+        self.assertEqual({text if isinstance(text, str) and text in texts else repr(text)[:80] for text in seen} - set(texts), set())
+        self.assertEqual([entry.name for entry in self.root.iterdir() if entry.name.startswith(".look.json")], [], "nothing left beside it")
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
 
     def test_a_made_up_list_says_so_at_every_look(self):
         self.windows(fakes.desktop())
@@ -431,6 +478,73 @@ class Run(Lists):
     def test_a_command_that_is_no_program(self):
         self.windows(fakes.desktop())
         self.assertEqual(self.run_watch("run", "--", str(self.root / "nothing-here")).returncode, 64)
+
+
+class Questions(Lists):
+    """`check-look` and `is-prompt-owner`: what other scripts ask, with no window read."""
+
+    def setUp(self):
+        super().setUp()
+        self.env.pop(fakes.ENVIRONMENT_LIST)      # a look here would fail: there is no list
+
+    def test_check_look(self):
+        look = fakes.first_look(self.root / "look.json")
+        result = self.run_watch("check-look", look)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+        missing = self.root / "nothing-here.json"
+        empty = self.root / "empty.json"
+        empty.touch()
+        other = self.root / "other.json"
+        other.write_text('{"windows": [], "named": []}')
+        a_list = self.root / "list.json"
+        a_list.write_text('["darni prompt window look"]')
+        no_windows = self.root / "no-windows.json"
+        no_windows.write_text('{"what": "darni prompt window look", "named": []}')
+        for none in [missing, empty, other, a_list, no_windows, self.root]:
+            result = self.run_watch("check-look", str(none))
+            self.assertEqual(result.returncode, 2, none.name)
+            self.assertIn("is no first look", result.stderr)
+            self.assertEqual(result.stdout, "")
+
+    def test_a_look_the_watch_wrote_is_a_look(self):
+        self.env[fakes.ENVIRONMENT_LIST] = str(self.list)
+        self.windows(fakes.desktop() + [fakes.local_network_prompt()])
+        self.snapshot()
+        self.assertEqual(self.run_watch("check-look", str(self.before)).returncode, 0)
+
+    def test_is_prompt_owner(self):
+        for owner in [*watch.PROMPT_OWNERS, "securityagent", "Little Snitch", "Little Snitch Network Monitor"]:
+            result = self.run_watch("is-prompt-owner", owner)
+            self.assertEqual(result.returncode, 0, owner)
+            self.assertTrue(result.stdout.strip(), owner)
+        for other in ["Terminal", "Darni", "loginwindow", "ScreenSaverEngine", "SecurityAgentHelper", "My coreautha", ""]:
+            result = self.run_watch("is-prompt-owner", other)
+            self.assertEqual((result.returncode, result.stdout), (1, ""), other)
+        # The app's name as macOS shows it, and its program's: one of them is enough.
+        result = self.run_watch("is-prompt-owner", "Sicherheitsagent", "SecurityAgent")
+        self.assertEqual((result.returncode, result.stdout), (0, "SecurityAgent\n"))
+        self.assertEqual(self.run_watch("is-prompt-owner").returncode, 64)
+
+    def test_the_window_rule_and_the_question_are_one_rule(self):
+        for name in [*watch.PROMPT_OWNERS, "Little Snitch Agent", "Finder", "Darni"]:
+            self.assertEqual(watch.prompt_owner(fakes.window(1, name, exe="/x/other")), watch.prompt_owner_named([name]), name)
+
+
+class ReRun(unittest.TestCase):
+    """`reexec_under_watch()`, for a Python check that starts a copy."""
+
+    def test_with_a_first_look_in_the_environment_it_returns(self):
+        with mock.patch.dict(os.environ, {fakes.ENVIRONMENT_LOOK: "/tmp/look.json"}), mock.patch.object(os, "execv") as execv:
+            watch.reexec_under_watch()
+        execv.assert_not_called()
+
+    def test_with_none_the_check_runs_again_under_the_watch_both_isolated(self):
+        environment = {key: value for key, value in os.environ.items() if key != fakes.ENVIRONMENT_LOOK}
+        with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(os, "execv") as execv, \
+                mock.patch.object(sys, "argv", ["/x/check-upgrade-data.py", "--profile", "/p", "/a/Darni.app"]):
+            watch.reexec_under_watch()
+        execv.assert_called_once_with(sys.executable, [sys.executable, "-I", str(fakes.WATCH), "run", "--", sys.executable, "-I",
+                                                       "/x/check-upgrade-data.py", "--profile", "/p", "/a/Darni.app"])
 
 
 class Rules(unittest.TestCase):

@@ -6,6 +6,7 @@ path started outside the tree in its own process group, as LaunchServices starts
 launch check. Security MERGE-next-engine-build-1203.md (12-02 14:40), requirement 6: input during
 the build and during the self-test. The bundle's executable is a small C program built with cc: a
 copy of /bin/sleep is killed by the system."""
+import importlib.util
 import os
 from pathlib import Path
 import shutil
@@ -13,6 +14,8 @@ import subprocess
 import tempfile
 import time
 import unittest
+
+import window_fakes
 
 GUARD = Path(__file__).resolve().parents[1] / "screen-run-guard.sh"
 RELEASE = Path(__file__).resolve().parents[2] / "release.sh"
@@ -22,6 +25,7 @@ AWAY = "200000 200000 5 0 {front} Terminal"   # 200 s idle (any type, and the se
 STEP = r"""#!/bin/bash
 # A release.sh in miniature. $1 = the test's folder.
 T=$1; D=$SCREEN_RUN_DIR
+echo "$SCREEN_RUN_UPGRADE_TMP" > "$T/upgrade-tmp-$(basename "$D")"
 echo build > "$T/phase-$(basename "$D")"
 # The build: a child, and a grandchild under a subshell.
 sleep 300 & echo $! >> "$D/pids"
@@ -31,9 +35,12 @@ mkdir -p "$D/Darni.app/Contents/MacOS"; cp "$T/sleeper" "$D/Darni.app/Contents/M
 ( perl -e 'setpgrp(0, 0); exec @ARGV' "$D/Darni.app/Contents/MacOS/ReArc" 300 & echo $! >> "$D/pids" )
 while [[ ! -e $T/go ]]; do sleep 0.05; done
 "$SCREEN_RUN_CHECK" "self-test" || exit 76
+# The first look at the windows, where the guard reads it, as release.sh takes it just before its
+# first start; removed after the last start (the test says when: drop-look).
+python3 -I "$STEP_WATCH" snapshot --out "$SCREEN_RUN_PROMPT_LOOK" >> "$T/look.log" 2>&1 || exit 9
 echo selftest > "$T/phase-$(basename "$D")"
 "$D/Darni.app/Contents/MacOS/ReArc" 300 & app=$!; echo $app >> "$D/pids"; echo $app > "$D/app"
-while [[ ! -e $T/finish ]]; do sleep 0.05; done
+while [[ ! -e $T/finish ]]; do [[ ! -e $T/drop-look ]] || rm -f "$SCREEN_RUN_PROMPT_LOOK"; sleep 0.05; done
 kill $app; pkill -P $$; kill $(cat "$D/pids") 2>/dev/null
 exit 0
 """
@@ -69,8 +76,16 @@ class ScreenRunGuardTests(unittest.TestCase):
         step.chmod(0o755)
         self.work = self.dir / "work"
         self.log = self.dir / "guard.log"
+        # This Mac's windows, made up (window_fakes.py): the person's own Local Network prompt is
+        # there from before the run. The step's first look and the guard's looks read this list.
+        self.windows = self.dir / "windows.json"
+        window_fakes.write_list(self.windows, window_fakes.desktop() + [window_fakes.local_network_prompt()])
+        (self.dir / "tmp").mkdir()
         env = {**os.environ, "SCREEN_GUARD_PROBE": str(probe), "SCREEN_GUARD_GATE": str(self.gate),
-               "SCREEN_GUARD_POLL": "0.05", "SCREEN_GUARD_WAIT_POLL": "0.1", "SCREEN_GUARD_TERM_WAIT": "3"}
+               "SCREEN_GUARD_POLL": "0.05", "SCREEN_GUARD_WAIT_POLL": "0.1", "SCREEN_GUARD_TERM_WAIT": "3",
+               "SCREEN_GUARD_PROMPT_POLL": "1", window_fakes.ENVIRONMENT_LIST: str(self.windows),
+               "STEP_WATCH": str(window_fakes.WATCH), "TMPDIR": str(self.dir / "tmp")}
+        env.pop(window_fakes.ENVIRONMENT_LOOK, None)
         self.guard = subprocess.Popen([str(GUARD), "--work", str(self.work), "--log", str(self.log), "--max-attempts", "3",
                                        "--", str(step), str(self.dir)], env=env, stdout=subprocess.DEVNULL,
                                       stderr=subprocess.DEVNULL, start_new_session=True)
@@ -125,6 +140,364 @@ class ScreenRunGuardTests(unittest.TestCase):
     def finish(self, status=0):
         (self.dir / "finish").touch()
         self.assertEqual(self.guard.wait(timeout=20), status, self.log_text())
+
+    # Point 7: a prompt window while the step has a first look stops the run at once.
+
+    def watching(self, attempt=1):
+        self.wait_for("the guard's looks at the windows", lambda: "PROMPT WATCH on" in self.log_text())
+        return self.work / f"attempt-{attempt}.prompt-look.json"
+
+    def add_window(self, new):
+        # Written whole and moved into place: the guard may be reading.
+        data = window_fakes.desktop() + [window_fakes.local_network_prompt()] + self.added + [new]
+        self.added.append(new)
+        tmp = self.windows.with_suffix(".tmp")
+        window_fakes.write_list(tmp, data)
+        tmp.replace(self.windows)
+
+    added = ()
+
+    def looks(self, seconds=2.5):
+        """Long enough for two of the guard's looks at the windows (one a second here)."""
+        time.sleep(seconds)
+
+    def test_a_prompt_window_during_the_self_test_stops_the_run_at_once_and_nothing_starts_again(self):
+        self.added = []
+        self.reach_build(1)
+        app = self.reach_selftest(1)
+        look = self.watching()
+        self.assertTrue(look.exists())
+        # The person's own prompt, there since before the run, stops nothing.
+        self.looks()
+        self.assertNotIn("PROMPT attempt", self.log_text())
+        self.assertTrue(alive(app))
+        self.add_window(window_fakes.local_network_prompt(number=512400))
+        self.assertEqual(self.guard.wait(timeout=20), 77, self.log_text())
+        log = self.log_text()
+        self.assertIn("PROMPT attempt 1: a prompt window appeared; stopping the run. Answer none, close none", log)
+        self.assertIn('prompt windows: FAIL new window: UserNotificationCenter "" layer 8 at 682,100 410x400 id 512400', log)
+        self.assertEqual([line for line in log.splitlines() if "FAIL new window" in line and "id 511995" in line], [],
+                         "the person's own prompt is not the one that stopped it")
+        self.assertIn("STOPPED attempt 1; nothing is started again (status 77)", log)
+        self.assertNotIn("STILL RUNNING", log)
+        self.assert_tree_gone(1)
+        self.assertFalse(alive(app), "the copy does not stay on top of the prompt")
+        self.assertFalse((self.work / "attempt-2").exists(), "a new attempt would take the prompt for a known one")
+        self.assertFalse(look.exists(), "the first look is removed")
+
+    def test_no_window_is_watched_before_the_step_took_its_first_look(self):
+        # The build: no copy is running, and a window that appears now is there at the step's first look.
+        self.added = []
+        self.reach_build(1)
+        self.add_window(window_fakes.window(801, "Terminal", "darni-browser — build"))
+        self.looks()
+        self.assertNotIn("PROMPT", self.log_text())
+        self.reach_selftest(1)
+        self.watching()
+        self.looks()
+        self.assertNotIn("PROMPT attempt", self.log_text())
+        self.finish(0)
+        self.assertIn("END attempt 1: status 0", self.log_text())
+        self.assertFalse((self.work / "attempt-1.prompt-look.json").exists())
+
+    def test_the_runs_own_copies_windows_are_no_prompt_and_another_darnis_is(self):
+        self.added = []
+        self.reach_build(1)
+        self.reach_selftest(1)
+        self.watching()
+        bundle = (self.work / "attempt-1" / "Darni.app" / "Contents" / "MacOS" / "ReArc").resolve()
+        # A copy of the previous release, as upgrade-bundles.sh makes and names it for the guard.
+        copy = self.previous_copy("rearc-upgrade.Ab12Cd", "2565")
+        self.name_copies(copy)
+        self.add_window(window_fakes.window(810, "Darni", "ReArc Chromium selftest", exe=str(bundle)))
+        self.add_window(window_fakes.window(811, "Darni", "Darni", exe=str(copy / "Contents" / "MacOS" / "ReArc")))
+        self.looks()
+        self.assertNotIn("PROMPT attempt", self.log_text())
+        self.assertNotIn("not excused", self.log_text())
+        # The person's own Darni opening a window in the run: a link that went to it, or the person.
+        self.add_window(window_fakes.window(812, "Darni", "Little Darni", exe="/Applications/ReArc.app/Contents/MacOS/ReArc"))
+        self.assertEqual(self.guard.wait(timeout=20), 77, self.log_text())
+        log = self.log_text()
+        self.assertIn("id 812", log)
+        self.assertIn("its title names Darni", log)
+        self.assertNotIn("FAIL new window: Darni (program ReArc) \"ReArc Chromium selftest\"", log)
+        self.assert_tree_gone(1)
+
+    def upgrade_tmp(self, attempt=1):
+        """The folder the guard made for this attempt's upgrade checks, as the step was told."""
+        return Path((self.dir / f"upgrade-tmp-attempt-{attempt}").read_text().strip())
+
+    def previous_copy(self, work, build, name="ReArc.app", inside=None):
+        """A copy as upgrade-bundles.sh makes it: <inside>/<work>/previous-app-<build>/<name>;
+        in the attempt's own folder for the upgrade checks unless another is given."""
+        copy = (inside or self.upgrade_tmp()) / work / f"previous-app-{build}" / name
+        (copy / "Contents" / "MacOS").mkdir(parents=True)
+        return copy.resolve()
+
+    def name_copies(self, *lines):
+        """The step names its copies, as upgrade-bundles.sh does before it signs and starts one.
+        A copy's window comes seconds after its name; here, after the guard's next look."""
+        with open(self.work / "attempt-1.prompt-own-apps", "a") as names:
+            names.write("".join(f"{line}\n" for line in lines))
+        self.looks(1.5)
+
+    def test_a_program_in_the_temporary_folder_that_is_no_named_copy_is_not_excused(self):
+        # Security's narrowing: only the exact copies the upgrade checks made, never all of TMPDIR.
+        self.added = []
+        self.reach_build(1)
+        self.reach_selftest(1)
+        self.watching()
+        named = self.previous_copy("rearc-upgrade.Ab12Cd", "2565")
+        other = self.previous_copy("someone-elses-qa.Zz99", "2565", inside=self.dir / "tmp")   # the same shape, never named
+        self.name_copies(named)
+        self.add_window(window_fakes.window(830, "Darni", "Darni", exe=str(named / "Contents" / "MacOS" / "ReArc")))
+        self.looks()
+        self.assertNotIn("PROMPT attempt", self.log_text())
+        self.add_window(window_fakes.window(831, "Darni", "Darni", exe=str(other / "Contents" / "MacOS" / "ReArc")))
+        self.assertEqual(self.guard.wait(timeout=20), 77, self.log_text())
+        log = self.log_text()
+        self.assertIn("id 831", log)
+        self.assertNotIn("id 830", log)
+        self.assert_tree_gone(1)
+
+    def test_a_named_copy_outside_the_attempts_own_upgrade_folder_is_not_excused(self):
+        # Another run's copy: the same shape, in the temporary folder, and named. It is not this attempt's.
+        self.added = []
+        self.reach_build(1)
+        self.reach_selftest(1)
+        self.watching()
+        mine = self.upgrade_tmp()
+        self.assertRegex(str(mine), r"/rearc-guard-upgrade\.[^/]+$")
+        self.assertTrue(mine.is_dir() and mine == mine.resolve() and str(mine).startswith(str((self.dir / "tmp").resolve()) + "/"))
+        elsewhere = self.previous_copy("rearc-upgrade.Other", "2565", inside=self.dir / "tmp")
+        self.name_copies(elsewhere)
+        self.assertEqual(self.log_text().count(f"not excused: {elsewhere}\n"), 1)
+        self.add_window(window_fakes.window(860, "Darni", "Darni", exe=str(elsewhere / "Contents" / "MacOS" / "ReArc")))
+        self.assertEqual(self.guard.wait(timeout=20), 77, self.log_text())
+        self.assertIn("id 860", self.log_text())
+        self.assertFalse(mine.exists(), "the guard removes the folder it made")
+
+    def test_a_named_copy_reached_through_a_linked_folder_is_not_excused(self):
+        # Security's review of f22140812..7b9335b30: the line itself is no link, its
+        # previous-app-<build> folder is, to the folder the person's own app is in.
+        self.added = []
+        self.reach_build(1)
+        self.reach_selftest(1)
+        self.watching()
+        applications = (self.dir / "Applications").resolve()             # stands for /Applications
+        persons = applications / "ReArc.app"
+        (persons / "Contents" / "MacOS").mkdir(parents=True)
+        work = self.upgrade_tmp() / "rearc-upgrade.Ab12Cd"
+        work.mkdir()
+        (work / "previous-app-1").symlink_to(applications)
+        through_parent = work / "previous-app-1" / "ReArc.app"
+        self.assertTrue(through_parent.is_dir() and not through_parent.is_symlink(), "a folder, and no link itself")
+        # The work folder a link: the shape is elsewhere, outside the attempt's folder.
+        outside = self.dir / "tmp" / "outside"
+        self.previous_copy("x", "7", inside=outside).parent.parent.rename(outside / "work")
+        (self.upgrade_tmp() / "rearc-upgrade.Linked").symlink_to(outside / "work")
+        through_work = self.upgrade_tmp() / "rearc-upgrade.Linked" / "previous-app-7" / "ReArc.app"
+        self.assertTrue(through_work.is_dir())
+        self.name_copies(through_parent, through_work)
+        log = self.log_text()
+        for refused in [through_parent, through_work]:
+            self.assertEqual(log.count(f"not excused: {refused}\n"), 1, refused)
+        self.add_window(window_fakes.window(861, "Darni", "Darni", exe=str(persons / "Contents" / "MacOS" / "ReArc")))
+        self.assertEqual(self.guard.wait(timeout=20), 77, self.log_text())
+        log = self.log_text()
+        self.assertIn("id 861", log)
+        self.assertIn("its title names Darni", log)
+        self.assertTrue(persons.is_dir(), "what a link pointed at is never removed with the guard's folder")
+        self.assertTrue((outside / "work" / "previous-app-7" / "ReArc.app").is_dir())
+
+    def test_a_link_to_a_copy_inside_the_attempts_folder_names_that_copy(self):
+        self.added = []
+        self.reach_build(1)
+        self.reach_selftest(1)
+        self.watching()
+        copy = self.previous_copy("rearc-upgrade.Ab12Cd", "2565")
+        alias = self.dir / "tmp" / "alias.app"
+        alias.symlink_to(copy)
+        self.name_copies(alias)
+        self.assertNotIn("not excused", self.log_text())
+        self.add_window(window_fakes.window(862, "Darni", "Darni", exe=str(copy / "Contents" / "MacOS" / "ReArc")))
+        self.looks()
+        self.assertNotIn("PROMPT attempt", self.log_text())
+        self.finish(0)
+
+    def test_a_copy_running_from_the_attempts_upgrade_folder_is_stopped_with_the_run(self):
+        # LaunchServices starts a copy of the previous release: it is no child of the step and
+        # its program is not in the attempt's folder. It is in the folder the guard made.
+        self.added = []
+        self.reach_build(1)
+        self.reach_selftest(1)
+        self.watching()
+        copy = self.previous_copy("rearc-upgrade.Ab12Cd", "2565")
+        program = copy / "Contents" / "MacOS" / "ReArc"
+        shutil.copy(self.dir / "sleeper", program)
+        running = subprocess.Popen([str(program), "300"], start_new_session=True)
+        self.addCleanup(lambda: (running.poll() is None and running.kill(), running.wait()))
+        self.name_copies(copy)
+        self.add_window(window_fakes.local_network_prompt(number=512400))
+        self.assertEqual(self.guard.wait(timeout=20), 77, self.log_text())
+        self.assertIn(f"stopping {running.pid} {program}", self.log_text())
+        self.wait_for("the copy's end", lambda: running.poll() is not None, timeout=10)
+        self.assertFalse(self.upgrade_tmp().exists(), "and the folder is removed once it has gone")
+
+    def test_only_a_copy_of_the_shape_the_upgrade_checks_make_is_taken(self):
+        self.added = []
+        self.reach_build(1)
+        self.reach_selftest(1)
+        self.watching()
+        tmp = (self.dir / "tmp").resolve()
+        mine = self.upgrade_tmp()
+        loose = mine / "loose" / "Darni.app"                             # an app, in no previous-app-<build> folder
+        (loose / "Contents" / "MacOS").mkdir(parents=True)
+        deep = mine / "a" / "b" / "previous-app-2565" / "ReArc.app"      # the shape, one folder too deep
+        (deep / "Contents" / "MacOS").mkdir(parents=True)
+        gone = mine / "rearc-upgrade.Gone" / "previous-app-2565" / "ReArc.app"       # the shape, and not there
+        link = mine / "rearc-upgrade.Link" / "previous-app-2565" / "ReArc.app"       # the shape, and a link to another app
+        link.parent.mkdir(parents=True)
+        link.symlink_to(loose)
+        self.name_copies(tmp, mine, "/", "/Applications/ReArc.app", loose, deep, gone, link,
+                         f"{mine}/x/../rearc-upgrade.Link/previous-app-2565/ReArc.app", "relative/previous-app-1/ReArc.app")
+        self.add_window(window_fakes.window(840, "Finder", "Downloads"))
+        self.looks()
+        log = self.log_text()
+        for refused in [tmp, mine, "/Applications/ReArc.app", loose, deep, gone, link]:
+            self.assertEqual(log.count(f"not excused: {refused}\n"), 1, f"{refused}: said once")
+        self.assertNotIn("PROMPT attempt", log)
+        # None of them excuses anything: a window of a program in the temporary folder stops the run.
+        self.add_window(window_fakes.window(841, "Darni", "Darni", exe=str(loose / "Contents" / "MacOS" / "ReArc")))
+        self.assertEqual(self.guard.wait(timeout=20), 77, self.log_text())
+        self.assertIn("id 841", self.log_text())
+
+    def test_a_prompt_owners_window_inside_a_named_copy_still_stops_it(self):
+        self.added = []
+        self.reach_build(1)
+        self.reach_selftest(1)
+        self.watching()
+        copy = self.previous_copy("rearc-upgrade.Ab12Cd", "2565")
+        self.name_copies(copy)
+        self.add_window(window_fakes.window(850, "Little Snitch Agent", "", exe=str(copy / "Contents" / "MacOS" / "Little Snitch Agent")))
+        self.assertEqual(self.guard.wait(timeout=20), 77, self.log_text())
+        self.assertIn("owned by Little Snitch Agent", self.log_text())
+
+    def test_the_guard_excuses_no_folder_by_itself_but_the_attempts(self):
+        code = [line for line in GUARD.read_text().splitlines() if not line.lstrip().startswith("#")]
+        compares = [line for line in code if "compare --before" in line]
+        self.assertEqual(len(compares), 1)
+        self.assertIn('--own-app "$dir" ${OWN_APPS[@]+"${OWN_APPS[@]}"}', compares[0])
+        self.assertNotIn("TMPDIR", compares[0])
+        self.assertEqual([line.strip() for line in code if "OWN_APPS+=" in line], ['OWN_APPS+=(--own-app "$real")'],
+                         "the resolved path is the one excused, never the line as written")
+        release = RELEASE.read_text()
+        self.assertIn('[[ -z ${SCREEN_RUN_UPGRADE_TMP:-} ]] || upgrade_check+=(TMPDIR="$SCREEN_RUN_UPGRADE_TMP")', release)
+        self.assertIn('[[ -z ${SCREEN_RUN_PROMPT_OWN_APPS:-} ]] || upgrade_check+=(REARC_UPGRADE_COPY_LIST="$SCREEN_RUN_PROMPT_OWN_APPS")', release)
+        for check in ['check-upgrade.sh" "$APP" "$PREVIOUS_APP"', 'check-upgrade-data.py" "$PREVIOUS_APP" "$APP"',
+                      'check-upgrade-data.py" --profile "$profile" "$APP"']:
+            self.assertIn('"${upgrade_check[@]}" "$SHELL_DIR/scripts/release/' + check, release)
+
+    def test_a_prompt_owners_window_inside_the_runs_folder_still_stops_it(self):
+        self.added = []
+        self.reach_build(1)
+        self.reach_selftest(1)
+        self.watching()
+        inside = (self.work / "attempt-1" / "Darni.app" / "Contents" / "Helpers" / "SecurityAgent").resolve()
+        self.add_window(window_fakes.window(820, "SecurityAgent", "", exe=str(inside)))
+        self.assertEqual(self.guard.wait(timeout=20), 77, self.log_text())
+        self.assertIn("owned by SecurityAgent", self.log_text())
+
+    def test_after_the_step_removed_its_look_nothing_is_watched(self):
+        self.added = []
+        self.reach_build(1)
+        self.reach_selftest(1)
+        self.watching()
+        (self.dir / "drop-look").touch()
+        self.wait_for("the end of the watch", lambda: "PROMPT WATCH off" in self.log_text())
+        self.add_window(window_fakes.local_network_prompt(number=512400))
+        self.looks()
+        self.assertNotIn("PROMPT attempt", self.log_text())
+        self.finish(0)
+
+    def test_windows_that_can_no_longer_be_looked_at_stop_the_run(self):
+        self.reach_build(1)
+        self.reach_selftest(1)
+        self.watching()
+        tmp = self.windows.with_suffix(".tmp")
+        window_fakes.write_list(tmp, window_fakes.desktop() + [window_fakes.local_network_prompt()], titles_readable=False)
+        tmp.replace(self.windows)
+        self.assertEqual(self.guard.wait(timeout=20), 3, self.log_text())
+        log = self.log_text()
+        self.assertIn("PROMPT attempt 1: the windows could not be looked at (status 3); stopping the run", log)
+        self.assertIn("the title rule would check nothing", log)
+        self.assert_tree_gone(1)
+        self.assertFalse((self.work / "attempt-2").exists())
+
+    def test_a_stop_for_input_starts_again_with_a_new_look(self):
+        self.added = []
+        self.reach_build(1)
+        self.reach_selftest(1)
+        first = self.watching(1)
+        self.set_state(f"100 100 10 0 {os.getpid()} Telegram")
+        self.wait_for("the stop", lambda: "STOPPED attempt 1" in self.log_text())
+        self.assertFalse(first.exists(), "the stopped attempt's look is removed")
+        (self.dir / "go").unlink()
+        self.set_state(AWAY.format(front=os.getpid()))
+        self.reach_build(2)
+        self.reach_selftest(2)
+        self.wait_for("attempt 2's looks", lambda: self.log_text().count("PROMPT WATCH on") == 2)
+        self.assertTrue((self.work / "attempt-2.prompt-look.json").exists())
+        self.finish(0)
+
+    # Point 3, the app in front: which apps show prompts is the prompt watch's list.
+
+    def check(self, front_name, front_pid=None, guard=GUARD):
+        """The check before a step (`screen-run-guard.sh STEP`), with this app in front."""
+        self.set_state(AWAY.format(front=front_pid or os.getpid()).replace("Terminal", front_name))
+        log = self.dir / "check.log"
+        log.write_text("")
+        env = {**os.environ, "SCREEN_GUARD_PROBE": str(self.dir / "probe"), "SCREEN_GUARD_GATE": str(self.gate), "SCREEN_GUARD_LOG": str(log)}
+        result = subprocess.run([str(guard), "self-test"], env=env, capture_output=True, text=True, timeout=30)
+        return result.returncode, log.read_text()
+
+    def test_every_prompt_owner_in_front_stops_the_guard(self):
+        spec = importlib.util.spec_from_file_location("prompt_window_watch", window_fakes.WATCH)
+        watch = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(watch)
+        self.assertEqual(len(watch.PROMPT_OWNERS), 6)
+        for name in [*watch.PROMPT_OWNERS, "Little Snitch Network Monitor", "loginwindow", "ScreenSaverEngine"]:
+            status, log = self.check(name)
+            self.assertNotEqual(status, 0, name)
+            self.assertIn(f"CHECK before the self-test: {name} is in front", log)
+        for name in ["Terminal", "Darni", "Finder"]:
+            status, log = self.check(name)
+            self.assertEqual(status, 0, f"{name}: {log}")
+            self.assertIn(f"CHECK before the self-test: ok idle 200 s, front {name}", log)
+
+    def test_a_prompt_owner_is_known_by_its_program_when_macos_shows_another_name(self):
+        program = self.dir / "coreautha"
+        shutil.copy(self.dir / "sleeper", program)
+        front = subprocess.Popen([str(program), "30"])
+        self.addCleanup(lambda: (front.kill(), front.wait()))
+        status, log = self.check("Authentifizierung", front.pid)
+        self.assertNotEqual(status, 0, log)
+        self.assertIn("CHECK before the self-test: Authentifizierung is in front", log)
+
+    def test_the_guard_keeps_no_list_of_its_own(self):
+        code = GUARD.read_text()
+        self.assertIn('python3 -I "$PROMPT_WATCH" is-prompt-owner "$fname"', code)
+        self.assertIn("    loginwindow|ScreenSaverEngine)\n", code)
+        for name in ["SecurityAgent", "coreautha", "UserNotificationCenter", "CoreServicesUIAgent", "universalAccessAuthWarn"]:
+            self.assertNotIn(name, code, "a second list of prompt owners")
+
+    def test_a_guard_that_cannot_ask_the_watch_does_not_say_ok(self):
+        alone = self.dir / "alone" / "screen-run-guard.sh"
+        alone.parent.mkdir()
+        shutil.copy(GUARD, alone)
+        status, log = self.check("Terminal", guard=alone)
+        self.assertNotEqual(status, 0, log)
+        self.assertIn("the prompt watch could not say whether Terminal shows prompts", log)
 
     def test_input_during_the_build_stops_the_whole_tree_and_the_step_starts_again_after_3_idle_minutes(self):
         self.reach_build(1)

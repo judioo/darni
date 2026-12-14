@@ -54,6 +54,25 @@ class GuardTests(unittest.TestCase):
                 self.assertIn("security PT-01", result.stderr)
                 self.assertEqual(result.stdout, "")
 
+    def test_what_a_first_look_is_is_the_watchs_to_say(self):
+        # The guard asks `prompt-window-watch.py check-look`: the same look written another way
+        # (other spacing, other key order) is still a look, and the mark alone in a file is none.
+        look = json.loads(Path(self.look).read_text())
+        spaced = self.root / "spaced.json"
+        spaced.write_text(json.dumps(dict(reversed(list(look.items()))), indent=4))
+        self.assertEqual(self.guard(*DATA_FOLDER_START, look=str(spaced)).returncode, 0)
+        mark_only = self.root / "mark-only.json"
+        mark_only.write_text('"darni prompt window look"')
+        half = self.root / "half.json"
+        half.write_text(Path(self.look).read_text()[:40])
+        for none in [mark_only, half]:
+            result = self.guard(*DATA_FOLDER_START, look=str(none))
+            self.assertEqual(result.returncode, 64, none.name)
+            self.assertIn("refused: no first look at this Mac's windows", result.stderr)
+        code = (SCRIPTS / "release" / "qa-start-guard.sh").read_text()
+        self.assertIn('prompt-window-watch.py" check-look "$DARNI_PROMPT_WATCH"', code)
+        self.assertNotIn("darni prompt window look", code, "the mark is written once, in the watch")
+
     def test_a_first_look_passes_in_bash_and_in_zsh(self):
         for shell in ["bash", "zsh"]:
             result = self.guard(*DATA_FOLDER_START, shell=shell)
@@ -160,8 +179,9 @@ class WiringTests(unittest.TestCase):
             self.assertTrue(starts, f"{name} starts a copy")
             self.assertTrue(sourced and sourced[0] < wraps[0] < min(starts), f"{name}: the watch comes before every start")
         data = self.code("release/check-upgrade-data.py")
-        self.assertTrue(any(line.strip() == "under_prompt_watch()" for line in data), "check-upgrade-data.py runs itself under the watch")
-        self.assertIn("    os.execv(sys.executable, [sys.executable, \"-I\", PROMPT_WATCH, \"run\", \"--\", sys.executable, *sys.argv])", data)
+        self.assertTrue(any(line.strip() == "prompt_window_watch.reexec_under_watch()" for line in data),
+                        "check-upgrade-data.py runs itself under the watch, by the watch's own function")
+        self.assertFalse(any("os.execv" in line for line in data), "one re-run, written once, in the watch")
 
     def test_release_sh_looks_at_the_windows_after_every_group_of_starts(self):
         code = self.code("release.sh")

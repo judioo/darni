@@ -139,9 +139,11 @@ class NoLauncherAllowsUnreadTitles(unittest.TestCase):
 
     def test_the_watch_takes_the_option_from_its_command_line_only(self):
         source = window_fakes.WATCH.read_text()
-        # The whole of what the watch reads from its environment: the made-up window list, for tests.
+        # The whole of what the watch reads from its environment: the made-up window list, for tests,
+        # and whether a first look is there already (reexec_under_watch). Neither is the option.
         read = re.findall(r"os\.environ\.get\(([^)]*)\)|os\.environ\[([^\]]*)\]|os\.getenv\(([^)]*)\)", source)
-        self.assertEqual([next(filter(None, groups)) for groups in read], ["ENVIRONMENT_FAKE"])
+        self.assertEqual([next(filter(None, groups)) for groups in read], ["ENVIRONMENT_FAKE", "ENVIRONMENT_LOOK"])
+        self.assertEqual(re.findall(r'^ENVIRONMENT_\w+ = "(\w+)"$', source, re.M), ["DARNI_PROMPT_WATCH", "DARNI_WINDOW_LIST_FILE"])
         # It is one flag of the command line, read by the looks, and set nowhere else.
         self.assertEqual(source.count(f'sub.add_argument("{OPTION}", action="store_true")'), 1)
         self.assertEqual(re.findall(r"allow_unread_titles\s*=[^=]", source), [], "nothing sets it but the command line")

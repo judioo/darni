@@ -6,6 +6,8 @@
   prompt-window-watch.py compare --before FILE [--own-app APP]… [--keep]
   prompt-window-watch.py run [--own-app APP]… -- COMMAND…
   prompt-window-watch.py list
+  prompt-window-watch.py check-look FILE
+  prompt-window-watch.py is-prompt-owner NAME…
 
 A test copy has the bundle identifier of the person's own Darni, so a privacy prompt it raises
 (Local Network, Keychain, Touch ID, Accessibility) or a Little Snitch alert about it asks about
@@ -51,6 +53,16 @@ file only its owner can read, with a link or an older file at that name removed 
 
 `DARNI_WINDOW_LIST_FILE` names a JSON file read in place of the window server (tests); every
 look then says FAKE, so its lines cannot pass for a check.
+
+Two questions other scripts ask, so each rule is written once, here. Neither reads a window.
+`check-look FILE`: is FILE a first look of this check (status 0) or not (2)?
+scripts/release/qa-start-guard.sh asks it before a start. `is-prompt-owner NAME…`: is one of
+the names a process that shows prompts, by the owner rule above (status 0, and the owner is
+printed) or none of them (1)? scripts/release/screen-run-guard.sh asks it about the app in
+front, with the app's name and its program's.
+
+A Python check that starts a copy loads this file by path and calls `reexec_under_watch()`:
+with no first look in the environment the check runs again under `run`, both under `python3 -I`.
 
 Exit status: 0 no new prompt window; 77 a new prompt window (or a known one that changed);
 2 the window list or the first look could not be read; 3 titles could not be read; 64 wrong
@@ -244,9 +256,9 @@ def look():
 
 # --- the rules ----------------------------------------------------------------------------
 
-def prompt_owner(window):
-    """The prompt owner this window belongs to (as the rule names it), or None."""
-    names = [window["owner"], os.path.basename(window["exe"])]
+def prompt_owner_named(names):
+    """The prompt owner one of these names is (as the rule names it), or None. A name is an app's
+    name as macOS shows it or a program's file name; the whole of it is compared, without case."""
     for name in names:
         folded = name.casefold()
         for owner in PROMPT_OWNERS:
@@ -256,6 +268,11 @@ def prompt_owner(window):
             if folded.startswith(prefix.casefold()):
                 return name
     return None
+
+
+def prompt_owner(window):
+    """The prompt owner this window belongs to (as the rule names it), or None."""
+    return prompt_owner_named([window["owner"], os.path.basename(window["exe"])])
 
 
 def inside(program, apps):
@@ -371,7 +388,9 @@ def titles(seen):
 
 def write_first_look(seen, path):
     """The look holds the titles of prompt windows, which can name an app or a site: a new file
-    its owner alone can read, never an older file's mode, never through a link."""
+    its owner alone can read, never an older file's mode, never through a link. It is moved into
+    place whole, so a reader (screen-run-guard.sh, which compares the windows with a run's first
+    look every few seconds) finds a whole look or none."""
     kept = first_look(seen)
     private_file.write_private(path, json.dumps(kept))
     return kept
@@ -384,16 +403,33 @@ def say_first_look(kept, seen, where=None, name="first look"):
         say(f"known: {describe(entry)}: {entry['why']}")
 
 
+def load_first_look(path):
+    """The first look in `path`; ValueError or OSError when it is none."""
+    with open(path, encoding="utf-8") as handle:
+        before = json.load(handle)
+    if not isinstance(before, dict) or before.get("what") != MARK \
+            or not isinstance(before.get("windows"), list) or not isinstance(before.get("named"), list):
+        raise ValueError("not a first look of this check")
+    return before
+
+
 def read_first_look(path):
     try:
-        with open(path, encoding="utf-8") as handle:
-            before = json.load(handle)
-        if before.get("what") != MARK or not isinstance(before["windows"], list) or not isinstance(before["named"], list):
-            raise ValueError("not a first look of this check")
-        return before
-    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        return load_first_look(path)
+    except (OSError, ValueError) as error:
         say(f"FAIL: the first look {path} could not be read: {error}", sys.stderr)
         sys.exit(STATUS_UNREAD)
+
+
+def reexec_under_watch():
+    """For a Python check that starts a copy (it loads this file by path): returns when a first
+    look is in the environment (release.sh's, or `run`'s). Otherwise the check runs again under
+    `run`, which takes the first look, runs it and takes the last look (status 77 when a prompt
+    window appeared), and this call does not return. Both run under `python3 -I`, as every start
+    in scripts/release does."""
+    if os.environ.get(ENVIRONMENT_LOOK):
+        return
+    os.execv(sys.executable, [sys.executable, "-I", os.path.abspath(__file__), "run", "--", sys.executable, "-I", *sys.argv])
 
 
 def compare(before, own_apps, allow_unread_titles):
@@ -460,6 +496,10 @@ def main():
     running = commands.add_parser("run")
     running.add_argument("command", nargs=argparse.REMAINDER)
     listing = commands.add_parser("list")
+    checking = commands.add_parser("check-look")
+    checking.add_argument("file")
+    asking = commands.add_parser("is-prompt-owner")
+    asking.add_argument("names", nargs="+")
     for sub in (snapshot, comparison, running, listing):
         sub.add_argument("--allow-unread-titles", action="store_true")
     for sub in (comparison, running):
@@ -469,6 +509,19 @@ def main():
     except SystemExit as stop:
         sys.exit(64 if stop.code not in (0, None) else 0)
 
+    if arguments.mode == "check-look":
+        try:
+            load_first_look(arguments.file)
+        except (OSError, ValueError) as error:
+            say(f"{arguments.file} is no first look: {error}", sys.stderr)
+            return STATUS_UNREAD
+        return 0
+    if arguments.mode == "is-prompt-owner":
+        owner = prompt_owner_named(arguments.names)
+        if owner:
+            print(owner)
+            return 0
+        return 1
     if arguments.mode == "snapshot":
         seen = take(arguments.allow_unread_titles)
         try:

@@ -101,6 +101,21 @@ class CheckUpgradeDataTests(unittest.TestCase):
             self.assertIn("-> PASS", result.stdout)
             self.assertNotIn("sign:", self.log.read_text())
 
+    def test_run_by_itself_it_runs_between_two_looks_at_the_windows(self):
+        # No first look in the environment: the check runs again under the watch (its own
+        # reexec_under_watch), which reads this made-up window list.
+        windows = window_fakes.write_list(self.root / "windows.json", window_fakes.desktop())
+        env = {key: value for key, value in self.env.items() if key != "DARNI_PROMPT_WATCH"}
+        env["DARNI_WINDOW_LIST_FILE"] = str(windows)
+        result = subprocess.run([sys.executable, "-B", SCRIPT, "--timeout", "20", str(self.app("old", "608")),
+                                 str(self.app("new", "700", RELEASE + VERIFY))], capture_output=True, text=True, env=env, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        lines = result.stdout.splitlines()
+        first = next(index for index, line in enumerate(lines) if line.startswith("prompt windows: first look: 4 window(s)"))
+        passed = next(index for index, line in enumerate(lines) if "-> PASS" in line)
+        last = next(index for index, line in enumerate(lines) if line.startswith("prompt windows: PASS: no new prompt window"))
+        self.assertTrue(first < passed < last, result.stdout)
+
     def test_no_release_verification_variable_is_passed(self):
         # The verification bundle is told by its Info.plist; the variable only enables the
         # self-test and launch probe, which this check does not use.

@@ -88,6 +88,29 @@ class CheckUpgradeTests(unittest.TestCase):
         self.assertTrue(any(c.startswith(f"open:-n -g {copy} ") for c in calls), calls)
         self.assertNotIn("ReArcReleaseVerification", (old / "Contents" / "Info.plist").read_text(), "the original is untouched")
 
+    # Under screen-run-guard.sh, release.sh names a file for the copies made (REARC_UPGRADE_COPY_LIST):
+    # the guard excuses exactly those copies' own windows while they run.
+
+    def test_a_copy_that_is_made_is_named_in_the_list_and_nothing_else_is(self):
+        names = self.root / "attempt-1.prompt-own-apps"
+        self.env["REARC_UPGRADE_COPY_LIST"] = str(names)
+        self.run_check(self.app("new", "2700", VERIFY, bundle="Darni.app"), self.app("old", "2606", bundle="Darni.app"))
+        calls = self.log.read_text().splitlines()
+        copy = next(c for c in calls if c.startswith("sign:"))[len("sign:"):]
+        self.assertEqual(names.read_text(), f"{copy}\n", "the copy that was signed and opened, one line")
+        self.assertRegex(copy, r"^/.*/rearc-upgrade\.[^/]+/previous-app-2606/Darni\.app$")
+        # From the temporary folder down, the shape screen-run-guard.sh takes: it gives the checks a
+        # folder of its own as TMPDIR and excuses a named copy only at <work>/previous-app-<build>/<name>.app in it.
+        tmp = str((self.root / "tmp").resolve()) + "/"
+        self.assertTrue(copy.startswith(tmp))
+        self.assertRegex(copy[len(tmp):], r"^[^/]+/previous-app-[0-9]+/[^/]+\.app$")
+
+    def test_a_previous_release_launched_as_it_is_names_no_copy(self):
+        names = self.root / "attempt-1.prompt-own-apps"
+        self.env["REARC_UPGRADE_COPY_LIST"] = str(names)
+        self.run_check(self.app("new", "700", VERIFY), self.app("old", "608"))
+        self.assertFalse(names.exists())
+
     # From build 1054 the new app is Darni.app; the previous release may still be ReArc.app.
     def test_a_rearc_previous_release_and_a_darni_build(self):
         old = self.app("old", "1053")
