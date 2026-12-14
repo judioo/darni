@@ -148,18 +148,16 @@ struct BoostLibraryView: View {
                 .textFieldStyle(.roundedBorder)
             TextField("Site, e.g. github.com", text: $newSite)
                 .textFieldStyle(.roundedBorder)
-                .onSubmit(create)
             if let createError {
                 Text(createError).font(.caption).foregroundStyle(.red)
             }
-            HStack {
-                Spacer()
-                Button("Cancel") { isCreating = false }
-                Button("Create", action: create)
-                    .keyboardShortcut(.defaultAction)
-            }
+            // Darni's sheet buttons: Escape cancels and Return creates.
+            DarniSheetButtons(cancel: DarniSheetButton("Cancel") { isCreating = false }, primary: DarniSheetButton("Create", action: create))
         }
+        // Return in either field creates (the row gives Return to a field that has the keyboard).
+        .onSubmit(create)
         .padding(14)
+        .darniSheetChrome()
         .frame(width: 280)
     }
 

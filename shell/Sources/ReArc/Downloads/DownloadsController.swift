@@ -75,6 +75,11 @@ final class DownloadsController {
     var libraryFilter = LibraryDownloadFilter()
     /// Bumped when a new download starts (the tray button pulses).
     private(set) var startCount = 0
+    /// The newest download to start with a place to be saved: a file icon
+    /// drops into the Library button for it (`DownloadStartCueLayer`). The
+    /// tray button shows only while a download runs, so a small file showed
+    /// nothing at all (owner report 2026-12-08).
+    private(set) var startCue: DownloadStartCue?
 
     // What the bottom bar shows, worked out from the list's kept indexes
     // after each change and set only when it differs, so a replayed history
@@ -96,6 +101,9 @@ final class DownloadsController {
     @ObservationIgnored private var origins: [String: DownloadOrigin] = [:]
     /// A download finished in this session (not one replayed from history), with its origin.
     @ObservationIgnored var onCompleted: ((DownloadRecord, DownloadOrigin?) -> Void)?
+    /// A download started in this session, as `startCue`, with its origin.
+    @ObservationIgnored var onStarted: ((DownloadStartCue, DownloadOrigin?) -> Void)?
+    @ObservationIgnored private var cues = DownloadStartCues()
 
     @ObservationIgnored let webKit = WebKitDownloadCenter()
     /// Chromium's backend when the engine has `downloads` (ABI 1.17).
@@ -271,7 +279,17 @@ final class DownloadsController {
         let changes = list.apply(events)
         var immediately = false
         var completed: [String] = []
-        for (change, (event, _, _)) in zip(changes, events) {
+        var started: [(DownloadStartCue, DownloadOrigin?)] = []
+        for (change, (event, _, now)) in zip(changes, events) {
+            // Before the origin is dropped below: a download that is complete in one event keeps it for the cue.
+            var inserted = false
+            if case .inserted = change { inserted = true }
+            if event.kind == .removed {
+                cues.forget(event.guid)
+            } else if cues.wants(inserted: inserted, id: event.guid, state: event.state),
+                      let cue = cues.note(started: inserted && event.state == .inProgress, record: list.record(withID: event.guid), now: now) {
+                started.append((cue, origins[event.guid]))
+            }
             if event.kind == .completed, event.state == .complete, case .updated = change { completed.append(event.guid) }
             if event.kind == .removed || event.state == .cancelled || event.state == .interrupted { origins[event.guid] = nil }
             // Chromium replays its whole history at launch: only a row that has a warning writes the observed map.
@@ -282,6 +300,8 @@ final class DownloadsController {
         refreshSummary()
         // Progress is saved lazily; state transitions right away.
         scheduleSave(immediately: immediately)
+        if let last = started.last { startCue = last.0 }
+        for (cue, origin) in started { onStarted?(cue, origin) }
         for id in completed {
             let origin = origins.removeValue(forKey: id)
             if let record = list.record(withID: id) { onCompleted?(record, origin) }
@@ -411,6 +431,7 @@ final class DownloadsController {
             // Chromium confirms with a removed event; anything else goes now.
             if !handled || record.source == .webKit {
                 list.remove(id: id)
+                cues.forget(id)
                 refreshSummary()
             }
             scheduleSave(immediately: true)
@@ -527,18 +548,40 @@ final class DownloadsController {
         scheduleSave(immediately: true)
     }
 
-    /// Lets the user pick the default download folder.
-    func chooseDirectory() {
+    /// Asks for a download folder, starting at the one given; nil when the
+    /// person cancels. macOS's own open panel (a test gives its own).
+    @ObservationIgnored var pickDirectory: (URL) -> URL? = { current in
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
         panel.allowsMultipleSelection = false
-        panel.directoryURL = directory
+        panel.directoryURL = current
         panel.prompt = "Use Folder"
         panel.message = "Downloads are saved to this folder."
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        return panel.runModal() == .OK ? panel.url : nil
+    }
+
+    /// Lets the user pick the default download folder. True when one was chosen.
+    @discardableResult
+    func chooseDirectory() -> Bool {
+        guard let url = pickDirectory(directory) else { return false }
         setDirectory(url)
+        return true
+    }
+
+    /// Settings › Profiles › Download location (`DownloadLocationMenu`): the
+    /// folder and Other… save without asking; Ask every time shows a save
+    /// panel for each download. Other… cancelled changes nothing.
+    func chooseLocation(_ choice: DownloadLocationChoice) {
+        switch choice {
+        case .folder:
+            askWhereToSave = false
+        case .other:
+            if chooseDirectory() { askWhereToSave = false }
+        case .askEveryTime:
+            if canAskWhereToSave { askWhereToSave = true }
+        }
     }
 
     func revealDirectory() {

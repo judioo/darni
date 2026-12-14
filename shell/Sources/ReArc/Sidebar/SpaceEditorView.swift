@@ -5,7 +5,9 @@ import SidebarModel
 /// Edit Space sheet: name, theme (Arc's style editor: colours or a
 /// gradient, grain and appearance, SIDEBAR-SPEC §4.6), icon (SF Symbols, an emoji or a picture),
 /// profile and boosts. Changes apply live, like Arc's editor, except a profile change,
-/// which asks first; Done closes the sheet.
+/// which asks first; Done closes the sheet. Done and Delete Space… are
+/// Darni's sheet buttons (`DarniSheetButtons`; Return is Done, and no key
+/// reaches Delete Space…), and the profile is a Darni pop-up.
 struct SpaceEditorView: View {
     let model: BrowserViewModel
     let spaceID: Space.ID
@@ -26,7 +28,8 @@ struct SpaceEditorView: View {
                 TextField("Space name", text: $name)
                     .textFieldStyle(.roundedBorder)
                     .font(.title3)
-                    .onSubmit(commitName)
+                    // Return in the name is Done (the row gives Return to a field that has the keyboard).
+                    .onSubmit(done)
             }
 
             if let space {
@@ -46,19 +49,13 @@ struct SpaceEditorView: View {
                                 setPicture: { store.setSpacePicture(spaceID, picture: $0) })
             }
 
-            HStack {
-                Button("Delete Space…", role: .destructive) {
+            DarniSheetButtons(
+                primary: DarniSheetButton("Done", action: done),
+                destructive: DarniSheetButton("Delete Space…", isEnabled: model.canDeleteSpaces) {
                     dismiss()
                     model.pendingDeletion = .space(spaceID)
                 }
-                .disabled(!model.canDeleteSpaces)
-                Spacer()
-                Button("Done") {
-                    commitName()
-                    dismiss()
-                }
-                .keyboardShortcut(.defaultAction)
-            }
+            )
         }
         .padding(20)
         .frame(width: 360)
@@ -74,19 +71,42 @@ struct SpaceEditorView: View {
         .onAppear {
             name = space?.name ?? ""
         }
+        // Last: the question's card (`SessionCrossingPrompt`) takes the sheet's inks too.
+        .darniSheetChrome()
+    }
+
+    static let profileLabel = "Profile"
+    static let newProfileTitle = "New Profile…"
+    static let newContainerTitle = "New Container for This Space"
+
+    /// The profile pop-up's choices: every profile, the space's own checked
+    /// and off (`SpaceProfileChoices`' rows, as a Darni pop-up's).
+    static func profileOptions(for space: Space, store: SidebarStore) -> (options: [(value: Profile.ID, title: String)], current: Profile.ID) {
+        (store.profileMenuRows(active: space.profileID).map { ($0.id, $0.title) }, store.owningProfileID(of: space.profileID))
+    }
+
+    /// What the pop-up offers besides a profile, as the space's Change Profile menu does.
+    @MainActor
+    static func profileActions(for space: Space, model: BrowserViewModel) -> [DarniMenuItem] {
+        var items = [DarniMenuItem(newProfileTitle) { model.beginProfileCreation(forSpace: space.id) }]
+        // A container's space shows Container: On in the space menu instead.
+        if model.store.container(ofSpace: space.id) == nil {
+            items.append(DarniMenuItem(newContainerTitle) { model.createContainerForSpace(space.id) })
+        }
+        return items
     }
 
     private func profileRow(_ space: Space) -> some View {
+        let choices = Self.profileOptions(for: space, store: model.store)
         return HStack {
-            Text("Profile").font(.headline)
+            Text(Self.profileLabel).font(.headline)
             Spacer()
-            Menu(model.store.profile(withID: model.store.owningProfileID(of: space.profileID))?.name ?? "Profile") {
-                SpaceProfileChoices(model: model, space: space) { profileID in
-                    profileChange = SpaceProfileChange(spaceID: space.id, profileID: profileID)
-                }
-            }
-            .fixedSize()
-            .help("Choose this space's session container")
+            // Darni's pop-up, the Settings pop-ups' look: never a stock menu. A choice asks first (`profileChange`).
+            SettingsPopUp(label: Self.profileLabel, selection: Binding(
+                get: { choices.current },
+                set: { profileChange = SpaceProfileChange(spaceID: space.id, profileID: $0) }
+            ), options: choices.options, unavailable: [choices.current], more: Self.profileActions(for: space, model: model))
+            .darniHelp("Choose this space's session container")
         }
     }
 
@@ -106,6 +126,11 @@ struct SpaceEditorView: View {
 
     private func color(_ theme: SpaceTheme) -> Color {
         Color(red: theme.red, green: theme.green, blue: theme.blue)
+    }
+
+    private func done() {
+        commitName()
+        dismiss()
     }
 
     private func commitName() {

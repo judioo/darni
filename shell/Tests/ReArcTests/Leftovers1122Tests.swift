@@ -39,40 +39,44 @@ final class Leftovers1122Tests: XCTestCase {
     // MARK: Settings › Profiles › Download location
 
     /// The row in a box `width` wide; the Profiles pane's is `ProfilesSettingsPane.detailWidth`.
-    private func rowFrame(of text: String, folder: String, width: CGFloat) throws -> NSRect {
-        let row = SettingsGroup { DownloadLocationRowContent(folderName: folder, choose: {}) }.frame(width: width)
+    private func rowFrame(of text: String, folder: String, asks: Bool = false, width: CGFloat) throws -> NSRect {
+        let row = SettingsGroup { DownloadLocationRowContent(folderName: folder, asks: asks, choose: { _ in }) }.frame(width: width)
         return try XCTUnwrap(frame(of: text, in: row, size: NSSize(width: width, height: 120)),
                              "no \(text) in the Download location row \(width) pt wide")
     }
 
     /// The box beside the profile list is 341 pt. The row came to more than
-    /// that even for "Downloads", and the button gave way: it read "Chan…".
+    /// that even for "Downloads", and its button gave way: it read "Chan…".
+    /// Since 2026-12-08 the control is Arc's pop-up (the folder, Other…, Ask
+    /// every time); it keeps its own width in the box all the same.
     func testTheDownloadLocationRowFitsItsBoxBesideTheProfileList() throws {
         let box = ProfilesSettingsPane.detailWidth
         XCTAssertEqual(box, 341, "the Profiles pane's detail column")
         let roomy: CGFloat = 900
-        let button = try rowFrame(of: DownloadLocationRowContent.changeTitle, folder: "Downloads", width: roomy)
-        XCTAssertGreaterThan(button.width, 50, "Change… with its border")
+        // The pop-up is the element whose value is the choice in effect.
+        let popUp = try rowFrame(of: "Downloads", folder: "Downloads", width: roomy)
+        XCTAssertGreaterThanOrEqual(popUp.width, 110, "the pop-up with its chevron")
         let label = try rowFrame(of: DownloadLocationRow.label, folder: "Downloads", width: roomy)
         let detail = try rowFrame(of: DownloadLocationRowContent.detail, folder: "Downloads", width: roomy)
-        let name = try rowFrame(of: "Downloads", folder: "Downloads", width: roomy)
 
-        // The ordinary folder: everything whole and on one line.
-        XCTAssertEqual(try rowFrame(of: DownloadLocationRowContent.changeTitle, folder: "Downloads", width: box).width, button.width,
-                       accuracy: 0.5, "the button is squeezed in the Profiles pane's box: it read \"Chan…\"")
-        XCTAssertEqual(try rowFrame(of: "Downloads", folder: "Downloads", width: box).width, name.width, accuracy: 0.5,
-                       "the folder's name is cut short")
+        // The ordinary folder, and Ask every time: everything whole and on one line.
+        XCTAssertEqual(try rowFrame(of: "Downloads", folder: "Downloads", width: box).width, popUp.width, accuracy: 0.5,
+                       "the pop-up is squeezed in the Profiles pane's box")
         XCTAssertEqual(try rowFrame(of: DownloadLocationRow.label, folder: "Downloads", width: box).height, label.height, accuracy: 0.5,
                        "the label wraps")
         XCTAssertEqual(try rowFrame(of: DownloadLocationRowContent.detail, folder: "Downloads", width: box).height, detail.height,
                        accuracy: 0.5, "the detail wraps")
+        let asking = try rowFrame(of: DownloadLocationMenu.askTitle, folder: "Downloads", asks: true, width: roomy)
+        XCTAssertEqual(try rowFrame(of: DownloadLocationMenu.askTitle, folder: "Downloads", asks: true, width: box).width, asking.width,
+                       accuracy: 0.5, "Ask every time is cut short in the box")
+        XCTAssertEqual(try rowFrame(of: DownloadLocationRow.label, folder: "Downloads", asks: true, width: box).height, label.height,
+                       accuracy: 0.5, "the label wraps beside Ask every time")
 
-        // A long name gives way, never the button or the label's own line.
+        // A long name gives way, never the label's own line: the pop-up is its title's most, 20 pt of padding,
+        // 8 to the chevron and the chevron itself (16.5 pt as laid out).
+        let most = DownloadLocationRowContent.titleMaxWidth + 20 + 8 + 18
         for folder in ["Downloads from the browser I am testing today", String(repeating: "A very long folder name ", count: 8)] {
-            XCTAssertEqual(try rowFrame(of: DownloadLocationRowContent.changeTitle, folder: folder, width: box).width, button.width,
-                           accuracy: 0.5, "the button was squeezed to make room for \(folder)")
-            XCTAssertLessThanOrEqual(try rowFrame(of: folder, folder: folder, width: box).width,
-                                     DownloadLocationRowContent.folderNameMaxWidth + 0.5, "a long name is shortened")
+            XCTAssertLessThanOrEqual(try rowFrame(of: folder, folder: folder, width: box).width, most, "a long name is shortened")
             XCTAssertEqual(try rowFrame(of: DownloadLocationRow.label, folder: folder, width: box).height, label.height, accuracy: 0.5,
                            "the label keeps its line beside \(folder)")
         }

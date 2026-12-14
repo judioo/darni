@@ -185,17 +185,11 @@ private struct JavaScriptDialogSheet: View {
                 Toggle("Don't allow this page to create more dialogs", isOn: $prompts.suppressDialogs)
                     .toggleStyle(PromptCheckboxStyle())
             }
-            HStack(spacing: 8) {
-                Spacer()
-                if request.showsCancel {
-                    Button(request.kind == .beforeUnload ? "Stay" : "Cancel") { prompts.answerDialog(accept: false) }
-                        .keyboardShortcut(.cancelAction)
-                        .buttonStyle(PromptButtonStyle(large: true))
-                }
-                Button(request.acceptTitle) { prompts.answerDialog(accept: true) }
-                    .keyboardShortcut(.defaultAction)
-                    .buttonStyle(PromptButtonStyle(prominent: true, large: true))
-            }
+            DarniSheetButtons(
+                cancel: request.showsCancel
+                    ? DarniSheetButton(request.kind == .beforeUnload ? "Stay" : "Cancel") { prompts.answerDialog(accept: false) } : nil,
+                primary: DarniSheetButton(request.acceptTitle) { prompts.answerDialog(accept: true) }
+            )
             .controlSize(.regular)
         }
         .onExitCommand {
@@ -538,15 +532,8 @@ private struct HTTPAuthSheet: View {
                 .textContentType(.password)
                 .focused($focused, equals: .password)
                 .onSubmit { prompts.answerHTTPAuth(signIn: true) }
-            HStack(spacing: 8) {
-                Spacer()
-                Button("Cancel") { prompts.answerHTTPAuth(signIn: false) }
-                    .keyboardShortcut(.cancelAction)
-                    .buttonStyle(PromptButtonStyle(large: true))
-                Button("Sign In") { prompts.answerHTTPAuth(signIn: true) }
-                    .keyboardShortcut(.defaultAction)
-                    .buttonStyle(PromptButtonStyle(prominent: true, large: true))
-            }
+            DarniSheetButtons(cancel: DarniSheetButton("Cancel") { prompts.answerHTTPAuth(signIn: false) },
+                              primary: DarniSheetButton("Sign In") { prompts.answerHTTPAuth(signIn: true) })
         }
         .onExitCommand { prompts.answerHTTPAuth(signIn: false) }
         .onAppear { focused = .username }
@@ -584,16 +571,10 @@ private struct ClientCertificateSheet: View {
                 .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
                 .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.12)))
             }
-            HStack(spacing: 8) {
-                Spacer()
-                Button("Cancel") { prompts.answerClientCertificate(nil) }
-                    .keyboardShortcut(.cancelAction)
-                    .buttonStyle(PromptButtonStyle(large: true))
-                Button("OK") { prompts.answerClientCertificate(prompts.selectedCertificate) }
-                    .keyboardShortcut(.defaultAction)
-                    .buttonStyle(PromptButtonStyle(prominent: true, large: true))
-                    .disabled(prompts.selectedCertificate == nil)
-            }
+            DarniSheetButtons(cancel: DarniSheetButton("Cancel") { prompts.answerClientCertificate(nil) },
+                              primary: DarniSheetButton("OK", isEnabled: prompts.selectedCertificate != nil) {
+                                  prompts.answerClientCertificate(prompts.selectedCertificate)
+                              })
         }
         .onExitCommand { prompts.answerClientCertificate(nil) }
         .accessibilityElement(children: .contain)

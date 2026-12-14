@@ -239,6 +239,70 @@ final class WebKitEngineSmokeTests: XCTestCase {
         XCTAssertEqual(engine.webView.title, "page A", "the page that started the download stays")
     }
 
+    /// Owner report 2026-12-08: no save panel came up for a download. Darni
+    /// saves to the folder without asking, as Arc does, until Settings ›
+    /// Profiles › Download location is Ask every time; then every download
+    /// asks first, and the Library button's cue waits for Save.
+    func testASavePanelIsShownOnlyWhenDownloadLocationIsAskEveryTime() async throws {
+        final class Panels: FilePanelPresenting {
+            var requests: [FileChooserRequest] = []
+            var completions: [([URL]?) -> Void] = []
+            func present(_ request: FileChooserRequest, in window: NSWindow?, completion: @escaping ([URL]?) -> Void) -> FilePanelHandle? {
+                requests.append(request)
+                completions.append(completion)
+                return nil
+            }
+        }
+        server.route("/file") { _ in
+            WebKitFixtureServer.Response(type: "application/octet-stream",
+                                         headers: ["Content-Disposition": "attachment; filename=\"plan.bin\""],
+                                         body: Data(repeating: 7, count: 2048))
+        }
+        server.route("/a", .page(title: "page A"))
+        let downloads = DownloadsController(fileURL: nil)
+        let folder = scratch.appendingPathComponent("Downloads", isDirectory: true)
+        downloads.setDirectory(folder)
+        let panels = Panels()
+        downloads.webKit.filePanels = panels
+        let engine = engine()
+        engine.downloadCenter = downloads.webKit
+        try await load(engine, "/a", title: "page A")
+
+        // The folder: saved at once, no panel, and the cue fires.
+        engine.load(server.url("/file"))
+        try await wait("the first download to end") { downloads.records.first.map { $0.state != .inProgress } ?? false }
+        XCTAssertTrue(panels.requests.isEmpty, "a save panel came up though the download location is the folder")
+        XCTAssertEqual(downloads.records.first?.state, .complete)
+        XCTAssertEqual(downloads.startCue?.serial, 1)
+        XCTAssertEqual(downloads.startCue?.fileName, "plan.bin")
+
+        // Ask every time: the panel comes up on the folder with the file's name, and nothing is shown or saved until Save.
+        downloads.chooseLocation(.askEveryTime)
+        engine.load(server.url("/file"))
+        try await wait("the save panel") { panels.requests.count == 1 }
+        XCTAssertEqual(panels.requests.first?.mode, .save)
+        XCTAssertEqual(panels.requests.first?.defaultPath, folder.appendingPathComponent("plan.bin").path)
+        XCTAssertEqual(downloads.startCue?.serial, 1, "no file icon drops into the Library button while the panel is open")
+        let chosen = scratch.appendingPathComponent("Elsewhere", isDirectory: true)
+        try FileManager.default.createDirectory(at: chosen, withIntermediateDirectories: true)
+        let target = chosen.appendingPathComponent("my plan.bin")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: target.path))
+        panels.completions[0]([target])
+        try await wait("the asked download to end") { downloads.records.first { $0.targetPath == target.path }.map { $0.state != .inProgress } ?? false }
+        XCTAssertEqual(try Data(contentsOf: target).count, 2048, "saved where the panel said")
+        XCTAssertEqual(downloads.startCue?.serial, 2, "the cue came after Save")
+        XCTAssertEqual(downloads.startCue?.fileName, "my plan.bin")
+
+        // Cancel in the panel: no download, no row and no cue.
+        let rows = downloads.records.count
+        engine.load(server.url("/file"))
+        try await wait("the second save panel") { panels.requests.count == 2 }
+        panels.completions[1](nil)
+        try await wait("the cancelled download's row to go") { downloads.records.count == rows }
+        XCTAssertEqual(downloads.startCue?.serial, 2, "a cancelled panel dropped a file icon into the Library button")
+        XCTAssertEqual(engine.webView.title, "page A", "the page that started the downloads stays")
+    }
+
     // parity: zoom.page
     func testPageZoomAppliesToTheView() async throws {
         server.route("/a", .page(title: "page A"))

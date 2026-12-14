@@ -6,6 +6,9 @@ import SidebarModel
 /// New Legacy Boost (Advanced) (Arc `newLegacyBoost`, BOOSTS §1): a CSS and
 /// JavaScript boost edited as code. Its script runs only once "Allow this
 /// boost's script to run" is on, the explicit step every script boost needs.
+/// Export…, Cancel and Save are Darni's sheet buttons (`DarniSheetButtons`):
+/// Escape cancels and Return saves, except that Return in the CSS or the
+/// JavaScript is a new line.
 struct LegacyBoostEditorView: View {
     let model: BrowserViewModel
     let packageID: UUID
@@ -35,24 +38,23 @@ struct LegacyBoostEditorView: View {
             if let error {
                 Text(error).font(.callout).foregroundStyle(.red)
             }
-            HStack {
+            DarniSheetButtons(cancel: DarniSheetButton("Cancel") { dismiss() }, primary: DarniSheetButton("Save", action: save)) {
                 Button("Export…") { BoostFilePanels.export(packageID, model: model) }
-                Spacer()
-                Button("Cancel", role: .cancel) { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                Button("Save") {
-                    error = model.saveLegacyBoost(packageID, css: css, js: js)
-                    if error == nil { dismiss() }
-                }
-                .keyboardShortcut(.defaultAction)
             }
         }
         .padding(20)
         .frame(width: 560, height: 560)
+        .darniSheetChrome()
+        .onExitCommand { dismiss() }
         .onAppear {
             css = package?.scriptBoost?.css ?? ""
             js = package?.scriptBoost?.js ?? ""
         }
+    }
+
+    private func save() {
+        error = model.saveLegacyBoost(packageID, css: css, js: js)
+        if error == nil { dismiss() }
     }
 
     private func codeEditor(_ text: Binding<String>) -> some View {

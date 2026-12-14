@@ -150,7 +150,9 @@ struct TaskManagerView: View {
                         Divider()
                         HStack {
                             Spacer()
-                            Button("Done") { controller.isInspectorCollapsed = true }.keyboardShortcut(.defaultAction)
+                            Button("Done") { controller.isInspectorCollapsed = true }
+                                .keyboardShortcut(.defaultAction)
+                                .buttonStyle(TaskManagerSheetButtonStyle(ink: ink))
                         }
                         .padding(TaskManagerMetrics.barPadding)
                     }

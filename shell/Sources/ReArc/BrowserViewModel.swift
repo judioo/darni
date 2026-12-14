@@ -1074,6 +1074,7 @@ final class BrowserViewModel {
         }
         engineHost.linkRouter = self
         installTidyDownloads()
+        installDownloadStartNotes()
         // A close or unload never hands the selection to a saved pin or
         // favorite without a live page: selecting it would load it. A space
         // coming back on screen asks the same of every row.
