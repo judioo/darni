@@ -512,7 +512,9 @@ enum ShellMenus {
     }
 
     /// Edit menu (Arc's place for them): Copy URL ⇧⌘C, as Markdown ⌥⇧⌘C and
-    /// as Quote ⌃⇧⌘C, links cleaned of trackers, with Arc's toast.
+    /// as Quote ⌃⇧⌘C, links cleaned of trackers, with Arc's toast. Each copies the page of
+    /// the window that has the keyboard: a private window's, a Little Darni's (its toast
+    /// in that window), else the browser window's (`BrowserViewModel.copyURL`).
     static func copyLink(_ model: BrowserViewModel) -> [[ShellMenuItem]] {
         [[
             ShellMenuItem("Copy URL", "c", [.command, .shift]) { model.copyURL() },
