@@ -14,6 +14,8 @@ import tempfile
 import time
 import unittest
 
+import window_fakes
+
 GUARD = Path(__file__).resolve().parents[1] / "screen-run-guard.sh"
 RELEASE = Path(__file__).resolve().parents[2] / "release.sh"
 SELFTEST = Path(__file__).resolve().parents[3] / "Sources/ReArc/Chromium/ChromiumSelfTest.swift"
@@ -31,9 +33,12 @@ mkdir -p "$D/Darni.app/Contents/MacOS"; cp "$T/sleeper" "$D/Darni.app/Contents/M
 ( perl -e 'setpgrp(0, 0); exec @ARGV' "$D/Darni.app/Contents/MacOS/ReArc" 300 & echo $! >> "$D/pids" )
 while [[ ! -e $T/go ]]; do sleep 0.05; done
 "$SCREEN_RUN_CHECK" "self-test" || exit 76
+# The first look at the windows, where the guard reads it, as release.sh takes it just before its
+# first start; removed after the last start (the test says when: drop-look).
+python3 -I "$STEP_WATCH" snapshot --out "$SCREEN_RUN_PROMPT_LOOK" >> "$T/look.log" 2>&1 || exit 9
 echo selftest > "$T/phase-$(basename "$D")"
 "$D/Darni.app/Contents/MacOS/ReArc" 300 & app=$!; echo $app >> "$D/pids"; echo $app > "$D/app"
-while [[ ! -e $T/finish ]]; do sleep 0.05; done
+while [[ ! -e $T/finish ]]; do [[ ! -e $T/drop-look ]] || rm -f "$SCREEN_RUN_PROMPT_LOOK"; sleep 0.05; done
 kill $app; pkill -P $$; kill $(cat "$D/pids") 2>/dev/null
 exit 0
 """
@@ -69,8 +74,16 @@ class ScreenRunGuardTests(unittest.TestCase):
         step.chmod(0o755)
         self.work = self.dir / "work"
         self.log = self.dir / "guard.log"
+        # This Mac's windows, made up (window_fakes.py): the person's own Local Network prompt is
+        # there from before the run. The step's first look and the guard's looks read this list.
+        self.windows = self.dir / "windows.json"
+        window_fakes.write_list(self.windows, window_fakes.desktop() + [window_fakes.local_network_prompt()])
+        (self.dir / "tmp").mkdir()
         env = {**os.environ, "SCREEN_GUARD_PROBE": str(probe), "SCREEN_GUARD_GATE": str(self.gate),
-               "SCREEN_GUARD_POLL": "0.05", "SCREEN_GUARD_WAIT_POLL": "0.1", "SCREEN_GUARD_TERM_WAIT": "3"}
+               "SCREEN_GUARD_POLL": "0.05", "SCREEN_GUARD_WAIT_POLL": "0.1", "SCREEN_GUARD_TERM_WAIT": "3",
+               "SCREEN_GUARD_PROMPT_POLL": "1", window_fakes.ENVIRONMENT_LIST: str(self.windows),
+               "STEP_WATCH": str(window_fakes.WATCH), "TMPDIR": str(self.dir / "tmp")}
+        env.pop(window_fakes.ENVIRONMENT_LOOK, None)
         self.guard = subprocess.Popen([str(GUARD), "--work", str(self.work), "--log", str(self.log), "--max-attempts", "3",
                                        "--", str(step), str(self.dir)], env=env, stdout=subprocess.DEVNULL,
                                       stderr=subprocess.DEVNULL, start_new_session=True)
@@ -125,6 +138,137 @@ class ScreenRunGuardTests(unittest.TestCase):
     def finish(self, status=0):
         (self.dir / "finish").touch()
         self.assertEqual(self.guard.wait(timeout=20), status, self.log_text())
+
+    # Point 7: a prompt window while the step has a first look stops the run at once.
+
+    def watching(self, attempt=1):
+        self.wait_for("the guard's looks at the windows", lambda: "PROMPT WATCH on" in self.log_text())
+        return self.work / f"attempt-{attempt}.prompt-look.json"
+
+    def add_window(self, new):
+        # Written whole and moved into place: the guard may be reading.
+        data = window_fakes.desktop() + [window_fakes.local_network_prompt()] + self.added + [new]
+        self.added.append(new)
+        tmp = self.windows.with_suffix(".tmp")
+        window_fakes.write_list(tmp, data)
+        tmp.replace(self.windows)
+
+    added = ()
+
+    def looks(self, seconds=2.5):
+        """Long enough for two of the guard's looks at the windows (one a second here)."""
+        time.sleep(seconds)
+
+    def test_a_prompt_window_during_the_self_test_stops_the_run_at_once_and_nothing_starts_again(self):
+        self.added = []
+        self.reach_build(1)
+        app = self.reach_selftest(1)
+        look = self.watching()
+        self.assertTrue(look.exists())
+        # The person's own prompt, there since before the run, stops nothing.
+        self.looks()
+        self.assertNotIn("PROMPT attempt", self.log_text())
+        self.assertTrue(alive(app))
+        self.add_window(window_fakes.local_network_prompt(number=512400))
+        self.assertEqual(self.guard.wait(timeout=20), 77, self.log_text())
+        log = self.log_text()
+        self.assertIn("PROMPT attempt 1: a prompt window appeared; stopping the run. Answer none, close none", log)
+        self.assertIn('prompt windows: FAIL new window: UserNotificationCenter "" layer 8 at 682,100 410x400 id 512400', log)
+        self.assertEqual([line for line in log.splitlines() if "FAIL new window" in line and "id 511995" in line], [],
+                         "the person's own prompt is not the one that stopped it")
+        self.assertIn("STOPPED attempt 1; nothing is started again (status 77)", log)
+        self.assertNotIn("STILL RUNNING", log)
+        self.assert_tree_gone(1)
+        self.assertFalse(alive(app), "the copy does not stay on top of the prompt")
+        self.assertFalse((self.work / "attempt-2").exists(), "a new attempt would take the prompt for a known one")
+        self.assertFalse(look.exists(), "the first look is removed")
+
+    def test_no_window_is_watched_before_the_step_took_its_first_look(self):
+        # The build: no copy is running, and a window that appears now is there at the step's first look.
+        self.added = []
+        self.reach_build(1)
+        self.add_window(window_fakes.window(801, "Terminal", "darni-browser — build"))
+        self.looks()
+        self.assertNotIn("PROMPT", self.log_text())
+        self.reach_selftest(1)
+        self.watching()
+        self.looks()
+        self.assertNotIn("PROMPT attempt", self.log_text())
+        self.finish(0)
+        self.assertIn("END attempt 1: status 0", self.log_text())
+        self.assertFalse((self.work / "attempt-1.prompt-look.json").exists())
+
+    def test_the_runs_own_copies_windows_are_no_prompt_and_another_darnis_is(self):
+        self.added = []
+        self.reach_build(1)
+        self.reach_selftest(1)
+        self.watching()
+        bundle = (self.work / "attempt-1" / "Darni.app" / "Contents" / "MacOS" / "ReArc").resolve()
+        previous = (self.dir / "tmp" / "rearc-upgrade.Ab12Cd" / "previous" / "ReArc.app" / "Contents" / "MacOS" / "ReArc").resolve()
+        self.add_window(window_fakes.window(810, "Darni", "ReArc Chromium selftest", exe=str(bundle)))
+        self.add_window(window_fakes.window(811, "Darni", "Darni", exe=str(previous)))
+        self.looks()
+        self.assertNotIn("PROMPT attempt", self.log_text())
+        # The person's own Darni opening a window in the run: a link that went to it, or the person.
+        self.add_window(window_fakes.window(812, "Darni", "Little Darni", exe="/Applications/ReArc.app/Contents/MacOS/ReArc"))
+        self.assertEqual(self.guard.wait(timeout=20), 77, self.log_text())
+        log = self.log_text()
+        self.assertIn("id 812", log)
+        self.assertIn("its title names Darni", log)
+        self.assertNotIn("FAIL new window: Darni (program ReArc) \"ReArc Chromium selftest\"", log)
+        self.assert_tree_gone(1)
+
+    def test_a_prompt_owners_window_inside_the_runs_folder_still_stops_it(self):
+        self.added = []
+        self.reach_build(1)
+        self.reach_selftest(1)
+        self.watching()
+        inside = (self.work / "attempt-1" / "Darni.app" / "Contents" / "Helpers" / "SecurityAgent").resolve()
+        self.add_window(window_fakes.window(820, "SecurityAgent", "", exe=str(inside)))
+        self.assertEqual(self.guard.wait(timeout=20), 77, self.log_text())
+        self.assertIn("owned by SecurityAgent", self.log_text())
+
+    def test_after_the_step_removed_its_look_nothing_is_watched(self):
+        self.added = []
+        self.reach_build(1)
+        self.reach_selftest(1)
+        self.watching()
+        (self.dir / "drop-look").touch()
+        self.wait_for("the end of the watch", lambda: "PROMPT WATCH off" in self.log_text())
+        self.add_window(window_fakes.local_network_prompt(number=512400))
+        self.looks()
+        self.assertNotIn("PROMPT attempt", self.log_text())
+        self.finish(0)
+
+    def test_windows_that_can_no_longer_be_looked_at_stop_the_run(self):
+        self.reach_build(1)
+        self.reach_selftest(1)
+        self.watching()
+        tmp = self.windows.with_suffix(".tmp")
+        window_fakes.write_list(tmp, window_fakes.desktop() + [window_fakes.local_network_prompt()], titles_readable=False)
+        tmp.replace(self.windows)
+        self.assertEqual(self.guard.wait(timeout=20), 3, self.log_text())
+        log = self.log_text()
+        self.assertIn("PROMPT attempt 1: the windows could not be looked at (status 3); stopping the run", log)
+        self.assertIn("the title rule would check nothing", log)
+        self.assert_tree_gone(1)
+        self.assertFalse((self.work / "attempt-2").exists())
+
+    def test_a_stop_for_input_starts_again_with_a_new_look(self):
+        self.added = []
+        self.reach_build(1)
+        self.reach_selftest(1)
+        first = self.watching(1)
+        self.set_state(f"100 100 10 0 {os.getpid()} Telegram")
+        self.wait_for("the stop", lambda: "STOPPED attempt 1" in self.log_text())
+        self.assertFalse(first.exists(), "the stopped attempt's look is removed")
+        (self.dir / "go").unlink()
+        self.set_state(AWAY.format(front=os.getpid()))
+        self.reach_build(2)
+        self.reach_selftest(2)
+        self.wait_for("attempt 2's looks", lambda: self.log_text().count("PROMPT WATCH on") == 2)
+        self.assertTrue((self.work / "attempt-2.prompt-look.json").exists())
+        self.finish(0)
 
     def test_input_during_the_build_stops_the_whole_tree_and_the_step_starts_again_after_3_idle_minutes(self):
         self.reach_build(1)

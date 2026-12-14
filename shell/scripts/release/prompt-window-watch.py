@@ -371,7 +371,9 @@ def titles(seen):
 
 def write_first_look(seen, path):
     """The look holds the titles of prompt windows, which can name an app or a site: a new file
-    its owner alone can read, never an older file's mode, never through a link."""
+    its owner alone can read, never an older file's mode, never through a link. It is moved into
+    place whole, so a reader (screen-run-guard.sh, which compares the windows with a run's first
+    look every few seconds) finds a whole look or none."""
     kept = first_look(seen)
     private_file.write_private(path, json.dumps(kept))
     return kept

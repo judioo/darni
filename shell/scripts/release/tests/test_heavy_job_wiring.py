@@ -274,6 +274,19 @@ class ReleaseTests(Wiring):
         self.assertIn("rearc-prompt-watch.", look[0])
         self.assertEqual(list((self.root / "tmp").glob("rearc-prompt-watch.*")), [], "the first look is removed")
 
+    def test_under_the_screen_guard_the_first_look_goes_where_the_guard_reads_it(self):
+        look = self.root / "attempt-1.prompt-look.json"
+        result = self.release(SCREEN_RUN_PROMPT_LOOK=str(look))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.seen_by("launch-check-look"), [str(look)], "the look the checks ran under is the guard's file")
+        self.assertIn(f"(kept in {look})", (self.dist / "prompt-window-watch.log").read_text())
+        self.assertFalse(look.exists(), "removed after the last start, which ends the guard's looks")
+        self.assertEqual(list((self.root / "tmp").glob("rearc-prompt-watch.*")), [])
+        # And a release that stops removes it too.
+        result = self.release(SCREEN_RUN_PROMPT_LOOK=str(look), STUB_SELFTEST_RAISES=json.dumps(window_fakes.local_network_prompt(number=512400)))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertFalse(look.exists())
+
     def test_a_prompt_the_self_test_raised_stops_the_release_and_is_named(self):
         raised = window_fakes.local_network_prompt(number=512400)
         result = self.release(STUB_SELFTEST_RAISES=json.dumps(raised))

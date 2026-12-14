@@ -323,7 +323,15 @@ prompt_watch() { python3 -I "$LIVE_SHELL/scripts/release/prompt-window-watch.py"
 prompt_watch_begin() {
   [[ -z $PROMPT_WATCH_LOOK ]] || return 0
   local look status
-  look="$(mktemp "${TMPDIR:-/tmp}/rearc-prompt-watch.XXXXXX")"
+  # Under scripts/release/screen-run-guard.sh the look goes where the guard reads it
+  # (SCREEN_RUN_PROMPT_LOOK): while the file is there the guard compares the windows with it
+  # every few seconds and stops the whole run at once on a new prompt window, so no copy stays
+  # on top of a prompt until this script's next look.
+  if [[ -n ${SCREEN_RUN_PROMPT_LOOK:-} ]]; then
+    look="$SCREEN_RUN_PROMPT_LOOK"
+  else
+    look="$(mktemp "${TMPDIR:-/tmp}/rearc-prompt-watch.XXXXXX")"
+  fi
   set +e
   prompt_watch snapshot --out "$look" 2>&1 | sed "s/^/[$1] /" | tee -a "$DIST/prompt-window-watch.log"
   status=${PIPESTATUS[0]}

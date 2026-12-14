@@ -286,6 +286,52 @@ class WhatIsKept(Lists):
         shared = fakes.WATCH.with_name("private_file.py").read_text()
         self.assertIn("os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600", shared)
         self.assertEqual(watch.private_file.write_private.__module__, "darni_private_file")
+    def test_the_first_look_is_written_whole_or_not_at_all(self):
+        # screen-run-guard.sh reads a run's first look while the run goes on.
+        self.windows(fakes.desktop())
+        looks = self.root / "looks"
+        looks.mkdir()
+        result = self.run_watch("snapshot", "--out", str(looks / "before.json"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([path.name for path in looks.iterdir()], ["before.json"], "nothing is left beside it")
+        self.assertEqual(json.loads((looks / "before.json").read_text())["what"], "darni prompt window look")
+        # A second look onto the same path takes its place.
+        self.windows(fakes.desktop() + [fakes.local_network_prompt()])
+        self.assertEqual(self.run_watch("snapshot", "--out", str(looks / "before.json")).returncode, 0)
+        self.assertEqual(len(json.loads((looks / "before.json").read_text())["named"]), 1)
+        self.assertEqual(stat.S_IMODE((looks / "before.json").stat().st_mode), 0o600)
+        result = self.run_watch("snapshot", "--out", str(self.root / "no-such-folder" / "before.json"))
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("could not be written", result.stderr)
+
+    def test_a_reader_never_finds_part_of_a_look(self):
+        # The file is moved into place whole: a reader that opens it again and again while it is
+        # written again and again finds one whole text or the other, and never none.
+        import threading
+        path = self.root / "look.json"
+        texts = [json.dumps({"what": "a", "fill": "x" * 200_000}), json.dumps({"what": "b", "fill": "y" * 300_000})]
+        watch.private_file.write_private(str(path), texts[0])
+        seen, stop = [], threading.Event()
+
+        def read():
+            while not stop.is_set():
+                try:
+                    seen.append(path.read_text())
+                except OSError as error:
+                    seen.append(error)
+
+        reader = threading.Thread(target=read)
+        reader.start()
+        try:
+            for turn in range(200):
+                watch.private_file.write_private(str(path), texts[turn % 2])
+        finally:
+            stop.set()
+            reader.join()
+        self.assertGreater(len(seen), 50)
+        self.assertEqual({text if isinstance(text, str) and text in texts else repr(text)[:80] for text in seen} - set(texts), set())
+        self.assertEqual([entry.name for entry in self.root.iterdir() if entry.name.startswith(".look.json")], [], "nothing left beside it")
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
 
     def test_a_made_up_list_says_so_at_every_look(self):
         self.windows(fakes.desktop())

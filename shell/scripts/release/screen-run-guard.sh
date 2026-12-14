@@ -12,13 +12,31 @@
 #      --screen-check, which this script answers in --check mode).
 #   5. Every stop, wait, resume and check is logged.
 #   6. Tests: scripts/release/tests/test_screen_run_guard.py.
+#   7. While the step has a first look at this Mac's windows, the windows are compared with it
+#      every few seconds, and a new prompt window stops the whole run at once (security
+#      MERGE-eae75a852..4dbef5db2-pt-01-prompt-window-guard.md, "should, next round"). Nothing is
+#      started again after that: the prompt is the owner's to answer, and a new attempt's first
+#      look would take it for one that was already there.
 #
 # Usage: screen-run-guard.sh --work DIR --log FILE [--deadline EPOCH] [--max-attempts N] -- CMD…
 #   Runs CMD (one step) until it ends. Attempt N runs with SCREEN_RUN_DIR=DIR/attempt-N (a new,
 #   empty folder: put the run's output and bundle there) and SCREEN_RUN_CHECK set to the command
 #   release.sh --screen-check takes. On input the step is stopped and, once the owner has been away
 #   again for 3 minutes, started again from its beginning in a new attempt folder. The exit status
-#   is the step's; 4 when the deadline passed, 5 after --max-attempts stopped attempts.
+#   is the step's; 4 when the deadline passed, 5 after --max-attempts stopped attempts; 77 when a
+#   prompt window appeared and the run was stopped (2 or 3 when the windows could no longer be
+#   looked at: stopped as well).
+#   The prompt watch (point 7): attempt N also runs with SCREEN_RUN_PROMPT_LOOK=DIR/attempt-N.prompt-look.json.
+#   A step that starts a copy of Darni writes its first look there (release.sh does:
+#   scripts/release/prompt-window-watch.py snapshot) just before its first start, and removes it
+#   after its last. While the file is there the guard runs the watch's `compare --keep` on it
+#   every SCREEN_GUARD_PROMPT_POLL seconds. So the guard and the step agree on which windows
+#   were already there, and the hours of a build, with no copy running, are not watched. The
+#   windows of the run's own copies are no prompt: a program inside the attempt's folder, or
+#   inside the temporary folder (where the upgrade checks put their copies of the previous
+#   release). A prompt owner's window is never excused. A step that writes no look is not
+#   watched this way; its own looks still are taken (qa_start_guard starts no copy without one).
+#   Read-only: the watch reads the window list and the process list.
 # screen-run-guard.sh STEP (one argument, not an option): the check of point 3, for release.sh
 #   --screen-check "$SCREEN_RUN_CHECK" (needs the SCREEN_GUARD_* environment the guard exports).
 #
@@ -48,7 +66,9 @@
 # Test hooks: SCREEN_GUARD_PROBE (a command printing "hid_ms person_ms person_type locked front_pid
 # front_name"), SCREEN_GUARD_PERSON_TYPES,
 # SCREEN_GUARD_GATE (the gate file), SCREEN_GUARD_AWAY_SECS (180), SCREEN_GUARD_POLL (0.25),
-# SCREEN_GUARD_INPUT_MS (1500), SCREEN_GUARD_TERM_WAIT (10 s before SIGKILL), SCREEN_GUARD_WAIT_POLL (5).
+# SCREEN_GUARD_INPUT_MS (1500), SCREEN_GUARD_TERM_WAIT (10 s before SIGKILL), SCREEN_GUARD_WAIT_POLL (5),
+# SCREEN_GUARD_PROMPT_POLL (5 s between looks at the windows; the watch itself reads
+# DARNI_WINDOW_LIST_FILE in tests).
 set -uo pipefail
 
 GATE="${SCREEN_GUARD_GATE:-$HOME/Library/Caches/rearc-input-allowed}"
@@ -57,9 +77,11 @@ POLL="${SCREEN_GUARD_POLL:-0.25}"
 INPUT_MS="${SCREEN_GUARD_INPUT_MS:-1500}"
 TERM_WAIT="${SCREEN_GUARD_TERM_WAIT:-10}"
 WAIT_POLL="${SCREEN_GUARD_WAIT_POLL:-5}"
+PROMPT_POLL="${SCREEN_GUARD_PROMPT_POLL:-5}"
 # The measured types: mouse buttons, moves and drags (1-7, 25-27), keys (10-12), scroll (22).
 PERSON_TYPES="${SCREEN_GUARD_PERSON_TYPES:-1 2 3 4 5 6 7 10 11 12 22 25 26 27}"
 SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
+PROMPT_WATCH="$(dirname "$SELF")/prompt-window-watch.py"
 
 now() { date +%T; }
 
@@ -144,6 +166,22 @@ input_seen() {
   fi
 }
 
+# The windows against the step's first look (point 7). $1 = the look, $2 = the attempt folder.
+# Prints nothing and returns 0 when there is no look (no copy is running) or no new prompt window.
+# Otherwise prints what the watch said and returns its status: 77 a new prompt window, 2 or 3
+# the windows or their titles could not be read.
+prompt_seen() {
+  local look=$1 dir=$2 out status
+  [[ -s $look ]] || return 0
+  out=$(python3 -I "$PROMPT_WATCH" compare --before "$look" --keep --own-app "$dir" --own-app "${TMPDIR:-/tmp}" 2>&1)
+  status=$?
+  [[ $status == 0 ]] && return 0
+  # The step removed its look while we were reading it: its last start is behind.
+  [[ -s $look ]] || return 0
+  grep -E "FAIL|NOTE" <<<"$out"
+  return "$status"
+}
+
 # Every process of the run: descendants and process-group members of $1, and every process whose
 # executable is inside $2.
 run_pids() {
@@ -202,21 +240,50 @@ while true; do
   [[ -e $dir ]] && { log "$dir exists; not reusing it"; exit 2; }
   mkdir -p "$dir"
   log "START attempt $attempt in $dir"
+  look="$WORK/attempt-$attempt.prompt-look.json"
+  rm -f "$look"
   set -m
-  SCREEN_RUN_DIR="$dir" SCREEN_RUN_CHECK="$SELF" "$@" &
+  SCREEN_RUN_DIR="$dir" SCREEN_RUN_CHECK="$SELF" SCREEN_RUN_PROMPT_LOOK="$look" "$@" &
   root=$!
   set +m
-  seen=""
+  seen="" prompt="" prompt_status=0 prompt_last=$SECONDS watching=0
   while kill -0 "$root" 2>/dev/null; do
     seen=$(input_seen "$dir")
     [[ -n $seen ]] && break
     if (( DEADLINE > 0 && $(date +%s) > DEADLINE )); then seen="the deadline passed"; break; fi
+    # Point 7: the windows, every PROMPT_POLL seconds while the step has a first look.
+    if [[ -s $look && $watching == 0 ]]; then
+      watching=1; prompt_last=$((SECONDS - PROMPT_POLL))
+      log "PROMPT WATCH on: the step took its first look ($look); the windows are compared with it every ${PROMPT_POLL} s"
+    elif [[ ! -s $look && $watching == 1 ]]; then
+      watching=0
+      log "PROMPT WATCH off: the step removed its first look (its last start is behind)"
+    fi
+    if (( watching == 1 && SECONDS - prompt_last >= PROMPT_POLL )); then
+      prompt_last=$SECONDS
+      prompt=$(prompt_seen "$look" "$dir"); prompt_status=$?
+      [[ $prompt_status != 0 ]] && break
+    fi
     sleep "$POLL"
   done
+  if [[ $prompt_status != 0 ]]; then
+    if [[ $prompt_status == 77 ]]; then
+      log "PROMPT attempt $attempt: a prompt window appeared; stopping the run. Answer none, close none: it is the owner's (security PT-01, QD-05)"
+    else
+      log "PROMPT attempt $attempt: the windows could not be looked at (status $prompt_status); stopping the run"
+    fi
+    while IFS= read -r line; do log "  $line"; done <<<"$prompt"
+    stop_run "$root" "$dir"
+    wait "$root" 2>/dev/null
+    rm -f "$look"
+    log "STOPPED attempt $attempt; nothing is started again (status $prompt_status)"
+    exit "$prompt_status"
+  fi
   if [[ -n $seen ]]; then
     log "STOP attempt $attempt: $seen"
     stop_run "$root" "$dir"
     wait "$root" 2>/dev/null
+    rm -f "$look"
     log "STOPPED attempt $attempt"
     [[ $seen == "the deadline passed" ]] && exit 4
     stops=$((stops + 1))
@@ -225,6 +292,7 @@ while true; do
     continue
   fi
   wait "$root"; status=$?
+  rm -f "$look"
   # The step has ended: nothing of it may be left running (point 1, to the last process).
   left=$(run_pids "$root" "$dir" | grep -vx "$root")
   if [[ -n $left ]]; then
