@@ -1308,87 +1308,126 @@ final class ChromiumSelfTest {
             + "\(backend.eventCount) events; \(asked)")
     }
 
-    /// PD-01 (security, 2026-12-14): a private window's download, on the engine's own events. It is a row, a cue
-    /// and a count of its private session and of nothing a browser window reads, it is never written to
-    /// `Downloads.json`, and the session's end forgets it. A browser tab's download beside it is the shared list's.
+    /// PD-01 (security, 2026-12-14, HIGH; its condition for the release candidate), through the shell's own
+    /// downloads: the model's controller, the shell's backend on the engine's events, a real private window
+    /// and its real close. A private window's download is a row, a cue and a count of its private session.
+    /// It is in nothing a browser window shows (the tray, the quick view, the Library button's cue and ring),
+    /// not in the Library's list or its search, and not in `Downloads.json`. After its window closes it is
+    /// gone everywhere, and its file is still on disk. A browser tab's download beside it is the shared list's.
+    /// The step saves into a folder of its own and puts the download folder back.
     @MainActor
-    private func privateDownloadChecks(privateWindow: PrivateWindowModel, privateEngine: ChromiumEngine, engine: ChromiumEngine,
-                                       base: String) async throws {
+    private func privateDownloadChecks(model: BrowserViewModel, tab: Tab, engine: ChromiumEngine, base: String, window: NSWindow) async throws {
+        let downloads = model.downloads
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("rearc-selftest-private-downloads-\(UUID().uuidString)", isDirectory: true)
-        let file = directory.appendingPathComponent("Downloads.json")
-        let controller = DownloadsController(fileURL: file)
-        let session = privateWindow.session
-        controller.isPrivateWindowSession = { $0 == session }
-        // The shell's own tray is connected here (`ChromiumShell`): this step listens in its place, into a
-        // folder of its own, and hands everything back, so nothing is saved to the person's Downloads folder
-        // and the steps after this one find the shell as it was.
-        let before = (event: runtime.onDownloadEvent, events: runtime.onDownloadEvents, history: runtime.onDownloadHistoryLoaded,
-                      save: runtime.onDownloadSaveRequest, cancelled: runtime.onDownloadSaveCancelled,
-                      directory: runtime.downloadDirectory, asks: runtime.asksWhereToSaveDownloads)
-        controller.setDirectory(directory)
-        let backend = ChromiumDownloadBackend(runtime: runtime, controller: controller)
-        backend.install()
+        let folderBefore = downloads.directory
+        let asksBefore = downloads.askWhereToSave
+        downloads.askWhereToSave = false
+        downloads.setDirectory(directory)
         defer {
-            runtime.onDownloadEvent = before.event
-            runtime.onDownloadEvents = before.events
-            runtime.onDownloadHistoryLoaded = before.history
-            runtime.onDownloadSaveRequest = before.save
-            runtime.onDownloadSaveCancelled = before.cancelled
-            runtime.asksWhereToSaveDownloads = before.asks
-            runtime.downloadDirectory = before.directory
+            downloads.setDirectory(folderBefore)
+            downloads.askWhereToSave = asksBefore
+            try? FileManager.default.removeItem(at: directory)
         }
-        let privatePage = privateEngine.currentURL
-        let browserPage = engine.currentURL
-        for profile in [privateEngine.engineProfileID, engine.engineProfileID] {
-            try check(runtime.applyDownloadPolicy(profile: profile) == .rearcOK, "download policy for engine profile \(profile)")
-        }
-        func own() -> [DownloadRecord] { controller.privateDownloads.list(in: session).records }
+        try check(runtime.downloadDirectory == directory.standardizedFileURL, "the engine saves to \(runtime.downloadDirectory?.path ?? "nil")")
+        let file = try XUnwrap(downloads.savedFileURL, "the shell's Downloads.json")
 
-        // 1. The private window's page downloads the small attachment.
+        // The browser tab that downloads beside the private window, shown in the browser window.
+        model.selectTab(tab.id)
+        try await wait("the browser tab shown for the private download checks", timeout: 20) {
+            engine.leaseHolder?.window === window && engine.attachmentID != nil && !engine.isLoading
+        }
+        let browserPage = engine.currentURL
+        let sharedBefore = Set(downloads.records.map(\.id))
+        let cueBefore = downloads.startCue
+        let startsBefore = downloads.startCount
+
+        let privateWindow = model.openPrivateWindow(url: URL(string: "\(base)/a")!)
+        guard let privateEngine = privateWindow.engine as? ChromiumEngine else {
+            throw Failure(description: "the private window's engine is not Chromium")
+        }
+        try await wait("the private window for the download checks attached and loaded", timeout: 20) {
+            privateEngine.attachmentID != nil && privateEngine.pageTitle == Self.titleA && !privateEngine.isLoading
+                && privateWindow.hostWindow != nil
+        }
+        let session = privateWindow.session
+        let privateKey = privateEngine.profileKey
+        try check(privateKey == .offTheRecord(session: session, parent: privateWindow.parentProfileID) && downloads.isPrivateWindowSession(session),
+                  "the private window's profile is \(privateKey), its session \(session)")
+        try check(runtime.applyDownloadPolicy(profile: privateEngine.engineProfileID) == .rearcOK, "download policy for the private profile")
+        func own() -> [DownloadRecord] { downloads.privateDownloads.list(in: session).records }
+        /// Everywhere a browser window, or the Library, could show a row.
+        func shownOutside(_ id: String) -> [String] {
+            var places: [String] = []
+            if downloads.records.contains(where: { $0.id == id }) { places.append("the shared list") }
+            if downloads.recent.contains(where: { $0.id == id }) { places.append("the quick view") }
+            if DownloadsTrayView.records(of: downloads, privateSession: nil).contains(where: { $0.id == id }) { places.append("a browser window's tray") }
+            if downloads.matching("").contains(where: { $0.id == id }) { places.append("the Library") }
+            if downloads.matching("rearc-small").contains(where: { $0.id == id }) { places.append("the Library's search") }
+            if downloads.startCue?.id == id { places.append("the Library button's cue") }
+            return places
+        }
+        /// The id, as written or not in the file the shared list is saved to.
+        func isSaved(_ id: String) -> Bool {
+            downloads.save()
+            let listed = DownloadListFile.load(from: file).list.records.contains { $0.id == id }
+            let raw = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+            return listed || raw.contains(id)
+        }
+
+        // 1. The private window's page downloads the small attachment: its session's row and cue, and nothing outside.
         try check(privateEngine.navigateNow(URL(string: "\(base)/download/rearc-small.bin")!) == .rearcOK, "the private download was rejected")
         try await wait("the private window's download complete", timeout: 20) { own().first?.state == .complete }
         let secret = try XUnwrap(own().first)
         let size = (try? FileManager.default.attributesOfItem(atPath: secret.targetPath))?[.size] as? Int ?? -1
         try check(size == LoopbackFixtureServer.smallDownloadSize && secret.targetPath.hasPrefix(directory.standardizedFileURL.path),
                   "the private download was saved to '\(secret.targetPath)' (\(size) bytes)")
-        let ownCue = try XUnwrap(controller.privateDownloads.startCues[session])
-        try check(ownCue.id == secret.id, "the private session's start cue is \(ownCue), its row \(secret.id)")
-        try check(controller.records.isEmpty && controller.recent.isEmpty,
-                  "the private download is in the shared list: \(controller.records.map(\.fileName))")
-        try check(controller.startCue == nil && controller.startCount == 0,
-                  "the private download cued the browser windows: \(String(describing: controller.startCue)), start count \(controller.startCount)")
-        try check(controller.activeCount == 0, "the browser windows' ring counts \(controller.activeCount) download(s) with only a private one")
-        try check(own().count == 1, "the private session has \(own().count) rows for one download")
-        try await wait("the private tab still on its page after its download", timeout: 5) { privateEngine.currentURL == privatePage }
+        try check(own().count == 1 && downloads.privateDownloads.startCues[session]?.id == secret.id
+                  && DownloadsTrayView.records(of: downloads, privateSession: session).map(\.id) == [secret.id],
+                  "the private window shows \(own().count) row(s), cue \(String(describing: downloads.privateDownloads.startCues[session]))")
+        try check(shownOutside(secret.id).isEmpty, "the private download is in \(shownOutside(secret.id).joined(separator: ", "))")
+        try check(downloads.startCue == cueBefore && downloads.startCount == startsBefore,
+                  "the private download cued the browser windows: \(String(describing: downloads.startCue)), start count \(downloads.startCount)")
+        try check(Set(downloads.records.map(\.id)) == sharedBefore, "the shared list changed with only a private download")
+        try check(downloads.activeCount == 0, "the browser windows' ring counts \(downloads.activeCount) download(s) with only a private one")
+        try check(!isSaved(secret.id), "the private download is written to \(file.lastPathComponent)")
+        try await wait("the private tab still on its page after its download", timeout: 5) { privateEngine.currentURL?.path == "/a" }
 
         // 2. A browser tab's download beside it is the shared list's, with the shared cue, and not the session's.
         try check(engine.navigateNow(URL(string: "\(base)/download/rearc-small.bin")!) == .rearcOK, "the browser tab's download was rejected")
-        try await wait("the browser tab's download complete", timeout: 20) { controller.records.first?.state == .complete }
-        let open = try XUnwrap(controller.records.first)
-        try check(controller.records.count == 1 && controller.startCue?.id == open.id && open.id != secret.id,
-                  "the browser tab's download: \(controller.records.count) shared row(s), cue \(String(describing: controller.startCue))")
-        try check(own().map(\.id) == [secret.id] && controller.privateDownloads.startCues[session]?.id == secret.id,
+        try await wait("the browser tab's download complete", timeout: 20) {
+            downloads.records.contains { !sharedBefore.contains($0.id) && $0.state == .complete }
+        }
+        let open = try XUnwrap(downloads.records.first { !sharedBefore.contains($0.id) })
+        try check(open.id != secret.id && downloads.startCue?.id == open.id && downloads.startCount == startsBefore + 1,
+                  "the browser tab's download: cue \(String(describing: downloads.startCue)), start count \(downloads.startCount)")
+        try check(own().map(\.id) == [secret.id] && downloads.privateDownloads.startCues[session]?.id == secret.id,
                   "the browser tab's download reached the private session: \(own().map(\.id))")
+        try check(isSaved(open.id) && !isSaved(secret.id), "\(file.lastPathComponent) holds the private row, or not the shared one")
         try await wait("the browser tab still on its page after its download", timeout: 5) { engine.currentURL == browserPage }
 
-        // 3. Nothing of the private one is written to disk.
-        controller.save()
-        let saved = DownloadListFile.load(from: file)
-        try check(saved.list.records.map(\.id) == [open.id], "Downloads.json holds \(saved.list.records.map(\.id)), the shared row is \(open.id)")
-
-        // 4. The session's end forgets its row; the file stays; the engine's later events make no shared row.
-        controller.endPrivateSession(session)
-        try check(own().isEmpty && controller.privateDownloads.startCues[session] == nil, "the ended session kept \(own().count) row(s)")
-        try check(FileManager.default.fileExists(atPath: secret.targetPath), "the private download's file went with its row")
+        // 3. The private window closes: its download is gone everywhere, and its file is still on disk.
+        model.closePrivateWindow(privateWindow)
+        try await wait("the private window of the download checks closed", timeout: 20) {
+            model.privateWindows[privateWindow.id] == nil && runtime.engineProfileID(for: privateKey) == nil
+        }
+        // The engine's last words of the session's downloads, if it has any, have time to come.
         try await Task.sleep(nanoseconds: 500_000_000)
-        try check(controller.records.map(\.id) == [open.id], "after the session's end the shared list is \(controller.records.map(\.id))")
-        controller.perform(.remove, on: open.id)
-        try await wait("the browser tab's row removed") { controller.records.isEmpty }
-        try? FileManager.default.removeItem(at: directory)
-        log("PASS private downloads (PD-01): the private window's \(size)-byte download was its session's row and cue only "
-            + "(shared list, cue, start count and ring untouched); a browser tab's download beside it was the shared list's; "
-            + "Downloads.json held the shared row alone; the session's end forgot its row and kept the file; \(backend.eventCount) events")
+        try check(own().isEmpty && downloads.privateDownloads.startCues[session] == nil && downloads.privateDownloads.hasEnded(session),
+                  "the closed private window's session kept \(own().count) row(s)")
+        try check(downloads.record(withID: secret.id) == nil && shownOutside(secret.id).isEmpty,
+                  "after its window closed the private download is in \(shownOutside(secret.id).joined(separator: ", "))")
+        try check(!isSaved(secret.id), "after its window closed the private download is written to \(file.lastPathComponent)")
+        try check(Set(downloads.records.map(\.id)) == sharedBefore.union([open.id]), "after the private window closed the shared list is \(downloads.records.map(\.id))")
+        let stays = (try? FileManager.default.attributesOfItem(atPath: secret.targetPath))?[.size] as? Int ?? -1
+        try check(stays == LoopbackFixtureServer.smallDownloadSize, "the private download's file went with its window (\(stays) bytes at '\(secret.targetPath)')")
+
+        downloads.perform(.remove, on: open.id)
+        try await wait("the browser tab's row removed") { downloads.record(withID: open.id) == nil }
+        log("PASS private downloads (PD-01, the shell's own tray and a real private window): the \(size)-byte download was its session's row and cue only "
+            + "(not in the shared list, the quick view, a browser window's tray, the Library or its search; cue, start count and ring untouched; "
+            + "not in \(file.lastPathComponent)); a browser tab's download beside it was the shared list's and was saved; "
+            + "the window's close left it nowhere and kept its \(stays)-byte file")
     }
 
     private func XUnwrap<T>(_ value: T?, _ label: String = #function) throws -> T {
@@ -2091,6 +2130,13 @@ final class ChromiumSelfTest {
         } else {
             abiGap("picture_in_picture not advertised (ABI minor \(runtime.capabilities.abiMinorVersion.map(String.init) ?? "absent") < 30): Picture in Picture is WebKit-only")
         }
+        // PD-01 (security's RC condition): a private window's download is in no browser window, not in the
+        // Library and not in Downloads.json; after its window closes it is gone everywhere, and its file stays.
+        if runtime.capabilities.downloads {
+            try await privateDownloadChecks(model: model, tab: tabA, engine: engineA, base: base, window: first)
+        } else {
+            log("ABI-GAP downloads not advertised: no private download to check (PD-01)")
+        }
         try await codecChecks(model: model, store: store)
         try await prerenderChecks(model: model, store: store)
         try await taskManagerChecks(model: model, store: store, window: first)
@@ -2155,10 +2201,6 @@ final class ChromiumSelfTest {
         _ = try await privateEngine.evaluate("(document.cookie = 'rearc_private_window=1; path=/', document.cookie)", in: .page)
         let normalCookies = try await cookies(engineA)
         try check(!normalCookies.contains("rearc_private_window"), "normal tab sees the private cookie ('\(normalCookies)')")
-        // PD-01: a download from the private window is its session's alone.
-        if runtime.capabilities.downloads {
-            try await privateDownloadChecks(privateWindow: privateWindow, privateEngine: privateEngine, engine: engineA, base: base)
-        }
         if NSApp.keyWindow === privateWindow.hostWindow {
             model.zoom(.zoomIn)
             try await wait("zoom command on the key private window") { !PageZoom.isDefault(privateEngine.zoomFactor) }

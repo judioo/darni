@@ -135,6 +135,8 @@ final class DownloadsController {
     /// The Library search's folded names and sites, kept between keystrokes.
     @ObservationIgnored private var searchIndex = LibraryDownloads.SearchIndex()
     @ObservationIgnored private let fileURL: URL?
+    /// The file the shared list is saved to (the self-test reads it back: PD-01).
+    var savedFileURL: URL? { fileURL }
     @ObservationIgnored private var saveWorkItem: DispatchWorkItem?
     /// When the pending save runs; a change due no sooner rides on it.
     @ObservationIgnored private(set) var saveDeadline: DispatchTime?
