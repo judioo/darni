@@ -22,14 +22,17 @@ CLEAN = {
     "skills": {"href": "chrome-error://chromewebdata/", "title": "chrome://skills/"},
     "contextual_tasks": {"href": "chrome-error://chromewebdata/", "title": "chrome://contextual-tasks/", "standin_requests": []},
     "standin_requests": [{"path": "/search", "header": None}, {"path": "/favicon.ico", "header": None}],
-    # What the 159.0.8154.59 and 160.0.8195.20 engines register on a fresh profile (2026-12-13).
+    # What the 160.0.8195.20 engine with engine patch tab/124 registers on a fresh profile (2026-12-14).
     "components": {"href": "chrome://components/", "components": [
         {"name": name, "version": "0.0.0.0", "status": "New collection"} for name in (
-            "Actor Safety Lists", "Amount Extraction Heuristic Regexes", "Captcha Providers", "Certificate Error Assistant",
-            "CRLSet", "Crowd Deny", "File Type Policies", "MEI Preload", "Optimization Guide On DeviceModels Manifest",
+            "Amount Extraction Heuristic Regexes", "Captcha Providers", "Certificate Error Assistant",
+            "CRLSet", "Crowd Deny", "File Type Policies", "MEI Preload",
             "Optimization Hints", "Origin Trials", "PKI Metadata", "Safety Tips", "Subresource Filter Rules",
-            "Trust Token Key Commitments", "WASM TTS Engine", "Zxcvbn Data Dictionaries")]},
+            "Trust Token Key Commitments", "Zxcvbn Data Dictionaries")]},
 }
+# What the 159.0.8154.59 and 160.0.8195.20 engines registered besides, up to builds 2565 and 2606:
+# the three security refused on 2026-12-14 (NA-02, NA-05).
+REFUSED = ("Actor Safety Lists", "Optimization Guide On DeviceModels Manifest", "WASM TTS Engine")
 # What the 159.0.8154.59 engine did on 2026-12-05 before ContextualTasksSidePanel was off (a fresh profile).
 REDIRECTED = {"href": "https://www.google.com/search?udm=50&sourceid=chrome&ccb=1", "title": "stand-in",
               "standin_requests": ["/search", "/pixel.png", "/favicon.ico"]}
@@ -44,8 +47,31 @@ class VerdictTests(unittest.TestCase):
         failures = check.verdict(results)
         self.assertEqual(len(failures), 1, failures)
         self.assertIn("Optimization Guide On Device Model", failures[0])
-        self.assertEqual(len(check.ALLOWED_COMPONENTS), 17)
+        self.assertEqual(len(check.ALLOWED_COMPONENTS), 14)
         self.assertNotIn("Optimization Guide On Device Model", check.ALLOWED_COMPONENTS)
+        self.assertIn("security has not ruled on", failures[0])
+
+    def test_each_refused_component_fails_by_name(self):
+        """Security NA-02 and NA-05 (2026-12-14): the models manifest, Actor Safety Lists and the
+        WASM TTS Engine left the allowed list with engine patch tab/124. An engine without the
+        patch (2565, 2606) fails on all three."""
+        self.assertEqual(sorted(check.REFUSED_COMPONENTS), sorted(REFUSED))
+        self.assertTrue(set(REFUSED).isdisjoint(check.ALLOWED_COMPONENTS))
+        listed = CLEAN["components"]["components"]
+        for name in REFUSED:
+            again = {"name": name, "version": "0.0.0.0", "status": "New collection"}
+            failures = check.verdict({**CLEAN, "components": {"href": "chrome://components/", "components": listed + [again]}})
+            self.assertEqual(len(failures), 1, failures)
+            self.assertIn(name, failures[0])
+            self.assertIn("Darni refuses", failures[0])
+            self.assertIn(check.REFUSED_COMPONENTS[name]["finding"], failures[0])
+        shipped = listed + [{"name": name, "version": "0.0.0.0", "status": "New collection"} for name in REFUSED]
+        self.assertEqual(len(check.verdict({**CLEAN, "components": {"href": "chrome://components/", "components": shipped}})), 3)
+
+    def test_the_stand_ins_certificate_names_the_host_it_stands_in_for(self):
+        script = SCRIPT.read_text()
+        self.assertIn('def make_cert(scratch, host="www.google.com"):', script)
+        self.assertIn('"-subj", f"/CN={host}", "-addext", f"subjectAltName=DNS:{host}"', script)
 
     def test_a_component_list_that_was_not_read_fails(self):
         for unread in (None, "unreadable", {"href": "chrome-error://chromewebdata/", "components": []},

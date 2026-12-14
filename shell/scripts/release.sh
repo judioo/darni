@@ -182,6 +182,17 @@ if [[ $DMG == 1 ]]; then
   # only; it takes no option here, so neither launch can be skipped.
   python3 -I -B "$SHELL_DIR/scripts/check-autofill-server-egress.py" --out-dir "$OUT" \
     || die "the release engine asked Google's Autofill server about a page's forms, or the check could not show that it does not (security EG-02); see the output above"
+  # The component updater names no component Darni refuses (security NA-02 and NA-05,
+  # 2026-12-14). A registered component is named to Google in every update check and fetched
+  # when one is offered: 2565 and 2606 registered, named and fetched the on-device models
+  # manifest, and registered Actor Safety Lists and the WASM TTS Engine. Engine patch tab/124
+  # stops the three. The check starts this engine headless with the update server's name mapped
+  # to a stand-in on loopback, waits for the updater's own check (a minute after the start) and
+  # reads the ids its requests name, chrome://components, and whether the folders an earlier
+  # build downloaded are gone. A launch that shows no update check, or one without CRLSet in
+  # it, fails too. Off-screen and loopback only; it takes no option here.
+  python3 -I -B "$SHELL_DIR/scripts/check-component-update-egress.py" --out-dir "$OUT" \
+    || die "the release engine's component updater names, lists or keeps a component Darni refuses (the on-device models manifest, Actor Safety Lists, the WASM TTS Engine), or the check could not show that it does not (security NA-02, NA-05); see the output above"
   # Every feature named on a command line (the shell's, the test runner's, the bridge's) and its
   # parameters, on the same tree. The floor stops a reader that quietly reads fewer names
   # (engine/tests/test_check_feature_names.py keeps it honest).

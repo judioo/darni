@@ -24,10 +24,13 @@ profile and FAILS if:
      Chromium 160 removed the feature that gated the on-device model's proactive download
      (OnDeviceModelBackgroundDownload), so the off list no longer names it: what shows that no
      model is fetched is that no model component is registered (security's condition R-2,
-     RULING-BUMP-160-first-inputs.md). The allowed list is what the 159.0.8154.59 and the
-     160.0.8195.20 engines register (the same 17). The on-device models *manifest* is one of
-     them: it is the open finding NA-02, registered since 159 and never fetched here (nothing
-     resolves). A new name at a pin fails until security rules on it.
+     RULING-BUMP-160-first-inputs.md). The allowed list is what the 160.0.8195.20 engine with
+     engine patch tab/124 registers: 14. Until that patch the engine registered 17. The three
+     that left are REFUSED_COMPONENTS: the on-device models *manifest* (NA-02, which a shipped
+     2565 and 2606 fetched), Actor Safety Lists and the WASM TTS Engine (NA-05), by security's
+     addendum of 2026-12-14 in NA-01-no-ai-engine-features.md. One of them registered again
+     fails by name; any other new name at a pin fails until security rules on it.
+     check-component-update-egress.py shows the same for the updater's requests.
 
 Off-screen and loopback only: `MAP * ~NOTFOUND` but the stand-in, --headless=new. The launch goes
 through the shared launcher (shell/scripts/engine_probe.py): a QA copy of the engine under
@@ -59,12 +62,22 @@ HERE = Path(__file__).resolve().parent
 SWIFT = HERE.parents[1] / "Sources/ReArc/Engine/ChromiumLaunchArguments.swift"
 ALLOWED_EXTENSIONS = {"mhjfbmdgcfjbbpaeojofohoefgiehjai": "Chromium PDF Viewer"}
 # What the component updater registers on a fresh profile (the names chrome://components shows),
-# reviewed at 160.0.8195.20 (security R-2). "Optimization Guide On DeviceModels Manifest" is NA-02.
+# reviewed at 160.0.8195.20 (security R-2), less the three of REFUSED_COMPONENTS.
 ALLOWED_COMPONENTS = frozenset((
-    "Actor Safety Lists", "Amount Extraction Heuristic Regexes", "Captcha Providers", "Certificate Error Assistant",
-    "CRLSet", "Crowd Deny", "File Type Policies", "MEI Preload", "Optimization Guide On DeviceModels Manifest",
+    "Amount Extraction Heuristic Regexes", "Captcha Providers", "Certificate Error Assistant",
+    "CRLSet", "Crowd Deny", "File Type Policies", "MEI Preload",
     "Optimization Hints", "Origin Trials", "PKI Metadata", "Safety Tips", "Subresource Filter Rules",
-    "Trust Token Key Commitments", "WASM TTS Engine", "Zxcvbn Data Dictionaries"))
+    "Trust Token Key Commitments", "Zxcvbn Data Dictionaries"))
+# The components engine patch tab/124 no longer registers (security NA-02 and NA-05, 2026-12-14),
+# by the name chrome://components shows: the id an update request would name (the letters of the
+# key hash in the component's installer, in the engine's tree), the folder an earlier build
+# downloaded it into (in the user data folder), and the finding.
+REFUSED_COMPONENTS = {
+    "Optimization Guide On DeviceModels Manifest": {
+        "id": "ceofaddefefcbblgcgnibnonglccbfja", "folder": "OptimizationGuideModelsManifest", "finding": "NA-02"},
+    "Actor Safety Lists": {"id": "ninodabcejpeglfjbkhdplaoglpcbffj", "folder": "ActorSafetyLists", "finding": "NA-05"},
+    "WASM TTS Engine": {"id": "bjbcblmdcnggnibecjikpoljcgkbgphl", "folder": "WasmTtsEngine", "finding": "NA-05"},
+}
 HEADER = "Chrome-Search-Capabilities-Version"
 QA_NAME = "noai"
 
@@ -128,7 +141,11 @@ def verdict(results):
         failures.append(f"could not read chrome://components: {components!r}"[:300])
     else:
         for name in sorted(set(names) - ALLOWED_COMPONENTS):
-            failures.append(f"component registered that security has not ruled on: {name}")
+            if name in REFUSED_COMPONENTS:
+                failures.append(f"component registered that Darni refuses (security {REFUSED_COMPONENTS[name]['finding']}; "
+                                f"is engine patch tab/124 in this engine?): {name}")
+            else:
+                failures.append(f"component registered that security has not ruled on: {name}")
     requests = results.get("standin_requests")
     if not requests:
         failures.append("the www.google.com stand-in saw no request: the header check did not run")
@@ -141,10 +158,12 @@ def verdict(results):
 
 # ---- the TLS stand-in -------------------------------------------------------------------------
 
-def make_cert(scratch):
+def make_cert(scratch, host="www.google.com"):
+    """A one-day certificate for a loopback stand-in of `host`: (key file, certificate file, the
+    key's hash for --ignore-certificate-errors-spki-list)."""
     key, cert = scratch / "key.pem", scratch / "cert.pem"
     subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", str(key), "-out", str(cert),
-                    "-days", "1", "-subj", "/CN=www.google.com", "-addext", "subjectAltName=DNS:www.google.com"],
+                    "-days", "1", "-subj", f"/CN={host}", "-addext", f"subjectAltName=DNS:{host}"],
                    check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     pub = subprocess.run(["openssl", "x509", "-in", str(cert), "-pubkey", "-noout"], check=True, capture_output=True).stdout
     der = subprocess.run(["openssl", "pkey", "-pubin", "-outform", "der"], input=pub, check=True, capture_output=True).stdout
