@@ -8028,7 +8028,8 @@ extension ChromiumSelfTest {
     private func autoUnloadChecks(model: BrowserViewModel, store: SidebarStore, window: NSWindow) async throws {
         typealias Fixture = SelfTestTabUnloadFixture
         guard runtime.capabilities.tabDiscard, runtime.capabilities.javascriptDialogs else {
-            return log("ABI-GAP tab_discard or javascript_dialogs not advertised: the automatic unload drops the engine or leaves the page")
+            abiGap("tab_discard or javascript_dialogs not advertised: the automatic unload drops the engine or leaves the page")
+            return
         }
         func uptime() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
         let previous = store.selectedTab?.id
