@@ -134,7 +134,15 @@ struct EngineLaunchOptions: Equatable {
     /// `REARC_RELEASE_VERIFICATION=1`; never a shipped bundle.
     static func allowsVerification(infoDictionary: [String: Any]?, environment: [String: String]) -> Bool {
         !ShippedBuild.isRelease(infoDictionary: infoDictionary)
-            || (ShippedBuild.isVerificationBundle(infoDictionary: infoDictionary) && environment[releaseVerificationEnvironmentKey] == "1")
+            || (ShippedBuild.isVerificationBundle(infoDictionary: infoDictionary) && isReleaseVerificationRun(environment: environment))
+    }
+
+    /// The launch was started as a release verification run (`REARC_RELEASE_VERIFICATION=1`,
+    /// as release.sh starts the self-test). The one place that reads the variable: what a
+    /// release bundle may do with it is `allowsVerification`'s, and what the self-test
+    /// requires of a release engine is `ABIGap`'s.
+    static func isReleaseVerificationRun(environment: [String: String]) -> Bool {
+        environment[releaseVerificationEnvironmentKey] == "1"
     }
 
     /// The command-line flag wins over `REARC_ENGINE`, which wins over the
