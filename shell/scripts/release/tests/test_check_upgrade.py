@@ -105,6 +105,47 @@ class CheckUpgradeTests(unittest.TestCase):
         self.assertTrue(copy.startswith(tmp))
         self.assertRegex(copy[len(tmp):], r"^[^/]+/previous-app-[0-9]+/[^/]+\.app$")
 
+    def own_apps(self, names, inside):
+        """screen-run-guard.sh's own `own_apps`, taken from the script as it is and run on a list:
+        the options it would give the prompt watch, and what it logged."""
+        guard = SCRIPT.parent / "screen-run-guard.sh"
+        snippet = ('log() { echo "LOG $*"; }\nOWN_APPS=() OWN_APPS_REFUSED=""\n'
+                   'body="$(sed -n \'/^own_apps() {$/,/^}$/p\' "$1")"\n[[ -n $body ]] || exit 9\neval "$body"\n'
+                   'own_apps "$2" "$3"\n(( ${#OWN_APPS[@]} == 0 )) || printf "%s\\n" "${OWN_APPS[@]}"\n')
+        result = subprocess.run(["bash", "-c", snippet, "own-apps", str(guard), str(names), str(inside)],
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout.splitlines()
+
+    def test_the_guard_takes_the_copy_upgrade_bundles_makes(self):
+        # One folder shape, written in two scripts: where upgrade-bundles.sh puts a copy
+        # ("$work/previous-app-$build/<name>") and what screen-run-guard.sh's own_apps takes as a
+        # named copy. A copy made by the one goes through the other, so they cannot drift apart
+        # (consistency, could 6). Both names an app has had, and both checks' work folders.
+        attempt = (self.root / "tmp" / "rearc-guard-upgrade.Ab12Cd").resolve()        # the guard's folder for an attempt
+        names = self.root / "attempt-1.prompt-own-apps"
+        bundles = SCRIPT.parent / "upgrade-bundles.sh"
+        made = []
+        for work_name, build, bundle in [("rearc-upgrade.Xy34Zw", "2606", "Darni.app"), ("rearc-upgrade-data.q1w2e3r4", "1053", "ReArc.app")]:
+            work = attempt / work_name                    # as check-upgrade.sh and check-upgrade-data.py make theirs in TMPDIR
+            work.mkdir(parents=True)
+            old = self.app(f"old-{build}", build, bundle=bundle)
+            result = subprocess.run(["bash", str(bundles), "previous", str(old), str(work)], capture_output=True, text=True,
+                                    env=dict(self.env, REARC_UPGRADE_COPY_LIST=str(names)), timeout=60)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            copy = result.stdout.strip()
+            self.assertTrue(Path(copy, "Contents", "Info.plist").is_file(), "upgrade-bundles.sh made a copy")
+            self.assertNotEqual(copy, str(old))
+            made.append(copy)
+        self.assertEqual(names.read_text().splitlines(), made, "it named exactly the copies it made")
+        self.assertEqual(self.own_apps(names, attempt), [word for copy in made for word in ("--own-app", copy)],
+                         "screen-run-guard.sh takes each copy upgrade-bundles.sh made, and nothing else")
+        # The same list, read for another attempt's folder: none of them is that attempt's.
+        other = (self.root / "tmp" / "rearc-guard-upgrade.Other").resolve()
+        other.mkdir()
+        refused = self.own_apps(names, other)
+        self.assertEqual(refused, [f"LOG PROMPT WATCH: not a copy the upgrade checks made (or no longer there), not excused: {copy}" for copy in made])
+
     def test_a_previous_release_launched_as_it_is_names_no_copy(self):
         names = self.root / "attempt-1.prompt-own-apps"
         self.env["REARC_UPGRADE_COPY_LIST"] = str(names)
