@@ -2135,7 +2135,7 @@ final class ChromiumSelfTest {
         if runtime.capabilities.downloads {
             try await privateDownloadChecks(model: model, tab: tabA, engine: engineA, base: base, window: first)
         } else {
-            log("ABI-GAP downloads not advertised: no private download to check (PD-01)")
+            abiGap("downloads not advertised: no private download to check (PD-01)")
         }
         try await codecChecks(model: model, store: store)
         try await prerenderChecks(model: model, store: store)
