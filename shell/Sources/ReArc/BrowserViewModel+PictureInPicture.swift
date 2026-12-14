@@ -104,7 +104,7 @@ extension BrowserViewModel {
     }
 
     /// The tabs a person can see now: each window's own selected tab (or the
-    /// panes of its split) in the space that window shows. Not `visibleTabIDs`,
+    /// panes of its split) in the space that window shows. Not `tabIDsShownOrRemembered`,
     /// which also counts the selected tab of every other space: those stay
     /// loaded, but nobody is looking at them, so switching space is leaving
     /// a tab as much as switching tab is.

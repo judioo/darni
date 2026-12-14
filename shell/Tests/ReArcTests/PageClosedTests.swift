@@ -132,7 +132,7 @@ private final class RuntimeEngine: WebEngine, PageCloseReporting, PageClosing {
     }
 
     /// "Leave site?" answered Leave: the shell's own close of this page.
-    func requestPageClose(_ completion: @escaping (Bool) -> Void) -> Bool {
+    func requestPageClose(askingThePerson: Bool, _ completion: @escaping (Bool) -> Void) -> Bool {
         guard tabID != 0 else { return false }
         pageCloseRequested = true
         runtime.close(tabID, reason: 0)
@@ -535,7 +535,7 @@ final class PageClosedTests: XCTestCase {
                 XCTAssertEqual(settled, [.tabUnloaded], what)
                 XCTAssertNotNil(store.tab(withID: shown.id), "\(what): the row stays")
                 XCTAssertNil(store.selectedItemID, "\(what): the window is blank")
-                XCTAssertEqual(model.visibleTabIDs, [], "no tab took its place")
+                XCTAssertEqual(model.tabIDsShownOrRemembered, [], "no tab took its place")
                 XCTAssertTrue(model.isTabUnloaded(shown.id), "\(what): its row dims")
                 XCTAssertNil(model.shownEngine(for: shown), "its engine is dropped, not kept closed")
                 XCTAssertEqual(events(model, shown), ["unloaded engine"], what)

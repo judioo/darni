@@ -196,6 +196,145 @@ final class TabSleepPolicyTests: XCTestCase {
         XCTAssertEqual(TabUnloadPolicy.tabsToThaw(running, threshold: .never, now: now), [])
     }
 
+    // MARK: The unload fix of 2026-12-14 (docs/releases/next/tab-unload-fix.md)
+
+    /// "Falling asleep" (asked to freeze, the page still running) or frozen: the unload asks
+    /// only how long the tab was unseen. A page that never freezes is unloaded all the same.
+    func testATabStillFallingAsleepIsUnloadedAtTheThresholdLikeAFrozenOne() {
+        let asked = TabUnloadCandidate(tabID: Tab.ID(), lastActive: ago(241), isFrozen: true)
+        let neverAsked = TabUnloadCandidate(tabID: Tab.ID(), lastActive: ago(240))
+        let young = TabUnloadCandidate(tabID: Tab.ID(), lastActive: ago(239), isFrozen: true)
+        XCTAssertEqual(TabUnloadPolicy.tabsToUnload([young, neverAsked, asked], threshold: .fourHours, now: now),
+                       [asked.tabID, neverAsked.tabID], "least recently shown first")
+        for (reason, candidate) in inUse() {
+            var held = candidate
+            held.isFrozen = true
+            held.lastActive = ago(48 * 60)
+            XCTAssertEqual(TabUnloadPolicy.tabsToUnload([held], threshold: .fourHours, now: now), [], "\(reason)")
+        }
+    }
+
+    /// A tab a closed window left waits ten minutes from the close, not the threshold.
+    func testAClosedWindowsTabIsUnloadedTenMinutesAfterTheClose() {
+        XCTAssertEqual(TabUnloadPolicy.closedWindowWait, 600)
+        let id = Tab.ID()
+        func left(closed minutes: Double) -> [TabUnloadCandidate] {
+            [TabUnloadCandidate(tabID: id, lastActive: ago(minutes + 1), windowClosedAt: ago(minutes))]
+        }
+        XCTAssertEqual(TabUnloadPolicy.tabsToUnload(left(closed: 9.9), threshold: .fourHours, now: now), [])
+        XCTAssertEqual(TabUnloadPolicy.tabsToUnload(left(closed: 10), threshold: .fourHours, now: now), [id])
+        XCTAssertEqual(TabUnloadPolicy.tabsToUnload(left(closed: 10), threshold: .thirtyMinutes, now: now), [id])
+        // Another wait, as the tests of the shell set one.
+        XCTAssertEqual(TabUnloadPolicy.tabsToUnload(left(closed: 2), threshold: .fourHours, now: now, closedWindowWait: 120), [id])
+        XCTAssertEqual(TabUnloadPolicy.tabsToUnload(left(closed: 2), threshold: .fourHours, now: now, closedWindowWait: 121), [])
+        // A tab with no closed window has the threshold only.
+        let plain = [TabUnloadCandidate(tabID: id, lastActive: ago(200))]
+        XCTAssertEqual(TabUnloadPolicy.tabsToUnload(plain, threshold: .fourHours, now: now), [])
+        // The close does not make a tab that is already due wait.
+        let overdue = [TabUnloadCandidate(tabID: id, lastActive: ago(300), windowClosedAt: ago(1))]
+        XCTAssertEqual(TabUnloadPolicy.tabsToUnload(overdue, threshold: .fourHours, now: now), [id])
+    }
+
+    func testNeverUnloadsNoClosedWindowsTab() {
+        let left = [TabUnloadCandidate(tabID: Tab.ID(), lastActive: ago(3000), windowClosedAt: ago(2000))]
+        XCTAssertEqual(TabUnloadPolicy.tabsToUnload(left, threshold: .never, now: now), [])
+    }
+
+    func testEveryHoldKeepsAClosedWindowsTab() {
+        for (reason, candidate) in inUse() {
+            var held = candidate
+            held.windowClosedAt = ago(60)
+            for threshold in TabUnloadThreshold.allCases {
+                XCTAssertEqual(TabUnloadPolicy.tabsToUnload([held], threshold: threshold, now: now), [], "\(reason), \(threshold)")
+            }
+        }
+        // Unloaded already, or loading: nothing to do.
+        let gone = [TabUnloadCandidate(tabID: Tab.ID(), lastActive: ago(60), isUnloaded: true, windowClosedAt: ago(60))]
+        XCTAssertEqual(TabUnloadPolicy.tabsToUnload(gone, threshold: .fourHours, now: now), [])
+    }
+
+    /// A page that answered "Leave site?" has something unsaved: frozen, yes; unloaded, no,
+    /// whatever the wait and whatever window closed.
+    func testATabThatAskedToStayIsFrozenAndNeverUnloaded() {
+        let id = Tab.ID()
+        let stays = [TabUnloadCandidate(tabID: id, lastActive: ago(3000), askedToStay: true, windowClosedAt: ago(2000))]
+        for threshold in TabUnloadThreshold.allCases {
+            XCTAssertEqual(TabUnloadPolicy.tabsToUnload(stays, threshold: threshold, now: now), [], "\(threshold)")
+        }
+        XCTAssertEqual(TabUnloadPolicy.tabsToFreeze(stays, threshold: .thirtyMinutes, now: now), [id])
+        XCTAssertNil(stays[0].hold, "it is not in use: Sleep Tab still applies")
+    }
+
+    /// Keep from Auto-Archive on a tab: frozen like any other, never unloaded by itself.
+    func testATabThePersonKeepsIsFrozenAndNeverUnloaded() {
+        let id = Tab.ID()
+        let kept = [TabUnloadCandidate(tabID: id, lastActive: ago(3000), windowClosedAt: ago(2000), isKeptFromAutoArchive: true)]
+        for threshold in TabUnloadThreshold.allCases {
+            XCTAssertEqual(TabUnloadPolicy.tabsToUnload(kept, threshold: threshold, now: now), [], "\(threshold)")
+        }
+        XCTAssertEqual(TabUnloadPolicy.tabsToFreeze(kept, threshold: .thirtyMinutes, now: now), [id])
+        XCTAssertNil(kept[0].hold, "not in use: the person's own Sleep and Unload apply")
+        XCTAssertEqual(kept[0].unloadHold, .keptFromAutoArchive)
+        // Let go: its window's close counts again (50 minutes unseen, closed 33 minutes ago).
+        var released = kept
+        released[0].isKeptFromAutoArchive = false
+        XCTAssertNil(released[0].unloadHold)
+        XCTAssertEqual(TabUnloadPolicy.tabsToUnload(released, threshold: .fourHours, now: now), [id])
+    }
+
+    /// The unload's own holds, the first that holds: unsaved input, then Keep. Neither stops
+    /// the freeze or makes the tab in use, and neither is a reason to keep it awake.
+    func testTheUnloadHoldSaysWhyTheAutomaticUnloadLeavesATab() {
+        func candidate(askedToStay: Bool = false, kept: Bool = false, visible: Bool = false) -> TabUnloadCandidate {
+            TabUnloadCandidate(tabID: Tab.ID(), lastActive: ago(3000), isVisible: visible, askedToStay: askedToStay,
+                               isKeptFromAutoArchive: kept)
+        }
+        XCTAssertNil(candidate().unloadHold)
+        XCTAssertEqual(candidate(askedToStay: true).unloadHold, .unsavedChanges)
+        XCTAssertEqual(candidate(kept: true).unloadHold, .keptFromAutoArchive)
+        XCTAssertEqual(candidate(askedToStay: true, kept: true).unloadHold, .unsavedChanges)
+        XCTAssertEqual(candidate(kept: true, visible: true).unloadHold, .keptFromAutoArchive)
+        for held in [candidate(askedToStay: true), candidate(kept: true)] {
+            XCTAssertNil(held.hold)
+            XCTAssertNil(held.keptAwakeReason)
+            XCTAssertFalse(held.isInUse)
+            XCTAssertEqual(TabUnloadPolicy.tabsToUnload([held], threshold: .thirtyMinutes, now: now), [])
+            XCTAssertEqual(TabUnloadPolicy.tabsToFreeze([held], threshold: .thirtyMinutes, now: now), [held.tabID])
+        }
+    }
+
+    // MARK: The Task Manager's words for an unload hold
+
+    /// A tab the automatic unload leaves in memory says why in the State cell, its tooltip
+    /// and the inspector, whether it runs, falls asleep or sleeps.
+    func testTheTaskManagerSaysWhyATabStaysInMemory() {
+        let unsaved = TaskManagerTabSleep(state: .sleeping, idle: 7200, unloadHold: .unsavedChanges)
+        XCTAssertEqual(unsaved.shownUnloadHold, .unsavedChanges)
+        XCTAssertEqual(unsaved.title, "Sleeping: unsaved changes")
+        XCTAssertEqual(unsaved.explanation, TaskManagerTabState.sleeping.explanation
+            + " Kept in memory: the page has something unsaved. It unloads after you've shown it again.")
+        XCTAssertEqual(unsaved.unloadHelp("Frees it."), "Frees it. The page has something unsaved: unloading it here loses it.")
+
+        let kept = TaskManagerTabSleep(state: .fallingAsleep, idle: 7200, unloadHold: .keptFromAutoArchive)
+        XCTAssertEqual(kept.title, "Falling asleep: kept")
+        XCTAssertTrue(kept.explanation.hasSuffix("you chose Keep from Auto-Archive for this tab, so it isn't unloaded by itself."))
+        XCTAssertEqual(kept.unloadHelp("Frees it."), "Frees it.", "nothing unsaved to lose")
+        XCTAssertEqual(TaskManagerTabSleep(state: .active, idle: 600, unloadHold: .keptFromAutoArchive).title, "Active: kept")
+
+        // Nothing to add: no hold, on screen, kept awake for its own reason, or no page.
+        XCTAssertEqual(TaskManagerTabSleep(state: .sleeping).title, "Sleeping")
+        XCTAssertEqual(TaskManagerTabSleep(state: .sleeping).unloadHelp("Frees it."), "Frees it.")
+        let onScreen = TaskManagerTabSleep(state: .active, idle: 0, isOnScreen: true, unloadHold: .keptFromAutoArchive)
+        XCTAssertNil(onScreen.shownUnloadHold)
+        XCTAssertEqual(onScreen.title, "Active")
+        for state in [TaskManagerTabState.keptAwake(.playingSound), .unloaded, .notLoaded, .inUse(.peek)] {
+            let sleep = TaskManagerTabSleep(state: state, unloadHold: .unsavedChanges)
+            XCTAssertNil(sleep.shownUnloadHold, "\(state)")
+            XCTAssertEqual(sleep.title, state.title)
+            XCTAssertEqual(sleep.explanation, state.explanation)
+        }
+    }
+
     // MARK: The shared tab
 
     func testATabChosenForAShareIsATargetBeforeItsStreamIsLiveAndUntilItEnds() {

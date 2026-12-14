@@ -152,8 +152,21 @@ extension WebEngine {
 protocol PageClosing: AnyObject {
     /// Starts a normal close. False when the engine cannot (the shell then
     /// closes right away); otherwise `completion` runs once: true when the
-    /// page closed, false when the user chose to stay.
-    func requestPageClose(_ completion: @escaping (Bool) -> Void) -> Bool
+    /// page closed, false when it stays.
+    ///
+    /// `askingThePerson` false is the automatic unload's close of a hidden
+    /// page (`BrowserViewModel.unloadThroughItsPage`): nobody is at the page,
+    /// so a page that would ask "Leave site?" is answered Stay at once, with
+    /// nothing shown, and stays. An engine that has such a close waiting on
+    /// its page answers false to another one.
+    func requestPageClose(askingThePerson: Bool, _ completion: @escaping (Bool) -> Void) -> Bool
+}
+
+extension PageClosing {
+    /// The person's close: "Leave site?" is theirs to answer.
+    func requestPageClose(_ completion: @escaping (Bool) -> Void) -> Bool {
+        requestPageClose(askingThePerson: true, completion)
+    }
 }
 
 /// Engines whose zoom can change outside the shell (Chromium shares zoom per

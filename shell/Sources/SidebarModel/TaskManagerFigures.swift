@@ -32,7 +32,7 @@ public enum TaskManagerFigures {
         var lines = ["\(Brand.name) Task Manager · \(stack.isPrivate ? "Private tab" : stack.title)"]
         if !stack.site.isEmpty, !stack.isPrivate { lines.append("Site: \(stack.site)") }
         if let sleep = stack.sleep {
-            lines.append("State: \(sleep.state.title) · idle \(sleep.idleText)")
+            lines.append("State: \(sleep.title) · idle \(sleep.idleText)")
         }
         if let memory = stack.memoryFootprint {
             lines.append("Memory footprint: \(approx)\(TaskManagerFormat.memory(memory))"

@@ -14,6 +14,20 @@ import SidebarModel
 /// reloads it. WebKit, and Chromium without the feature, drop the engine,
 /// and the tab loads its URL when it is shown. Unloaded rows show a dimmed
 /// icon until the tab is shown again.
+///
+/// Chromium refuses to discard a page with a handler for leaving it
+/// (beforeunload, unload, pagehide) in any of its frames, whether or not
+/// anything is unsaved: mail, documents, feeds, most of what stays open for
+/// days. The automatic unload asks such a page to close instead
+/// (`unloadThroughItsPage`); until 2026-12-14 it left it loaded for good, so
+/// the tabs that hold the most memory were the ones never unloaded (owner's
+/// report of 2026-12-10, docs/releases/next/tab-unload-fix.md).
+///
+/// "On screen" for tab sleep is what a window shows now (`tabIDsInWindows`).
+/// A space no window shows remembers a tab, and that tab is not on screen:
+/// it sleeps and unloads on the same clock as any other. A tab left by a
+/// window that closed unloads ten minutes after the close
+/// (`noteTabsLeft(byClosing:)`).
 extension BrowserViewModel {
     /// Retries for a discard the engine refused because the tab was still on
     /// screen or loading (the page's view leaves the window on the view
@@ -100,17 +114,21 @@ extension BrowserViewModel {
     /// True when the page went now; false while a retry is pending or after
     /// the page was left loaded.
     ///
-    /// A tab that is on screen again by the time of a retry keeps its page.
-    /// For the automatic unload that is any tab of `visibleTabIDs`. The
-    /// person's unload (`dropIfRefused`) gives way only to a window that
-    /// shows the tab: a space off screen that remembers it (a favorite shown
-    /// last in two spaces) kept the retry from ever running, so the page
-    /// stayed loaded with its window already blank.
+    /// `askingThePageIfRefused` (the automatic unload): a page the engine
+    /// still refuses after the retries is asked to close (`unloadThroughItsPage`).
+    /// False is still the answer here: the page answers later.
+    ///
+    /// A tab that is on screen again by the time of a retry keeps its page:
+    /// a window shows it (`isTabInAWindow`). A space off screen that
+    /// remembers the tab does not hold a retry back (a favorite shown last
+    /// in two spaces kept the person's unload from ever running, so the page
+    /// stayed loaded with its window already blank).
     @discardableResult
     func unloadEngine(_ engine: any WebEngine, tabID: Tab.ID, attempt: Int = 0, dropIfRefused: Bool = false,
-                      cause: TaskManagerTabEvent.Cause = .automatic) -> Bool {
+                      askingThePageIfRefused: Bool = false, cause: TaskManagerTabEvent.Cause = .automatic) -> Bool {
         let unloaded = { [weak self] () -> Bool in
             self?.tabsSleptByHand.remove(tabID)
+            self?.tabWindowClosedAt[tabID] = nil
             self?.taskManager.noteTabControl(.unloaded, sidebarID: tabID.uuidString, cause: cause)
             return true
         }
@@ -126,28 +144,37 @@ extension BrowserViewModel {
             return unloaded()
         case .refusedForNow where attempt < discardRetryDelays.count:
             DispatchQueue.main.asyncAfter(deadline: .now() + discardRetryDelays[attempt]) { [weak self, weak engine] in
-                guard let self, let engine, !self.isOnScreenAgain(tabID, forThePersonsUnload: dropIfRefused),
+                guard let self, let engine, !self.isTabInAWindow(tabID),
                       let tab = self.store.tab(withID: tabID),
                       self.engineHost.engine(forTabID: tabID, profileID: self.profileID(for: tab)) === engine else { return }
-                self.unloadEngine(engine, tabID: tabID, attempt: attempt + 1, dropIfRefused: dropIfRefused, cause: cause)
+                self.unloadEngine(engine, tabID: tabID, attempt: attempt + 1, dropIfRefused: dropIfRefused,
+                                  askingThePageIfRefused: askingThePageIfRefused, cause: cause)
             }
             return false
         case .refusedForNow:
-            // The automatic unload stops here: the page stays loaded. A page
-            // that asks "Leave site?" (unsaved input) is refused every time,
-            // and is never dropped behind the person's back.
-            guard dropIfRefused, !isTabInAWindow(tabID) else { return false }
-            dropEngineAsUnloaded(tabID, cause: cause)
-            return true
+            // The person's unload drops the page. The automatic unload never does, behind
+            // the person's back: it asks the page, and a page with unsaved input stays.
+            if dropIfRefused, !isTabInAWindow(tabID) {
+                dropEngineAsUnloaded(tabID, cause: cause)
+                return true
+            }
+            if askingThePageIfRefused { unloadThroughItsPage(engine, tabID: tabID, cause: cause) }
+            return false
         case .unsupported:
             dropEngineAsUnloaded(tabID, cause: cause)
             return true
         }
     }
 
-    /// Tabs a window may be showing: every space's selected item and every
-    /// window's own (a split's panes too); the peeked page's tab is not one of them.
-    var visibleTabIDs: Set<Tab.ID> {
+    /// Tabs a window shows or a space remembers: every space's selected item and
+    /// every window's own (a split's panes too); the peeked page's tab is not one
+    /// of them. Wider than what is on screen, as its name says: a space no window
+    /// shows counts with the tab it would show when it comes back (engines start
+    /// for these, `BrowserViewModel+ShownEngines`). What is on screen is
+    /// `tabIDsInWindows`, which tab sleep asks; before 2026-12-14 this was
+    /// `visibleTabIDs`, and tab sleep took the wider set by mistake (consistency's
+    /// could 3 on the tab unload fix).
+    var tabIDsShownOrRemembered: Set<Tab.ID> {
         var visible: Set<Tab.ID> = []
         let selected = store.visibleSpaces.map { store.selectedItemID(inSpace: $0.id) }
             + store.focusedSpaceByWindow.keys.map { store.selectedItemID(in: $0) }
@@ -161,21 +188,38 @@ extension BrowserViewModel {
         return visible
     }
 
-    func isTabVisible(_ id: Tab.ID) -> Bool {
-        visibleTabIDs.contains(id)
+    func isTabShownOrRemembered(_ id: Tab.ID) -> Bool {
+        tabIDsShownOrRemembered.contains(id)
     }
 
-    /// Whether a window shows the tab now (`visibleTabIDs(in:)`: the key
+    /// What each browser window shows now (`visibleTabIDs(in:)`: its selected
+    /// tab, or the panes of its split). With no window registered the store
+    /// stands for one window (nil), as everywhere, until a window has closed:
+    /// then every window has closed, and what the store still has selected is
+    /// on no screen. With windows registered only they count: the selection
+    /// of a key window that closed is not on screen unless one of them shows it.
+    var tabsShownByWindow: [(window: SidebarWindowID?, tabs: Set<Tab.ID>)] {
+        let windows = store.focusedSpaceByWindow.keys
+        guard !windows.isEmpty else { return store.closedWindows.isEmpty ? [(window: nil, tabs: visibleTabIDs(in: nil))] : [] }
+        return windows.map { (window: Optional($0), tabs: visibleTabIDs(in: $0)) }
+    }
+
+    /// The tabs on screen, as tab sleep counts them: what a window shows now.
+    /// Not `tabIDsShownOrRemembered`: the tab a space off screen remembers is on no
+    /// screen. Until 2026-12-14 tab sleep counted it, so in every space
+    /// nobody was looking at one loaded tab stayed "Active / Now": marked
+    /// shown at every check, never frozen and never unloaded (the owner's
+    /// six mail tabs of 2026-12-10).
+    var tabIDsInWindows: Set<Tab.ID> {
+        tabsShownByWindow.reduce(into: []) { $0.formUnion($1.tabs) }
+    }
+
+    /// Whether a window shows the tab now (`tabIDsInWindows`: the key
     /// window's selection or another window's own, a split's panes too).
     /// Not what a space off screen would show when it comes back;
-    /// `visibleTabIDs` counts that too.
+    /// `tabIDsShownOrRemembered` counts that too.
     func isTabInAWindow(_ id: Tab.ID) -> Bool {
-        ([nil] + store.focusedSpaceByWindow.keys.map(Optional.some)).contains { visibleTabIDs(in: $0).contains(id) }
-    }
-
-    /// Whether a refused discard's retry finds the tab back on screen (`unloadEngine`).
-    private func isOnScreenAgain(_ id: Tab.ID, forThePersonsUnload: Bool) -> Bool {
-        forThePersonsUnload ? isTabInAWindow(id) : isTabVisible(id)
+        tabIDsInWindows.contains(id)
     }
 
     /// The tabs on screen were just shown: they are active now, no longer
@@ -183,16 +227,25 @@ extension BrowserViewModel {
     /// the shell says so too, and does nothing else for a thaw: it holds no
     /// list of things a frozen page wanted, and loads nothing. Returns the tabs
     /// that were unloaded until now: their pages are coming back.
+    ///
+    /// Each is noted with the window that shows it (`tabLastShownWindow`), is
+    /// no longer a closed window's tab, and may be asked to unload again
+    /// (`tabsThatAskedToStay`).
     @discardableResult
     func noteVisibleTabsShown(at date: Date = Date()) -> Set<Tab.ID> {
         var backFromUnload: Set<Tab.ID> = []
-        for id in visibleTabIDs {
-            tabLastShown[id] = date
-            if isTabUnloaded(id) { backFromUnload.insert(id) }
-            unloadedTabIDs.remove(id)
-            thawTab(id, reason: .shown)
-            // The history keeps it only if the tab was unloaded.
-            taskManager.noteTabControl(.loaded, sidebarID: id.uuidString, cause: .shown)
+        for (window, tabs) in tabsShownByWindow {
+            for id in tabs {
+                tabLastShown[id] = date
+                if let window { tabLastShownWindow[id] = window }
+                tabWindowClosedAt[id] = nil
+                tabsThatAskedToStay.remove(id)
+                if isTabUnloaded(id) { backFromUnload.insert(id) }
+                unloadedTabIDs.remove(id)
+                thawTab(id, reason: .shown)
+                // The history keeps it only if the tab was unloaded.
+                taskManager.noteTabControl(.loaded, sidebarID: id.uuidString, cause: .shown)
+            }
         }
         return backFromUnload
     }
@@ -285,7 +338,7 @@ extension BrowserViewModel {
     /// A tab seen for the first time starts its wait now, unless
     /// `recordsFirstSight` is false (the Task Manager only looks).
     func tabSleepCandidates(now: Date, recordsFirstSight: Bool = true) -> [TabUnloadCandidate] {
-        let visible = visibleTabIDs
+        let visible = tabIDsInWindows
         let shared = screenShares.chosenTargets.union(screenShareMarkedTabs)
         var candidates: [TabUnloadCandidate] = []
         for (id, profile, engine) in engineHost.allTabEngines() {
@@ -304,27 +357,137 @@ extension BrowserViewModel {
                 isShared: shared.contains(id),
                 hasDownload: downloads.hasLiveDownload(startedBy: engine),
                 isTransient: engine.pagePrompts.role != .tab,
-                isFrozen: (engine as? TabFreezing)?.isFreezeRequested ?? false
+                isFrozen: (engine as? TabFreezing)?.isFreezeRequested ?? false,
+                askedToStay: tabsThatAskedToStay.contains(id),
+                windowClosedAt: tabWindowClosedAt[id],
+                isKeptFromAutoArchive: store.isKeptFromAutoArchive(id)
             ))
         }
         return candidates
     }
 
-    /// The automatic unload (checked with auto-archive, every five minutes).
-    /// A discard the engine refuses (a page with unsaved input that asks
-    /// "Leave site?", playing media, a share) leaves the page loaded: this
-    /// path never drops an engine that said "not now".
+    /// The automatic unload (checked with auto-archive, every five minutes,
+    /// and `closedWindowUnloadWait` after a window closed). Every loaded tab
+    /// no window has shown for the threshold goes, and every tab a closed
+    /// window left ten minutes ago, whatever tab sleep's freeze made of it:
+    /// frozen, still "falling asleep" (asked to freeze and running: a page
+    /// with a lock or a live connection never freezes) or never asked.
+    ///
+    /// This path never drops an engine that said "not now". A page the engine
+    /// will not discard is asked to close (`unloadThroughItsPage`), and one
+    /// with unsaved input, which asks "Leave site?", stays loaded.
+    ///
+    /// Two ways to stop it are the person's: the setting's Never, and Keep
+    /// from Auto-Archive on a tab (`SidebarStore.isKeptFromAutoArchive`, a
+    /// Today tab's). A kept tab may sleep and is never unloaded by itself:
+    /// a page with no beforeunload handler loses typed input when it is
+    /// unloaded, and the release note names Keep as the way to keep one tab.
     @discardableResult
     func runAutoUnload(now: Date = Date()) -> [Tab.ID] {
         noteVisibleTabsShown(at: now)
-        let due = TabUnloadPolicy.tabsToUnload(tabSleepCandidates(now: now), threshold: tabUnloadThreshold, now: now)
+        let due = TabUnloadPolicy.tabsToUnload(tabSleepCandidates(now: now), threshold: tabUnloadThreshold, now: now,
+                                               closedWindowWait: closedWindowUnloadWait)
         for id in due {
             guard let tab = store.tab(withID: id), let engine = engineHost.engine(forTabID: id, profileID: profileID(for: tab)) else { continue }
-            unloadEngine(engine, tabID: id, cause: .automatic)
+            unloadEngine(engine, tabID: id, askingThePageIfRefused: true, cause: .automatic)
         }
-        tabLastShown = tabLastShown.filter { store.tab(withID: $0.key) != nil }
+        // A tab that left the sidebar without its engine going through `releaseEngine`.
+        let noted = Set(tabLastShown.keys).union(tabLastShownWindow.keys).union(tabWindowClosedAt.keys)
+            .union(tabsThatAskedToStay).union(tabsAskedToCloseForUnload)
+        for id in noted where store.tab(withID: id) == nil { forgetTabSleepState(id) }
         unloadedTabIDs = unloadedTabIDs.filter { store.tab(withID: $0) != nil }
         return due
+    }
+
+    /// What tab sleep noted of a tab, forgotten in one place: as its page
+    /// goes (`releaseEngine`, for a close, an archive or an unload's drop) and
+    /// in `runAutoUnload`'s prune. The page's notes always go: it asked to
+    /// stay, it was asked to close, its window closed. When and in which
+    /// window the tab was last shown go only once the tab has left the
+    /// sidebar: an unloaded tab keeps its idle time.
+    func forgetTabSleepState(_ id: Tab.ID) {
+        tabsThatAskedToStay.remove(id)
+        tabsAskedToCloseForUnload.remove(id)
+        tabWindowClosedAt[id] = nil
+        guard store.tab(withID: id) == nil else { return }
+        tabLastShown[id] = nil
+        tabLastShownWindow[id] = nil
+    }
+
+    /// The automatic unload of a page the engine will not discard: the page
+    /// is asked to close, as ⌘W asks it (`PageClosing`), with nobody to
+    /// answer. Its beforeunload runs. A page with unsaved input, which would
+    /// ask "Leave site?", is answered Stay with nothing shown: it stays
+    /// loaded and is not asked again until it has been shown
+    /// (`tabsThatAskedToStay`). Any other page closes, its engine goes, and
+    /// the tab stays in the sidebar unloaded: it loads its address when it is
+    /// chosen, with its page's back and forward list gone (a discard keeps it).
+    ///
+    /// Asked only of a tab the checks would unload now: hidden, not in use,
+    /// not loading. An engine that cannot ask its page leaves it loaded, as
+    /// before. A tab chosen while its page was closing loads again.
+    func unloadThroughItsPage(_ engine: any WebEngine, tabID: Tab.ID, cause: TaskManagerTabEvent.Cause = .automatic) {
+        guard !tabsAskedToCloseForUnload.contains(tabID), let page = engine as? PageClosing,
+              let candidate = tabSleepCandidatesByTab()[tabID],
+              !candidate.isInUse, !candidate.isUnloaded, candidate.unloadHold == nil else { return }
+        tabsAskedToCloseForUnload.insert(tabID)
+        let asked = page.requestPageClose(askingThePerson: false) { [weak self, weak engine] closed in
+            guard let self else { return }
+            self.tabsAskedToCloseForUnload.remove(tabID)
+            // The tab was closed meanwhile, or has another page by now: nothing of this one is left to settle.
+            guard let engine, let tab = self.store.tab(withID: tabID),
+                  self.engineHost.engine(forTabID: tabID, profileID: self.profileID(for: tab)) === engine else { return }
+            guard closed else {
+                self.tabsThatAskedToStay.insert(tabID)
+                self.tabSleepLog.write(TabFreezeJournal.askedToStay(tabID))
+                return
+            }
+            self.dropEngineAsUnloaded(tabID, cause: cause)
+            self.tabSleepLog.write(TabFreezeJournal.unloadedThroughItsPage(tabID))
+            // Chosen while its page was closing: the person asked to see it, and it loads again.
+            guard self.isTabInAWindow(tabID) else { return }
+            self.loadSelectedIfNeeded()
+            self.loadShownTab(tabID)
+        }
+        if asked {
+            tabSleepLog.write(TabFreezeJournal.askedToClose(tabID))
+        } else {
+            tabsAskedToCloseForUnload.remove(tabID)
+        }
+    }
+
+    /// A browser window is closing (`forgetBrowserWindow`, before the store
+    /// forgets it). The tabs it showed last that no other window shows start
+    /// a short wait: they unload `closedWindowUnloadWait` (ten minutes) after
+    /// the close, not the whole threshold after they were last shown.
+    /// Darni's windows share one sidebar, so the tabs stay in it; before
+    /// this their memory stayed too, for hours (owner's report of 2026-12-10).
+    ///
+    /// The same holds as any automatic unload: a tab that plays, is in a
+    /// call, is shared, downloads or waits for an answer stays, and so does a
+    /// tab shown in a window again. Pinned tabs and Favourites are included:
+    /// unloaded, they keep their rows and load when chosen. This notes the
+    /// close (`tabWindowClosedAt`) and `TabUnloadPolicy.tabsToUnload`
+    /// decides: a tab kept from Auto-Archive stays (`TabUnloadCandidate.unloadHold`).
+    /// A close under Never is not noted at all, so turning the unload on
+    /// later starts no ten-minute wait for it: those tabs get the threshold.
+    func noteTabsLeft(byClosing window: SidebarWindowID, at date: Date = Date()) {
+        // What it shows as it closes was on screen until now.
+        for id in visibleTabIDs(in: window) {
+            tabLastShown[id] = date
+            tabLastShownWindow[id] = window
+        }
+        let elsewhere = tabsShownByWindow.filter { $0.window != window }.reduce(into: Set<Tab.ID>()) { $0.formUnion($1.tabs) }
+        var left = false
+        for (id, last) in tabLastShownWindow where last == window {
+            tabLastShownWindow[id] = nil
+            guard tabUnloadThreshold != .never, !elsewhere.contains(id), liveEngine(for: id) != nil, !isTabUnloaded(id) else { continue }
+            tabWindowClosedAt[id] = date
+            left = true
+        }
+        guard left else { return }
+        // The five-minute check would do it up to five minutes late.
+        DispatchQueue.main.asyncAfter(deadline: .now() + closedWindowUnloadWait + 1) { [weak self] in self?.runAutoUnload() }
     }
 
     /// The automatic freeze (checked with the unload, every five minutes, and

@@ -743,7 +743,8 @@ final class LoopbackFixtureServer {
         // The site data step: an answer the HTTP cache keeps, numbered by request.
         if route == siteDataCachedPath { return cachedSerial(connection, path: path) }
         let extra = route == "/image/tenor.gif" ? (body: linkedGIF, type: "image/gif") : blockingScript(path) ?? SelfTestReaderFixture.response(forPathAndQuery: path)
-            ?? SelfTestClosedTabFixture.response(forPath: route) ?? settings.routes(route)
+            ?? SelfTestClosedTabFixture.response(forPath: route) ?? SelfTestTabUnloadFixture.response(forPath: route)
+            ?? settings.routes(route)
         let body = isIcon || extra != nil ? nil : pages[route]
         let found = isIcon || body != nil || extra != nil
         log("[fixture] GET \(path) -> \(found ? 200 : 404)")

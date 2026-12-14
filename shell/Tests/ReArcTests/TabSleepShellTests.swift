@@ -10,7 +10,7 @@ private typealias Tab = SidebarModel.Tab
 /// A tab's engine as the sleep checks drive it: it records what the shell
 /// asks and answers as the test says. Its page is "loaded" at `currentURL`.
 /// `UnloadToBlankTests` drives it too.
-final class SleepEngine: WebEngine, TabDiscarding, TabFreezing {
+final class SleepEngine: WebEngine, TabDiscarding, TabFreezing, PageClosing {
     var currentURL: URL?
     var pageTitle: String?
     var isLoading = false
@@ -36,8 +36,31 @@ final class SleepEngine: WebEngine, TabDiscarding, TabFreezing {
     var isDiscarded = false
     /// What the renderer reports; nil: the engine cannot say.
     var isPageFrozen: Bool?
+    /// What the page answers when it is asked to close (`PageClosing`): true, it closes;
+    /// false, it has something unsaved and asks "Leave site?"; nil, the engine cannot ask
+    /// its page (the shell then does as it did before it could).
+    var pageCloseAnswer: Bool?
+    /// The page's answers that are still on their way, when `holdsPageClose` keeps them back.
+    var pendingPageCloses: [() -> Void] = []
+    var holdsPageClose = false
+    /// "Leave site?" questions put to the person (`askingThePerson`).
+    var questionsShown = 0
 
     init(url: URL) { currentURL = url }
+
+    /// As Chromium's: the answer comes on a later turn of the main queue. A page that asks
+    /// "Leave site?" of nobody (`askingThePerson` false) stays, with nothing shown; asked of
+    /// the person it shows the question, and the test's person says Stay.
+    func requestPageClose(askingThePerson: Bool, _ completion: @escaping (Bool) -> Void) -> Bool {
+        guard let answer = pageCloseAnswer else { return false }
+        calls.append(askingThePerson ? "close" : "closeQuietly")
+        // As the engine does before it asks the page: a frozen page thaws.
+        isFreezeRequested = false
+        if !answer, askingThePerson { questionsShown += 1 }
+        let deliver = { completion(answer) }
+        if holdsPageClose { pendingPageCloses.append(deliver) } else { DispatchQueue.main.async(execute: deliver) }
+        return true
+    }
 
     func load(_ url: URL) { calls.append("load"); currentURL = url }
     func reload(ignoringCache: Bool) { calls.append("reload") }

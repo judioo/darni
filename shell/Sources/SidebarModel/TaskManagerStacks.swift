@@ -145,12 +145,45 @@ public struct TaskManagerTabSleep: Equatable, Sendable {
     /// False: the only date the tab has is when it was imported or made, so
     /// Idle says "Not opened in Darni" instead of a time.
     public var openedInDarni: Bool
+    /// Why the automatic unload leaves the tab in memory, as the checks say
+    /// it (`TabUnloadCandidate.unloadHold`); nil when it doesn't.
+    public var unloadHold: TabUnloadHold?
 
-    public init(state: TaskManagerTabState, idle: TimeInterval? = nil, isOnScreen: Bool = false, openedInDarni: Bool = true) {
+    public init(state: TaskManagerTabState, idle: TimeInterval? = nil, isOnScreen: Bool = false, openedInDarni: Bool = true,
+                unloadHold: TabUnloadHold? = nil) {
         self.state = state
         self.idle = idle
         self.isOnScreen = isOnScreen
         self.openedInDarni = openedInDarni
+        self.unloadHold = unloadHold
+    }
+
+    /// The hold as the State cell tells it: only for a hidden tab that is
+    /// running, falling asleep or asleep. A tab kept awake already says why,
+    /// and a tab on screen is not waiting for the unload.
+    public var shownUnloadHold: TabUnloadHold? {
+        guard !isOnScreen else { return nil }
+        switch state {
+        case .active, .fallingAsleep, .sleeping: return unloadHold
+        case .keptAwake, .unloaded, .notLoaded, .inUse: return nil
+        }
+    }
+
+    /// The State cell: "Sleeping: unsaved changes" for a tab the automatic unload leaves in memory.
+    public var title: String {
+        shownUnloadHold.map { "\(state.title): \($0.title)" } ?? state.title
+    }
+
+    /// The State cell's tooltip and the inspector's line under the state.
+    public var explanation: String {
+        shownUnloadHold.map { "\(state.explanation) \($0.explanation)" } ?? state.explanation
+    }
+
+    /// Unload's tooltip when it applies (`help`, the menu's or the
+    /// inspector's own), with what the person's Unload costs a page the
+    /// automatic unload leaves alone for its unsaved input.
+    public func unloadHelp(_ help: String) -> String {
+        shownUnloadHold == .unsavedChanges ? "\(help) The page has something unsaved: unloading it here loses it." : help
     }
 
     /// No page in memory: unloaded, or not loaded since Darni started. Dimmed
@@ -599,7 +632,7 @@ public struct TaskManagerRow: Equatable, Identifiable, Sendable {
         let hasProcess = memoryFootprint != nil
         switch column {
         case .task: return title
-        case .state: return sleep?.state.title ?? ""
+        case .state: return sleep?.title ?? ""
         case .idle: return sleep?.idleText ?? idleRange
         case .profile: return profile
         case .memoryFootprint: return memoryFootprint.map { estimated(TaskManagerFormat.memory($0)) } ?? ""

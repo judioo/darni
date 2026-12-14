@@ -972,6 +972,18 @@ final class BrowserViewModel {
     var unloadedTabIDs: Set<Tab.ID> = []
     /// Last time each tab was on screen, for the automatic unload.
     @ObservationIgnored var tabLastShown: [Tab.ID: Date] = [:]
+    /// The browser window each tab was on screen in last (`noteVisibleTabsShown`).
+    @ObservationIgnored var tabLastShownWindow: [Tab.ID: SidebarWindowID] = [:]
+    /// When the window that showed a tab last closed, for the tabs no window has shown
+    /// since: they unload `closedWindowUnloadWait` after it (`noteTabsLeft(byClosing:)`).
+    @ObservationIgnored var tabWindowClosedAt: [Tab.ID: Date] = [:]
+    /// How long after its window closed a tab is unloaded.
+    @ObservationIgnored var closedWindowUnloadWait: TimeInterval = TabUnloadPolicy.closedWindowWait
+    /// Tabs whose page answered the automatic unload with "Leave site?": left loaded
+    /// until they have been shown again (`unloadThroughItsPage`).
+    @ObservationIgnored var tabsThatAskedToStay: Set<Tab.ID> = []
+    /// Tabs whose page the automatic unload has asked to close and that have not answered yet.
+    @ObservationIgnored var tabsAskedToCloseForUnload: Set<Tab.ID> = []
     /// When each sidebar tab was first shown or loaded in Darni, kept in
     /// `TabOpened.json` beside the sidebar file, local only (`BrowserViewModel+TabOpenedMarks.swift`).
     @ObservationIgnored var tabOpenedMarks: TabOpenedMarks
@@ -1383,6 +1395,8 @@ final class BrowserViewModel {
         if store.tab(withID: id) == nil { taskManager.noteTabControl(.closed, sidebarID: id.uuidString, cause: .closed) }
         reader.forget(tabID: id)
         endPageReturn(id)
+        // What tab sleep noted of the page that is going, and of the tab if it left the sidebar.
+        forgetTabSleepState(id)
         faviconObservedEngines[id] = nil
         titleObservedEngines[id] = nil
         observedPageTitles[id] = nil

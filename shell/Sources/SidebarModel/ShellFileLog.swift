@@ -35,6 +35,10 @@ public enum ShellFileLog {
 /// - `tab <id> freeze requested`: the engine took the request.
 /// - `tab <id> frozen`: the engine reports the page's renderer frozen.
 /// - `tab <id> thawed (<why>); <whether it had frozen>`: the request ended.
+/// - `tab <id> not discarded by the engine; asked to close for the unload`,
+///   then `tab <id> closed its page; unloaded` or `tab <id> asked to stay
+///   (unsaved changes); left loaded until it is shown`: the automatic unload
+///   of a page the engine would not discard.
 public struct TabFreezeJournal: Equatable, Sendable {
     public enum ThawReason: String, Sendable {
         case shown = "shown"
@@ -67,6 +71,12 @@ public struct TabFreezeJournal: Equatable, Sendable {
         let state = wasFrozen ? "it had frozen" : frozenNow == false ? "it had not frozen yet" : "not seen frozen"
         return "tab \(id.uuidString) thawed (\(reason.rawValue)); \(state)"
     }
+
+    /// The automatic unload of a page the engine would not discard, with the
+    /// tab's id only: the page was asked to close, it closed, or it asked to stay.
+    public static func askedToClose(_ id: UUID) -> String { "tab \(id.uuidString) not discarded by the engine; asked to close for the unload" }
+    public static func unloadedThroughItsPage(_ id: UUID) -> String { "tab \(id.uuidString) closed its page; unloaded" }
+    public static func askedToStay(_ id: UUID) -> String { "tab \(id.uuidString) asked to stay (unsaved changes); left loaded until it is shown" }
 
     /// A closed tab: nothing more to say of it.
     public mutating func forget(_ id: UUID) {

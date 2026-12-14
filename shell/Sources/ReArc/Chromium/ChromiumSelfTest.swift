@@ -2159,6 +2159,7 @@ final class ChromiumSelfTest {
         try await taskManagerChecks(model: model, store: store, window: first)
         try await unloadShownTabChecks(model: model, store: store)
         try await closedTabChecks(model: model, store: store, window: first)
+        try await autoUnloadChecks(model: model, store: store, window: first)
         try await contentBlockingChecks(model: model, store: store)
         try await readerViewChecks(model: model, store: store)
         try await readerAlwaysUseChecks(model: model, store: store)
@@ -8152,6 +8153,172 @@ extension ChromiumSelfTest {
                    uptime() - began))
     }
 
+    /// The automatic unload of a page the engine will not discard (owner's report of
+    /// 2026-12-10: 36.8 GB, tabs idle for days never unloaded;
+    /// docs/releases/next/tab-unload-fix.md), end to end through the engine.
+    ///
+    /// 1. A page with a handler for leaving it (`SelfTestTabUnloadFixture`: a pagehide
+    ///    listener, as mail and document pages have) holds 96 MB in a renderer of its own.
+    ///    Hidden and idle, the engine still refuses to discard it: the cause. The model's own
+    ///    check leaves it while it is not due. Once it is due the check asks the engine, which
+    ///    refuses, then the page, which closes: the tab stays in the sidebar unloaded, nothing
+    ///    else is selected or loaded, its renderer ends (so its memory is back, and the Task
+    ///    Manager's history says what the unload freed), and choosing the tab loads it again.
+    /// 2. A page with unsaved input (`/leave`, after a synthesized click: "Leave site?" needs
+    ///    the page's activation) is asked the same way and stays: no question shows, its
+    ///    window is not brought to it, and the next check does not ask it again.
+    ///
+    /// The unload choice is written to a scratch domain and put back. Pids are read from the
+    /// Task Manager's rows. Part 2 clicks in the window. About 20 s.
+    @MainActor
+    private func autoUnloadChecks(model: BrowserViewModel, store: SidebarStore, window: NSWindow) async throws {
+        typealias Fixture = SelfTestTabUnloadFixture
+        guard runtime.capabilities.tabDiscard, runtime.capabilities.javascriptDialogs else {
+            abiGap("tab_discard or javascript_dialogs not advertised: the automatic unload drops the engine or leaves the page")
+            return
+        }
+        func uptime() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
+        let previous = store.selectedTab?.id
+        let manager = model.taskManager
+        let saved = (filter: manager.filter, search: manager.search, sort: manager.sort, expanded: manager.expanded)
+        // The choice is the person's: this step writes it to a scratch domain and puts it back.
+        let savedDefaults = model.tabUnloadDefaults
+        let savedThreshold = model.tabUnloadThreshold
+        let scratchName = "darni-selftest-unload-\(UUID().uuidString)"
+        guard let scratch = UserDefaults(suiteName: scratchName) else { throw Failure(description: "no scratch defaults for the unload step") }
+        model.tabUnloadDefaults = scratch
+        model.tabUnloadThreshold = .fourHours
+        var opened: [Tab.ID] = []
+        defer {
+            model.tabUnloadThreshold = savedThreshold
+            model.tabUnloadDefaults = savedDefaults
+            scratch.removePersistentDomain(forName: scratchName)
+            model.taskManagerWindow?.close()
+            manager.filter = saved.filter
+            manager.search = saved.search
+            manager.sort = saved.sort
+            manager.expanded = saved.expanded
+            manager.selection = []
+            // Nothing asked: the page with unsaved input would ask "Leave site?".
+            for id in opened where store.tab(withID: id) != nil { model.deleteTabNow(id) }
+            if let previous { model.selectTab(previous) }
+            window.makeKeyAndOrderFront(nil)
+        }
+        func engine(of tab: Tab) -> (any WebEngine)? { model.engineHost.engine(forTabID: tab.id, profileID: model.profileID(for: tab)) }
+        /// The tab's stack at the Task Manager's last reading, and the process its page runs in.
+        func page(_ engine: ChromiumEngine) -> (stack: TaskManagerStack, pid: Int32)? {
+            guard let stack = manager.allStacks.first(where: { $0.id == "tab/\(engine.tabID)" }),
+                  let pid = stack.members.first(where: { $0.task.kind == .tab })?.pid else { return nil }
+            return (stack, pid)
+        }
+        func megabytes(_ bytes: UInt64) -> String { String(format: "%.0f MB", Double(bytes) / 1_048_576) }
+        /// Hidden for a moment longer than a refused discard's retries: the page's view has left the window.
+        func hidden(_ engine: ChromiumEngine, _ label: String) async throws {
+            try await wait("\(label) off screen", timeout: 10) { engine.attachmentID == nil && !engine.isLoading }
+            try await Task.sleep(nanoseconds: 3_000_000_000)
+        }
+
+        model.showTaskManager()
+        try check(manager.isPolling, "the Task Manager does not read with its window shown")
+        manager.filter = .all
+        manager.search = ""
+        manager.sort = nil
+
+        // 1. A page with a handler for leaving it, holding memory in a renderer of its own.
+        guard let appURL = Fixture.url(base: serverBase) else { throw Failure(description: "no address for the unload step's page from \(serverBase)") }
+        let app = store.addTab(kind: .today, title: "Tab unload: app", url: appURL)
+        opened.append(app.id)
+        model.selectTab(app.id)
+        let appEngine = try shellEngine(model, app)
+        loadShellTab(model, app, appEngine, appURL)
+        try await wait("the app page wrote its memory", timeout: 20) { appEngine.pageTitle == Fixture.readyTitle && !appEngine.isLoading }
+        let (front, frontEngine) = try openFixtureTab(model, store, title: "Tab unload: front", path: "/a")
+        opened.append(front.id)
+        try await wait("the front page on screen", timeout: 10) { frontEngine.attachmentID != nil && frontEngine.pageTitle == Self.titleA && !frontEngine.isLoading }
+        try await hidden(appEngine, "the app page")
+        try await wait("the Task Manager's reading with the app page", timeout: 10) { page(appEngine)?.stack.name == Fixture.readyTitle }
+        guard let (appStack, appPID) = page(appEngine) else { throw Failure(description: "no process for the app page") }
+        let before = appStack.memoryFootprint ?? 0
+        try check(appPID != getpid() && TaskManagerProcessControl.isRunningChild(appPID)
+                    && manager.groups.first { $0.pid == appPID }?.tabIDs == [appEngine.tabID],
+                  "the app page's renderer \(appPID) is not its own: tabs \(manager.groups.first { $0.pid == appPID }?.tabIDs ?? [])")
+        try check(before >= Fixture.heldBytes / 2, "the app page's row shows \(megabytes(before)); the page wrote \(megabytes(Fixture.heldBytes))")
+
+        // The cause: hidden and idle, with nothing unsaved, and the engine will not discard it.
+        let refused = appEngine.discard()
+        try check(refused == .refusedForNow && !appEngine.isDiscarded && appEngine.queryDiscardState() == false,
+                  "the engine's answer to a discard of a hidden page with a pagehide handler: \(refused)")
+        // Not due: the check leaves it.
+        model.tabLastShown[app.id] = Date().addingTimeInterval(-3 * 3600)
+        try check(!model.runAutoUnload().contains(app.id), "the check unloads a tab unseen for three hours with the unload at four")
+        // Due: the engine is asked and refuses, then the page is asked and closes.
+        model.tabLastShown[app.id] = Date().addingTimeInterval(-4 * 3600 - 60)
+        let asked = uptime()
+        try check(model.runAutoUnload().contains(app.id), "the check does not find a tab unseen for four hours due")
+        try await wait("the app tab unloaded through its page", timeout: 20) { model.isTabUnloaded(app.id) && engine(of: app) == nil }
+        let took = uptime() - asked
+        try check(store.tab(withID: app.id) != nil && store.selectedTab?.id == front.id && frontEngine.attachmentID != nil
+                    && model.selectedItemID(in: store.keyWindowID) == front.id,
+                  "the unload took the app tab's row or moved the selection")
+        let ended = await eventually(timeout: 5) { !TaskManagerProcessControl.isRunningChild(appPID) }
+        try check(ended, "the unloaded page's renderer (pid \(appPID), \(megabytes(before))) still runs 5 s after its tab was unloaded: nothing came back")
+        try await wait("the Task Manager no longer lists the ended renderer", timeout: 10) { !manager.groups.contains { $0.pid == appPID } }
+        // The history's figure, when its measuring window caught the page's last reading.
+        var effect = "no event"
+        _ = await eventually(timeout: 12) {
+            guard let event = manager.history[TaskManagerStack.historyKey(sidebarID: app.id.uuidString)]?.events.last(where: { $0.kind == .unloaded }) else { return false }
+            effect = "\(event.cause.rawValue): \(event.effect)"
+            if case .measuring = event.effect { return false }
+            return true
+        }
+        try check(effect.hasPrefix(TaskManagerTabEvent.Cause.automatic.rawValue), "the Task Manager's history of the unload: \(effect)")
+
+        // Chosen again: it loads, in a new engine.
+        model.selectTab(app.id)
+        let again = try shellEngine(model, app)
+        try await wait("the app page loads again when chosen", timeout: 20) {
+            again.pageTitle == Fixture.readyTitle && !again.isLoading && again.attachmentID != nil
+        }
+        try check(again !== appEngine && !model.isTabUnloaded(app.id), "the tab chosen after its unload did not get a new page")
+        var notes = [String(format: "a page with a pagehide handler holding %@ (row %@, renderer %d): discard refused; due -> asked to close, "
+                                + "unloaded in %.1f s, row kept, selection kept, renderer ended, history \"%@\"; chosen -> loaded again",
+                            megabytes(Fixture.heldBytes), megabytes(before), appPID, took, effect)]
+
+        // 2. Unsaved input: the page stays, and nobody is asked.
+        let (leave, leaveEngine) = try openFixtureTab(model, store, title: "Tab unload: unsaved", path: "/leave")
+        opened.append(leave.id)
+        try await wait("the leave fixture on screen", timeout: 15) { leaveEngine.pageTitle == "leave" && !leaveEngine.isLoading && leaveEngine.attachmentID != nil }
+        var activated = false
+        for _ in 0..<3 where !activated {
+            focus(window)
+            click(window, engine: leaveEngine, at: CGPoint(x: 200, y: 200))
+            activated = await waitActivation(leaveEngine)
+        }
+        if activated {
+            model.selectTab(front.id)
+            try await hidden(leaveEngine, "the page with unsaved input")
+            let prompts = leaveEngine.pagePrompts
+            let answeredBefore = prompts.answered["dialog"] ?? 0
+            model.tabLastShown[leave.id] = Date().addingTimeInterval(-4 * 3600 - 60)
+            try check(model.runAutoUnload().contains(leave.id), "the check does not find the page with unsaved input due")
+            try await wait("the page with unsaved input asked to stay", timeout: 20) { model.tabsThatAskedToStay.contains(leave.id) }
+            try await Task.sleep(nanoseconds: 1_000_000_000)
+            try check(engine(of: leave) === leaveEngine && leaveEngine.tabID != 0 && !leaveEngine.isDiscarded && !model.isTabUnloaded(leave.id)
+                        && leaveEngine.pageTitle == "leave",
+                      "the page with unsaved input did not stay: tab \(leaveEngine.tabID), unloaded \(model.isTabUnloaded(leave.id))")
+            try check(prompts.dialog == nil && (prompts.answered["dialog"] ?? 0) == answeredBefore && !prompts.hasPendingPrompt,
+                      "a \"Leave site?\" was shown for the automatic unload")
+            try check(store.selectedTab?.id == front.id && leaveEngine.attachmentID == nil, "the page with unsaved input was brought on screen")
+            try check(!model.runAutoUnload().contains(leave.id) && model.tabsAskedToCloseForUnload.isEmpty,
+                      "the page that asked to stay is asked again at the next check")
+            notes.append("a page with unsaved input (\"Leave site?\"): asked, stayed loaded, no question shown, not asked again")
+        } else {
+            notes.append("NOTE synthesized input did not activate the leave page (app active \(NSApp.isActive), key \(window.isKeyWindow)): "
+                + "\"Leave site?\" needs the page's activation, so the page that asks to stay is not exercised in this run")
+        }
+        log("PASS automatic unload of a page the engine will not discard: " + notes.joined(separator: "; "))
+    }
+
     /// Unloading the tab on screen from the Task Manager (owner's recording,
     /// 2026-11-30: each unload selected the next tab, which loaded it, down
     /// the list). The window that shows the tab goes blank: nothing is
@@ -8199,7 +8366,7 @@ extension ChromiumSelfTest {
         // Blank at once: nothing selected, and no tab of the three counts as on screen.
         try check(store.selectedItemID == nil && model.selectedTab(in: nil) == nil,
                   "after the unload the window shows \(store.selectedTab?.title ?? "a row that is not a tab")")
-        try check(model.visibleTabIDs.isDisjoint(with: [shown.id, cold.id, loaded.id]), "a tab of the step is still on screen")
+        try check(model.tabIDsShownOrRemembered.isDisjoint(with: [shown.id, cold.id, loaded.id]), "a tab of the step is still on screen")
         if runtime.capabilities.tabDiscard {
             try await wait("the shown tab's view left the window and its page was discarded", timeout: 10) {
                 shownEngine.attachmentID == nil && shownEngine.isDiscarded && shownEngine.queryDiscardState() == true
