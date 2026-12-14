@@ -12,13 +12,17 @@
 #                          release.sh takes it once, so a crash from a first attempt still
 #                          fails a retry (security RC-0.1.0-564 S-10).
 # Exit status: 0 pass; 2 when the only failure was the teardown watchdog after both probes
-# reached ready (the one case release.sh retries); 1 for anything else. Every process of a
+# reached ready (the one case release.sh retries); 77 when a prompt window appeared while it ran
+# by itself (scripts/release/prompt-window-watch.py); 1 for anything else. Every process of a
 # probe must also be gone by 60 s after its quit. (NA-03's accept-on-match came out with engine
 # tab/119, which takes the startup metrics' LaunchServices reads out of the Mac engine.)
 set -euo pipefail
 
 SHELL_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 source "$SHELL_DIR/scripts/release/qa-start-guard.sh"
+# The probes run between two looks at this Mac's windows (security PT-01): release.sh's own, or,
+# run by itself, this script again under the watch (status 77 when a prompt window appeared).
+qa_under_prompt_watch "$0" "$@"
 BASELINE=""
 if [[ ${1:-} == --crash-baseline ]]; then BASELINE="${2:?--crash-baseline needs a file}"; shift 2; fi
 APP="$(cd "$(dirname "${1:-$SHELL_DIR/dist/chromium/Darni.app}")" && pwd)/$(basename "${1:-Darni.app}")"

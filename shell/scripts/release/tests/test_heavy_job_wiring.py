@@ -2,6 +2,7 @@
 in a throwaway checkout where every tool it calls is a stub that notes whether the lock was held
 when it ran. No build, no measurement, no app, no signing; the lock is a temporary path.
 (check-webkit.sh's part is in test_check_webkit.py.)"""
+import json
 import os
 from pathlib import Path
 import plistlib
@@ -9,6 +10,8 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+
+import window_fakes
 
 SCRIPTS = Path(__file__).resolve().parents[2]
 
@@ -151,7 +154,9 @@ plutil -create xml1 "$app/Info.plist"
 cat > "$app/MacOS/ReArc" <<'APP'
 #!/bin/bash
 ''' + NOTE.format(what="selftest") + '''[[ -z ${STUB_SELFTEST_WRITES:-} ]] || echo "a line" >> "$STUB_SELFTEST_WRITES"
+[[ -z ${STUB_SELFTEST_RAISES:-} ]] || python3 -I "$STUB_ADD_WINDOW" "$DARNI_WINDOW_LIST_FILE" "$STUB_SELFTEST_RAISES"
 echo "selftest-arguments $*" >> "$STUB_CALLS"
+for word in "$@"; do [[ $word != --rearc-launch-probe=* ]] || echo "ready=1" > "${word#*=}"; done
 [[ -z ${STUB_SELFTEST_SAYS:-} ]] || echo "[selftest  1.00s] $STUB_SELFTEST_SAYS"
 echo "[selftest] passed"
 exit "${STUB_SELFTEST_STATUS:-0}"
@@ -168,16 +173,27 @@ class ReleaseTests(Wiring):
         shutil.copy(SCRIPTS / "release.sh", self.scripts / "release.sh")
         (self.scripts / "release").mkdir()
         shutil.copy(SCRIPTS / "release" / "version.py", self.scripts / "release" / "version.py")
-        # The start guard and the watch of the person's data folder (security QD-01), as they are.
-        for name in ["qa-start-guard.sh", "owner-data-watch.py"]:
+        # The start guard and the watch of the person's data folder (security QD-01), and the watch
+        # of this Mac's windows (security PT-01), as they are. The window list is made up: the
+        # person's Local Network prompt from before the run, and nothing else asking.
+        for name in ["qa-start-guard.sh", "owner-data-watch.py", "prompt-window-watch.py", "private_file.py"]:
             shutil.copy(SCRIPTS / "release" / name, self.scripts / "release" / name)
+        self.windows = window_fakes.write_list(self.root / "windows.json", window_fakes.desktop() + [window_fakes.local_network_prompt()])
+        self.env[window_fakes.ENVIRONMENT_LIST] = str(self.windows)
+        self.env.pop(window_fakes.ENVIRONMENT_LOOK, None)
+        add = self.root / "add-window.py"
+        add.write_text("import json, sys\nd = json.load(open(sys.argv[1]))\nd['windows'].append(json.loads(sys.argv[2]))\n"
+                       "json.dump(d, open(sys.argv[1], 'w'))\n")
+        self.env["STUB_ADD_WINDOW"] = str(add)
         self.owner = self.root / "owner-data"
         self.env["DARNI_OWNER_DATA_FOLDER"] = str(self.owner)
         (self.scripts / "release" / "signing-env.sh").write_text('load_signing_env() { :; }\nrelease_identity() { printf "Test Identity"; }\n')
         stub(self.scripts / "bundle-chromium.sh", "bundle", BUNDLE)
         stub(self.scripts / "release" / "check-rename.sh", "rename-gate")
         stub(self.scripts / "sign-release.sh", "sign")
-        stub(self.scripts / "check-launch.sh", "launch-check", '[[ -z ${STUB_LAUNCH_FAILS:-} ]] || exit 1\n')
+        stub(self.scripts / "check-launch.sh", "launch-check", 'echo "launch-check-look ${DARNI_PROMPT_WATCH:-none}" >> "$STUB_CALLS"\n'
+             '[[ -z ${STUB_LAUNCH_RAISES:-} ]] || python3 -I "$STUB_ADD_WINDOW" "$DARNI_WINDOW_LIST_FILE" "$STUB_LAUNCH_RAISES"\n'
+             '[[ -z ${STUB_LAUNCH_FAILS:-} ]] || exit 1\n')
         # The self-test's fixture host (release/selftest-openai-host.sh): "<home folder><TAB><cdhash>".
         stub(self.scripts / "release" / "selftest-openai-host.sh", "fixture-host", 'printf "%s\\t%s\\n" "$1/home" "0000000000000000000000000000000000000000"\n')
         # The keychain access group gate of the bundle as it ships (python3 -I, so a Python stub).
@@ -235,6 +251,89 @@ class ReleaseTests(Wiring):
         self.assertIn('"debugger.log" has other contents', result.stdout)
         self.assertEqual(self.seen_by("selftest"), ["held=release owner=release"])
         self.assertFalse(self.lock.exists())
+
+    # This Mac's windows around the starts (security PT-01).
+
+    KNOWN = 'prompt windows: known: UserNotificationCenter "" layer 8 at 682,100 410x400 id 511995 pid 10245 (on screen)'
+
+    def test_the_windows_are_looked_at_around_the_starts(self):
+        result = self.release()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        log = (self.dist / "prompt-window-watch.log").read_text()
+        self.assertEqual(log.count("first look: 5 window(s)"), 1, "one first look, before the first start")
+        self.assertIn(f"[launch check] prompt windows: first look: 5 window(s), every layer, on screen and off, titles read; 1 known", log)
+        for what in ["launch check", "self-test"]:
+            self.assertIn(f"[{what}] {self.KNOWN}", log)
+            self.assertIn(f"[{what}] prompt windows: PASS: no new prompt window", log)
+        # Before the build, the run says whether it can look at all.
+        self.assertLess(result.stdout.index("prompt windows: a look now: 5 window(s)"), result.stdout.index("==> version"))
+        self.assertLess(result.stdout.index("==> version"), result.stdout.index("prompt windows: first look: 5 window(s)"))
+        # The launch check found the first look in its environment; the look is gone at the end.
+        look = self.seen_by("launch-check-look")
+        self.assertEqual(len(look), 1)
+        self.assertIn("rearc-prompt-watch.", look[0])
+        self.assertEqual(list((self.root / "tmp").glob("rearc-prompt-watch.*")), [], "the first look is removed")
+
+    def test_a_prompt_the_self_test_raised_stops_the_release_and_is_named(self):
+        raised = window_fakes.local_network_prompt(number=512400)
+        result = self.release(STUB_SELFTEST_RAISES=json.dumps(raised))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("[self-test] prompt windows: FAIL new window: UserNotificationCenter", result.stdout)
+        self.assertIn("id 512400 pid 10245 (on screen): owned by UserNotificationCenter", result.stdout)
+        self.assertIn(f"[self-test] {self.KNOWN}", result.stdout, "the person's own prompt is known, not failed")
+        self.assertIn("release: a prompt window appeared during the self-test", result.stderr)
+        self.assertIn("answer none of them", result.stderr)
+        self.assertNotIn("self-test passed", result.stdout)
+        self.assertEqual(self.seen_by("sign"), ["held=release owner=release"], "nothing is signed to ship")
+        self.assertEqual(list((self.root / "tmp").glob("rearc-prompt-watch.*")), [])
+        self.assertFalse(self.lock.exists())
+
+    def test_a_prompt_is_said_before_a_self_test_that_failed(self):
+        raised = window_fakes.window(700, "Little Snitch Agent", layer=1490)
+        result = self.release(STUB_SELFTEST_RAISES=json.dumps(raised), STUB_SELFTEST_STATUS="1")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("release: a prompt window appeared during the self-test", result.stderr)
+        self.assertNotIn("self-test failed with status", result.stderr)
+
+    def test_a_prompt_the_launch_check_raised_stops_the_release_before_the_self_test(self):
+        raised = window_fakes.window(701, "SecurityAgent", "Darni wants to use the “ReArc Safe Storage” keychain")
+        result = self.release(STUB_LAUNCH_RAISES=json.dumps(raised))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("[launch check] prompt windows: FAIL new window: SecurityAgent", result.stdout)
+        self.assertIn("release: a prompt window appeared during the launch check", result.stderr)
+        self.assertEqual(self.seen_by("selftest"), [], "the self-test never started")
+        self.assertFalse(self.lock.exists())
+
+    def test_a_new_window_that_names_darni_stops_the_release_and_any_other_does_not(self):
+        other = window_fakes.window(702, "Finder", "Downloads")
+        self.assertEqual(self.release(STUB_SELFTEST_RAISES=json.dumps(other)).returncode, 0)
+        window_fakes.write_list(self.windows, window_fakes.desktop())
+        named = window_fakes.window(703, "SomeAgent", "Allow “Darni” to find devices on local networks?")
+        result = self.release(STUB_SELFTEST_RAISES=json.dumps(named))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("its title names Darni", result.stdout)
+
+    def test_windows_that_cannot_be_looked_at_stop_the_release_before_the_build(self):
+        window_fakes.write_list(self.windows, window_fakes.desktop(), titles_readable=False)
+        result = self.release()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("the title rule would check nothing", result.stderr)
+        self.assertIn("this Mac's windows cannot be looked at", result.stderr)
+        self.assertEqual(self.seen_by("bundle"), [], "nothing was built")
+        self.assertEqual(self.seen_by("selftest"), [])
+
+    def test_a_build_that_starts_nothing_looks_at_no_window(self):
+        window_fakes.write_list(self.windows, [])
+        result = self.release("--no-verify")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse((self.dist / "prompt-window-watch.log").exists())
+
+    def test_the_qa_launch_probe_runs_between_two_looks(self):
+        result = self.release("--qa", "--no-verify")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        log = (self.dist / "prompt-window-watch.log").read_text()
+        self.assertIn("[qa launch probe] prompt windows: first look: 5 window(s)", log)
+        self.assertIn("[qa launch probe] prompt windows: PASS", log)
 
     def test_a_self_test_start_without_its_mode_is_refused(self):
         script = self.scripts / "release.sh"

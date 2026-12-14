@@ -10,6 +10,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import window_fakes
+
 SCRIPT = Path(__file__).resolve().parents[1] / "check-rename-update.sh"
 
 
@@ -24,6 +26,8 @@ class AsShippedLaunchGuardTests(unittest.TestCase):
         for folder in (self.work / "Applications", self.home, self.bin):
             folder.mkdir(parents=True)
         self.opened = root / "opened.txt"
+        # `launch` takes a first look at the windows (security PT-01): a made-up list, never this Mac's.
+        self.windows = window_fakes.write_list(root / "windows.json", window_fakes.desktop())
         (self.bin / "open").write_text(f'#!/bin/sh\necho "$@" >> "{self.opened}"\n')
         (self.bin / "curl").write_text("#!/bin/sh\nexit 0\n")
         for tool in ("open", "curl"):
@@ -48,7 +52,8 @@ class AsShippedLaunchGuardTests(unittest.TestCase):
         (contents / "Info.plist").write_bytes(plistlib.dumps(info))
 
     def launch(self, home=None):
-        env = dict(os.environ, HOME=str(home or self.home), PATH=f"{self.bin}:/usr/bin:/bin")
+        env = dict(os.environ, HOME=str(home or self.home), PATH=f"{self.bin}:/usr/bin:/bin",
+                   DARNI_WINDOW_LIST_FILE=str(self.windows))
         return subprocess.run(["/bin/bash", str(SCRIPT), "launch", str(self.work)], capture_output=True, text=True, env=env)
 
     def test_a_fresh_account_is_launched_and_remembered(self):
@@ -58,6 +63,20 @@ class AsShippedLaunchGuardTests(unittest.TestCase):
         self.assertIn("Darni.app", self.opened.read_text())
         # No throwaway data folder is made for a shipped copy.
         self.assertFalse((self.work / "data").exists())
+
+    def test_launch_takes_a_first_look_at_the_windows_before_the_start(self):
+        result = self.launch()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("prompt windows: first look: 4 window(s)", result.stdout)
+        look = self.work / "prompt-window-look.json"
+        self.assertIn('"darni prompt window look"', look.read_text())
+
+    def test_windows_that_cannot_be_looked_at_start_nothing(self):
+        self.windows.write_text("{")
+        result = self.launch()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("could not be looked at before the start", result.stderr)
+        self.assertFalse(self.opened.exists(), "the copy was opened with no first look")
 
     def test_an_account_with_darni_data_is_refused(self):
         (self.home / "Library/Application Support/ReArc").mkdir(parents=True)

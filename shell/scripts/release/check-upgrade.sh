@@ -50,6 +50,10 @@ if [[ ${1:-} == --keychain-groups ]]; then
   exit 0
 fi
 [[ $# -ge 2 ]] || die "usage: check-upgrade.sh NEW_APP PREVIOUS_APP|- [PROFILE_DIR ...] | --keychain-groups SHIPPED_APP PREVIOUS_APP"
+# The copies run between two looks at this Mac's windows (security PT-01): release.sh's own, or,
+# run by itself, this script again under the watch (status 77 when a prompt window appeared).
+source "$(cd "$(dirname "$0")" && pwd)/qa-start-guard.sh"
+qa_under_prompt_watch "$0" "$@"
 NEW="$(cd "$1" && pwd)"; PREVIOUS="$2"; shift 2
 [[ -x "$NEW/Contents/MacOS/ReArc" ]] || die "no app bundle (Contents/MacOS/ReArc) at $NEW"
 SETTLE="${REARC_UPGRADE_SETTLE_SECONDS:-40}"

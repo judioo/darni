@@ -66,6 +66,7 @@ Exit status: 0 nothing failed; 1 a change that fails, or processes of the copy s
 import argparse
 import ctypes
 import hashlib
+import importlib.util
 import json
 import math
 import os
@@ -76,6 +77,12 @@ import stat
 import subprocess
 import sys
 import time
+
+# The look file is written by private_file.py, as every watch's is. Loaded by path: this script
+# runs under `python3 -I`, which keeps its folder off sys.path.
+_spec = importlib.util.spec_from_file_location("darni_private_file", Path(__file__).resolve().with_name("private_file.py"))
+private_file = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(private_file)
 
 ENGINE_FOLDER = "Chromium"
 PROFILE_LOCK = "SingletonLock"
@@ -561,22 +568,11 @@ def wait_until_gone(app, owner, timeout, processes=processes, sleep=time.sleep):
         sleep(0.5)
 
 
-def write_private(path, text):
-    """A new file its owner alone can read; an older one of that name is replaced."""
-    try:
-        os.unlink(path)
-    except FileNotFoundError:
-        pass
-    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(descriptor, "w") as handle:
-        handle.write(text)
-
-
 def snapshot(arguments):
     look = {"version": 2, "folder": arguments.folder, "taken": time.time(), "entries": entries(arguments.folder)}
     look["sidebar"] = read_journal_look(arguments.folder, look["entries"])
     look["owner"] = owner_process(arguments.folder)
-    write_private(arguments.out, json.dumps(look))
+    private_file.write_private(arguments.out, json.dumps(look))
     names = look["entries"]
     count = "no such folder" if names is None else f"{len(names)} name(s), {sum(1 for e in names.values() if e['file'])} file(s)"
     print(f"{PREFIX} first look at {arguments.folder}: {count}; {owner_line(look['owner'], look['owner'])}")

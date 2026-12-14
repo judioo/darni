@@ -1,7 +1,13 @@
 """qa-start-guard.sh (security QD-01): a script never starts a test copy with no mode and no data
 folder, since that copy would run on the person's own data. The guard by itself, the three scripts
 that must use it (release.sh, check-launch.sh, bench.sh), and check-launch.sh run with its mode
-taken out: it refuses, and the stub app is never started."""
+taken out: it refuses, and the stub app is never started.
+
+And (security PT-01) never without a first look at this Mac's windows: the guard refuses a start
+with none, every script that starts a copy takes one or runs itself under the watch, and
+check-launch.sh run by itself stops with status 77 when its probe raised a prompt. The window
+lists are made up (window_fakes.py)."""
+import json
 import os
 from pathlib import Path
 import re
@@ -11,16 +17,57 @@ import tempfile
 import unittest
 
 import test_check_launch as launch
+import window_fakes
 
 SCRIPTS = Path(__file__).resolve().parents[2]
 GUARD = SCRIPTS / "release" / "qa-start-guard.sh"
-
-
-def guard(*words):
-    return subprocess.run(["bash", str(GUARD), *words], capture_output=True, text=True, timeout=20)
+DATA_FOLDER_START = ["open", "-n", "-g", "--env", "REARC_DATA_DIR=/tmp/data", "-a", "/tmp/Darni.app"]
 
 
 class GuardTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="darni-start-guard-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        # A first look at the windows is in the environment, as after `prompt-window-watch.py snapshot`.
+        self.look = window_fakes.first_look(self.root / "prompt-look.json")
+
+    def guard(self, *words, look="as taken", shell="bash"):
+        env = {**os.environ, window_fakes.ENVIRONMENT_LOOK: self.look if look == "as taken" else look}
+        if look is None:
+            del env[window_fakes.ENVIRONMENT_LOOK]
+        if shell == "zsh":
+            return subprocess.run(["zsh", "-c", 'source "$0"; qa_start_guard "$@"', str(GUARD), *words],
+                                  capture_output=True, text=True, env=env, timeout=20)
+        return subprocess.run(["bash", str(GUARD), *words], capture_output=True, text=True, env=env, timeout=20)
+
+    def test_a_start_with_no_first_look_at_the_windows_is_refused(self):
+        not_a_look = self.root / "notes.json"
+        not_a_look.write_text('{"windows": []}')
+        empty = self.root / "empty.json"
+        empty.touch()
+        for look in [None, "", str(self.root / "nothing-here.json"), str(not_a_look), str(empty)]:
+            for shell in ["bash", "zsh"]:
+                result = self.guard(*DATA_FOLDER_START, look=look, shell=shell)
+                self.assertEqual(result.returncode, 64, f"{shell}, DARNI_PROMPT_WATCH={look!r}")
+                self.assertIn("refused: no first look at this Mac's windows", result.stderr)
+                self.assertIn("security PT-01", result.stderr)
+                self.assertEqual(result.stdout, "")
+
+    def test_a_first_look_passes_in_bash_and_in_zsh(self):
+        for shell in ["bash", "zsh"]:
+            result = self.guard(*DATA_FOLDER_START, shell=shell)
+            self.assertEqual(result.returncode, 0, f"{shell}: {result.stderr}")
+            self.assertEqual(result.stderr, "")
+
+    def test_the_first_look_the_watch_writes_is_the_one_the_guard_takes(self):
+        windows = window_fakes.write_list(self.root / "windows.json", window_fakes.desktop())
+        look = self.root / "before.json"
+        taken = subprocess.run(["python3", "-I", str(window_fakes.WATCH), "snapshot", "--out", str(look)], capture_output=True,
+                               text=True, env={**os.environ, window_fakes.ENVIRONMENT_LIST: str(windows)}, timeout=60)
+        self.assertEqual(taken.returncode, 0, taken.stderr)
+        self.assertEqual(self.guard(*DATA_FOLDER_START, look=str(look)).returncode, 0)
+
     def test_a_mode_or_a_data_folder_passes(self):
         app = "/tmp/Darni.app/Contents/MacOS/ReArc"
         for words in [
@@ -32,7 +79,7 @@ class GuardTests(unittest.TestCase):
             ["open", "-n", "-g", "--env", "REARC_DATA_DIR=/tmp/data", "-a", "/tmp/Darni.app", "--args", "--no-onboarding"],
             ["env", "REARC_DATA_DIR=/tmp/data", app],
         ]:
-            result = guard(*words)
+            result = self.guard(*words)
             self.assertEqual(result.returncode, 0, f"{words}: {result.stderr}")
             self.assertEqual(result.stderr, "")
 
@@ -49,7 +96,7 @@ class GuardTests(unittest.TestCase):
             [app, "--rearc-selftest-cold-blocking"],              # the cold launch's flag is not the mode
             ["env", "REARC_RELEASE_VERIFICATION=1", app, "--user-data-dir=/tmp/p"],
         ]:
-            result = guard(*words)
+            result = self.guard(*words)
             self.assertEqual(result.returncode, 64, f"{words}")
             self.assertIn("refused", result.stderr)
             self.assertIn("the person's own data", result.stderr)
@@ -57,7 +104,7 @@ class GuardTests(unittest.TestCase):
 
     def test_a_data_folder_only_in_the_scripts_own_environment_does_not_count(self):
         result = subprocess.run(["bash", str(GUARD), "open", "-n", "-a", "/tmp/Darni.app"], capture_output=True, text=True,
-                                env={**os.environ, "REARC_DATA_DIR": "/tmp/data"}, timeout=20)
+                                env={**os.environ, "REARC_DATA_DIR": "/tmp/data", window_fakes.ENVIRONMENT_LOOK: self.look}, timeout=20)
         self.assertEqual(result.returncode, 64, "`open` does not pass the script's environment on")
 
 
@@ -101,6 +148,46 @@ class WiringTests(unittest.TestCase):
     def test_bench_sh(self):
         self.check("bench.sh", 2)
 
+    # Security PT-01: every script that starts a copy does it between two looks at the windows.
+
+    def test_a_script_that_starts_a_copy_runs_itself_under_the_watch(self):
+        for name in ["check-launch.sh", "bench.sh", "release/check-upgrade.sh", "release/check-safe-browsing-lists.sh"]:
+            code = self.code(name)
+            wraps = [index for index, line in enumerate(code) if re.match(r'qa_under_prompt_watch "\$0" ', line)]
+            self.assertEqual(len(wraps), 1, f"{name} runs itself under the watch, at its top level")
+            sourced = [index for index, line in enumerate(code) if "qa-start-guard.sh" in line and "source" in line]
+            starts = [index for index, line in enumerate(code) if re.search(r"\bopen -n\b", line) or re.match(r'\s*"\$\{start\[@\]\}"', line)]
+            self.assertTrue(starts, f"{name} starts a copy")
+            self.assertTrue(sourced and sourced[0] < wraps[0] < min(starts), f"{name}: the watch comes before every start")
+        data = self.code("release/check-upgrade-data.py")
+        self.assertTrue(any(line.strip() == "under_prompt_watch()" for line in data), "check-upgrade-data.py runs itself under the watch")
+        self.assertIn("    os.execv(sys.executable, [sys.executable, \"-I\", PROMPT_WATCH, \"run\", \"--\", sys.executable, *sys.argv])", data)
+
+    def test_release_sh_looks_at_the_windows_after_every_group_of_starts(self):
+        code = self.code("release.sh")
+        text = "\n".join(code)
+        # Each look of the person's data folder has a look at the windows beside it.
+        for what in ["qa launch probe", "launch check", "self-test"]:
+            self.assertEqual(text.count(f'owner_watch_begin "{what}"'), 1, what)
+            self.assertIn(f'prompt_watch_begin "{what}"' if what != "self-test" else 'prompt_watch_check "self-test"', text)
+            ended = next(index for index, line in enumerate(code) if f'owner_watch_end "{what}"' in line)
+            self.assertTrue(any(f'prompt_watch_check "{what}"' in line for line in code[ended:ended + 6]),
+                            f"the windows are looked at once the {what}'s copy has gone")
+        # The checks that start the copy with a data folder (steps 5b and 5c): a look before, a look
+        # after, and a look before the release stops on the check's own failure.
+        for script, what in [("check-safe-browsing-lists.sh", "Safe Browsing lists check"), ("check-upgrade.sh", "upgrade check"),
+                             ("check-upgrade-data.py", "upgrade check")]:
+            runs = [index for index, line in enumerate(code) if f'scripts/release/{script}"' in line and "--keychain-groups" not in line]
+            self.assertTrue(runs, script)
+            for run in runs:
+                self.assertTrue(any(f'|| die_after_look "{what}"' in line for line in code[run:run + 3]), f"{script}: its failure")
+            self.assertTrue(any(f'prompt_watch_begin "{what}"' in line for line in code[:runs[0]]), f"{script}: the first look")
+            self.assertTrue(any(f'prompt_watch_check "{what}" || prompt_watch_failed "{what}"' in line for line in code[runs[-1]:]),
+                            f"{script}: the last look")
+        # No start of the copy after the first look is given up.
+        end = next(index for index, line in enumerate(code) if line.strip() == "prompt_watch_end")
+        self.assertFalse([line for line in code[end + 1:] if self.STARTS.search(line) or "check-launch.sh" in line])
+
 
 class CheckLaunchWithoutItsModeTests(unittest.TestCase):
     """check-launch.sh with `--rearc-launch-probe` taken out of its start: refused, nothing started."""
@@ -128,8 +215,17 @@ class CheckLaunchWithoutItsModeTests(unittest.TestCase):
         (root / "tmp").mkdir()
         self.env = dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}", TMPDIR=str(root / "tmp"),
                         REARC_CRASH_REPORTS=str(root / "reports"), REARC_TEST_REPORTS=str(root / "reports"),
-                        REARC_CRASHPAD_DIRS=str(root / "Crashpad"))
+                        REARC_CRASHPAD_DIRS=str(root / "Crashpad"),
+                        DARNI_PROMPT_WATCH=window_fakes.first_look(root / "prompt-look.json"))
         self.baseline = root / "baseline.txt"
+        # Run by itself (no first look in the environment), the script runs again under the watch,
+        # which reads this made-up window list.
+        for name in ["prompt-window-watch.py", "private_file.py"]:
+            shutil.copy(window_fakes.WATCH.with_name(name), scripts / "release" / name)
+        self.windows = window_fakes.write_list(root / "windows.json", window_fakes.desktop() + [window_fakes.local_network_prompt()])
+        self.alone = {key: value for key, value in self.env.items() if key != "DARNI_PROMPT_WATCH"}
+        self.alone[window_fakes.ENVIRONMENT_LIST] = str(self.windows)
+        self.root = root
 
     def run_check(self, text):
         self.script.write_text(text)
@@ -148,6 +244,56 @@ class CheckLaunchWithoutItsModeTests(unittest.TestCase):
         self.assertEqual(result.returncode, 64, result.stdout + result.stderr)
         self.assertIn("qa-start-guard: refused", result.stderr)
         self.assertFalse(self.started.exists(), "the copy was started on the person's data")
+
+    # Security PT-01.
+
+    def run_alone(self, text=None):
+        self.script.write_text(text or self.original)
+        return subprocess.run(["bash", str(self.script), "--crash-baseline", str(self.baseline), str(self.app)],
+                              capture_output=True, text=True, env=self.alone, timeout=120)
+
+    def test_by_itself_it_runs_between_two_looks_at_the_windows(self):
+        result = self.run_alone()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(self.started.exists(), "the stub app ran")
+        lines = result.stdout.splitlines()
+        first = next(index for index, line in enumerate(lines) if line.startswith("prompt windows: first look: 5 window(s)"))
+        passed = next(index for index, line in enumerate(lines) if line.startswith("check-launch: PASS"))
+        last = next(index for index, line in enumerate(lines) if line.startswith("prompt windows: PASS: no new prompt window"))
+        self.assertTrue(first < passed < last, result.stdout)
+        self.assertIn("prompt windows: known: UserNotificationCenter", result.stdout)
+        self.assertEqual(list((self.root / "tmp").glob("darni-prompt-watch.*")), [], "the first look is removed")
+
+    def test_by_itself_a_prompt_its_probe_raised_is_status_77_and_named(self):
+        raised = json.dumps(window_fakes.local_network_prompt(number=512400))
+        add = self.root / "add-window.py"
+        add.write_text("import json, sys\nd = json.load(open(sys.argv[1]))\nd['windows'].append(json.loads(sys.argv[2]))\n"
+                       "json.dump(d, open(sys.argv[1], 'w'))\n")
+        stub = self.app / "Contents" / "MacOS" / "ReArc"
+        stub.write_text(stub.read_text().replace("#!/bin/bash\n", f"#!/bin/bash\npython3 -I '{add}' '{self.windows}' '{raised}'\n", 1))
+        result = self.run_alone()
+        self.assertEqual(result.returncode, 77, result.stdout + result.stderr)
+        self.assertIn("check-launch: PASS", result.stdout, "the probes themselves passed")
+        self.assertIn("prompt windows: FAIL new window: UserNotificationCenter", result.stdout)
+        self.assertIn("id 512400", result.stdout)
+        self.assertNotIn("FAIL new window: UserNotificationCenter \"\" layer 8 at 682,100 410x400 id 511995", result.stdout)
+        self.assertIn("Answer none of them", result.stderr)
+
+    def test_by_itself_with_windows_that_cannot_be_looked_at_it_starts_nothing(self):
+        Path(self.windows).write_text("{")
+        result = self.run_alone()
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertFalse(self.started.exists())
+
+    def test_by_itself_with_titles_that_cannot_be_read_it_starts_nothing(self):
+        # Security's ruling (c): fail closed. No script passes --allow-unread-titles
+        # (test_no_launcher_allows_unread_titles.py), so the look stops the run.
+        window_fakes.write_list(self.windows, window_fakes.desktop(), titles_readable=False)
+        result = self.run_alone()
+        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        self.assertIn("the title rule would check nothing", result.stderr)
+        self.assertNotIn("OWNER ONLY", result.stdout)
+        self.assertFalse(self.started.exists(), "a copy was started with titles unread")
 
 
 if __name__ == "__main__":

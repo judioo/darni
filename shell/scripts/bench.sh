@@ -42,6 +42,8 @@ DOWNLOADS=""
 OUT=""
 GUARDS=1
 die() { echo "bench: $*" >&2; exit 1; }
+# The run's own words, for running it again under the prompt-window watch (below).
+BENCH_ARGUMENTS=("$@")
 refuse() { echo "bench: refusing to run: $*" >&2; exit 75; }
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -73,6 +75,9 @@ EXE="$APP/Contents/MacOS/ReArc"
 
 source "$SHELL_DIR/scripts/bench-guards.sh"
 source "$SHELL_DIR/scripts/release/qa-start-guard.sh"
+# The copy runs between two looks at this Mac's windows (security PT-01): with no first look in
+# the environment, this script runs again under the watch (status 77 when a prompt window appeared).
+qa_under_prompt_watch "$0" ${BENCH_ARGUMENTS[@]+"${BENCH_ARGUMENTS[@]}"}
 
 RUN_ID="$(date -u +%Y-%m-%dT%H-%M-%SZ)-$BUILD-$(git -C "$REPO" rev-parse --short=8 HEAD)"
 [[ -n $OUT ]] || OUT="$SHELL_DIR/bench/results/$RUN_ID"

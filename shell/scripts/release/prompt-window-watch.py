@@ -1,0 +1,500 @@
+#!/usr/bin/env python3
+"""The windows on this Mac before and after a test copy of Darni ran: did a prompt appear
+(security PT-01, RC-2026.1214.2606)?
+
+  prompt-window-watch.py snapshot --out FILE
+  prompt-window-watch.py compare --before FILE [--own-app APP]… [--keep]
+  prompt-window-watch.py run [--own-app APP]… -- COMMAND…
+  prompt-window-watch.py list
+
+A test copy has the bundle identifier of the person's own Darni, so a privacy prompt it raises
+(Local Network, Keychain, Touch ID, Accessibility) or a Little Snitch alert about it asks about
+their app, and an answer becomes theirs (security QD-05). No run answers one; a run that raised
+one stops and says so. The checks before this one (`wl`, `ncalerts`, the app in front) did not
+see the window that holds macOS's Local Network prompt: it belongs to UserNotificationCenter,
+is not in front and is no notification. This reads the window server's own list of every
+window: all layers, on screen and off, whoever owns it (CGWindowListCopyWindowInfo).
+
+`snapshot` is the first look, taken before anything of the copy starts. `compare` is a later
+look: it FAILS (status 77) and names each window that is new since the first look and
+
+- belongs to a process that shows prompts (PROMPT_OWNERS: UserNotificationCenter,
+  CoreServicesUIAgent, SecurityAgent, coreautha, universalAccessAuthWarn, Little Snitch Agent
+  and any other Little Snitch process), by the owner's name or its program's name; or
+- has Darni or ReArc in its title, in any case, unless the window belongs to a process of the
+  run's own copy (`--own-app APP`: a program inside that bundle). The copy's own windows are
+  no prompt; a prompt owner's window is never excused.
+
+A prompt window that was there at the first look (the person's, or an earlier run's left for
+them) is "known": listed at every look and not failed. A known prompt owner's window that was
+off screen and is now on screen, or has another size, fails too: it is not the window that
+was looked at. One that is gone, moved or now off screen is said (NOTE) and does not fail.
+
+`run` does both around COMMAND: the first look, COMMAND with DARNI_PROMPT_WATCH naming the look
+(scripts/release/qa-start-guard.sh starts no copy without it), then the last look once COMMAND
+has ended. Its status is COMMAND's, or 77 when a prompt window appeared. `compare --keep`
+leaves the first look in place, for a look before every take of a long run. `list` is a look
+now: it prints what a first look would keep, and writes nothing.
+
+Read-only. It reads the window list and the process list and nothing else: no window is
+clicked, closed, moved, answered or pictured, and no accessibility call is made. Of a window it
+keeps the number, the owner's process number and name and, only for a window one of the rules
+names, its title, layer, place and size. No other window's title is kept or printed.
+
+Titles of other apps' windows are readable only with the Screen Recording permission of the app
+this runs in (asked about with CGPreflightScreenCaptureAccess, which raises no prompt). Without
+it the title rule checks nothing, so a look fails (status 3) rather than pass unread;
+`--allow-unread-titles` runs the owner rule alone and says so in every line it prints.
+
+The first look is written as owner-data-watch.py writes its own (private_file.py): a new
+file only its owner can read, with a link or an older file at that name removed first.
+
+`DARNI_WINDOW_LIST_FILE` names a JSON file read in place of the window server (tests); every
+look then says FAKE, so its lines cannot pass for a check.
+
+Exit status: 0 no new prompt window; 77 a new prompt window (or a known one that changed);
+2 the window list or the first look could not be read; 3 titles could not be read; 64 wrong
+usage. `run`: COMMAND's status when it is not one of those.
+"""
+import argparse
+import ctypes
+import importlib.util
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+# The look file is written by private_file.py, as every watch's is. Loaded by path: this script
+# runs under `python3 -I`, which keeps its folder off sys.path.
+_spec = importlib.util.spec_from_file_location("darni_private_file", Path(__file__).resolve().with_name("private_file.py"))
+private_file = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(private_file)
+
+PREFIX = "prompt windows:"
+MARK = "darni prompt window look"
+# The processes that show macOS's permission, Keychain and sign-in prompts, and Little Snitch's
+# connection alert; compared without case, with the window owner's name and its program's name.
+PROMPT_OWNERS = ("UserNotificationCenter", "CoreServicesUIAgent", "SecurityAgent", "coreautha",
+                 "universalAccessAuthWarn", "Little Snitch Agent")
+# Any Little Snitch process: the alert's owner has had more than one name.
+PROMPT_OWNER_PREFIXES = ("Little Snitch",)
+TITLE_WORDS = ("Darni", "ReArc")
+TITLE_LIMIT = 120
+STATUS_PROMPT = 77
+STATUS_UNREAD = 2
+STATUS_TITLES = 3
+ENVIRONMENT_LOOK = "DARNI_PROMPT_WATCH"
+ENVIRONMENT_FAKE = "DARNI_WINDOW_LIST_FILE"
+
+
+class Unreadable(Exception):
+    pass
+
+
+# --- the window server's list -------------------------------------------------------------
+
+class _Rect(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double), ("width", ctypes.c_double), ("height", ctypes.c_double)]
+
+
+def _frameworks():
+    cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+    cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+    pointer, index = ctypes.c_void_p, ctypes.c_long
+    cg.CGWindowListCopyWindowInfo.restype = pointer
+    cg.CGWindowListCopyWindowInfo.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
+    cg.CGRectMakeWithDictionaryRepresentation.restype = ctypes.c_bool
+    cg.CGRectMakeWithDictionaryRepresentation.argtypes = [pointer, ctypes.POINTER(_Rect)]
+    cg.CGPreflightScreenCaptureAccess.restype = ctypes.c_bool
+    cg.CGPreflightScreenCaptureAccess.argtypes = []
+    cf.CFArrayGetCount.restype = index
+    cf.CFArrayGetCount.argtypes = [pointer]
+    cf.CFArrayGetValueAtIndex.restype = pointer
+    cf.CFArrayGetValueAtIndex.argtypes = [pointer, index]
+    cf.CFDictionaryGetValue.restype = pointer
+    cf.CFDictionaryGetValue.argtypes = [pointer, pointer]
+    cf.CFGetTypeID.restype = ctypes.c_ulong
+    cf.CFGetTypeID.argtypes = [pointer]
+    for name in ("CFStringGetTypeID", "CFNumberGetTypeID", "CFBooleanGetTypeID", "CFDictionaryGetTypeID", "CFArrayGetTypeID"):
+        getattr(cf, name).restype = ctypes.c_ulong
+        getattr(cf, name).argtypes = []
+    cf.CFStringGetLength.restype = index
+    cf.CFStringGetLength.argtypes = [pointer]
+    cf.CFStringGetMaximumSizeForEncoding.restype = index
+    cf.CFStringGetMaximumSizeForEncoding.argtypes = [index, ctypes.c_uint32]
+    cf.CFStringGetCString.restype = ctypes.c_bool
+    cf.CFStringGetCString.argtypes = [pointer, ctypes.c_char_p, index, ctypes.c_uint32]
+    cf.CFNumberGetValue.restype = ctypes.c_bool
+    cf.CFNumberGetValue.argtypes = [pointer, index, ctypes.c_void_p]
+    cf.CFBooleanGetValue.restype = ctypes.c_bool
+    cf.CFBooleanGetValue.argtypes = [pointer]
+    cf.CFRelease.restype = None
+    cf.CFRelease.argtypes = [pointer]
+    return cf, cg
+
+
+def read_window_server():
+    """Every window the window server knows, as dictionaries, and whether titles can be read.
+
+    kCGWindowListOptionAll (0) from no window (kCGNullWindowID, 0): on screen and off, every
+    layer, every owner. Only this call, the permission question and CoreFoundation's getters."""
+    cf, cg = _frameworks()
+    utf8, sint64 = 0x08000100, 4
+    string_type, number_type, boolean_type = cf.CFStringGetTypeID(), cf.CFNumberGetTypeID(), cf.CFBooleanGetTypeID()
+    dictionary_type, array_type = cf.CFDictionaryGetTypeID(), cf.CFArrayGetTypeID()
+
+    def key(name):
+        return ctypes.c_void_p.in_dll(cg, name)
+
+    def text(value):
+        if not value or cf.CFGetTypeID(value) != string_type:
+            return ""
+        size = cf.CFStringGetMaximumSizeForEncoding(cf.CFStringGetLength(value), utf8) + 1
+        buffer = ctypes.create_string_buffer(size)
+        if not cf.CFStringGetCString(value, buffer, size, utf8):
+            return ""
+        return buffer.value.decode("utf-8", "replace")
+
+    def whole(value):
+        if not value or cf.CFGetTypeID(value) != number_type:
+            return None
+        number = ctypes.c_int64()
+        if not cf.CFNumberGetValue(value, sint64, ctypes.byref(number)):
+            return None
+        return number.value
+
+    keys = {name: key(name) for name in ("kCGWindowNumber", "kCGWindowOwnerPID", "kCGWindowOwnerName", "kCGWindowName",
+                                         "kCGWindowLayer", "kCGWindowBounds", "kCGWindowIsOnscreen")}
+    array = cg.CGWindowListCopyWindowInfo(0, 0)
+    if not array:
+        raise Unreadable("the window server gave no window list (no window session here?)")
+    try:
+        if cf.CFGetTypeID(array) != array_type:
+            raise Unreadable("the window list is not a list")
+        windows = []
+        for position in range(cf.CFArrayGetCount(array)):
+            entry = cf.CFArrayGetValueAtIndex(array, position)
+            if not entry or cf.CFGetTypeID(entry) != dictionary_type:
+                raise Unreadable(f"entry {position} of the window list is not a dictionary")
+            number = whole(cf.CFDictionaryGetValue(entry, keys["kCGWindowNumber"]))
+            pid = whole(cf.CFDictionaryGetValue(entry, keys["kCGWindowOwnerPID"]))
+            if number is None or pid is None:
+                raise Unreadable(f"entry {position} of the window list has no window number or no owner")
+            bounds = [0, 0, 0, 0]
+            rect, rect_entry = _Rect(), cf.CFDictionaryGetValue(entry, keys["kCGWindowBounds"])
+            if rect_entry and cf.CFGetTypeID(rect_entry) == dictionary_type \
+                    and cg.CGRectMakeWithDictionaryRepresentation(rect_entry, ctypes.byref(rect)):
+                bounds = [round(rect.x), round(rect.y), round(rect.width), round(rect.height)]
+            shown = cf.CFDictionaryGetValue(entry, keys["kCGWindowIsOnscreen"])
+            windows.append({
+                "id": number, "pid": pid,
+                "owner": text(cf.CFDictionaryGetValue(entry, keys["kCGWindowOwnerName"])),
+                "title": text(cf.CFDictionaryGetValue(entry, keys["kCGWindowName"])),
+                "layer": whole(cf.CFDictionaryGetValue(entry, keys["kCGWindowLayer"])) or 0,
+                "bounds": bounds,
+                "onscreen": bool(shown and cf.CFGetTypeID(shown) == boolean_type and cf.CFBooleanGetValue(shown)),
+            })
+    finally:
+        cf.CFRelease(array)
+    return windows, bool(cg.CGPreflightScreenCaptureAccess())
+
+
+def programs():
+    """{process number: its program's path}, from one `ps`."""
+    listing = subprocess.run(["/bin/ps", "-axo", "pid=,comm="], capture_output=True, text=True, timeout=30)
+    if listing.returncode != 0:
+        raise Unreadable("the process list could not be read")
+    found = {}
+    for line in listing.stdout.splitlines():
+        parts = line.strip().split(None, 1)
+        if len(parts) == 2 and parts[0].isdigit():
+            found[int(parts[0])] = parts[1]
+    return found
+
+
+def look():
+    """One look: {"fake": path or None, "titles_readable": bool, "windows": [window…]}, each window
+    with "id", "pid", "owner", "exe", "title", "layer", "bounds" [x, y, width, height], "onscreen"."""
+    fake = os.environ.get(ENVIRONMENT_FAKE)
+    if fake:
+        try:
+            with open(fake, encoding="utf-8") as handle:
+                data = json.load(handle)
+            windows = [{"id": int(w["id"]), "pid": int(w.get("pid", 0)), "owner": str(w.get("owner", "")),
+                        "exe": str(w.get("exe", "")), "title": str(w.get("title", "")), "layer": int(w.get("layer", 0)),
+                        "bounds": [int(n) for n in w.get("bounds", [0, 0, 0, 0])], "onscreen": bool(w.get("onscreen", True))}
+                       for w in data["windows"]]
+            readable = bool(data.get("titles_readable", True))
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            raise Unreadable(f"the window list file {fake} could not be read: {error}") from None
+    else:
+        windows, readable = read_window_server()
+        by_pid = programs()
+        for window in windows:
+            window["exe"] = by_pid.get(window["pid"], "")
+    if not windows:
+        # A session with a screen always has windows (the Dock's, the menu bar's): none is no look.
+        raise Unreadable("the window list is empty: nothing was looked at")
+    return {"fake": fake or None, "titles_readable": readable, "windows": windows}
+
+
+# --- the rules ----------------------------------------------------------------------------
+
+def prompt_owner(window):
+    """The prompt owner this window belongs to (as the rule names it), or None."""
+    names = [window["owner"], os.path.basename(window["exe"])]
+    for name in names:
+        folded = name.casefold()
+        for owner in PROMPT_OWNERS:
+            if folded == owner.casefold():
+                return owner
+        for prefix in PROMPT_OWNER_PREFIXES:
+            if folded.startswith(prefix.casefold()):
+                return name
+    return None
+
+
+def inside(program, apps):
+    if not program:
+        return False
+    real = os.path.realpath(program)
+    return any(real.startswith(app + os.sep) for app in apps)
+
+
+def why(window, own_apps=()):
+    """Why this window is one the rules name, or None. `own_apps`: real paths of the run's own bundles."""
+    owner = prompt_owner(window)
+    if owner:
+        return f"owned by {owner}"
+    folded = window["title"].casefold()
+    for word in TITLE_WORDS:
+        if word.casefold() in folded:
+            if inside(window["exe"], own_apps):
+                return None
+            return f"its title names {word}"
+    return None
+
+
+def identity(window):
+    return (window["id"], window["pid"])
+
+
+def describe(window):
+    title = window["title"]
+    if len(title) > TITLE_LIMIT:
+        title = title[:TITLE_LIMIT] + "…"
+    x, y, width, height = window["bounds"]
+    program = os.path.basename(window["exe"])
+    owner = window["owner"] or "?"
+    if program and program != owner:
+        owner += f" (program {program})"
+    return (f"{owner} {json.dumps(title, ensure_ascii=False)} layer {window['layer']} at {x},{y} {width}x{height} "
+            f"id {window['id']} pid {window['pid']} ({'on screen' if window['onscreen'] else 'off screen'})")
+
+
+def record(window, reason):
+    return {**{name: window[name] for name in ("id", "pid", "owner", "exe", "title", "layer", "bounds", "onscreen")}, "why": reason}
+
+
+def first_look(seen):
+    """What a first look keeps: every window's number and owner, and the windows the rules name
+    (with no bundle excused: a copy's window that is already there is no window of this run)."""
+    named = [record(window, reason) for window in seen["windows"] for reason in [why(window)] if reason]
+    return {"what": MARK, "version": 1, "time": time.time(), "fake": seen["fake"], "titles_readable": seen["titles_readable"],
+            "windows": [[window["id"], window["pid"], window["owner"]] for window in seen["windows"]], "named": named}
+
+
+def judge(before, seen, own_apps=()):
+    """(failures, notes, known): lists of lines. `before` is a first look, `seen` a later look."""
+    was = {(entry[0], entry[1]) for entry in before["windows"]}
+    known_before = {(entry["id"], entry["pid"]): entry for entry in before["named"]}
+    now = {identity(window): window for window in seen["windows"]}
+    failures, notes, known = [], [], []
+    for key, window in now.items():
+        if key in was:
+            continue
+        reason = why(window, own_apps)
+        if reason:
+            failures.append(f"new window: {describe(window)}: {reason}")
+    for key, entry in known_before.items():
+        window = now.get(key)
+        if window is None:
+            notes.append(f"a known window is gone (closed or answered since the first look, not by this check): {describe(entry)}")
+            continue
+        if prompt_owner(window) or prompt_owner(entry):
+            if window["onscreen"] and not entry["onscreen"]:
+                failures.append(f"a known window that was off screen is on screen: {describe(window)}: {entry['why']}")
+                continue
+            if window["onscreen"] and window["bounds"][2:] != entry["bounds"][2:]:
+                failures.append(f"a known window has another size (was {entry['bounds'][2]}x{entry['bounds'][3]}): "
+                                f"{describe(window)}: {entry['why']}")
+                continue
+            if window["bounds"][:2] != entry["bounds"][:2] or window["onscreen"] != entry["onscreen"]:
+                notes.append(f"a known window moved or left the screen (was at {entry['bounds'][0]},{entry['bounds'][1]}, "
+                             f"{'on' if entry['onscreen'] else 'off'} screen): {describe(window)}")
+        known.append(f"known: {describe(window)}: {entry['why']}")
+    return failures, notes, known
+
+
+# --- the commands -------------------------------------------------------------------------
+
+def say(line, file=None):
+    print(f"{PREFIX} {line}", file=file or sys.stdout, flush=True)
+
+
+def take(allow_unread_titles):
+    """A look, or an exit with the status that says why there is none."""
+    try:
+        seen = look()
+    except Unreadable as error:
+        say(f"FAIL: {error}", sys.stderr)
+        sys.exit(STATUS_UNREAD)
+    if seen["fake"]:
+        say(f"FAKE window list from {seen['fake']} ({ENVIRONMENT_FAKE}): a test, not a check")
+    if not seen["titles_readable"]:
+        if not allow_unread_titles:
+            say("FAIL: the titles of other apps' windows cannot be read (the app this runs in has no Screen Recording "
+                "permission), so the title rule would check nothing; nothing was started. Give the permission, or pass "
+                "--allow-unread-titles to check by owner alone", sys.stderr)
+            sys.exit(STATUS_TITLES)
+        say("NOTE: titles cannot be read: checked by OWNER ONLY, the title rule (Darni, ReArc) was NOT checked")
+    return seen
+
+
+def titles(seen):
+    return "titles read" if seen["titles_readable"] else "titles NOT read"
+
+
+def write_first_look(seen, path):
+    """The look holds the titles of prompt windows, which can name an app or a site: a new file
+    its owner alone can read, never an older file's mode, never through a link."""
+    kept = first_look(seen)
+    private_file.write_private(path, json.dumps(kept))
+    return kept
+
+
+def say_first_look(kept, seen, where=None, name="first look"):
+    say(f"{name}: {len(seen['windows'])} window(s), every layer, on screen and off, {titles(seen)}; "
+        f"{len(kept['named'])} known prompt or Darni-titled window(s)" + (f" (kept in {where})" if where else ""))
+    for entry in kept["named"]:
+        say(f"known: {describe(entry)}: {entry['why']}")
+
+
+def read_first_look(path):
+    try:
+        with open(path, encoding="utf-8") as handle:
+            before = json.load(handle)
+        if before.get("what") != MARK or not isinstance(before["windows"], list) or not isinstance(before["named"], list):
+            raise ValueError("not a first look of this check")
+        return before
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        say(f"FAIL: the first look {path} could not be read: {error}", sys.stderr)
+        sys.exit(STATUS_UNREAD)
+
+
+def compare(before, own_apps, allow_unread_titles):
+    seen = take(allow_unread_titles)
+    apps = [os.path.realpath(app) for app in own_apps]
+    failures, notes, known = judge(before, seen, apps)
+    for line in known:
+        say(line)
+    for line in notes:
+        say(f"NOTE: {line}")
+    if bool(before.get("fake")) != bool(seen["fake"]):
+        failures.append("one look read the window server and the other a file: they cannot be compared")
+    for line in failures:
+        say(f"FAIL {line}")
+    if failures:
+        say(f"FAIL: {len(failures)} prompt window(s) appeared or changed since the first look. Answer none of them, close "
+            "none (security QD-05, PT-01): stop the run and tell the owner", sys.stderr)
+        return STATUS_PROMPT
+    say(f"PASS: no new prompt window and no new window that names Darni or ReArc among {len(seen['windows'])} window(s), "
+        f"{titles(seen)}; {len(known)} known since the first look")
+    return 0
+
+
+def command_run(arguments):
+    if not arguments.command:
+        say("usage: run [--own-app APP]… -- COMMAND…", sys.stderr)
+        return 64
+    seen = take(arguments.allow_unread_titles)
+    descriptor, path = tempfile.mkstemp(prefix="darni-prompt-watch.", suffix=".json")
+    os.close(descriptor)
+    try:
+        kept = write_first_look(seen, path)
+        say_first_look(kept, seen)
+        child = subprocess.Popen(arguments.command, env={**os.environ, ENVIRONMENT_LOOK: path})
+        # A stop meant for the run goes to the command; the last look is taken all the same.
+        for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            signal.signal(number, lambda received, frame: child.send_signal(received))
+        status = child.wait()
+        if status < 0:
+            status = 128 - status
+        result = compare(kept, arguments.own_app, arguments.allow_unread_titles)
+        if result != 0:
+            say(f"the command ended with status {status}; this run's status is {result}", sys.stderr)
+            return result
+        return status
+    except OSError as error:
+        say(f"FAIL: the command could not be started: {error}", sys.stderr)
+        return 64
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], add_help=True)
+    commands = parser.add_subparsers(dest="mode", required=True)
+    snapshot = commands.add_parser("snapshot")
+    snapshot.add_argument("--out", required=True)
+    comparison = commands.add_parser("compare")
+    comparison.add_argument("--before", required=True)
+    comparison.add_argument("--keep", action="store_true")
+    running = commands.add_parser("run")
+    running.add_argument("command", nargs=argparse.REMAINDER)
+    listing = commands.add_parser("list")
+    for sub in (snapshot, comparison, running, listing):
+        sub.add_argument("--allow-unread-titles", action="store_true")
+    for sub in (comparison, running):
+        sub.add_argument("--own-app", action="append", default=[])
+    try:
+        arguments = parser.parse_args()
+    except SystemExit as stop:
+        sys.exit(64 if stop.code not in (0, None) else 0)
+
+    if arguments.mode == "snapshot":
+        seen = take(arguments.allow_unread_titles)
+        try:
+            kept = write_first_look(seen, arguments.out)
+        except OSError as error:
+            say(f"FAIL: the first look could not be written to {arguments.out}: {error}", sys.stderr)
+            return STATUS_UNREAD
+        say_first_look(kept, seen, arguments.out)
+        return 0
+    if arguments.mode == "list":
+        seen = take(arguments.allow_unread_titles)
+        say_first_look(first_look(seen), seen, name="a look now")
+        return 0
+    if arguments.mode == "compare":
+        before = read_first_look(arguments.before)
+        status = compare(before, arguments.own_app, arguments.allow_unread_titles)
+        if not arguments.keep:
+            try:
+                os.unlink(arguments.before)
+            except OSError:
+                pass
+        return status
+    if arguments.command and arguments.command[0] == "--":
+        arguments.command = arguments.command[1:]
+    return command_run(arguments)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
