@@ -51,11 +51,14 @@ icloud_prepare() {
   # A verify copy has no profile and no restricted entitlement: they are the App ID's, and
   # macOS refuses a copy whose identifier its profile does not name
   # (security/PRE-verify-bundle-identifier.md, 1).
-  # The verify copy's identifier is release/verify-bundle.sh's to say; with no such script
-  # here nothing is a verify copy to this function, and sign-release.sh's own check stands.
+  # The verify copy's identifier is release/verify-bundle.sh's to say. With no such script
+  # beside this one, or no answer from it, a verify copy could not be told from the product:
+  # nothing is signed for iCloud then (security, 2026-12-14: each gate holds by itself).
   local verify_id
   verify_id="$("$(dirname "${BASH_SOURCE[0]}")/release/verify-bundle.sh" id 2>/dev/null || true)"
-  [[ -z $verify_id || $bundle_id != "$verify_id" ]] \
+  [[ -n $verify_id ]] \
+    || die "cannot tell a verify copy: release/verify-bundle.sh is missing beside icloud-signing.sh, or its id prints nothing; nothing is signed for iCloud"
+  [[ $bundle_id != "$verify_id" ]] \
     || die "a verify copy ($verify_id) is never signed for iCloud or with a provisioning profile"
   [[ -n ${SIGN_IDENTITY:-} ]] || die "REARC_ICLOUD_CONTAINER needs REARC_SIGN_IDENTITY (an Apple Development identity); ad-hoc signatures cannot carry iCloud"
   [[ -n ${TEAM_ID:-} ]] || die "REARC_ICLOUD_CONTAINER needs REARC_TEAM_ID"
