@@ -37,14 +37,14 @@ NAME="Darni"
 # The file name of every copy updated from a ReArc build; Sparkle never renames it.
 OLD_FILE_NAME="ReArc"
 BUNDLE_ID="com.rearc.browser"
-# A copy made only to be checked (verify-bundle.sh); never what ships.
-VERIFY_ID="com.rearc.browser.verify"
+# A copy made only to be checked; never what ships. Its identifier is verify-bundle.sh's to say.
 EXECUTABLE="ReArc"
 FEED_URL="https://rearc.imara.ae/updates/appcast.xml"
 BLOCKLISTS_URL="https://rearc.imara.ae/blocklists/latest.json"
 ICLOUD_CONTAINER="iCloud.com.rearc.browser"
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
+VERIFY_ID="$("$HERE/verify-bundle.sh" id)"
 usage="usage: check-rename.sh APP [--engine-out DIR] [--qa]"
 APP=""
 ENGINE_OUT=""

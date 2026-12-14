@@ -141,10 +141,36 @@ class StampTests(Case):
         swift = (SCRIPTS.parent / "Sources/SidebarModel/BundleIdentity.swift").read_text()
         self.assertIn(f'public static let verifyIdentifier = "{VERIFY}"', swift)
         self.assertIn(f'public static let productIdentifier = "{PRODUCT}"', swift)
-        # The scripts that spell it themselves, so that each runs without the others.
-        for script in ("sign-release.sh", "release/check-rename.sh"):
+        # The three files that spell it themselves, so that each runs without the others: the
+        # tool, the signing script (copied alone into a release tree) and the read-back check.
+        allowed = {"release/verify-bundle.sh", "sign-release.sh", "release/check-verify-bundle.py"}
+        for script in ("sign-release.sh", "release/verify-bundle.sh"):
             self.assertIn(f'VERIFY_ID="{VERIFY}"\n', (SCRIPTS / script).read_text(), script)
         self.assertIn(f'VERIFY_ID = "{VERIFY}"\n', CHECK.read_text())
+        # No other script under shell/scripts names it in a line of code (consistency, should 1):
+        # a script asks `verify-bundle.sh is-verify APP`, or reads `verify-bundle.sh id`. A new
+        # check by hand fails here. Comments may name it; the tests are not looked at.
+        named = set()
+        for path in sorted(SCRIPTS.rglob("*")):
+            if not path.is_file() or "tests" in path.parts or "__pycache__" in path.parts or path.suffix not in ("", ".sh", ".py", ".zsh", ".bash", ".txt"):
+                continue
+            try:
+                lines = path.read_text().splitlines()
+            except UnicodeDecodeError:
+                continue
+            if any(VERIFY in line and not line.lstrip().startswith("#") for line in lines):
+                named.add(str(path.relative_to(SCRIPTS)))
+        self.assertEqual(named, allowed)
+        # The cleanup's own second spelling is deliberate, and says so.
+        tool = (SCRIPTS / "release/verify-bundle.sh").read_text()
+        self.assertIn(f'[[ $domain == {VERIFY} && $domain != "$PRODUCT_ID" ]]', tool)
+        self.assertIn("spelled a second time here on purpose", tool)
+        # The product's identifier in the Python tools that watch the person's own Darni (should 2).
+        self.assertIn(f'OWNER_ID = "{PRODUCT}"\n', (SCRIPTS / "engine_probe.py").read_text())
+        self.assertIn(f'PERSONS_BUNDLE_ID = "{PRODUCT}"\n', (SCRIPTS / "release/owner-data-watch.py").read_text())
+        for watch, line in (("SelfTestDefaultsWatch.swift", "static let personDomain = BundleIdentity.ownerDefaultsDomain"),
+                            ("SelfTestOwnerDataWatch.swift", "static let personsBundleIdentifier = BundleIdentity.productIdentifier")):
+            self.assertIn(line, (SCRIPTS.parent / "Sources/ReArc/Engine" / watch).read_text(), watch)
 
     def test_stamp_changes_only_the_apps_identifier(self):
         app = self.bundle("a")

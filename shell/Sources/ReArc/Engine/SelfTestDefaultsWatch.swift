@@ -1,4 +1,5 @@
 import Foundation
+import SidebarModel
 
 /// The self-test writes settings only to scratch domains: the person's own domain
 /// (`com.rearc.browser`, which their running Darni reads too) is never written, not even for the
@@ -14,9 +15,8 @@ import Foundation
 /// word, and the person's would have gone unwatched. A verify copy's own domain is not judged:
 /// AppKit and Sparkle write it, and it is removed after every run (`verify-bundle.sh cleanup`).
 final class SelfTestDefaultsWatch {
-    /// The person's defaults domain, whatever copy runs. (`BundleIdentity.ownerDefaultsDomain`
-    /// once t3/verify-bundle-id is merged.)
-    static let personDomain = "com.rearc.browser"
+    /// The person's defaults domain, whatever copy runs.
+    static let personDomain = BundleIdentity.ownerDefaultsDomain
 
     /// The store and the domain a self-test watches: always the person's domain; the store is
     /// the standard one in a copy with the product's identifier (it is that domain), and one

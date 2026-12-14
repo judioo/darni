@@ -40,11 +40,11 @@ if [[ "$(plutil -extract ReArcRelease raw "$plist" 2>/dev/null || true)" == true
   echo "check-launch: $APP is a shipped release bundle, which has no verification mode; run this on the bundle release.sh is verifying" >&2
   exit 1
 fi
-bundle_id="$(plutil -extract CFBundleIdentifier raw "$plist" 2>/dev/null || true)"
+# Whether this is a verify copy is verify-bundle.sh's to say (its identifier is written there).
 VERIFY_BUNDLE="$SHELL_DIR/scripts/release/verify-bundle.sh"
-if [[ $bundle_id == com.rearc.browser.verify ]]; then
+if "$VERIFY_BUNDLE" is-verify "$APP" 2>/dev/null; then
   trap '"$VERIFY_BUNDLE" cleanup "$APP" || true' EXIT
-  echo "check-launch: a verify copy ($bundle_id): mock keychain, its own defaults domain; unregistered when this ends"
+  echo "check-launch: a verify copy ($("$VERIFY_BUNDLE" id)): mock keychain, its own defaults domain; unregistered when this ends"
 fi
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/rearc-launch-check.XXXXXX")"
 LINK="http://127.0.0.1:9/rearc-launch-check"

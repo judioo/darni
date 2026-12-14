@@ -114,6 +114,9 @@ case "${1:-}" in
     # A bundle that is already gone still leaves its domain and folders behind. The names
     # are spelled from VERIFY_ID alone, and the product's are never touched.
     domain="$VERIFY_ID"
+    # The identifier is spelled a second time here on purpose, and not read from VERIFY_ID: what
+    # follows removes a defaults domain and folders by this name, so an edit of the constant
+    # above (to the product's identifier, or to nothing) stops here and removes nothing.
     [[ $domain == com.rearc.browser.verify && $domain != "$PRODUCT_ID" ]] || die "refusing to remove the domain '$domain'"
     defaults delete "$domain" >/dev/null 2>&1 || true
     library="$HOME/Library"

@@ -125,7 +125,7 @@ final class SelfTestOwnerDataWatch {
     /// Where the person's own Darni is installed, and what it calls itself (the bundle kept its
     /// first name and identifier through the rename).
     static let personsApp = "/Applications/ReArc.app"
-    static let personsBundleIdentifier = "com.rearc.browser"
+    static let personsBundleIdentifier = BundleIdentity.productIdentifier
 
     let folder: URL
     private let before: Snapshot

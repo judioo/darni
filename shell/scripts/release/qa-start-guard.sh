@@ -105,7 +105,8 @@ qa_start_guard() {
   plist="$bundle/Contents/Info.plist"
   if [[ -n $bundle && -f $plist && "$(plutil -extract ReArcRelease raw "$plist" 2>/dev/null || true)" == true ]]; then
     identifier="$(plutil -extract CFBundleIdentifier raw "$plist" 2>/dev/null || true)"
-    if [[ $identifier == com.rearc.browser.verify ]]; then
+    # Whether it is a verify copy, and what a verify copy's identifier is, are verify-bundle.sh's to say.
+    if "$QA_START_GUARD_DIR/verify-bundle.sh" is-verify "$bundle" 2>/dev/null; then
       :
     elif [[ $identifier == com.rearc.browser && -n ${DARNI_REAL_ID_FOR:-} ]] \
       && "$QA_START_GUARD_DIR/verify-bundle.sh" exception "$DARNI_REAL_ID_FOR" 2>/dev/null; then
@@ -114,7 +115,7 @@ qa_start_guard() {
     else
       {
         echo "qa-start-guard: refused: $bundle has the bundle identifier '$identifier', not a verify copy's"
-        echo "qa-start-guard: (com.rearc.browser.verify). A copy with the product's identifier shares the person's defaults"
+        echo "qa-start-guard: ($("$QA_START_GUARD_DIR/verify-bundle.sh" id 2>/dev/null)). A copy with the product's identifier shares the person's defaults"
         echo "qa-start-guard: domain and Safe Storage item, and a privacy prompt it raises is answered for their own Darni"
         echo "qa-start-guard: (security QD-05). Build the copy with scripts/release.sh --qa, or, for a step on"
         echo "qa-start-guard: scripts/release/real-id-exceptions.txt, with --qa --real-id-for NAME and export"
