@@ -40,8 +40,9 @@ macOS keys an app's defaults domain, caches, saved state and privacy grants by i
 identifier, and the engine finds its Safe Storage key in the Keychain by name. A test copy with
 the product's identifier, `com.rearc.browser`, therefore wrote the person's own defaults
 (Sparkle and AppKit do, whatever the data directory) and read their "ReArc Safe Storage" item.
-Since 2026-12-01 a copy made only to be checked has its own identifier,
-`com.rearc.browser.verify` (security/PRE-verify-bundle-identifier.md):
+A copy made only to be checked has its own identifier, `com.rearc.browser.verify`
+(security/PRE-verify-bundle-identifier.md; built 2026-12-01, brought to main on the Chromium 160
+engine on 2026-12-14, docs/releases/next/verify-bundle-id-160.md):
 
 | What | How |
 | --- | --- |
@@ -50,11 +51,13 @@ Since 2026-12-01 a copy made only to be checked has its own identifier,
 | Signature | `sign-release.sh` signs a verify copy with `release/entitlements/app.entitlements` alone: no provisioning profile, no iCloud entitlement, no application or team identifier, no keychain access group. Those belong to the App ID, and macOS refuses to start a copy whose identifier its profile does not name. `release/check-verify-bundle.py` reads the result back: the identifier, no profile, exactly that entitlement set, the nested identifiers. |
 | Keychain | The shell passes Chromium's `--use-mock-keychain` when, and only when, its bundle identifier is `com.rearc.browser.verify` and its signed Info.plist has `ReArcReleaseVerification` (`ChromiumLaunchArguments.keychainMode`). The identifier without that key gets neither keychain: the bundle refuses to start. No prompt for the person's item can appear and the item is never read. The engine keeps that switch in release builds (its launch switch filter, ABI 1.56, does not name it) and takes its key from an in-memory keychain made for the process (`KeychainKeyProvider`), so what a verify copy encrypts, cookies and saved passwords, cannot be read after a relaunch: a check that needs a sign-in to survive a restart needs a copy with the product's identifier. **The real Keychain path is therefore not in the self-test.** It is covered by the launch probe of the signature that ships, by the upgrade checks, by the keychain gate on the shipped bundle, and by the update check on a fresh account. Each release record says so. |
 | Data folder | A verify copy never opens the person's `~/Library/Application Support/ReArc`: its cookies and passwords are under the real key, which the mock keychain cannot read, and what a verify copy wrote there the person's Darni could not read back. Started without `REARC_DATA_DIR` it uses `~/Library/Application Support/com.rearc.browser.verify`; given the person's folder (`REARC_DATA_DIR` or `--user-data-dir`) it refuses to start. For the same reason a verify copy cannot be used on a copy of a real profile. |
-| iCloud | None: without its entitlements a verify copy cannot reach CloudKit. A step that needs CloudKit uses a copy with the product's identifier, the Development environment and an account that is not the owner's. |
-| Privacy grants (TCC) | A verify copy has none of the person's Darni's. The self-test reads what macOS already allows (`SelfTestPermissions`, preflight calls only) and skips a step that would need a new grant; it never asks. |
+| iCloud | None: without its entitlements a verify copy cannot reach CloudKit. It is also never "the person's own run": started with no mode and no data folder its place is `ShellDataLocation.Place.verifyCopy`, so `ShellDataLocation.isOverridden` is true and the shell makes no CloudKit container and starts no look at iCloud (security QD-03). A step that needs CloudKit uses a copy with the product's identifier, the Development environment and an account that is not the owner's. |
+| The watches | The self-test's watches of the person's defaults and data folder name them outright (`com.rearc.browser`, `~/Library/Application Support/ReArc`), never "this copy's own": in a verify copy that is another domain and another folder, and the person's would go unwatched. |
+| Privacy grants (TCC) | A verify copy has none of the person's Darni's. The self-test reads what macOS already allows (`SelfTestPermissions`, preflight calls only) and skips a step that would need a new grant; it never asks. A prompt macOS raises for a verify copy (Local Network, for example) asks about `com.rearc.browser.verify` and decides nothing for the person's Darni. It is still on their screen: the window watch (`release/prompt-window-watch.py`, security PT-01) stops the run on it all the same, and nobody answers it. |
 | Default browser | A verify copy never offers itself as the default browser and never counts as it. |
+| Updates | A verify copy has no updater: Sparkle starts only in a release bundle whose identifier is `com.rearc.browser` (`BundleIdentity.startsUpdater`), so a verify copy never asks the update feed, shows no update window, and cannot be replaced by the product through an update (security/RULING-verify-bundle-id-160-port.md, Q4). No Check for Updates… item and no Updates section in Settings. The copies of the update step keep the product's identifier and their updater. |
 | After every run | `release/verify-bundle.sh cleanup APP`: unregisters the copy from LaunchServices (`lsregister -u`, by its path) and removes the `com.rearc.browser.verify` defaults domain, caches, saved state, HTTP storage, WebKit folder and default data folder. `release.sh`, `check-launch.sh` and `check-safe-browsing-lists.sh` do it themselves; after a manual run of a `--qa` bundle, run it by hand. |
-| The self-test's first lines | `bundle: …`, `keychain: …` and `TCC steps skipped: …`. Quote them in the release record. |
+| The self-test's first lines | `bundle: …`, `keychain: …`, `updater: …` and `TCC steps skipped: …`. Quote them in the release record. A copy that is not the product's and has an updater fails the self-test before its first step. |
 
 The copies that keep `com.rearc.browser` are listed in `release/real-id-exceptions.txt`:
 
@@ -65,6 +68,64 @@ The copies that keep `com.rearc.browser` are listed in `release/real-id-exceptio
 | `rename-update` | `check-rename-update.sh` | Sparkle finds the update inside an archive by its bundle identifier. |
 | `onscreen-check` | `applescript/onscreen-check.sh` | Apple Events to the product, and its switch in the `com.rearc.browser` defaults. |
 | `cloudkit-dev` | CloudKit steps | The iCloud entitlements need the App ID's profile. |
+
+### Starting a copy: the start guard
+
+Every script that starts a copy gives the whole command to `qa_start_guard`
+(`release/qa-start-guard.sh`) first. It refuses the start unless:
+
+1. the command names a mode or a `REARC_DATA_DIR` (security QD-01);
+2. a first look at this Mac's windows was taken (`DARNI_PROMPT_WATCH`, security PT-01);
+3. the copy is a verify copy. A release bundle in verification mode that keeps
+   `com.rearc.browser` starts only when `DARNI_REAL_ID_FOR` names a step on
+   `release/real-id-exceptions.txt`. `release.sh` sets it for its own launch probe of the
+   signature that ships (`shipped`) and for a `--qa --real-id-for NAME` bundle; a launcher
+   written by hand exports the same name it built the bundle with. The name must be one whole
+   name of the list, and the guard prints the name it accepted, so the run's log says why a copy
+   with the product's identifier ran. The list has five names; a sixth is security's to review.
+
+So a QA or clip launcher that sources the guard runs a verify copy unless it says which listed
+step needs the product's identifier. A development bundle (no `ReArcRelease`) is not judged by
+rule 3.
+
+### A QA or clip run on a verify copy
+
+The launchers of a clip run are made for each run (under `shell/dist`, not in git). What each
+needs, in order:
+
+1. Build: `release.sh --qa` (add `--no-verify --no-probe` when the screen is not ours). The
+   bundle is `com.rearc.browser.verify`.
+2. Before the first start: `release/prompt-window-watch.py snapshot --out FILE`, then
+   `export DARNI_PROMPT_WATCH=FILE`.
+3. Start: build the command in an array, `qa_start_guard "${start[@]}"`, then run the array.
+   Name a throwaway `REARC_DATA_DIR`. A made-up home (`CFFIXED_USER_HOME`) still keeps the copy's
+   downloads and desktop files out of the person's folders. It never kept preferences apart
+   (measured 2026-12-07); the copy's own defaults domain does that now. The export and compare
+   of the person's `com.rearc.browser` defaults around a run stay until security drops them: the
+   first on-screen run of a verify copy must show them unchanged.
+4. Links: `release/qa-send-link.sh --pid PID --app APP URL…`, as before.
+5. Before every take: `prompt-window-watch.py compare --before FILE --keep --own-app APP`.
+   Status 77 stops the run; the prompt is left for the owner.
+6. After the copy has quit: a last `compare` (without `--keep`), then
+   `release/verify-bundle.sh cleanup APP`.
+
+What a verify copy cannot show in a clip: a sign-in that survives a relaunch (the mock key lasts
+one launch), iCloud sync, a passkey kept on "this Mac" (no keychain access group), Darni as the
+default browser, an update, and anything that needs one of the person's privacy grants.
+
+Pages from outside this Mac (security's ruling of 2026-12-14, Q2): a clip run on a verify copy
+may load them again, which a copy with the product's identifier may not (loopback only, LN-01).
+The limits: one attempt per release; the window watch and the start guard on; pages that need no
+sign-in; no page whose purpose is local devices (casting, printers, smart-home). On any prompt
+the run stops, nothing is answered, and a retry uses loopback pages only. There is no "clip"
+exception: no clip copy has the product's identifier.
+
+### Copies that still have the product's identifier and are not on the list
+
+| Copy | Why it is not a verify copy | What to do around it |
+| --- | --- | --- |
+| A development (debug) bundle: `bundle-chromium.sh` without `--release`, `bundle-webkit-dev.sh` | `verify-bundle.sh` stamps only a release bundle in verification mode, and a debug bundle is signed for development with the App ID's profile when iCloud work needs it. It has its own switch for the mock keychain (`--dev-mock-keychain`). | It shares the person's defaults domain and privacy decisions: the 2026-12-03 protocol (a fresh `REARC_DATA_DIR`, loopback pages, a defaults export before and after, no prompt answered). |
+| `perf-check.sh --build NNNN`: the copy of a shipped build it measures (`dist/perf-NNNN`) | It is the shipped bundle given the verification key and signed again with the product's identifier and profile, so the numbers are those of what people got, real Keychain included. | The perf chip's rules. Whether it becomes a verify copy is its decision with security: the keychain read at start would go from the measurement. |
 
 `release.sh --qa --no-verify --no-probe` builds a `--qa` bundle without starting it at all (for a
 build made while the screen belongs to someone else); run `check-launch.sh` on it later.
