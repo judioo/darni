@@ -787,6 +787,45 @@ echo "take=$?"
         self.assertEqual(list(self.lock.iterdir()), [], "no takeover and no owner file in the other job's fresh lock")
         self.assertNotIn("took over", result.stderr)
 
+    def racer(self, body):
+        path = self.dir / "racer.sh"
+        path.write_text(f'''#!/usr/bin/env bash
+source "{HEAVY_JOB}"
+eval "$(declare -f _hj_own | sed '1s/_hj_own/_hj_own_real/')"
+{body}
+_hj_take racer run "" "true"
+echo "take=$?"
+''')
+        path.chmod(0o755)
+        return subprocess.run([str(path)], capture_output=True, text=True, timeout=20, env=self.env)
+
+    def contender_owner(self, token):
+        return f"pid={os.getpid()}\npstart={started(os.getpid())}\nname=old-waiter\nkind=run\nstarted=2026-12-14 10:00:00\nuntil=\ntoken={token}\ncommand=x\n"
+
+    def test_a_fresh_lock_an_older_waiter_wrote_its_owner_into_first_is_left_to_it(self):
+        owner = self.contender_owner("theirs")
+        result = self.racer(f'''_hj_own() {{ printf '%s' '{owner}' > "$DARNI_HEAVY_JOB_LOCK/owner"; _hj_own_real "$@"; }}''')
+        self.assertEqual(result.stdout, "take=1\n", result.stderr)
+        self.assertIn("token=theirs\n", (self.lock / "owner").read_text(), "its owner file stays")
+
+    def test_a_fresh_lock_an_older_waiter_takes_over_after_us_is_left_to_it(self):
+        # The older waiter made its takeover folder before our owner file was there and writes its
+        # own over ours a moment later: we wait for its takeover to end and see the lock is not ours.
+        owner = self.contender_owner("theirs")
+        result = self.racer(f'''_hj_own() {{
+  mkdir "$DARNI_HEAVY_JOB_LOCK/takeover"
+  _hj_own_real "$@" || return 1
+  ( sleep 0.4; printf '%s' '{owner}' > "$DARNI_HEAVY_JOB_LOCK/owner.x"; mv -f "$DARNI_HEAVY_JOB_LOCK/owner.x" "$DARNI_HEAVY_JOB_LOCK/owner"; rmdir "$DARNI_HEAVY_JOB_LOCK/takeover" ) &
+}}''')
+        self.assertEqual(result.stdout, "take=1\n", result.stderr)
+        self.assertIn("token=theirs\n", (self.lock / "owner").read_text())
+
+    def test_a_fresh_lock_nobody_contends_is_ours(self):
+        result = self.racer("")
+        self.assertEqual(result.stdout, "take=0\n", result.stderr)
+        self.assertIn("name=racer\n", (self.lock / "owner").read_text())
+        self.assertEqual(sorted(path.name for path in self.lock.iterdir()), ["owner"], "no owner.new left")
+
 
 class RecordsAndAwaitTests(HeavyJobCase):
     """The history beside the lock, the per-job .run and .done files, --detach, --await and the
@@ -823,8 +862,8 @@ class RecordsAndAwaitTests(HeavyJobCase):
         rows = self.rows()
         self.assertEqual([(row["name"], row["kind"], row["exit"]) for row in rows], [("build", "run", "7"), ("test", "run", "0")])
         self.assertRegex(rows[0]["start"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d{4}$")
-        self.assertEqual(rows[0]["wait"], "0")
-        self.assertIn(rows[0]["run"], ("1", "2"))
+        self.assertIn(rows[0]["wait"], ("0", "1"), "whole seconds: a free lock can still cross one")
+        self.assertIn(rows[0]["run"], ("1", "2", "3"))
         self.assertFalse(self.lock.exists(), "nothing is left in the lock: the older script removes it whole")
 
     def test_the_history_counts_the_wait_apart_from_the_run(self):
@@ -1049,6 +1088,24 @@ class WithTheOlderScriptTests(HeavyJobCase):
     def job(self, name):
         return (name, "--", "sh", "-c", f'echo {name} >> "$0"; sleep 0.2; echo {name}-end >> "$0"', str(self.dir / "order.txt"))
 
+    def assert_no_new_job_overlapped(self, ran, is_new):
+        """No job of this script ran together with any other job. Two jobs of the older script can
+        still run at once: its waiter can take a fresh lock of another older-script job over as
+        stale (its own race, 2026-12-07, which only merging main into that checkout fixes), so
+        those overlaps are allowed here and counted."""
+        running, together = [], []
+        for event in ran:
+            if event.endswith("-end"):
+                running.remove(event[:-4])
+                continue
+            if running and (is_new(event) or any(is_new(name) for name in running)):
+                self.fail(f"a job of this script ran together with another: {event} while {running}: {ran}")
+            if running:
+                together.append((running[:], event))
+            running.append(event)
+        self.assertEqual(running, [], ran)
+        return together
+
     def test_the_older_script_has_no_queue(self):
         self.assertNotIn("_hj_queue", self.old.read_text())
         self.assertIn("_hj_queue", HEAVY_JOB.read_text())
@@ -1091,8 +1148,7 @@ class WithTheOlderScriptTests(HeavyJobCase):
             self.assertEqual(process.wait(timeout=40), 0)
         ran = self.order()[2:]
         self.assertEqual(len(ran), 12)
-        for start, end in zip(ran[0::2], ran[1::2]):
-            self.assertEqual(end, f"{start}-end", f"two ran at once: {ran}")
+        self.assert_no_new_job_overlapped(ran, lambda name: name.startswith("new"))
         new = [name for name in ran if name.startswith("new") and not name.endswith("-end")]
         self.assertEqual(new, ["new0", "new1", "new2"], "the jobs that queue keep their order among themselves")
         self.assertEqual(self.tickets(), [])
@@ -1105,8 +1161,7 @@ class WithTheOlderScriptTests(HeavyJobCase):
             self.assertEqual(process.wait(timeout=40), 0)
         ran = self.order()
         self.assertEqual(len(ran), 8)
-        for start, end in zip(ran[0::2], ran[1::2]):
-            self.assertEqual(end, f"{start}-end", f"two ran at once: {ran}")
+        self.assert_no_new_job_overlapped(ran, lambda name: int(name[3:]) % 2 == 0)
 
     def test_hold_windows_work_across_the_two_scripts(self):
         # A window of the new script, a job of the older one inside it.

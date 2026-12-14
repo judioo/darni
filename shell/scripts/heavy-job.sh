@@ -194,7 +194,9 @@ _hj_median() {
 # 754 → "13 min"; 40 → "40 s".
 _hj_minutes() { if (( $1 < 90 )); then echo "$1 s"; else echo "$(( ($1 + 30) / 60 )) min"; fi; }
 
-# _hj_write_owner PID NAME KIND UNTIL TOKEN COMMAND: written beside the file, then renamed over it.
+# _hj_write_owner PID NAME KIND UNTIL TOKEN COMMAND [fresh]: written beside the file, then
+# renamed over it; with "fresh" (a lock this job has just made) linked into place instead, which
+# fails if a contender has written one first.
 _hj_write_owner() {
   local lock new command="${6//$'\n'/ }"
   lock="$(_hj_lock)"
@@ -209,7 +211,13 @@ _hj_write_owner() {
     printf 'token=%s\n' "$5"
     printf 'command=%s\n' "$command"
     printf 'queue=1\n'   # written by a script that stands in the queue
-  } >"$new" 2>/dev/null && mv -f "$new" "$lock/owner" 2>/dev/null
+  } >"$new" 2>/dev/null || return 1
+  if [[ ${7:-} == fresh ]]; then
+    ln "$new" "$lock/owner" 2>/dev/null || { rm -f "$new"; return 1; }
+    rm -f "$new"
+  else
+    mv -f "$new" "$lock/owner" 2>/dev/null
+  fi
 }
 
 _hj_describe() {
@@ -360,12 +368,12 @@ _hj_join() {
   return 0
 }
 
-# _hj_own NAME KIND SECONDS TOKEN COMMAND: the owner file of a lock just taken. A hold's window
+# _hj_own NAME KIND SECONDS TOKEN COMMAND [fresh]: the owner file of a lock just taken. A hold's window
 # of SECONDS starts here, when it has the lock: _HJ_UNTIL is its end.
 _hj_own() {
   _HJ_UNTIL=""
   [[ -z $3 ]] || _HJ_UNTIL=$(( $(date +%s) + $3 ))
-  _hj_write_owner "$$" "$1" "$2" "$_HJ_UNTIL" "$4" "$5"
+  _hj_write_owner "$$" "$1" "$2" "$_HJ_UNTIL" "$4" "$5" "${6:-}"
 }
 
 # _hj_take NAME KIND SECONDS COMMAND: one try. 0 the lock is ours (_HJ_TOKEN names it); 3 we run
@@ -377,7 +385,14 @@ _hj_take() {
   token="$$.$RANDOM.$(date +%s)"
   mkdir -p "$(dirname "$lock")" 2>/dev/null || true
   if mkdir "$lock" 2>/dev/null; then
-    _hj_own "$name" "$kind" "$seconds" "$token" "$command" || return 1
+    # Until its owner file is there, a fresh lock looks like a lock whose holder just left, and a
+    # waiter of an older checkout's script, which looked at the last holder as it left, can take it
+    # over as stale. Its owner file then came first (the link fails), or it overwrites ours after
+    # its takeover check: either way the lock is the contender's, and this job waits on.
+    _hj_own "$name" "$kind" "$seconds" "$token" "$command" fresh || return 1
+    local tries=0
+    while [[ -d $lock/takeover ]] && (( tries++ < 100 )); do sleep 0.05; done
+    [[ "$(_hj_field token "$owner")" == "$token" ]] || return 1
     _HJ_TOKEN="$token"
     return 0
   fi
