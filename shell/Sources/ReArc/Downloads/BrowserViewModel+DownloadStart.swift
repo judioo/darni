@@ -8,6 +8,11 @@ extension BrowserViewModel {
     /// `DownloadsController.onStarted`.
     func installDownloadStartNotes() {
         downloads.onStarted = { [weak self] cue, origin in self?.downloadStarted(cue, origin: origin) }
+        // A private window's downloads are its session's alone (PD-01). An off-the-record page of no
+        // private window (a Peek's) downloads into the shared list, as before.
+        downloads.isPrivateWindowSession = { [weak self] session in
+            self?.privateWindows.values.contains { $0.session == session } ?? false
+        }
     }
 
     /// The toast for a start, or nil for none: only a repeat gets one (the

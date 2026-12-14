@@ -303,6 +303,61 @@ final class WebKitEngineSmokeTests: XCTestCase {
         XCTAssertEqual(engine.webView.title, "page A", "the page that started the downloads stays")
     }
 
+    /// Security PD-01: a real download from a private session's page is that
+    /// session's alone. It is in no list, count or cue a browser window
+    /// reads, another private session has none of it, and the session's end
+    /// forgets it. The file itself stays where it was saved.
+    func testAPrivateSessionsDownloadIsThatSessionsAlone() async throws {
+        server.route("/file") { _ in
+            WebKitFixtureServer.Response(type: "application/octet-stream",
+                                         headers: ["Content-Disposition": "attachment; filename=\"secret.bin\""],
+                                         body: Data(repeating: 7, count: 2048))
+        }
+        server.route("/a", .page(title: "page A"))
+        let downloads = DownloadsController(fileURL: scratch.appendingPathComponent("Downloads.json"))
+        let folder = scratch.appendingPathComponent("Downloads", isDirectory: true)
+        downloads.setDirectory(folder)
+        let session = UUID()
+        let stranger = UUID()
+        let engine = WKEngine(context: EngineProfileContext(profileID: UUID(), isEphemeral: true), privateSession: session)
+        defer { WebKitProfileStores.endPrivateSession(session) }
+        engine.downloadCenter = downloads.webKit
+        // The page's store says which private session it is; a profile's store says none.
+        let store = engine.webView.configuration.websiteDataStore
+        XCTAssertEqual(WebKitProfileStores.privateSession(of: store), session)
+        XCTAssertNil(WebKitProfileStores.privateSession(of: self.engine().webView.configuration.websiteDataStore))
+        XCTAssertNil(WebKitProfileStores.privateSession(of: .nonPersistent()), "a private page of no session (a Peek's)")
+        XCTAssertEqual(WebKitDownloadCenter.origin(of: engine.webView).privateSession, session)
+
+        try await load(engine, "/a", title: "page A")
+        engine.load(server.url("/file"))
+        try await wait("the private download to end") {
+            downloads.privateDownloads.list(in: session).records.first.map { $0.state != .inProgress } ?? false
+        }
+        let record = try XCTUnwrap(downloads.privateDownloads.list(in: session).records.first)
+        XCTAssertEqual(record.state, .complete)
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: record.targetPath)).count, 2048, "the file is saved as any download's")
+        XCTAssertEqual(downloads.privateDownloads.startCues[session]?.fileName, "secret.bin", "its own window gets the cue")
+        // Nothing of it where a browser window, or another private window, looks.
+        XCTAssertTrue(downloads.records.isEmpty, "the private download is a row of the shared list")
+        XCTAssertTrue(downloads.recent.isEmpty)
+        XCTAssertNil(downloads.startCue)
+        XCTAssertEqual(downloads.startCount, 0)
+        XCTAssertEqual(downloads.activeCount, 0)
+        XCTAssertTrue(downloads.privateDownloads.list(in: stranger).records.isEmpty)
+        // Nor on disk.
+        downloads.save()
+        let saved = try String(contentsOf: scratch.appendingPathComponent("Downloads.json"), encoding: .utf8)
+        XCTAssertFalse(saved.contains("secret.bin"), "the private download's name is in Downloads.json")
+        XCTAssertTrue(DownloadsController(fileURL: scratch.appendingPathComponent("Downloads.json")).records.isEmpty,
+                      "a relaunch finds the private download in Downloads.json")
+        // The session ends: its row is forgotten, the file stays.
+        downloads.endPrivateSession(session)
+        XCTAssertTrue(downloads.privateDownloads.list(in: session).records.isEmpty)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: record.targetPath))
+        XCTAssertTrue(downloads.records.isEmpty)
+    }
+
     // parity: zoom.page
     func testPageZoomAppliesToTheView() async throws {
         server.route("/a", .page(title: "page A"))

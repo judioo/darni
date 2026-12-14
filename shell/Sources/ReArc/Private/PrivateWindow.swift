@@ -376,6 +376,9 @@ extension BrowserViewModel {
         window.tabs.forEach(forgetPrivatePage)
         if !privateWindows.values.contains(where: { $0.session == window.session }) {
             sitePermissions.dropScope(SitePermissionStore.ephemeralPrefix + window.session.uuidString)
+            // The session's downloads: what still runs is cancelled and the rows are forgotten (PD-01).
+            // Before the session's storage goes, so that the engines can still be told.
+            downloads.endPrivateSession(window.session)
             // WebKit: the session's data store. Chromium's off-the-record profile is the shell's to close.
             WebKitProfileStores.endPrivateSession(window.session)
             onPrivateSessionEnded?(window)

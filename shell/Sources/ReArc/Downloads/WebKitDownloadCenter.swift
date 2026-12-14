@@ -69,8 +69,11 @@ final class WebKitDownloadCenter: NSObject, DownloadBackend {
     /// The page a download started on. A private window's (a store that is
     /// no profile's), or one with no page, reports nothing and is never tidied.
     static func origin(of webView: WKWebView?) -> DownloadOrigin {
-        guard let webView, !WebKitProfileStores.isPrivate(webView.configuration.websiteDataStore) else {
-            return DownloadOrigin(page: TidyDownloads.Origin(), isPrivate: true)
+        guard let webView else { return DownloadOrigin(page: TidyDownloads.Origin(), isPrivate: true) }
+        let store = webView.configuration.websiteDataStore
+        guard !WebKitProfileStores.isPrivate(store) else {
+            // A private window's page says which private session it is: its downloads are that session's alone (PD-01).
+            return DownloadOrigin(page: TidyDownloads.Origin(), isPrivate: true, privateSession: WebKitProfileStores.privateSession(of: store))
         }
         return DownloadOrigin(page: TidyDownloads.Origin(pageTitle: webView.title, pageHost: webView.url?.host()), isPrivate: false)
     }

@@ -100,11 +100,19 @@ final class DownloadsOwner1208Tests: XCTestCase {
     /// reached the box (the box then pops). Hosted off screen; the wait is
     /// the cue's own length.
     func testTheLibraryButtonsLayerTakesEachCueAndLands() throws {
+        // The layer's cue is read in a view's body, as in the bars, so that the view follows the controller.
+        struct Host: View {
+            let controller: DownloadsController
+            let landed: () -> Void
+            var body: some View {
+                DownloadsLibraryButton(downloads: controller, action: {})
+                    .overlay { DownloadStartCueLayer(cue: controller.startCue, landed: landed) }
+                    .frame(width: 120, height: 160, alignment: .bottom)
+            }
+        }
         let controller = DownloadsController(fileURL: nil)
         var landed = 0
-        let view = DownloadsLibraryButton(downloads: controller, action: {})
-            .overlay { DownloadStartCueLayer(downloads: controller) { landed += 1 } }
-            .frame(width: 120, height: 160, alignment: .bottom)
+        let view = Host(controller: controller) { landed += 1 }
         try Self.hosted(view, size: NSSize(width: 120, height: 160), dark: false) { _, _ in
             controller.apply(event(.created, "old", path: "/d/old.zip", state: .complete), source: .chromium)
             controller.apply(event(.created, "a", path: "/d/a.docx"), source: .chromium)
