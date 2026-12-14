@@ -153,6 +153,21 @@ class SignReleaseTests(Case):
     def groups(self, app):
         return self.fakes.signed_entitlements(app).get("keychain-access-groups")
 
+    def test_a_file_listing_that_fails_stops_before_anything_is_signed(self):
+        # Security, MERGE-9d06ddb8a..17a0007d5 addendum: the list of files whose Mach-O kind is
+        # checked must be whole. A find that fails (here after listing one file) stops the run.
+        wrapper = self.root / "failing-find"
+        wrapper.mkdir()
+        (wrapper / "find").write_text('#!/bin/bash\nprintf "%s\\0" "$1/Contents/MacOS/ReArc"\nexit 1\n')
+        (wrapper / "find").chmod(0o755)
+        app = self.bundle("partial-list")
+        env = self.fakes.env()
+        result = self.sign(app, PATH=f"{wrapper}:{env['PATH']}")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("could not list every file of", result.stderr)
+        self.assertNotIn("==> signing", result.stdout)
+        self.assertEqual(list(self.fakes.signed.iterdir()), [], "nothing was signed")
+
     def test_the_group_is_on_by_default_and_recorded(self):
         # The switch: releases are signed with the group, and the record names it from then on.
         text = (SCRIPTS / "sign-release.sh").read_text()

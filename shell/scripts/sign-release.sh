@@ -91,11 +91,13 @@ expected_macho() {
   esac
 }
 # Listed into a file, not read through a process substitution (see release.sh, the fixture host):
-# the names are NUL-separated, so no variable can hold them. find's status is ignored, as the
-# substitution's was.
+# the names are NUL-separated, so no variable can hold them. find's status counts (security,
+# MERGE-9d06ddb8a..17a0007d5 addendum): a find that stopped part of the way would list fewer
+# files, and fewer Mach-O files would be checked, with nothing said.
 found_files="$(mktemp "${TMPDIR:-/tmp}/rearc-release-files.XXXXXX")"
 trap 'rm -f "$found_files"' EXIT
-find "$APP" -type f \( -perm -u+x -o -name '*.dylib' -o -name '*.so' \) -print0 > "$found_files" || true
+find "$APP" -type f \( -perm -u+x -o -name '*.dylib' -o -name '*.so' \) -print0 > "$found_files" \
+  || die "could not list every file of $APP (find failed), so not every Mach-O file could be checked; nothing was signed"
 while IFS= read -r -d '' file; do
   [[ -L $file ]] && continue
   if file -b "$file" | grep -q 'Mach-O'; then
