@@ -434,31 +434,18 @@ extension BrowserViewModel {
         guard let asking = engine as? TabDiscardAsking, asking.canDiscardAskingPage else {
             return unloadThroughItsPage(engine, tabID: tabID, cause: cause)
         }
-        guard !tabsAskedToCloseForUnload.contains(tabID), let candidate = tabSleepCandidatesByTab()[tabID],
-              !candidate.isInUse, !candidate.isUnloaded, candidate.unloadHold == nil else { return }
-        tabsAskedToCloseForUnload.insert(tabID)
-        let asked = asking.discardAskingPage { [weak self, weak engine] outcome in
-            guard let self else { return }
-            self.tabsAskedToCloseForUnload.remove(tabID)
-            // The tab was closed meanwhile, or has another page by now: nothing of this one is left to settle.
-            guard let engine, let tab = self.store.tab(withID: tabID),
-                  self.engineHost.engine(forTabID: tabID, profileID: self.profileID(for: tab)) === engine else { return }
-            switch outcome {
-            case .discarded:
-                self.noteDiscarded(tabID, cause: cause)
-                self.tabSleepLog.write(TabFreezeJournal.discardedAfterAsking(tabID))
-            case .askedToStay:
-                self.tabsThatAskedToStay.insert(tabID)
-                self.tabSleepLog.write(TabFreezeJournal.askedToStay(tabID))
-            case .changed:
-                break
+        askPageForUnload(engine, tabID: tabID, asked: TabFreezeJournal.askedToDiscard(tabID), start: { answer in
+            asking.discardAskingPage { outcome in
+                switch outcome {
+                case .discarded: answer(true)
+                case .askedToStay: answer(false)
+                case .changed: answer(nil)
+                }
             }
-        }
-        if asked {
-            tabSleepLog.write(TabFreezeJournal.askedToDiscard(tabID))
-        } else {
-            tabsAskedToCloseForUnload.remove(tabID)
-        }
+        }, done: { [weak self] in
+            self?.noteDiscarded(tabID, cause: cause)
+            self?.tabSleepLog.write(TabFreezeJournal.discardedAfterAsking(tabID))
+        })
     }
 
     /// The automatic unload of a page the engine will not discard, on an
@@ -476,30 +463,55 @@ extension BrowserViewModel {
     /// not loading. An engine that cannot ask its page leaves it loaded, as
     /// before. A tab chosen while its page was closing loads again.
     func unloadThroughItsPage(_ engine: any WebEngine, tabID: Tab.ID, cause: TaskManagerTabEvent.Cause = .automatic) {
-        guard !tabsAskedToCloseForUnload.contains(tabID), let page = engine as? PageClosing,
-              let candidate = tabSleepCandidatesByTab()[tabID],
-              !candidate.isInUse, !candidate.isUnloaded, candidate.unloadHold == nil else { return }
-        tabsAskedToCloseForUnload.insert(tabID)
-        let asked = page.requestPageClose(askingThePerson: false) { [weak self, weak engine] closed in
+        guard let page = engine as? PageClosing else { return }
+        askPageForUnload(engine, tabID: tabID, asked: TabFreezeJournal.askedToClose(tabID), start: { answer in
+            page.requestPageClose(askingThePerson: false) { closed in answer(closed) }
+        }, done: { [weak self] in
             guard let self else { return }
-            self.tabsAskedToCloseForUnload.remove(tabID)
-            // The tab was closed meanwhile, or has another page by now: nothing of this one is left to settle.
-            guard let engine, let tab = self.store.tab(withID: tabID),
-                  self.engineHost.engine(forTabID: tabID, profileID: self.profileID(for: tab)) === engine else { return }
-            guard closed else {
-                self.tabsThatAskedToStay.insert(tabID)
-                self.tabSleepLog.write(TabFreezeJournal.askedToStay(tabID))
-                return
-            }
             self.dropEngineAsUnloaded(tabID, cause: cause)
             self.tabSleepLog.write(TabFreezeJournal.unloadedThroughItsPage(tabID))
             // Chosen while its page was closing: the person asked to see it, and it loads again.
             guard self.isTabInAWindow(tabID) else { return }
             self.loadSelectedIfNeeded()
             self.loadShownTab(tabID)
+        })
+    }
+
+    /// The one question the automatic unload puts to a page the engine will not
+    /// discard as it is, for both ways of asking (`unloadAskingThePage`,
+    /// `unloadThroughItsPage`), so each hold is written once. Asked only of a
+    /// tab the checks would unload now: hidden, not in use, not unloaded, and
+    /// no hold (unsaved changes, Keep); one question at a time per tab.
+    ///
+    /// `start` makes the engine's call and hands on its answer: true, the page
+    /// may go; false, it asked to stay (left loaded and not asked again until
+    /// it has been shown, `tabsThatAskedToStay`); nil, the tab changed and the
+    /// next check decides. It returns false when the engine refused at once.
+    /// `done` unloads the tab, when the page may go and the tab still has the
+    /// engine that was asked (not closed meanwhile, no other page by now).
+    private func askPageForUnload(_ engine: any WebEngine, tabID: Tab.ID, asked line: String,
+                                  start: (_ answer: @escaping (Bool?) -> Void) -> Bool,
+                                  done: @escaping () -> Void) {
+        guard !tabsAskedToCloseForUnload.contains(tabID), let candidate = tabSleepCandidatesByTab()[tabID],
+              !candidate.isInUse, !candidate.isUnloaded, candidate.unloadHold == nil else { return }
+        tabsAskedToCloseForUnload.insert(tabID)
+        let asked = start { [weak self, weak engine] mayGo in
+            guard let self else { return }
+            self.tabsAskedToCloseForUnload.remove(tabID)
+            guard let engine, let tab = self.store.tab(withID: tabID),
+                  self.engineHost.engine(forTabID: tabID, profileID: self.profileID(for: tab)) === engine else { return }
+            switch mayGo {
+            case true?:
+                done()
+            case false?:
+                self.tabsThatAskedToStay.insert(tabID)
+                self.tabSleepLog.write(TabFreezeJournal.askedToStay(tabID))
+            case nil:
+                break
+            }
         }
         if asked {
-            tabSleepLog.write(TabFreezeJournal.askedToClose(tabID))
+            tabSleepLog.write(line)
         } else {
             tabsAskedToCloseForUnload.remove(tabID)
         }
