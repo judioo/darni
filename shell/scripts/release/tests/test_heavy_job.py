@@ -9,10 +9,14 @@ import tempfile
 import time
 import unittest
 
+import git_isolation  # first: no GIT_DIR or the like reaches any git these tests run
+
 HEAVY_JOB = Path(__file__).resolve().parents[2] / "heavy-job.sh"
-# The script as it was before the queue (main at 3ee574ea7): other checkouts run it until they
-# have this change, on the same lock.
-BEFORE_THE_QUEUE = "3ee574ea714f8c5fa88a1d8d610964249d8373d3"
+# The script as it was before the queue (main at 3ee574ea7, `git show
+# 3ee574ea714f8c5fa88a1d8d610964249d8373d3:shell/scripts/heavy-job.sh`): other checkouts run it
+# until they have this change, on the same lock. A copy in fixtures, so no test reads this
+# repository's history.
+OLDER_SCRIPT = Path(__file__).resolve().parent / "fixtures" / "heavy-job-before-queue.sh"
 
 
 def started(pid):
@@ -30,7 +34,7 @@ class HeavyJobCase(unittest.TestCase):
         self.dir = Path(self.temp.name)
         self.lock = self.dir / "heavy.lock"
         self.queue = self.dir / "heavy.lock.queue"
-        self.env = {**os.environ, "DARNI_HEAVY_JOB_LOCK": str(self.lock), "DARNI_HEAVY_JOB_POLL": "0.05"}
+        self.env = git_isolation.scrubbed({**os.environ, "DARNI_HEAVY_JOB_LOCK": str(self.lock), "DARNI_HEAVY_JOB_POLL": "0.05"})
         self.env.pop("DARNI_HEAVY_JOB_HELD", None)
         self.processes = []
         self.addCleanup(self.stop_processes)
@@ -1071,18 +1075,15 @@ def kill_quietly(pid):
 class WithTheOlderScriptTests(HeavyJobCase):
     """The switch: checkouts that still have the script without the queue take the same lock.
     Nobody runs two jobs at once, nobody's lock or ticket is broken; an older job only does not
-    stand in line. The older script is read from this repository's history."""
+    stand in line. The older script is a copy in fixtures (OLDER_SCRIPT)."""
 
     @classmethod
     def setUpClass(cls):
-        repo = Path(__file__).resolve().parents[4]
-        shown = subprocess.run(["git", "-C", str(repo), "show", f"{BEFORE_THE_QUEUE}:shell/scripts/heavy-job.sh"], capture_output=True)
-        if shown.returncode != 0:
-            raise unittest.SkipTest("the script before the queue is not in this checkout's history")
+        shown = OLDER_SCRIPT.read_bytes()
         cls.old_home = tempfile.TemporaryDirectory(prefix="darni-heavy-job-old-")
         cls.addClassCleanup(cls.old_home.cleanup)
         cls.old = Path(cls.old_home.name) / "heavy-job.sh"
-        cls.old.write_bytes(shown.stdout)
+        cls.old.write_bytes(shown)
         cls.old.chmod(0o755)
 
     def job(self, name):

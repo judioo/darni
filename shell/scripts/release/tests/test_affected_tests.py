@@ -10,6 +10,8 @@ import tempfile
 import textwrap
 import unittest
 
+import git_isolation  # first: no GIT_DIR or the like reaches any git these tests run
+
 SCRIPTS = Path(__file__).resolve().parents[2]
 
 FILES = {
@@ -61,7 +63,7 @@ class AffectedTestsCase(unittest.TestCase):
         self.git("add", ".")
         self.git("commit", "-q", "-m", "base")
         self.git("checkout", "-q", "-b", "topic")
-        self.env = {**os.environ, "DARNI_HEAVY_JOB_LOCK": str(self.root / "heavy.lock"), "DARNI_HEAVY_JOB_POLL": "0.05"}
+        self.env = git_isolation.scrubbed({**os.environ, "DARNI_HEAVY_JOB_LOCK": str(self.root / "heavy.lock"), "DARNI_HEAVY_JOB_POLL": "0.05"})
         self.env.pop("DARNI_HEAVY_JOB_HELD", None)
 
     def write(self, path, text):
@@ -70,7 +72,7 @@ class AffectedTestsCase(unittest.TestCase):
         target.write_text(text)
 
     def git(self, *arguments):
-        return subprocess.run(["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *arguments],
+        return git_isolation.run(["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *arguments],
                               check=True, capture_output=True, text=True).stdout
 
     def change(self, *paths, commit=True):

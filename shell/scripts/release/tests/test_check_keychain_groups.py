@@ -10,6 +10,8 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from keychain_fakes import (BUNDLE_ID, OWN, RELEASE, TEAM, VERIFICATION, WEBAUTHN, FakeSigning,  # noqa: E402
+
+import git_isolation  # first: no GIT_DIR or the like reaches any git these tests run
                             app_entitlements, profile_grants)
 
 RELEASE_DIR = Path(__file__).resolve().parents[1]
@@ -228,7 +230,7 @@ class ProfileTests(Case):
 
 class RecordTests(Case):
     def git(self, repo, *args):
-        return subprocess.run(["git", "-C", str(repo), "-c", "user.name=test", "-c", "user.email=test@localhost",
+        return git_isolation.run(["git", "-C", str(repo), "-c", "user.name=test", "-c", "user.email=test@localhost",
                                "-c", "commit.gpgsign=false", *args], capture_output=True, text=True, check=True).stdout
 
     def history(self, *versions):

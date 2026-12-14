@@ -40,12 +40,12 @@ class Wiring(unittest.TestCase):
         self.calls.write_text("")
         self.lock = self.root / "heavy.lock"
         (self.root / "tmp").mkdir()
-        self.env = {**os.environ, "PATH": f"{self.bin}:{os.environ['PATH']}", "STUB_CALLS": str(self.calls),
-                    "DARNI_HEAVY_JOB_LOCK": str(self.lock), "DARNI_HEAVY_JOB_POLL": "0.05", "TMPDIR": str(self.root / "tmp")}
+        self.env = git_isolation.scrubbed({**os.environ, "PATH": f"{self.bin}:{os.environ['PATH']}", "STUB_CALLS": str(self.calls),
+                    "DARNI_HEAVY_JOB_LOCK": str(self.lock), "DARNI_HEAVY_JOB_POLL": "0.05", "TMPDIR": str(self.root / "tmp")})
         self.env.pop("DARNI_HEAVY_JOB_HELD", None)
 
     def git(self, *arguments, cwd=None):
-        subprocess.run(["git", "-C", str(cwd or self.repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *arguments],
+        git_isolation.run(["git", "-C", str(cwd or self.repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *arguments],
                        check=True, capture_output=True)
 
     def seen(self):
@@ -60,6 +60,8 @@ class Wiring(unittest.TestCase):
 
 FAKE_PERF = '''import os, sys
 from pathlib import Path
+
+import git_isolation  # first: no GIT_DIR or the like reaches any git these tests run
 what = sys.argv[1]
 owner = ""
 try:
@@ -507,7 +509,7 @@ class EngineBuildTests(Wiring):
         self.git("add", "-A", cwd=src)
         self.git("commit", "-q", "-m", "pin", cwd=src)
         self.git("tag", "1.2.3.4", cwd=src)
-        base = subprocess.run(["git", "-C", str(src), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        base = git_isolation.run(["git", "-C", str(src), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
         (engine / "chromium" / ".rearc-hooks-complete").write_text(base + "\n")
         for tool in ("xcodebuild", "xcrun", "nm"):
             stub(self.bin / tool, tool)

@@ -9,6 +9,8 @@ import tempfile
 import textwrap
 import unittest
 
+import git_isolation  # first: no GIT_DIR or the like reaches any git these tests run
+
 SCRIPTS = Path(__file__).resolve().parents[2]
 
 
@@ -22,7 +24,7 @@ class CompileCheckTests(unittest.TestCase):
         shutil.copy(SCRIPTS / "chromium-compile-check.sh", self.repo / "shell/scripts/")
         (self.repo / "shell/Package.resolved").write_text('{ "pins": ["sparkle"] }\n')
         for arguments in (["init", "-q", "-b", "main"], ["add", "."], ["commit", "-q", "-m", "base"]):
-            subprocess.run(["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *arguments],
+            git_isolation.run(["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *arguments],
                            check=True, capture_output=True)
         self.main = self.root / "main"
         self.bridge = self.main / "engine/chromium/src/chrome/browser/rearc_bridge"
@@ -42,7 +44,7 @@ class CompileCheckTests(unittest.TestCase):
             exit ${{STUB_EXIT:-0}}
             '''))
         swift.chmod(0o755)
-        self.env = {**os.environ, "PATH": f"{self.bin}:{os.environ['PATH']}", "DARNI_MAIN_CHECKOUT": str(self.main)}
+        self.env = git_isolation.scrubbed({**os.environ, "PATH": f"{self.bin}:{os.environ['PATH']}", "DARNI_MAIN_CHECKOUT": str(self.main)})
 
     def check(self, **env):
         return subprocess.run([str(self.repo / "shell/scripts/chromium-compile-check.sh")], capture_output=True, text=True, timeout=30,

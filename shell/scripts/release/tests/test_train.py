@@ -13,6 +13,8 @@ import unittest
 
 import test_affected_tests
 
+import git_isolation  # first: no GIT_DIR or the like reaches any git these tests run
+
 SCRIPTS = Path(__file__).resolve().parents[2]
 
 PASSING = """Test Suite 'SidebarModelTests.xctest' passed at 2026-12-14 10:00:00.000.
@@ -69,9 +71,9 @@ class TrainCase(unittest.TestCase):
         swift.chmod(0o755)
         self.records = self.root / "records"
         self.tree = self.root / "train-tree"
-        self.env = {**os.environ, "PATH": f"{self.bin}:{os.environ['PATH']}", "DARNI_HEAVY_JOB_LOCK": str(self.root / "heavy.lock"),
+        self.env = git_isolation.scrubbed({**os.environ, "PATH": f"{self.bin}:{os.environ['PATH']}", "DARNI_HEAVY_JOB_LOCK": str(self.root / "heavy.lock"),
                     "DARNI_HEAVY_JOB_POLL": "0.05", "DARNI_TRAIN_RECORDS": str(self.records), "DARNI_TRAIN_STAMP": "20261214-1530",
-                    "DARNI_TRAIN_WORKTREE": str(self.tree)}
+                    "DARNI_TRAIN_WORKTREE": str(self.tree)})
         self.env.pop("DARNI_HEAVY_JOB_HELD", None)
         self.main = self.git("rev-parse", "main").strip()
 
@@ -81,7 +83,7 @@ class TrainCase(unittest.TestCase):
         target.write_text(content)
 
     def git(self, *arguments, cwd=None):
-        return subprocess.run(["git", "-C", str(cwd or self.repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *arguments],
+        return git_isolation.run(["git", "-C", str(cwd or self.repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *arguments],
                               check=True, capture_output=True, text=True).stdout
 
     def branch(self, name, changes):
@@ -202,6 +204,42 @@ class TrainTests(TrainCase):
         self.assertEqual(self.train("t3/docs").returncode, 0)
         self.assertEqual(self.train("t3/docs").returncode, 64, "the same train name twice")
         self.assertIn("Usage: scripts/train.sh", self.train("--help").stdout)
+
+
+class TrainSafetyTests(TrainCase):
+    """A train moves no ref but its own train/<stamp> branch: not main, no tag; and the main
+    checkout's HEAD and index stay byte-identical, green, red, conflicting or detached."""
+
+    def refs(self):
+        listed = self.git("for-each-ref", "--format=%(refname) %(objectname)").splitlines()
+        return [line for line in listed if not line.startswith("refs/heads/train/")]
+
+    def main_checkout_bytes(self):
+        git_dir = self.repo / ".git"
+        return {name: (git_dir / name).read_bytes() for name in ("HEAD", "index")}
+
+    def test_no_train_writes_main_or_a_tag(self):
+        self.branch("t3/capture", {"shell/Sources/ReArc/Capture/CaptureMenu.swift": "struct CaptureMenu { var x = 1 }\n"})
+        self.branch("t3/clash", {"shell/Sources/ReArc/Capture/CaptureMenu.swift": "struct CaptureMenu { var y = 2 }\n"})
+        (self.root / "failing.txt").write_text(FAILING)
+        refs, checkout = self.refs(), self.main_checkout_bytes()
+        runs = [("20261214-1601", ["t3/capture"], {}),
+                ("20261214-1602", ["t3/capture"], {"STUB_SWIFT_OUTPUT": str(self.root / "failing.txt"), "STUB_SWIFT_EXIT": "1"}),
+                ("20261214-1603", ["t3/capture", "t3/clash"], {}),
+                ("20261214-1604", ["--detach", "t3/capture"], {})]
+        for stamp, arguments, env in runs:
+            with self.subTest(stamp):
+                result = self.train(*arguments, DARNI_TRAIN_STAMP=stamp, **env)
+                job = re.search(r"--await (\S+)", result.stdout)
+                if job:
+                    subprocess.run([str(self.repo / "shell/scripts/heavy-job.sh"), "--await", job.group(1)], capture_output=True,
+                                   timeout=120, env=self.env)
+                self.assertEqual(self.refs(), refs, "no ref moved but train/*")
+                self.assertEqual(self.git("tag", "--list"), "")
+                self.assertEqual(self.git("rev-parse", "main").strip(), self.main)
+                self.assertEqual(self.main_checkout_bytes(), checkout, "the main checkout's HEAD and index")
+        trains = self.git("for-each-ref", "--format=%(refname)", "refs/heads/train/").split()
+        self.assertEqual(trains, [f"refs/heads/train/{stamp}" for stamp, _, _ in runs])
 
 
 if __name__ == "__main__":
