@@ -6,6 +6,7 @@ path started outside the tree in its own process group, as LaunchServices starts
 launch check. Security MERGE-next-engine-build-1203.md (12-02 14:40), requirement 6: input during
 the build and during the self-test. The bundle's executable is a small C program built with cc: a
 copy of /bin/sleep is killed by the system."""
+import importlib.util
 import os
 from pathlib import Path
 import shutil
@@ -269,6 +270,55 @@ class ScreenRunGuardTests(unittest.TestCase):
         self.wait_for("attempt 2's looks", lambda: self.log_text().count("PROMPT WATCH on") == 2)
         self.assertTrue((self.work / "attempt-2.prompt-look.json").exists())
         self.finish(0)
+
+    # Point 3, the app in front: which apps show prompts is the prompt watch's list.
+
+    def check(self, front_name, front_pid=None, guard=GUARD):
+        """The check before a step (`screen-run-guard.sh STEP`), with this app in front."""
+        self.set_state(AWAY.format(front=front_pid or os.getpid()).replace("Terminal", front_name))
+        log = self.dir / "check.log"
+        log.write_text("")
+        env = {**os.environ, "SCREEN_GUARD_PROBE": str(self.dir / "probe"), "SCREEN_GUARD_GATE": str(self.gate), "SCREEN_GUARD_LOG": str(log)}
+        result = subprocess.run([str(guard), "self-test"], env=env, capture_output=True, text=True, timeout=30)
+        return result.returncode, log.read_text()
+
+    def test_every_prompt_owner_in_front_stops_the_guard(self):
+        spec = importlib.util.spec_from_file_location("prompt_window_watch", window_fakes.WATCH)
+        watch = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(watch)
+        self.assertEqual(len(watch.PROMPT_OWNERS), 6)
+        for name in [*watch.PROMPT_OWNERS, "Little Snitch Network Monitor", "loginwindow", "ScreenSaverEngine"]:
+            status, log = self.check(name)
+            self.assertNotEqual(status, 0, name)
+            self.assertIn(f"CHECK before the self-test: {name} is in front", log)
+        for name in ["Terminal", "Darni", "Finder"]:
+            status, log = self.check(name)
+            self.assertEqual(status, 0, f"{name}: {log}")
+            self.assertIn(f"CHECK before the self-test: ok idle 200 s, front {name}", log)
+
+    def test_a_prompt_owner_is_known_by_its_program_when_macos_shows_another_name(self):
+        program = self.dir / "coreautha"
+        shutil.copy(self.dir / "sleeper", program)
+        front = subprocess.Popen([str(program), "30"])
+        self.addCleanup(lambda: (front.kill(), front.wait()))
+        status, log = self.check("Authentifizierung", front.pid)
+        self.assertNotEqual(status, 0, log)
+        self.assertIn("CHECK before the self-test: Authentifizierung is in front", log)
+
+    def test_the_guard_keeps_no_list_of_its_own(self):
+        code = GUARD.read_text()
+        self.assertIn('python3 -I "$PROMPT_WATCH" is-prompt-owner "$fname"', code)
+        self.assertIn("    loginwindow|ScreenSaverEngine)\n", code)
+        for name in ["SecurityAgent", "coreautha", "UserNotificationCenter", "CoreServicesUIAgent", "universalAccessAuthWarn"]:
+            self.assertNotIn(name, code, "a second list of prompt owners")
+
+    def test_a_guard_that_cannot_ask_the_watch_does_not_say_ok(self):
+        alone = self.dir / "alone" / "screen-run-guard.sh"
+        alone.parent.mkdir()
+        shutil.copy(GUARD, alone)
+        status, log = self.check("Terminal", guard=alone)
+        self.assertNotEqual(status, 0, log)
+        self.assertIn("the prompt watch could not say whether Terminal shows prompts", log)
 
     def test_input_during_the_build_stops_the_whole_tree_and_the_step_starts_again_after_3_idle_minutes(self):
         self.reach_build(1)

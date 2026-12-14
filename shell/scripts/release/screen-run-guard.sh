@@ -7,7 +7,8 @@
 #      (the bundle that LaunchServices starts, which is not our child). Never a name pattern.
 #   3. It starts and resumes only when the gate file is there, the screen is unlocked, there has
 #      been no input for 3 minutes, and the app in front is not the login window, a password or
-#      authorization prompt, the screen saver or a Little Snitch alert.
+#      authorization prompt, the screen saver or a Little Snitch alert. Which apps show prompts
+#      is asked of scripts/release/prompt-window-watch.py (`is-prompt-owner`), the one list.
 #   4. The same check runs again just before each step that starts Darni (release.sh
 #      --screen-check, which this script answers in --check mode).
 #   5. Every stop, wait, resume and check is logged.
@@ -116,9 +117,21 @@ away_reason() {
   read -r hid person ftype locked fpid fname < <(probe)
   [[ -e $GATE ]] || { echo "no gate file"; return; }
   [[ $locked == 0 ]] || { echo "the screen is locked"; return; }
+  # The guard's own: the login window and the screen saver. Whether the app in front shows
+  # prompts (a password, permission or Keychain prompt, a Little Snitch alert) is the prompt
+  # watch's rule, asked with the app's name and its program's, so the two never differ
+  # (consistency REVIEW-eae75a852-4dbef5db2, should 2). An answer that is neither yes nor no
+  # (the watch could not be run) is no "ok".
   case "$fname" in
-    loginwindow|ScreenSaverEngine|SecurityAgent|coreautha|"Little Snitch"*|UserNotificationCenter)
+    loginwindow|ScreenSaverEngine)
       echo "$fname is in front"; return ;;
+  esac
+  local asked=0
+  python3 -I "$PROMPT_WATCH" is-prompt-owner "$fname" "$(basename "$(exe_of "$fpid")" 2>/dev/null)" >/dev/null 2>&1 || asked=$?
+  case "$asked" in
+    0) echo "$fname is in front"; return ;;
+    1) ;;
+    *) echo "the prompt watch could not say whether $fname shows prompts (status $asked)"; return ;;
   esac
   if [[ $need_idle == 1 ]]; then
     (( hid >= AWAY_SECS * 1000 )) || { echo "input $((hid / 1000)) s ago"; return; }

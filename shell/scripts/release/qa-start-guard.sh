@@ -67,7 +67,8 @@ qa_start_guard() {
     } >&2
     return 64
   fi
-  if [[ -z ${DARNI_PROMPT_WATCH:-} ]] || ! grep -q '"darni prompt window look"' "$DARNI_PROMPT_WATCH" 2>/dev/null; then
+  # What a first look is, is the watch's to say (`check-look`: status 0, or 2 with the reason).
+  if [[ -z ${DARNI_PROMPT_WATCH:-} ]] || ! python3 -I "$QA_START_GUARD_DIR/prompt-window-watch.py" check-look "$DARNI_PROMPT_WATCH" 2>/dev/null; then
     {
       echo "qa-start-guard: refused: no first look at this Mac's windows was taken before this start (DARNI_PROMPT_WATCH"
       echo "qa-start-guard: names none), so a prompt the copy raises could not be told from one already there (security PT-01)."
