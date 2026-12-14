@@ -4,7 +4,11 @@
 # REARC_BENCH_MAX_LOAD5 (4.0), REARC_BENCH_MIN_IDLE (85) % CPU idle over 5 s.
 bench_guards() {
   local load1 load5 idle
-  read -r load1 load5 _ < <(sysctl -n vm.loadavg | tr -d '{}')
+  local loadavg
+  # Captured, not read through a process substitution (see release.sh, the fixture host); its status
+  # is ignored, as the substitution's was.
+  loadavg=$(sysctl -n vm.loadavg | tr -d '{}') || true
+  read -r load1 load5 _ <<<"$loadavg"
   awk -v a="$load1" -v m="${REARC_BENCH_MAX_LOAD1:-3.0}" 'BEGIN{exit !(a > m)}' && refuse "1-minute load average $load1 > ${REARC_BENCH_MAX_LOAD1:-3.0}"
   awk -v a="$load5" -v m="${REARC_BENCH_MAX_LOAD5:-4.0}" 'BEGIN{exit !(a > m)}' && refuse "5-minute load average $load5 > ${REARC_BENCH_MAX_LOAD5:-4.0}"
   # Brackets keep each pattern from matching this script's own command line.

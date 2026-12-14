@@ -90,12 +90,19 @@ expected_macho() {
     *) return 1 ;;
   esac
 }
+# Listed into a file, not read through a process substitution (see release.sh, the fixture host):
+# the names are NUL-separated, so no variable can hold them. find's status is ignored, as the
+# substitution's was.
+found_files="$(mktemp "${TMPDIR:-/tmp}/rearc-release-files.XXXXXX")"
+trap 'rm -f "$found_files"' EXIT
+find "$APP" -type f \( -perm -u+x -o -name '*.dylib' -o -name '*.so' \) -print0 > "$found_files" || true
 while IFS= read -r -d '' file; do
   [[ -L $file ]] && continue
   if file -b "$file" | grep -q 'Mach-O'; then
     expected_macho "$file" || die "unexpected Mach-O, not signed by this script: ${file#"$APP/"}"
   fi
-done < <(find "$APP" -type f \( -perm -u+x -o -name '*.dylib' -o -name '*.so' \) -print0)
+done < "$found_files"
+rm -f "$found_files"
 
 echo "==> signing $APP"
 echo "    identity: $SIGN_IDENTITY (team $TEAM_ID)$([[ $DISTRIBUTION == 1 ]] || echo ', development identity: not distributable')"

@@ -121,7 +121,9 @@ probe plain
 probe link "$LINK"
 # New reports since the baseline: the app's own (named after its executable, ReArc), or a
 # helper's from a Darni.app or ReArc.app (paths in reports are anonymised, but the bundle
-# name stays).
+# name stays). Captured first, not read through a process substitution: the shell has waited for
+# the listing before the loop writes (see release.sh, the fixture host).
+new_reports=$(reports | grep -vxF -f "$BASELINE" || true)
 while IFS= read -r report; do
   [[ -n $report ]] || continue
   if [[ $report == crashpad:* ]]; then
@@ -133,7 +135,7 @@ while IFS= read -r report; do
     echo "check-launch: new crash report $REPORTS/$report" >&2
     failed=1
   fi
-done < <(reports | grep -vxF -f "$BASELINE" || true)
+done <<<"$new_reports"
 if [[ $failed == 0 && $watchdog == 0 ]]; then
   echo "check-launch: PASS ($APP)"
   exit 0

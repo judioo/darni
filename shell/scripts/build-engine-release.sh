@@ -66,7 +66,12 @@ if [[ -n "${REARC_RELEASE_BRANDING_FILE:-}" ]]; then
   # Another checkout's generated file, named in args.gn as it is: nothing is written there.
   GENERATED_BRANDING="$REARC_RELEASE_BRANDING_FILE"
   [[ "$GENERATED_BRANDING" == /* && -f "$GENERATED_BRANDING" ]] || die "REARC_RELEASE_BRANDING_FILE must be an existing file, by its absolute path"
-  cmp -s <({ cat "$BRANDING"; printf 'MAC_TEAM_ID=%s\n' "$team"; }) "$GENERATED_BRANDING" \
+  # Compared through a file, not a process substitution (see release.sh, the fixture host).
+  expected_branding="$(mktemp "${TMPDIR:-/tmp}/rearc-release-branding.XXXXXX")"
+  { cat "$BRANDING"; printf 'MAC_TEAM_ID=%s\n' "$team"; } > "$expected_branding"
+  same=0; cmp -s "$expected_branding" "$GENERATED_BRANDING" && same=1
+  rm -f "$expected_branding"
+  [[ $same == 1 ]] \
     || die "$GENERATED_BRANDING is not what this script would write (scripts/release/BRANDING plus the Team ID)"
 else
   GENERATED_BRANDING="$SHELL_DIR/.build-release/BRANDING"
@@ -94,19 +99,25 @@ SUBPROJECTS="$(subproject_entries "$ENGINE_DIR/patches/series-subprojects")" || 
 # What compiles is exactly the overlay and the listed patches: no loose change in src or a
 # listed checkout, and each checkout is its pinned revision plus its listed patches, in order.
 SUBPROJECT_EXCLUDES=()
-while IFS= read -r spec; do [[ -n "$spec" ]] && SUBPROJECT_EXCLUDES+=("$spec"); done < <(subproject_excludes "$SUBPROJECTS")
+# Captured, not read through a process substitution (see release.sh, the fixture host); its status
+# is ignored, as the substitution's was.
+excludes="$(subproject_excludes "$SUBPROJECTS")" || true
+while IFS= read -r spec; do [[ -n "$spec" ]] && SUBPROJECT_EXCLUDES+=("$spec"); done <<<"$excludes"
 # --ignore-submodules=none: src sets diff.ignoreSubmodules=dirty, which hides an edit left
 # in an unlisted checkout (Skia, Dawn, PDFium, ...).
 git diff --quiet --ignore-submodules=none -- . ${SUBPROJECT_EXCLUDES[@]+"${SUBPROJECT_EXCLUDES[@]}"} \
   && git diff --cached --quiet --ignore-submodules=none -- . ${SUBPROJECT_EXCLUDES[@]+"${SUBPROJECT_EXCLUDES[@]}"} \
   || die 'chromium/src has uncommitted changes; the release engine is built from commits only'
 SUBPROJECT_HEADS=''
+# Captured, not read through a process substitution (see release.sh, the fixture host); its status
+# is ignored, as the substitution's was.
+checkouts="$(subproject_checkouts "$SUBPROJECTS")" || true
 while IFS= read -r checkout; do
   [[ -n "$checkout" ]] || continue
   why="$(subproject_verify "$CHROMIUM_SRC" "$checkout" "$ENGINE_DIR/patches/subprojects" exact "$SUBPROJECTS")" \
     || die "$why; run engine/scripts/fetch.sh --apply-subprojects (it says how to reset a checkout)"
   SUBPROJECT_HEADS+=" $checkout $(git -C "$CHROMIUM_SRC/$checkout" rev-parse --short=10 HEAD)"
-done < <(subproject_checkouts "$SUBPROJECTS")
+done <<<"$checkouts"
 
 GN_ARGS=(
   'target_os="mac"' "target_cpu=\"$TARGET_CPU\""
@@ -146,9 +157,13 @@ FRAMEWORK="$CHROMIUM_SRC/$OUT_DIR/Chromium Framework.framework"
 [[ ! -e "$CHROMIUM_SRC/$OUT_DIR/libchrome_dll.dylib" ]] || die 'component output found; expected a monolithic framework'
 # A monolithic framework exports only chrome/app/framework.exports; every ABI function the
 # headers declare must be in it (tab/060), or the shell fails to link.
-missing="$(comm -23 \
-  <(grep -ohE '\bReArc[A-Za-z0-9_]+[[:space:]]*\(' chrome/browser/rearc_bridge/rearc_engine_abi.h \
-      chrome/browser/rearc_bridge/rearc_engine_entry_mac.h | sed -E 's/[[:space:](]//g; s/^/_/' | sort -u) \
-  <(nm -gU "$FRAMEWORK/Versions/$PIN/Chromium Framework" | awk '{print $3}' | sort -u))"
+# The two lists go through files, not process substitutions (see release.sh, the fixture host);
+# their statuses are ignored, as the substitutions' were.
+abi_lists="$(mktemp -d "${TMPDIR:-/tmp}/rearc-release-abi.XXXXXX")"
+{ grep -ohE '\bReArc[A-Za-z0-9_]+[[:space:]]*\(' chrome/browser/rearc_bridge/rearc_engine_abi.h \
+    chrome/browser/rearc_bridge/rearc_engine_entry_mac.h | sed -E 's/[[:space:](]//g; s/^/_/' | sort -u; } > "$abi_lists/declared" || true
+{ nm -gU "$FRAMEWORK/Versions/$PIN/Chromium Framework" | awk '{print $3}' | sort -u; } > "$abi_lists/exported" || true
+missing="$(comm -23 "$abi_lists/declared" "$abi_lists/exported")"
+rm -rf "$abi_lists"
 [[ -z "$missing" ]] || die "framework does not export these ABI functions (add them to chrome/app/framework.exports and framework.order): $(tr '\n' ' ' <<<"$missing")"
 printf '\nRelease engine built: %s/%s (overlay %s; sub-projects:%s)\n' "$CHROMIUM_SRC" "$OUT_DIR" "$(git rev-parse HEAD)" "${SUBPROJECT_HEADS:- none}"

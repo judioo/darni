@@ -341,7 +341,10 @@ fi
 FW_VERSION_DIR="$APP/$FRAMEWORK_REL/Versions/$VERSION"
 missing=0
 check_deps() {
-  local image="$1"
+  local image="$1" deps
+  # Captured, not read through a process substitution (see release.sh, the fixture host); its status
+  # is ignored, as the substitution's was.
+  deps="$(otool -L "$image" | tail -n +2 | sed -E 's/^[[:space:]]+//; s/ \(compatibility.*$//')" || true
   while read -r dep; do
     case "$dep" in
       @rpath/Chromium\ Framework.framework/*) [[ -e "$APP/Contents/Frameworks/${dep#@rpath/}" ]] || { echo "unresolved $dep (from $image)"; missing=1; } ;;
@@ -349,7 +352,7 @@ check_deps() {
       @rpath/*) local leaf="${dep#@rpath/}"
         [[ -e "$DIST/$leaf" || -e "$FW_VERSION_DIR/Libraries/$leaf" ]] || { echo "unresolved $dep (from $image)"; missing=1; } ;;
     esac
-  done < <(otool -L "$image" | tail -n +2 | sed -E 's/^[[:space:]]+//; s/ \(compatibility.*$//')
+  done <<<"$deps"
 }
 check_deps "$APP/Contents/MacOS/ReArc"
 check_deps "$FW_VERSION_DIR/Chromium Framework"
