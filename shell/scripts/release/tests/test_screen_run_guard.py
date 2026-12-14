@@ -57,6 +57,10 @@ def alive(pid):
 
 
 class ScreenRunGuardTests(unittest.TestCase):
+    # Seconds between the guard's looks at the windows: one, but for a test that must take a
+    # window away again between two looks.
+    PROMPT_POLLS = {"test_a_prompt_owners_window_that_is_gone_at_the_next_look_stops_nothing_and_is_logged": "4"}
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="darni-screen-guard-")
         self.addCleanup(self.temp.cleanup)
@@ -83,7 +87,8 @@ class ScreenRunGuardTests(unittest.TestCase):
         (self.dir / "tmp").mkdir()
         env = {**os.environ, "SCREEN_GUARD_PROBE": str(probe), "SCREEN_GUARD_GATE": str(self.gate),
                "SCREEN_GUARD_POLL": "0.05", "SCREEN_GUARD_WAIT_POLL": "0.1", "SCREEN_GUARD_TERM_WAIT": "3",
-               "SCREEN_GUARD_PROMPT_POLL": "1", window_fakes.ENVIRONMENT_LIST: str(self.windows),
+               "SCREEN_GUARD_PROMPT_POLL": self.PROMPT_POLLS.get(self._testMethodName, "1"),
+               window_fakes.ENVIRONMENT_LIST: str(self.windows),
                "STEP_WATCH": str(window_fakes.WATCH), "TMPDIR": str(self.dir / "tmp")}
         env.pop(window_fakes.ENVIRONMENT_LOOK, None)
         self.guard = subprocess.Popen([str(GUARD), "--work", str(self.work), "--log", str(self.log), "--max-attempts", "3",
@@ -148,11 +153,17 @@ class ScreenRunGuardTests(unittest.TestCase):
         return self.work / f"attempt-{attempt}.prompt-look.json"
 
     def add_window(self, new):
-        # Written whole and moved into place: the guard may be reading.
-        data = window_fakes.desktop() + [window_fakes.local_network_prompt()] + self.added + [new]
         self.added.append(new)
+        self.write_windows()
+
+    def remove_window(self, number):
+        self.added[:] = [window for window in self.added if window["id"] != number]
+        self.write_windows()
+
+    def write_windows(self):
+        # Written whole and moved into place: the guard may be reading.
         tmp = self.windows.with_suffix(".tmp")
-        window_fakes.write_list(tmp, data)
+        window_fakes.write_list(tmp, window_fakes.desktop() + [window_fakes.local_network_prompt()] + self.added)
         tmp.replace(self.windows)
 
     added = ()
@@ -161,7 +172,7 @@ class ScreenRunGuardTests(unittest.TestCase):
         """Long enough for two of the guard's looks at the windows (one a second here)."""
         time.sleep(seconds)
 
-    def test_a_prompt_window_during_the_self_test_stops_the_run_at_once_and_nothing_starts_again(self):
+    def test_a_prompt_window_during_the_self_test_stops_the_run_at_the_second_look_and_nothing_starts_again(self):
         self.added = []
         self.reach_build(1)
         app = self.reach_selftest(1)
@@ -178,12 +189,72 @@ class ScreenRunGuardTests(unittest.TestCase):
         self.assertIn('prompt windows: FAIL new window: UserNotificationCenter "" layer 8 at 682,100 410x400 id 512400', log)
         self.assertEqual([line for line in log.splitlines() if "FAIL new window" in line and "id 511995" in line], [],
                          "the person's own prompt is not the one that stopped it")
+        # Point 8: the look that first found it logged it and went on; the next one stopped the run.
+        once = [n for n, line in enumerate(log.splitlines()) if "PROMPT WATCH: prompt windows: ONCE new window: UserNotificationCenter" in line and "id 512400" in line]
+        stop = [n for n, line in enumerate(log.splitlines()) if "PROMPT attempt 1: a prompt window appeared" in line]
+        self.assertEqual((len(once), len(stop)), (1, 1), log)
+        self.assertLess(once[0], stop[0])
+        self.assertIn("owned by UserNotificationCenter, seen at two looks in a row (", log)
+        self.assertFalse((self.work / "attempt-1.prompt-seen-once.json").exists(), "what the looks told each other is removed")
         self.assertIn("STOPPED attempt 1; nothing is started again (status 77)", log)
         self.assertNotIn("STILL RUNNING", log)
         self.assert_tree_gone(1)
         self.assertFalse(alive(app), "the copy does not stay on top of the prompt")
         self.assertFalse((self.work / "attempt-2").exists(), "a new attempt would take the prompt for a known one")
         self.assertFalse(look.exists(), "the first look is removed")
+
+    def test_a_prompt_owners_window_that_is_gone_at_the_next_look_stops_nothing_and_is_logged(self):
+        # The trial run of 2026-12-14 (docs/releases/next/guard-trial-1214.md): CoreServicesUIAgent
+        # showed a window for a fraction of a second, twice, each time a newly signed copy of the
+        # previous release was first started. A look that finds one logs it; the run goes on.
+        self.added = []
+        self.reach_build(1)
+        app = self.reach_selftest(1)
+        self.watching()
+        memory = self.work / "attempt-1.prompt-seen-once.json"
+        for number in (516318, 516323):
+            self.add_window(window_fakes.window(number, "CoreServicesUIAgent", "", pid=19848, layer=3, bounds=(-1142, -474, 8, 2)))
+            self.wait_for(f"the look that finds window {number}", lambda: f"id {number} pid 19848" in self.log_text())
+            self.remove_window(number)                                   # gone well before the next look, 4 s later
+            self.wait_for("a look that finds it gone", lambda: memory.exists() and '"windows": []' in memory.read_text(), timeout=30)
+        log = self.log_text()
+        self.assertEqual(log.count("PROMPT WATCH: prompt windows: ONCE new window: CoreServicesUIAgent"), 2, log)
+        self.assertIn('ONCE new window: CoreServicesUIAgent "" layer 3 at -1142,-474 8x2 id 516323 pid 19848 (on screen): '
+                      "owned by CoreServicesUIAgent: seen at this look and not at the one before", log)
+        self.assertNotIn("PROMPT attempt", log)
+        self.assertNotIn("FAIL", log)
+        self.assertTrue(alive(app), "the run goes on")
+        (self.dir / "drop-look").touch()
+        self.wait_for("the end of the watch", lambda: "PROMPT WATCH off" in self.log_text())
+        self.assertRegex(self.log_text(), r"PROMPT WATCH off: .*; [0-9]+ look\(s\), none found a prompt window, "
+                                          r"2 time\(s\) a prompt owner's window was seen at one look only")
+        self.finish(0)
+        self.assertFalse(memory.exists())
+
+    def test_a_darni_titled_window_stops_the_run_at_the_first_look_that_finds_it(self):
+        # Only a prompt owner's new window waits a look (point 8): the title rule does not.
+        self.added = []
+        self.reach_build(1)
+        self.reach_selftest(1)
+        self.watching()
+        self.add_window(window_fakes.window(812, "Darni", "Little Darni", exe="/Applications/ReArc.app/Contents/MacOS/ReArc"))
+        self.assertEqual(self.guard.wait(timeout=20), 77, self.log_text())
+        log = self.log_text()
+        self.assertIn("id 812", log)
+        self.assertNotIn("ONCE", log)
+        self.assertNotIn("two looks in a row", log)
+
+    def test_the_guards_look_is_the_only_one_that_waits_a_look(self):
+        code = [line for line in GUARD.read_text().splitlines() if not line.lstrip().startswith("#")]
+        compares = [line for line in code if "compare --before" in line]
+        self.assertEqual(len(compares), 1)
+        self.assertIn('compare --before "$look" --keep --twice "$once" --own-app "$dir"', compares[0])
+        self.assertIn('once="$WORK/attempt-$attempt.prompt-seen-once.json"', "\n".join(code))
+        # release.sh's look after each step fails at the first sight, as before.
+        release = RELEASE.read_text()
+        self.assertNotIn("--twice", release)
+        self.assertNotIn("prompt-seen-once", release)
+        self.assertIn('prompt_watch compare --before "$PROMPT_WATCH_LOOK" --keep --own-app "$APP" 2>&1', release)
 
     def test_no_window_is_watched_before_the_step_took_its_first_look(self):
         # The build: no copy is running, and a window that appears now is there at the step's first look.
