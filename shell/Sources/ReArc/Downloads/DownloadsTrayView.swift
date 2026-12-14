@@ -62,6 +62,34 @@ struct DownloadsButton: View {
     }
 }
 
+extension DownloadLocationMenu {
+    /// The choices as a Darni menu's rows: the model's rows (`rows`), a line
+    /// above each that starts a group. Settings › Profiles › Download
+    /// location and the downloads tray both open these.
+    static func items(folderName: String, asks: Bool, canAsk: Bool, choose: @escaping (DownloadLocationChoice) -> Void) -> [DarniMenuItem] {
+        var items: [DarniMenuItem] = []
+        for row in rows(folderName: folderName, asks: asks, canAsk: canAsk) {
+            if row.startsGroup { items.append(.separator) }
+            items.append(DarniMenuItem(row.title, systemImage: row.systemImage, isEnabled: row.isEnabled, isChecked: row.isChecked,
+                                       help: row.help) {
+                choose(row.choice)
+            })
+        }
+        return items
+    }
+
+    /// The choices for the controller as it is now, acted on through `chooseLocation`.
+    static func items(for downloads: DownloadsController) -> [DarniMenuItem] {
+        items(folderName: DownloadLocationText.folderName(downloads.directory), asks: downloads.askWhereToSave,
+              canAsk: downloads.canAskWhereToSave) { [weak downloads] in downloads?.chooseLocation($0) }
+    }
+
+    /// The downloads tray's folder menu: Show Download Folder, then the same choices under a line.
+    static func trayItems(for downloads: DownloadsController) -> [DarniMenuItem] {
+        [DarniMenuItem(showFolderTitle) { [weak downloads] in downloads?.revealDirectory() }, .separator] + items(for: downloads)
+    }
+}
+
 /// The tray's top row, also above Library › Downloads' list: the folder
 /// downloads are saved to, with its menu, and Clear.
 struct DownloadsTrayHeader: View {
@@ -75,30 +103,24 @@ struct DownloadsTrayHeader: View {
         HStack(spacing: 8) {
             if showsTitle { Text("Downloads").font(.headline) }
             Spacer()
-            Menu {
-                Button("Show Download Folder") { downloads.revealDirectory() }
-                Button("Change Download Folder…") { downloads.chooseDirectory() }
-                Divider()
-                Toggle("Ask Where to Save Each File", isOn: Binding(
-                    get: { downloads.askWhereToSave },
-                    set: { downloads.askWhereToSave = $0 }
-                ))
-                .disabled(!downloads.canAskWhereToSave)
-            } label: {
-                // A plain menu with its own colour: a borderless menu draws its title
-                // faded, as for an inactive window, and the tray is never key.
+            // Darni's own menu, and the same rows as Settings › Profiles › Download location, acted on the
+            // same way (`chooseLocation`). It was a stock menu whose Change Download Folder… left Ask on,
+            // where Other… in Settings turns it off (consistency's should 2, review of 9f451c7ac..f423c202a).
+            DarniMenuButton(label: DownloadLocationMenu.label, items: { DownloadLocationMenu.trayItems(for: downloads) }) {
+                // Its own colour: the tray is never the key window, and a control's own ink fades there.
                 HStack(spacing: 3) {
-                    Label(downloads.directory.lastPathComponent, systemImage: "folder")
+                    Label(downloads.directory.lastPathComponent, systemImage: DownloadLocationMenu.folderSymbol)
                     Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
+                        .accessibilityHidden(true)
                 }
                 .font(.caption)
                 .foregroundStyle(Color(nsColor: DownloadsTrayView.folderLabelColor))
                 .contentShape(Rectangle())
             }
-            .menuStyle(.button)
             .buttonStyle(.plain)
-            .menuIndicator(.hidden)
             .fixedSize()
+            .accessibilityValue(DownloadLocationMenu.buttonTitle(folderName: DownloadLocationText.folderName(downloads.directory),
+                                                                 asks: downloads.askWhereToSave, canAsk: downloads.canAskWhereToSave))
             .darniHelp(DownloadLocationText.savedTo(downloads.directory))
             Button("Clear") {
                 if let privateSession { downloads.clearFinished(inPrivateSession: privateSession) } else { downloads.clearFinished() }

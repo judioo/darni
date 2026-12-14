@@ -366,12 +366,12 @@ final class DownloadsOwner1208Tests: XCTestCase {
     /// button), with Arc's rows; choosing one sends that choice.
     func testTheDownloadLocationRowOpensADarniMenuOfArcsRows() throws {
         var chosen: [DownloadLocationChoice] = []
-        let items = DownloadLocationRowContent.items(folderName: "Downloads", asks: true, canAsk: true) { chosen.append($0) }
+        let items = DownloadLocationMenu.items(folderName: "Downloads", asks: true, canAsk: true) { chosen.append($0) }
         XCTAssertEqual(items.map { $0.isSeparator ? "—" : $0.title }, ["Downloads", "Other…", "—", "Ask every time"])
         XCTAssertEqual(items.filter { !$0.isSeparator }.map(\.isChecked), [false, false, true])
         items.filter { !$0.isSeparator }.forEach { $0.action() }
         XCTAssertEqual(chosen, [.folder, .other, .askEveryTime])
-        let cannot = DownloadLocationRowContent.items(folderName: "Downloads", asks: false, canAsk: false) { _ in }
+        let cannot = DownloadLocationMenu.items(folderName: "Downloads", asks: false, canAsk: false) { _ in }
         XCTAssertEqual(cannot.last?.isEnabled, false)
         XCTAssertNotNil(cannot.last?.help, "VoiceOver hears why the row is off")
 
