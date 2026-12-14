@@ -17,19 +17,18 @@ import git_isolation  # first: no GIT_DIR or the like reaches any git these test
 
 SCRIPTS = Path(__file__).resolve().parents[2]
 
-PASSING = """Test Suite 'SidebarModelTests.xctest' passed at 2026-12-14 10:00:00.000.
-\t Executed 4 tests, with 1 test skipped and 0 failures (0 unexpected) in 0.1 (0.1) seconds
-Test Suite 'ReArcTests.xctest' passed at 2026-12-14 10:00:01.000.
-\t Executed 3 tests, with 0 failures (0 unexpected) in 0.1 (0.1) seconds
-✔ Test run with 2 tests in 1 suite passed after 0.01 seconds.
-"""
-FAILING = """Test Case '-[ReArcTests.CaptureMenuTests testOne]' started.
-Test Case '-[ReArcTests.CaptureMenuTests testOne]' failed (0.002 seconds).
-Test Suite 'SidebarModelTests.xctest' passed at 2026-12-14 10:00:00.000.
-\t Executed 4 tests, with 0 failures (0 unexpected) in 0.1 (0.1) seconds
-Test Suite 'ReArcTests.xctest' failed at 2026-12-14 10:00:01.000.
-\t Executed 3 tests, with 1 failure (0 unexpected) in 0.1 (0.1) seconds
-"""
+def xctest(module, suite, test, result="passed"):
+    return f"Test Case '-[{module}.{suite} {test}]' started.\nTest Case '-[{module}.{suite} {test}]' {result} (0.002 seconds).\n"
+
+
+# swift test's lines as rc-tests-summary.py reads them: 4 + 3 XCTest (one skipped) and 2 Swift Testing.
+PASSING = (xctest("SidebarModelTests", "TabTests", "testTab") + xctest("SidebarModelTests", "TabTests", "testTwo")
+           + xctest("SidebarModelTests", "TabTests", "testThree") + xctest("SidebarModelTests", "TabTests", "testSkip", "skipped")
+           + xctest("ReArcTests", "CaptureMenuTests", "testOne") + xctest("ReArcTests", "CaptureMenuTests", "testTwo")
+           + xctest("ReArcTests", "SidebarShellTests", "testToggle")
+           + "\u25c7 Test row() started.\n\u2714 Test row() passed after 0.01 seconds.\n"
+           + "\u25c7 Test other() started.\n\u2714 Test other() passed after 0.01 seconds.\n")
+FAILING = PASSING.replace("CaptureMenuTests testOne]' passed", "CaptureMenuTests testOne]' failed")
 
 
 class TrainCase(unittest.TestCase):
@@ -40,7 +39,8 @@ class TrainCase(unittest.TestCase):
         self.repo = self.root / "repo"
         for path, content in test_affected_tests.FILES.items():
             self.write(path, content)
-        for name in ("train.sh", "train_summary.py", "affected_tests.py", "affected-tests.sh", "heavy-job.sh"):
+        for name in ("train.sh", "train_summary.py", "affected_tests.py", "affected-tests.sh", "heavy-job.sh", "package-resolved.sh",
+                     "engine-build-env.sh", "release/rc-tests-summary.py"):
             shutil.copy(SCRIPTS / name, self.repo / "shell/scripts" / name)
         self.calls = self.root / "calls.txt"
         check = self.repo / "shell/scripts/chromium-compile-check.sh"
@@ -124,7 +124,8 @@ class TrainTests(TrainCase):
         summary = self.summary()
         self.assertIn("**GREEN**", summary)
         self.assertIn("git merge --ff-only train/20261214-1530", summary)
-        self.assertIn("XCTest 7 tests (SidebarModelTests 4, ReArcTests 3), 0 failures; Swift Testing 2 tests", summary)
+        self.assertIn("`swift test` (exit 0): PASS. XCTest 7 tests (ReArcTests 3, SidebarModelTests 4), 0 failed, 1 skipped, "
+                      "0 unfinished; Swift Testing 2 tests, 0 failed (counted by release/rc-tests-summary.py)", summary)
         self.assertIn("compile check (exit 0): compile check: 0 Swift errors", summary)
         self.assertRegex(summary, r"Release-script suite \(exit 0\): 3 tests, OK")
         self.assertRegex(summary, r"\| `t3/capture` \| `\w+` \| `\w+` \| pass \|")
@@ -153,11 +154,24 @@ class TrainTests(TrainCase):
         self.assertEqual(result.returncode, 1)
         summary = self.summary()
         self.assertIn("**RED**", summary)
+        self.assertIn("`swift test` (exit 1): FAIL: 1 failed.", summary)
         self.assertIn("failed: `ReArcTests.CaptureMenuTests`", summary)
         self.assertRegex(summary, r"\| `t3/capture` \|.*\| \*\*likely culprit\*\*: `ReArcTests.CaptureMenuTests` \|")
         self.assertRegex(summary, r"\| `t3/docs` \|.*\| pass \(no failing test in its reach\) \|")
         self.assertIn("Nothing was dropped", summary)
         self.assertEqual(self.git("rev-parse", "main").strip(), self.main)
+
+    def test_a_swift_testing_failure_is_found_by_its_function(self):
+        (self.root / "failing.txt").write_text(PASSING.replace("\u2714 Test row() passed", "\u2718 Test row() failed"))
+        result = self.train("t3/capture", "t3/docs", STUB_SWIFT_OUTPUT=str(self.root / "failing.txt"), STUB_SWIFT_EXIT="1")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("failed: `ReArcTests.TabRowTests`", self.summary())
+
+    def test_a_run_whose_log_has_no_test_is_red_even_at_exit_0(self):
+        (self.root / "empty.txt").write_text("Build complete!\n")
+        result = self.train("t3/docs", STUB_SWIFT_OUTPUT=str(self.root / "empty.txt"))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("FAIL: no test ran", self.summary())
 
     def test_a_compile_error_points_at_the_branch_that_touched_the_file(self):
         result = self.train("t3/capture", "t3/chromium", STUB_COMPILE_ERROR="Sources/ReArc/Chromium/ChromiumThing.swift")

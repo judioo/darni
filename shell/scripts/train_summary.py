@@ -15,15 +15,23 @@ import re
 import subprocess
 import sys
 
+import importlib.util
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import affected_tests  # noqa: E402
 
-XCTEST_BUNDLE = re.compile(r"Test Suite '(\w+)\.xctest' (passed|failed) at[^\n]*\n\s*Executed (\d+) tests?, with "
-                           r"(?:(\d+) tests? skipped and )?(\d+) failures?")
-XCTEST_FAILED = re.compile(r"Test Case '-\[(\w+)\.(\w+) (\w+)\]' failed")
-TESTING_RUN = re.compile(r"Test run with (\d+) tests?(?: in \d+ suites?)? (passed|failed)")
-TESTING_SUITE_FAILED = re.compile(r"Suite \"?(\w+)\"? failed")
-TESTING_ISSUE_FILE = re.compile(r"recorded an issue at (\w+)\.swift")
+
+def _rc_tests_summary():
+    """release/rc-tests-summary.py, the parser of a `swift test` log that the RC record uses: a
+    train and an RC count the same run the same way."""
+    path = Path(__file__).resolve().parent / "release" / "rc-tests-summary.py"
+    spec = importlib.util.spec_from_file_location("rc_tests_summary", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+RC = _rc_tests_summary()
 SWIFT_ERROR = re.compile(r"(?:^|/)((?:shell/)?(?:Sources|Tests)/[^:\s]+\.swift):\d+:\d+: error", re.M)
 RELEASE_RAN = re.compile(r"^Ran (\d+) tests? in", re.M)
 RELEASE_RESULT = re.compile(r"^(OK|FAILED)(?: \(([^)]*)\))?$", re.M)
@@ -47,21 +55,28 @@ def git(tree: Path, *arguments: str) -> str:
 
 
 def swift_results(records: Path, index: affected_tests.TestIndex | None):
-    log = text(records / "swift.log")
-    bundles = [(name, int(executed), int(skipped or 0), int(failures)) for name, _, executed, skipped, failures in XCTEST_BUNDLE.findall(log)]
-    testing = [(int(count), state) for count, state in TESTING_RUN.findall(log)]
-    failing = sorted({(target, test) for target, test, _ in XCTEST_FAILED.findall(log)})
-    names = sorted(set(TESTING_SUITE_FAILED.findall(log)))
-    for file in sorted(set(TESTING_ISSUE_FILE.findall(log))):
-        if index:
-            for path, types in index.types_in.items():
-                if Path(path).stem == file:
-                    names += types
-    for name in names:
-        target = next((target for target, types in (index.types if index else {}).items() if name in types), "?")
-        failing.append((target, name))
-    errors = sorted(set(SWIFT_ERROR.findall(log)))
-    return bundles, testing, sorted(set(failing)), errors
+    """rc-tests-summary's reading of swift.log: the parsed run, its verdict, the failing (or
+    unfinished) tests as (target, test type), and the files with build errors."""
+    parsed = RC.parse_log(text(records / "swift.log"))
+    verdict_ = RC.verdict(parsed, code(records / "swift.exit"))
+    failing = set()
+    for name in parsed["failed"] + parsed["unfinished"]:
+        parts = name.split(".")
+        if len(parts) >= 3:                       # XCTest: Module.Suite.test
+            failing.add((parts[0], parts[1]))
+            continue
+        function = name.split("(")[0]             # Swift Testing names only the function
+        found = False
+        for target, files in (index.files if index else {}).items():
+            for path, source in files.items():
+                if re.search(rf"func {re.escape(function)}\s*\(", source):
+                    for test in index.types_in.get(path, []):
+                        failing.add((target, test))
+                        found = True
+        if not found:
+            failing.add(("?", name))
+    errors = sorted({match for line in parsed["errors"] for match in SWIFT_ERROR.findall(line)})
+    return parsed, verdict_, sorted(failing), errors
 
 
 def release_results(records: Path):
@@ -104,20 +119,24 @@ def main(argv: list[str]) -> int:
     except Exception as error:   # the summary is still written
         out.append(f"(No test index: {error})")
     exits = {name: code(records / f"{name}.exit") for name in ("swift", "compile", "release")}
-    bundles, testing, failing, build_errors = swift_results(records, index)
+    parsed, (swift_state, swift_why), failing, build_errors = swift_results(records, index)
     ran, release_state, release_failing = release_results(records)
     compile_line, compile_errors = compile_results(records)
-    green = all(value == 0 for value in exits.values())
+    green = all(value == 0 for value in exits.values()) and swift_state == "PASS"
     seconds = text(records / "checks.seconds").strip()
     out.append(f"**{'GREEN' if green else 'RED'}**" + (f" — checks took {int(seconds) // 60} min {int(seconds) % 60} s" if seconds.isdigit() else ""))
     if green:
         out.append(f"Fast-forward main with `git merge --ff-only {env.get('train', 'train/?')}` in the main checkout.")
     out += ["", "## Checks", ""]
-    total = sum(executed for _, executed, _, _ in bundles)
-    failures = sum(failed for _, _, _, failed in bundles)
-    detail = ", ".join(f"{name} {executed}" for name, executed, _, _ in bundles)
-    out.append(f"- `swift test` (exit {exits['swift']}): XCTest {total} tests ({detail or 'no bundle ran'}), {failures} failures; "
-               f"Swift Testing {sum(count for count, _ in testing)} tests" + (f", {sum(1 for _, state in testing if state == 'failed')} runs failed" if any(state == "failed" for _, state in testing) else ""))
+    counts, testing = parsed["xctestCounts"], parsed["swiftTestingCounts"]
+    bundles: dict[str, int] = {}
+    for name in parsed["xctest"]:
+        bundles[name.split(".")[0]] = bundles.get(name.split(".")[0], 0) + 1
+    detail = ", ".join(f"{name} {count}" for name, count in sorted(bundles.items()))
+    out.append(f"- `swift test` (exit {exits['swift']}): {swift_state}{': ' + swift_why if swift_why else ''}. "
+               f"XCTest {sum(counts.values())} tests ({detail or 'none ran'}), {counts['failed']} failed, {counts['skipped']} skipped, "
+               f"{counts['unfinished']} unfinished; Swift Testing {sum(testing.values())} tests, {testing['failed']} failed "
+               "(counted by release/rc-tests-summary.py)")
     for target, test in failing:
         out.append(f"  - failed: `{target}.{test}`")
     for path in build_errors:
