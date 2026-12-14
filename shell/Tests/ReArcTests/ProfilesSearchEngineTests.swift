@@ -74,7 +74,9 @@ final class ProfilesSearchEngineTests: XCTestCase {
         }.frame(width: 520), size: NSSize(width: 520, height: 160))
         XCTAssertTrue(labels.contains(ProfileSearchEngineGroup.label), "no pop-up named Search engine in \(labels)")
         XCTAssertTrue(labels.contains("DuckDuckGo"), "the pop-up shows the profile's default in \(labels)")
-        XCTAssertTrue(labels.contains("Change…"), "Download location has Darni's own chooser in \(labels)")
+        let folder = DownloadLocationMenu.folderTitle(DownloadLocationText.folderName(model.downloads.directory))
+        XCTAssertTrue(labels.contains(folder), "Download location has Darni's own pop-up, on the folder, in \(labels)")
+        XCTAssertFalse(labels.contains("Change…"), "the pop-up's Other… took Change…'s place")
         for stock in ["Search Settings…", "Manage search", "Download Settings…"] {
             XCTAssertFalse(labels.contains(stock), "\(stock) opened Chromium's stock settings page")
         }

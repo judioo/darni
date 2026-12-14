@@ -18,18 +18,26 @@ struct UpdateBannerSlot: View {
 }
 
 /// The Library button's downloads quick view (§5.1): the latest downloads
-/// rising out of the button, newest at the bottom, straight on the sidebar
-/// with no card. Click a row to open the file, drag it out to drag the file,
-/// right-click it for the download's menu.
+/// rising out of the button, newest at the bottom, on a panel of Darni's own
+/// (`DarniMenuSurface`, with no material: nothing under it shows through).
+/// Arc's rows sit straight on its sidebar; over a sidebar full of tabs that
+/// drew the names over the tab titles (owner report 2026-12-08). Click a row
+/// to open the file, drag it out to drag the file, right-click it for the
+/// download's menu.
 struct RecentDownloadsStack: View {
     let records: [DownloadRecord]
     let downloads: DownloadsController
 
-    /// The icon column is centred on the Library button; text starts at 63 pt.
     static let iconSize: CGFloat = 40
-    static let leading: CGFloat = 6
-    static let iconSpacing: CGFloat = 17
-    static let trailing: CGFloat = 28
+    /// The panel from the sidebar's edges, and its rows from its own.
+    static let panelInset: CGFloat = 6
+    static let panelPadding: CGFloat = 4
+    /// The panel's bottom edge above the bar.
+    static let panelLift: CGFloat = 2
+    static let leading: CGFloat = 4
+    static let iconSpacing: CGFloat = 12
+    static let trailing: CGFloat = 8
+    static let shadow = DarniMenuSurface.Shadow(lightOpacity: 0.18, darkOpacity: 0.45, radius: 12, y: 4)
 
     var body: some View {
         let now = Date()
@@ -42,8 +50,30 @@ struct RecentDownloadsStack: View {
                 .modifier(QuickViewRowPose(fromBottom: index))
             }
         }
+        .padding(Self.panelPadding)
+        .background { QuickViewPanel() }
+        .padding(.horizontal, Self.panelInset)
+        .padding(.bottom, Self.panelLift)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Recent Downloads")
+    }
+}
+
+/// The quick view's panel. It takes the clicks between its rows, so none
+/// reaches a tab under it, and follows the quick view's clock
+/// (`DownloadsQuickView.panel`).
+private struct QuickViewPanel: View {
+    @Environment(\.quickViewClock) private var clock
+
+    var body: some View {
+        let pose = clock.map { DownloadsQuickView.panel($0.phase, elapsed: $0.elapsed) } ?? .rest
+        Color.clear
+            .darniMenuSurface(shadow: RecentDownloadsStack.shadow, isOpaque: true)
+            .contentShape(Rectangle())
+            .onTapGesture {}
+            .scaleEffect(x: 1, y: pose.scale, anchor: .bottom)
+            .opacity(pose.opacity)
+            .accessibilityHidden(true)
     }
 }
 
@@ -118,18 +148,18 @@ private struct RecentDownloadRow: View {
     let time: String
     let open: () -> Void
     @State private var isHovering = false
-    @Environment(\.themeChrome) private var chrome
 
     var body: some View {
         HStack(spacing: RecentDownloadsStack.iconSpacing) {
             DownloadFileIcon(fileName: record.fileName, path: record.targetPath, size: RecentDownloadsStack.iconSize, kind: .thumbnail)
+            // The panel's own ink, as a Darni menu's rows: the sidebar's is fitted to the space's colour, not to the panel.
             VStack(alignment: .leading, spacing: 0) {
                 Text(record.fileName)
                     .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(chrome.title)
+                    .foregroundStyle(Color.primary.opacity(0.85))
                 Text(time)
                     .font(.system(size: 12))
-                    .foregroundStyle(chrome.secondaryText)
+                    .foregroundStyle(.secondary)
             }
             .lineLimit(1)
             .truncationMode(.tail)
@@ -138,9 +168,8 @@ private struct RecentDownloadRow: View {
         .padding(.leading, RecentDownloadsStack.leading)
         .padding(.trailing, RecentDownloadsStack.trailing)
         .frame(height: CGFloat(DownloadsQuickView.rowPitch))
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
-            .fill(isHovering ? MediaStripMetrics.hover(dark: chrome.isDark) : .clear)
-            .padding(.horizontal, 2))
+        .background(isHovering ? Color.primary.opacity(0.08) : .clear,
+                    in: RoundedRectangle(cornerRadius: DarniMenuMetrics.rowRadius, style: .continuous))
         .contentShape(Rectangle())
         .onHover { isHovering = $0 }
         .onTapGesture(perform: open)
@@ -154,9 +183,15 @@ private struct RecentDownloadRow: View {
 
 /// Arc's Library button: a 30 pt chip under the pointer, at once and gone as
 /// soon as it leaves (the stack lingers on its own timer), and the box pops
-/// as the quick view opens.
+/// as the quick view opens. It is also where a download shows: a file icon
+/// drops into it as one starts (`DownloadStartCueLayer`), and a ring runs
+/// round its chip while any is running.
 struct LibraryButton: View {
     let isRevealed: Bool
+    /// The downloads that are running, drawn round the chip.
+    var progress: LibraryButtonProgress = .none
+    /// Start cues that have reached the box: it pops as it takes each.
+    var catches = 0
     let action: () -> Void
     let onHover: (Bool) -> Void
     @State private var isHovering = false
@@ -166,6 +201,7 @@ struct LibraryButton: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     static let chipSize: CGFloat = 30
+    static let chipRadius: CGFloat = 7
 
     var body: some View {
         Button(action: action) {
@@ -175,10 +211,17 @@ struct LibraryButton: View {
                 .symbolEffect(.bounce.up, options: .speed(1.4), value: reveals)
                 .frame(width: 18, height: 24)
                 .background {
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(chrome.isDark ? Color.white.opacity(0.1) : Color.black.opacity(0.08))
-                        .frame(width: Self.chipSize, height: Self.chipSize)
-                        .opacity(isHovering ? 1 : 0)
+                    ZStack {
+                        RoundedRectangle(cornerRadius: Self.chipRadius, style: .continuous)
+                            .fill(chrome.isDark ? Color.white.opacity(0.1) : Color.black.opacity(0.08))
+                            .opacity(isHovering ? 1 : 0)
+                        if progress != .none {
+                            LibraryProgressRing(progress: progress, track: chrome.glyph.opacity(0.2), ink: chrome.accent)
+                                .transition(.opacity)
+                        }
+                    }
+                    .frame(width: Self.chipSize, height: Self.chipSize)
+                    .animation(.easeOut(duration: 0.2), value: progress == .none)
                 }
                 .contentShape(Rectangle())
         }
@@ -190,5 +233,193 @@ struct LibraryButton: View {
         .onChange(of: isRevealed) { _, revealed in
             if revealed, !reduceMotion { reveals += 1 }
         }
+        .onChange(of: catches) { _, _ in
+            if !reduceMotion { reveals += 1 }
+        }
+    }
+}
+
+/// The bars' Library button with what the downloads show on it: the ring
+/// while any runs and the start cue. It reads the downloads here, so a
+/// transfer's progress redraws this button and not the bar around it.
+struct DownloadsLibraryButton: View {
+    let downloads: DownloadsController
+    var isRevealed = false
+    let action: () -> Void
+    var onHover: (Bool) -> Void = { _ in }
+    @State private var catches = 0
+
+    var body: some View {
+        let progress = LibraryButtonProgress(activeCount: downloads.activeCount, activeFraction: downloads.activeFraction)
+        LibraryButton(isRevealed: isRevealed, progress: progress, catches: catches, action: action, onHover: onHover)
+            .overlay { DownloadStartCueLayer(downloads: downloads) { catches += 1 } }
+            .accessibilityValue(progress.accessibilityValue(activeCount: downloads.activeCount) ?? "")
+    }
+}
+
+/// The Library button's chip outline from its top centre, clockwise: the
+/// path the progress ring is cut from, so progress starts at 12 o'clock.
+struct LibraryChipOutline: Shape {
+    var radius: CGFloat = LibraryButton.chipRadius
+    /// Half the ring's line, so the stroke stays inside the chip.
+    var inset: CGFloat = LibraryProgressRing.lineWidth / 2
+
+    func path(in rect: CGRect) -> Path {
+        let r = rect.insetBy(dx: inset, dy: inset)
+        let c = min(max(radius - inset, 0), min(r.width, r.height) / 2)
+        var path = Path()
+        path.move(to: CGPoint(x: r.midX, y: r.minY))
+        path.addLine(to: CGPoint(x: r.maxX - c, y: r.minY))
+        path.addArc(center: CGPoint(x: r.maxX - c, y: r.minY + c), radius: c, startAngle: .degrees(-90), endAngle: .degrees(0), clockwise: false)
+        path.addLine(to: CGPoint(x: r.maxX, y: r.maxY - c))
+        path.addArc(center: CGPoint(x: r.maxX - c, y: r.maxY - c), radius: c, startAngle: .degrees(0), endAngle: .degrees(90), clockwise: false)
+        path.addLine(to: CGPoint(x: r.minX + c, y: r.maxY))
+        path.addArc(center: CGPoint(x: r.minX + c, y: r.maxY - c), radius: c, startAngle: .degrees(90), endAngle: .degrees(180), clockwise: false)
+        path.addLine(to: CGPoint(x: r.minX, y: r.minY + c))
+        path.addArc(center: CGPoint(x: r.minX + c, y: r.minY + c), radius: c, startAngle: .degrees(180), endAngle: .degrees(270), clockwise: false)
+        path.closeSubpath()
+        return path
+    }
+}
+
+/// A piece of the chip's outline: `length` of it from `start`, both as
+/// fractions of the way round; it runs on past the top when it must.
+struct LibraryChipArc: Shape {
+    var start: Double
+    var length: Double
+
+    var animatableData: AnimatablePair<Double, Double> {
+        get { AnimatablePair(start, length) }
+        set { start = newValue.first; length = newValue.second }
+    }
+
+    /// The pieces of 0…1 the arc covers: one, or two when it passes the top.
+    static func segments(start: Double, length: Double) -> [ClosedRange<Double>] {
+        let length = min(max(length, 0), 1)
+        guard length > 0 else { return [] }
+        guard length < 1 else { return [0 ... 1] }
+        let from = start - start.rounded(.down)
+        let to = from + length
+        return to <= 1 ? [from ... to] : [from ... 1, 0 ... (to - 1)]
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let outline = LibraryChipOutline().path(in: rect)
+        var path = Path()
+        for segment in Self.segments(start: start, length: length) {
+            path.addPath(outline.trimmedPath(from: segment.lowerBound, to: segment.upperBound))
+        }
+        return path
+    }
+}
+
+/// The ring round the Library button's chip while downloads run: as much of
+/// it as has arrived, or a piece going round when the size is not known
+/// (still, and whole, under Reduce Motion).
+struct LibraryProgressRing: View {
+    let progress: LibraryButtonProgress
+    let track: Color
+    let ink: Color
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    static let lineWidth: CGFloat = 2
+    /// How much of the outline the moving piece is, and how long a turn takes.
+    static let movingLength = 0.25
+    static let turn: TimeInterval = 1.1
+
+    private var style: StrokeStyle { StrokeStyle(lineWidth: Self.lineWidth, lineCap: .round) }
+
+    var body: some View {
+        ZStack {
+            LibraryChipOutline().stroke(track, lineWidth: Self.lineWidth)
+            switch progress {
+            case .none:
+                EmptyView()
+            case .fraction(let fraction):
+                LibraryChipArc(start: 0, length: fraction)
+                    .stroke(ink, style: style)
+                    .animation(.easeOut(duration: 0.25), value: fraction)
+            case .indeterminate:
+                if reduceMotion {
+                    LibraryChipOutline().stroke(ink.opacity(0.6), lineWidth: Self.lineWidth)
+                } else {
+                    TimelineView(.animation) { timeline in
+                        let turns = timeline.date.timeIntervalSinceReferenceDate / Self.turn
+                        LibraryChipArc(start: turns - turns.rounded(.down), length: Self.movingLength).stroke(ink, style: style)
+                    }
+                }
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+/// The start cue over the Library button: the new download's file icon
+/// drops into the box (`DownloadStartCueMotion`). It is drawn over the
+/// button and takes no pointer. `landed` runs as each icon reaches the box.
+struct DownloadStartCueLayer: View {
+    let downloads: DownloadsController
+    var landed: () -> Void = {}
+    @State private var flying: DownloadStartCue?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        ZStack {
+            if let cue = flying {
+                DownloadStartCueIcon(fileName: cue.fileName, reduceMotion: reduceMotion)
+                    .id(cue.serial)
+            }
+        }
+        .frame(width: 0, height: 0)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .onChange(of: downloads.startCue) { _, cue in
+            guard let cue else { return }
+            flying = cue
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: UInt64(DownloadStartCueMotion.duration(reduceMotion: reduceMotion) * 1_000_000_000))
+                // A newer cue is on its way down: it clears itself.
+                guard flying?.serial == cue.serial else { return }
+                flying = nil
+                landed()
+            }
+        }
+    }
+}
+
+/// One cue's icon: its type's icon, which needs no read of the file.
+private struct DownloadStartCueIcon: View {
+    let fileName: String
+    let reduceMotion: Bool
+    @State private var elapsed: TimeInterval = 0
+
+    var body: some View {
+        DownloadFileIcon(fileName: fileName, path: "", size: CGFloat(DownloadStartCueMotion.iconSize))
+            .shadow(color: .black.opacity(0.25), radius: 3, y: 1)
+            .modifier(DownloadStartCuePose(elapsed: elapsed, reduceMotion: reduceMotion))
+            .onAppear {
+                let duration = DownloadStartCueMotion.duration(reduceMotion: reduceMotion)
+                withAnimation(.linear(duration: duration)) { elapsed = duration }
+            }
+    }
+}
+
+/// Animates the cue's clock linearly; the pose at each moment is the model's.
+struct DownloadStartCuePose: ViewModifier, Animatable {
+    var elapsed: TimeInterval
+    let reduceMotion: Bool
+
+    var animatableData: TimeInterval {
+        get { elapsed }
+        set { elapsed = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        let pose = DownloadStartCueMotion.pose(elapsed: elapsed, reduceMotion: reduceMotion)
+        content
+            .scaleEffect(pose.scale)
+            .offset(y: pose.offset)
+            .opacity(pose.opacity)
     }
 }

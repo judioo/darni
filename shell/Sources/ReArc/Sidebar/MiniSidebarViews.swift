@@ -743,7 +743,7 @@ struct MiniBottomBar: View {
                     model.openLibrary(.downloads, in: window)
                 })
             }
-            LibraryButton(isRevealed: false) { model.toggleLibrary(in: window) } onHover: { _ in }
+            DownloadsLibraryButton(downloads: model.downloads) { model.toggleLibrary(in: window) }
                 .frame(width: LibraryButton.chipSize, height: LibraryButton.chipSize)
                 .darniHelp("View Library")
                 .accessibilityLabel("Library")

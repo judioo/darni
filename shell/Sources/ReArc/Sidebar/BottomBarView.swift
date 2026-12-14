@@ -118,7 +118,9 @@ struct BottomBarView: View {
         // Arc's Home button (`SidebarHomeButton`): opens the Library on
         // its last page, or closes it. Resting on it shows the latest
         // downloads above the bar (ARC-RECORDING-2026-11-06.md §5.1).
-        LibraryButton(isRevealed: libraryReveal.isShown) {
+        // A download shows here too: its file icon drops into the box as it
+        // starts, and a ring runs round the chip while any is running.
+        DownloadsLibraryButton(downloads: model.downloads, isRevealed: libraryReveal.isShown) {
             dismissLibraryHover()
             model.toggleLibrary(in: window)
         } onHover: { setLibraryHover($0, .trigger) }

@@ -319,6 +319,29 @@ public enum DownloadsQuickView {
         }
     }
 
+    /// The panel the rows sit on (owner report 2026-12-08: the rows alone
+    /// were drawn over the sidebar's tabs and neither could be read).
+    /// `scale` is its height from its bottom edge, 0…1.
+    public struct PanelPose: Equatable, Sendable {
+        public var scale: Double
+        public var opacity: Double
+
+        public static let rest = PanelPose(scale: 1, opacity: 1)
+    }
+
+    /// The panel `elapsed` seconds into the phase. Opening, it grows out of
+    /// the button with the rows' spacing and is solid before a row can be
+    /// read. Closing, it stays solid under the rows until the last of them
+    /// has all but gone, so the tabs under it never show through a row.
+    public static func panel(_ phase: Phase, elapsed: TimeInterval) -> PanelPose {
+        switch phase {
+        case .opening:
+            return PanelPose(scale: spread(at: elapsed), opacity: clamp(elapsed / (openFade / 2)))
+        case .closing:
+            return PanelPose(scale: 1, opacity: 1 - clamp((elapsed - (closeDuration - closeFade)) / closeFade))
+        }
+    }
+
     /// The opening's spacing, 0 (folded on the button) to 1, normalised so it
     /// lands exactly on 1 at `openDuration`.
     public static func spread(at elapsed: TimeInterval) -> Double {
