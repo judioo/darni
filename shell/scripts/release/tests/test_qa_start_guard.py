@@ -220,7 +220,8 @@ class CheckLaunchWithoutItsModeTests(unittest.TestCase):
         self.baseline = root / "baseline.txt"
         # Run by itself (no first look in the environment), the script runs again under the watch,
         # which reads this made-up window list.
-        shutil.copy(window_fakes.WATCH, scripts / "release" / "prompt-window-watch.py")
+        for name in ["prompt-window-watch.py", "private_file.py"]:
+            shutil.copy(window_fakes.WATCH.with_name(name), scripts / "release" / name)
         self.windows = window_fakes.write_list(root / "windows.json", window_fakes.desktop() + [window_fakes.local_network_prompt()])
         self.alone = {key: value for key, value in self.env.items() if key != "DARNI_PROMPT_WATCH"}
         self.alone[window_fakes.ENVIRONMENT_LIST] = str(self.windows)

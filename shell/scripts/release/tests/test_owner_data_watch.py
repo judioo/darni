@@ -57,6 +57,16 @@ class Folder(unittest.TestCase):
 
 
 class WatchTests(Folder):
+    def test_a_link_at_the_first_looks_path_is_not_followed(self):
+        # private_file.py, which the prompt-window watch writes its look with as well.
+        elsewhere = self.root / "someone-elses-file.txt"
+        elsewhere.write_text("not ours to write\n")
+        self.before.symlink_to(elsewhere)
+        self.snapshot()
+        self.assertEqual(elsewhere.read_text(), "not ours to write\n")
+        self.assertFalse(self.before.is_symlink())
+        self.assertEqual(self.before.lstat().st_mode & 0o777, 0o600)
+
     def test_a_folder_left_alone_passes(self):
         first = self.snapshot()
         self.assertIn("first look", first.stdout)

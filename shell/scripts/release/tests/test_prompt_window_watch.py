@@ -238,6 +238,55 @@ class WhatIsKept(Lists):
         self.passes(self.compare())
         self.assertFalse(self.before.exists())
 
+    # The look holds prompt windows' titles: written as owner-data-watch.py writes its look
+    # (private_file.py; consistency REVIEW-eae75a852-4dbef5db2, should 1).
+
+    def test_a_link_at_the_looks_path_is_not_followed(self):
+        self.windows(fakes.desktop() + [fakes.local_network_prompt()])
+        elsewhere = self.root / "someone-elses-file.txt"
+        elsewhere.write_text("not ours to write\n")
+        self.before.symlink_to(elsewhere)
+        self.snapshot()
+        self.assertEqual(elsewhere.read_text(), "not ours to write\n", "the look was written through the link")
+        self.assertFalse(self.before.is_symlink(), "the link is replaced by the look itself")
+        self.assertEqual(json.loads(self.before.read_text())["what"], "darni prompt window look")
+        self.assertEqual(stat.S_IMODE(self.before.lstat().st_mode), 0o600)
+        # A link to nothing, and a link to a folder, are replaced the same way.
+        for target in [self.root / "nothing-here", self.root]:
+            self.before.unlink()
+            self.before.symlink_to(target)
+            self.snapshot()
+            self.assertFalse(self.before.is_symlink())
+        self.passes(self.compare())
+
+    def test_an_older_file_at_the_looks_path_does_not_keep_its_mode(self):
+        self.windows(fakes.desktop() + [fakes.local_network_prompt()])
+        self.before.write_text("an older look")
+        self.before.chmod(0o644)
+        older = self.before.stat().st_ino
+        self.snapshot()
+        self.assertEqual(stat.S_IMODE(self.before.stat().st_mode), 0o600, "everyone could read the titles")
+        self.assertNotEqual(self.before.stat().st_ino, older, "a new file, not the older one written again")
+        self.assertEqual(len(json.loads(self.before.read_text())["named"]), 1)
+
+    def test_a_look_that_cannot_be_written_fails(self):
+        self.windows(fakes.desktop())
+        result = self.run_watch("snapshot", "--out", str(self.root / "no-such-folder" / "before.json"))
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("the first look could not be written", result.stderr)
+        self.assertNotIn("first look: 4 window(s)", result.stdout, "no look is said to be taken")
+
+    def test_both_watches_write_their_look_with_the_same_function(self):
+        owner = fakes.WATCH.with_name("owner-data-watch.py").read_text()
+        prompt = fakes.WATCH.read_text()
+        for source in [owner, prompt]:
+            self.assertEqual(source.count("private_file.write_private("), 1)
+            self.assertNotIn("O_TRUNC", source)
+            self.assertNotIn("def write_private", source)
+        shared = fakes.WATCH.with_name("private_file.py").read_text()
+        self.assertIn("os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600", shared)
+        self.assertEqual(watch.private_file.write_private.__module__, "darni_private_file")
+
     def test_a_made_up_list_says_so_at_every_look(self):
         self.windows(fakes.desktop())
         line = f"prompt windows: FAKE window list from {self.list} (DARNI_WINDOW_LIST_FILE): a test, not a check"

@@ -46,6 +46,9 @@ this runs in (asked about with CGPreflightScreenCaptureAccess, which raises no p
 it the title rule checks nothing, so a look fails (status 3) rather than pass unread;
 `--allow-unread-titles` runs the owner rule alone and says so in every line it prints.
 
+The first look is written as owner-data-watch.py writes its own (private_file.py): a new
+file only its owner can read, with a link or an older file at that name removed first.
+
 `DARNI_WINDOW_LIST_FILE` names a JSON file read in place of the window server (tests); every
 look then says FAKE, so its lines cannot pass for a check.
 
@@ -55,13 +58,21 @@ usage. `run`: COMMAND's status when it is not one of those.
 """
 import argparse
 import ctypes
+import importlib.util
 import json
 import os
+from pathlib import Path
 import signal
 import subprocess
 import sys
 import tempfile
 import time
+
+# The look file is written by private_file.py, as every watch's is. Loaded by path: this script
+# runs under `python3 -I`, which keeps its folder off sys.path.
+_spec = importlib.util.spec_from_file_location("darni_private_file", Path(__file__).resolve().with_name("private_file.py"))
+private_file = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(private_file)
 
 PREFIX = "prompt windows:"
 MARK = "darni prompt window look"
@@ -359,10 +370,10 @@ def titles(seen):
 
 
 def write_first_look(seen, path):
+    """The look holds the titles of prompt windows, which can name an app or a site: a new file
+    its owner alone can read, never an older file's mode, never through a link."""
     kept = first_look(seen)
-    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-        json.dump(kept, handle)
+    private_file.write_private(path, json.dumps(kept))
     return kept
 
 
@@ -460,7 +471,12 @@ def main():
 
     if arguments.mode == "snapshot":
         seen = take(arguments.allow_unread_titles)
-        say_first_look(write_first_look(seen, arguments.out), seen, arguments.out)
+        try:
+            kept = write_first_look(seen, arguments.out)
+        except OSError as error:
+            say(f"FAIL: the first look could not be written to {arguments.out}: {error}", sys.stderr)
+            return STATUS_UNREAD
+        say_first_look(kept, seen, arguments.out)
         return 0
     if arguments.mode == "list":
         seen = take(arguments.allow_unread_titles)
