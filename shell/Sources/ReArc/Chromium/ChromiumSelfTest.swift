@@ -1228,8 +1228,28 @@ final class ChromiumSelfTest {
         try check(size == LoopbackFixtureServer.smallDownloadSize, "saved file has \(size) bytes")
         try check(controller.startCount >= 1, "a new download did not pulse the downloads button")
         try check(!controller.isTrayPresented, "a new download opened the tray popover")
+        // Owner report 2026-12-08: a small file is over before the tray button is drawn, so nothing showed that it
+        // started. Its cue (the file icon that drops into the Library button) comes from the engine's own events.
+        let cue = try XUnwrap(controller.startCue)
+        try check(cue.id == small.id && cue.fileName == small.fileName && !cue.isRepeat,
+                  "the small download's start cue is \(cue), the row \(small.id) '\(small.fileName)'")
         // The pending entry's URL may show while the navigation turns into a download; it must not stick.
         try await wait("tab still on page A after the attachment", timeout: 5) { engine.currentURL?.path == "/a" }
+        // The same file again at once (the owner's seven clicks): a second file, a cue of its own, marked a repeat.
+        func smallRows() -> [DownloadRecord] { controller.records.filter { $0.url.hasSuffix("/rearc-small.bin") } }
+        try check(engine.navigateNow(URL(string: "\(base)/download/rearc-small.bin")!) == .rearcOK, "the second small download was rejected")
+        try await wait("the same file downloaded again", timeout: 20) {
+            smallRows().count == 2 && smallRows().allSatisfy { $0.state == .complete }
+        }
+        let copy = try XUnwrap(smallRows().first { $0.id != small.id })
+        let repeatCue = try XUnwrap(controller.startCue)
+        try check(repeatCue.id == copy.id && repeatCue.serial == cue.serial + 1 && repeatCue.isRepeat,
+                  "the second download of the same file cued \(repeatCue) after \(cue)")
+        try check(copy.targetPath != small.targetPath && FileManager.default.fileExists(atPath: small.targetPath),
+                  "the copy was saved to '\(copy.targetPath)', over the first file")
+        try await wait("tab still on page A after the second attachment", timeout: 5) { engine.currentURL?.path == "/a" }
+        controller.perform(.remove, on: copy.id)
+        try await wait("the copy's row removed") { smallRows().count == 1 }
         controller.perform(.remove, on: small.id)
         try await wait("removed event drops the row") { row("rearc-small.bin") == nil }
         let removedHandle = backend.handle(for: small.id)
@@ -1239,6 +1259,14 @@ final class ChromiumSelfTest {
         try check(engine.navigateNow(URL(string: "\(base)/download/rearc-trickle.bin")!) == .rearcOK, "trickle navigation rejected")
         try await wait("trickle started", timeout: 20) { (row("rearc-trickle.bin")?.receivedBytes ?? 0) > 0 }
         let id = try XUnwrap(row("rearc-trickle.bin")).id
+        // While it runs the Library button has its ring; the trickle's size is known, so the ring is a fraction.
+        let ring = LibraryButtonProgress(activeCount: controller.activeCount, activeFraction: controller.activeFraction)
+        guard case .fraction(let ringFraction) = ring, ringFraction < 1 else {
+            throw Failure(description: "the Library button's progress is \(ring) while the trickle runs "
+                + "(\(controller.activeCount) active, fraction \(String(describing: controller.activeFraction)))")
+        }
+        // Bytes can arrive before the engine has settled the file's place: the cue comes with the place.
+        try await wait("the trickle's start cue", timeout: 20) { controller.startCue?.id == id }
         let handle = try XUnwrap(backend.handle(for: id))
         controller.perform(.pause, on: id)
         try await wait("paused") { controller.list.record(withID: id).map { $0.isPaused && $0.canResume } ?? false }
@@ -1253,6 +1281,8 @@ final class ChromiumSelfTest {
         let resumedAt = controller.list.record(withID: id)?.receivedBytes ?? 0
         controller.perform(.cancel, on: id)
         try await wait("cancelled") { controller.list.record(withID: id)?.state == .cancelled }
+        let idle = LibraryButtonProgress(activeCount: controller.activeCount, activeFraction: controller.activeFraction)
+        try check(idle == .none, "the Library button's progress is \(idle) with no download running")
         let status = controller.list.record(withID: id)?.statusText ?? ""
         controller.perform(.remove, on: id)
         try await wait("cancelled row removed") { controller.list.record(withID: id) == nil }
@@ -1271,8 +1301,9 @@ final class ChromiumSelfTest {
                   "persisted tray: \(saved.directory ?? "nil"), \(saved.list.records.count) row(s)")
         try? FileManager.default.removeItem(at: directory)
         log("PASS downloads (ABI 1.17, DownloadsController + ChromiumDownloadBackend): \(LoopbackFixtureServer.smallDownloadSize)-byte "
-            + "attachment saved without a picker to the policy directory (tab stayed on /a), button pulsed and tray stayed closed, remove -> removed event; "
-            + "trickle paused at \(pausedAt) B (pause again -> invalid_state), resumed to \(resumedAt) B, '\(status)', "
+            + "attachment saved without a picker to the policy directory (tab stayed on /a), button pulsed and tray stayed closed, "
+            + "start cue '\(cue.fileName)', the same file again saved as '\((copy.targetPath as NSString).lastPathComponent)' with a repeat cue, "
+            + "remove -> removed event; trickle showed the Library button's ring at \(Int((ringFraction * 100).rounded()))%, paused at \(pausedAt) B (pause again -> invalid_state), resumed to \(resumedAt) B, '\(status)', "
             + "removed (reveal -> not_found); relative directory -> invalid_argument, prompt 1 -> \(picker.rearcName); "
             + "\(backend.eventCount) events; \(asked)")
     }
@@ -4692,12 +4723,16 @@ private final class SelfTestFilePanels: FilePanelPresenting {
     var handles: [Handle] = []
     var reply: [URL]?
     var hold = false
+    /// The panels held open, to answer by hand (Save after a look at what shows meanwhile).
+    var held: [([URL]?) -> Void] = []
 
     func present(_ request: FileChooserRequest, in window: NSWindow?, completion: @escaping ([URL]?) -> Void) -> FilePanelHandle? {
         requests.append(request)
         let handle = Handle()
         handles.append(handle)
-        if !hold {
+        if hold {
+            held.append(completion)
+        } else {
             let reply = self.reply
             DispatchQueue.main.async { completion(reply) }
         }
@@ -5191,12 +5226,23 @@ extension ChromiumSelfTest {
         try check(runtime.asksWhereToSaveDownloads, "Ask where to save did not reach the policy")
         func row(_ name: String) -> DownloadRecord? { controller.records.first { $0.url.hasSuffix("/\(name)") } }
 
+        // The panel stays open for a moment: nothing drops into the Library button until Save (owner report 2026-12-08).
+        let cueBefore = controller.startCue
+        panels.hold = true
         try check(engine.navigateNow(URL(string: "\(base)/download/rearc-asked.bin")!) == .rearcOK, "asked download rejected")
-        try await wait("save panel request", timeout: 20) { panels.requests.count == 1 }
+        try await wait("save panel request", timeout: 20) { panels.requests.count == 1 && panels.held.count == 1 }
         let request = panels.requests[0]
         try check(request.mode == .save && request.defaultPath.hasSuffix("rearc-asked.bin"), "save request \(request.mode) '\(request.defaultPath)'")
+        try await Task.sleep(nanoseconds: 400_000_000)
+        try check(controller.startCue == cueBefore,
+                  "a start cue (\(String(describing: controller.startCue))) came while the save panel was still open")
+        panels.hold = false
+        panels.held.removeFirst()(panels.reply)
         try await wait("asked download complete", timeout: 20) { row("rearc-asked.bin")?.state == .complete }
         let saved = try XUnwrap(row("rearc-asked.bin"))
+        let askedCue = try XUnwrap(controller.startCue)
+        try check(askedCue.id == saved.id && askedCue.fileName == target.lastPathComponent && askedCue.serial == (cueBefore?.serial ?? 0) + 1,
+                  "after Save the start cue is \(askedCue), the row \(saved.id) saved as '\(target.lastPathComponent)'")
         let size = (try? FileManager.default.attributesOfItem(atPath: target.path))?[.size] as? Int ?? -1
         try check(saved.targetPath == target.path && size == LoopbackFixtureServer.smallDownloadSize,
                   "saved to '\(saved.targetPath)' (\(size) bytes), chose '\(target.path)'")
@@ -5211,13 +5257,15 @@ extension ChromiumSelfTest {
             guard let record = row("rearc-declined.bin") else { return false }
             return record.state == .cancelled
         }
+        try check(controller.startCue == askedCue, "a cancelled save panel cued \(String(describing: controller.startCue))")
         if let declined = row("rearc-declined.bin") {
             controller.perform(.remove, on: declined.id)
             try await wait("declined row removed") { row("rearc-declined.bin") == nil }
         }
         try await wait("tab still on page A after the asked downloads", timeout: 5) { engine.currentURL?.path == "/a" }
         return "Ask where to save: save request '\((request.defaultPath as NSString).lastPathComponent)' saved to the chosen "
-            + "\(target.lastPathComponent) (\(size) B), panel cancel -> download cancelled"
+            + "\(target.lastPathComponent) (\(size) B), start cue only after Save and named for the chosen file, "
+            + "panel cancel -> download cancelled and no cue"
     }
 
     // MARK: Page context menu (ABI 1.21)
