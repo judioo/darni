@@ -372,7 +372,9 @@ class TwoLooksInARow(Lists):
                        and "__pycache__" not in path.parts and b"--twice" in path.read_bytes())
         self.assertEqual(named, ["release/prompt-window-watch.py", "release/screen-run-guard.sh"])
         release = (scripts / "release.sh").read_text()
-        self.assertIn('prompt_watch compare --before "$PROMPT_WATCH_LOOK" --keep --own-app "$APP" 2>&1', release)
+        # (Both of the run's bundles are its own since the verify copy: `own` holds the --own-app words.)
+        self.assertIn('prompt_watch compare --before "$PROMPT_WATCH_LOOK" --keep "${own[@]}" 2>&1', release)
+        self.assertIn('own=(--own-app "$APP")\n  [[ -z $VERIFY_APP ]] || own+=(--own-app "$VERIFY_APP")\n', release)
         # `compare` alone takes it: `run`, the two looks around a command, has no such option.
         source = fakes.WATCH.read_text()
         self.assertEqual(source.count('add_argument("--twice"'), 1)
