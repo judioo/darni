@@ -166,11 +166,13 @@ public final class SidebarStore {
     public var autoPiPPolicy = AutoPiPPolicyState()
     /// Clock for last-active stamps and archive times (tests inject a fixed date).
     @ObservationIgnored public var now: () -> Date = { Date() }
-    /// Whether a tab has a page open. Two rules ask, through `hasOpenPage`.
-    /// When the selected item closes, only an open pin or favorite can take
-    /// the selection: Arc goes to the empty state rather than load a saved pin
-    /// (ARC-RECORDING-2026-11-06). When a space comes back on screen, only an
-    /// open row can, a Today tab included (`restoredSelection`).
+    /// Whether a tab has a page open. Two rules ask, through `hasOpenPage`,
+    /// and neither loads a page. When the selected item closes or unloads,
+    /// only a row with a live page can take the selection, a Today tab
+    /// included: Arc goes to the empty state rather than load a saved pin
+    /// (ARC-RECORDING-2026-11-06), and closing a tab loaded the unloaded tab
+    /// below it (owner, 2026-12-14). When a space comes back on screen, only
+    /// an open row can too (`restoredSelection`).
     /// The shell answers from its engines; on its own the model counts all.
     @ObservationIgnored public var isTabOpen: (Tab.ID) -> Bool = { _ in true }
     var selectionBySpace: [Space.ID: UUID] {
@@ -2046,9 +2048,9 @@ public final class SidebarStore {
     }
 
     /// Whether a row can take the selection without loading a page: an open
-    /// tab, a split with an open pane, or an easel. A returning space asks
-    /// only this. A close asks it with two exceptions (`isOpenSuccessor`).
-    private func hasOpenPage(_ entry: SidebarEntry) -> Bool {
+    /// tab, a split with an open pane, or an easel. A returning space and a
+    /// close both ask this (`isOpenSuccessor`); so does a pin's unload.
+    func hasOpenPage(_ entry: SidebarEntry) -> Bool {
         switch entry {
         case .tab(let tab): return isTabOpen(tab.id)
         case .split(let split): return split.tabs.contains { isTabOpen($0.id) }
@@ -2278,7 +2280,8 @@ public final class SidebarStore {
     }
 
     /// The row that takes the selection from a closed or unloaded one: the
-    /// next open row from its position, else the previous, else none.
+    /// nearest row below with a live page, else the nearest above, else none
+    /// (the window is blank). A close never loads a page (owner, 2026-12-14).
     /// `entries` no longer holds the closed row; `index` is where it was.
     func closeSuccessor(in entries: [SidebarEntry], at index: Int) -> UUID? {
         let start = min(max(index, 0), entries.count)
@@ -2286,16 +2289,12 @@ public final class SidebarStore {
         return (after ?? entries[..<start].last(where: isOpenSuccessor))?.id
     }
 
+    /// A space's return asks the same (`restoredSelection`). Until 12-14 a
+    /// close also took a Today tab whose page was unloaded, and a split
+    /// whatever its panes: selecting either loaded it.
     private func isOpenSuccessor(_ entry: SidebarEntry) -> Bool {
         // A closed tab group's tabs are not on screen.
-        if isInClosedTabGroup(entry.id) { return false }
-        switch entry {
-        // The two ways a close differs from a space's return: it goes on to a
-        // Today tab whose page was unloaded, and to a split whatever its panes.
-        case .tab(let tab) where tab.kind == .today: return true
-        case .split, .folder, .tabGroup: return true
-        case .tab, .easel: return hasOpenPage(entry)
-        }
+        !isInClosedTabGroup(entry.id) && hasOpenPage(entry)
     }
 
     private func advanceSelection(by delta: Int) {

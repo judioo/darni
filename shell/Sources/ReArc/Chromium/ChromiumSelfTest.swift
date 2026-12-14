@@ -2158,6 +2158,7 @@ final class ChromiumSelfTest {
         try await prerenderChecks(model: model, store: store)
         try await taskManagerChecks(model: model, store: store, window: first)
         try await unloadShownTabChecks(model: model, store: store)
+        try await closeShownTabLoadsNoPageChecks(model: model, store: store)
         try await closedTabChecks(model: model, store: store, window: first)
         try await autoUnloadChecks(model: model, store: store, window: first)
         try await contentBlockingChecks(model: model, store: store)
@@ -8439,6 +8440,55 @@ extension ChromiumSelfTest {
             + "the window and the page was \(runtime.capabilities.tabDiscard ? "discarded in place" : "dropped"), the tab under it "
             + "got no engine, the other loaded tab kept its document off screen, the history says Task Manager, and choosing "
             + "the tab loaded it again")
+    }
+
+    /// ⌘W on the tab on screen loads no page (owner, 2026-12-14: closing a tab loaded the
+    /// tab below it, which the automatic unload had unloaded). From the top of Today: the
+    /// shown tab, a tab whose page was unloaded, a tab never loaded, a loaded tab. The close
+    /// selects the loaded tab; the unloaded tab stays unloaded, the tab never loaded gets
+    /// no engine, and the loaded tab keeps its document.
+    @MainActor
+    private func closeShownTabLoadsNoPageChecks(model: BrowserViewModel, store: SidebarStore) async throws {
+        let previous = store.selectedTab?.id
+        let (loaded, loadedEngine) = try openFixtureTab(model, store, title: "Close no load: loaded", path: "/search")
+        let cold = store.addTab(kind: .today, title: "Close no load: not loaded", url: URL(string: "\(serverBase)/a")!)
+        let (below, belowEngine) = try openFixtureTab(model, store, title: "Close no load: unloaded", path: "/a")
+        let (shown, shownEngine) = try openFixtureTab(model, store, title: "Close no load: shown", path: "/boost")
+        defer {
+            // Nothing asked: these pages have nothing unsaved.
+            for tab in [shown, below, cold, loaded] where store.tab(withID: tab.id) != nil { model.deleteTabNow(tab.id) }
+            if let previous { model.selectTab(previous) }
+        }
+        func engine(of tab: Tab) -> (any WebEngine)? { model.engineHost.engine(forTabID: tab.id, profileID: model.profileID(for: tab)) }
+        try await wait("the shown tab on screen and the other pages loaded", timeout: 20) {
+            shownEngine.attachmentID != nil && !shownEngine.isLoading && !belowEngine.isLoading && belowEngine.attachmentID == nil
+                && !loadedEngine.isLoading && loadedEngine.currentURL?.path == "/search" && loadedEngine.attachmentID == nil
+        }
+        try check(store.displayTabs().prefix(4).map(\.id) == [shown.id, below.id, cold.id, loaded.id] && engine(of: cold) == nil,
+                  "the step's tabs are not shown, loaded, not loaded, loaded from the top")
+        // As the automatic unload does it, off screen.
+        model.unloadTab(below.id, cause: .automatic)
+        try await wait("the tab below unloaded", timeout: 15) { model.isTabUnloaded(below.id) }
+        try check(store.selectedItemID == shown.id, "unloading the tab below moved the selection")
+        let documentBefore = runtime.documentIdentity(tab: loadedEngine.tabID)
+        let generationBefore = loadedEngine.contentGeneration
+
+        model.closeSelectedTab()
+        try await wait("the shown tab closed", timeout: 10) { store.tab(withID: shown.id) == nil }
+        try check(store.selectedItemID == loaded.id,
+                  "the close selected \(store.selectedTab?.title ?? "nothing"), not the nearest tab below with a live page")
+        // Longer than a load takes to start: a tab the old close rule selected would be loading by now.
+        try await Task.sleep(nanoseconds: 1_500_000_000)
+        try check(model.isTabUnloaded(below.id) && !store.isSelected(below.id, inSpace: store.activeSpaceID),
+                  "the unloaded tab below the closed one was loaded or selected")
+        try check(engine(of: cold) == nil, "an engine was made for the tab that was never loaded")
+        let documentAfter = runtime.documentIdentity(tab: loadedEngine.tabID)
+        let sameDocument = documentBefore.flatMap { before in documentAfter.map { $0.isSameDocument(as: before) } } ?? true
+        try check(loadedEngine.contentGeneration == generationBefore && sameDocument && !loadedEngine.isDiscarded,
+                  "the loaded tab's page was loaded again: generation \(generationBefore) -> \(loadedEngine.contentGeneration), "
+                    + "same document \(sameDocument)")
+        log("PASS ⌘W on the shown tab loads no page: the nearest tab below with a live page was selected, the unloaded tab "
+            + "below stayed unloaded, the tab never loaded got no engine, the selected tab kept its document")
     }
 
     /// H.264/AAC (media/001, security RC-811 AD-02): a clip the page records
