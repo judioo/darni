@@ -115,7 +115,8 @@ extension BrowserViewModel {
     /// the page was left loaded.
     ///
     /// `askingThePageIfRefused` (the automatic unload): a page the engine
-    /// still refuses after the retries is asked to close (`unloadThroughItsPage`).
+    /// still refuses after the retries is asked (`unloadAskingThePage`): to be
+    /// discarded, keeping its history, or on an engine without that, to close.
     /// False is still the answer here: the page answers later.
     ///
     /// A tab that is on screen again by the time of a retry keeps its page:
@@ -126,22 +127,14 @@ extension BrowserViewModel {
     @discardableResult
     func unloadEngine(_ engine: any WebEngine, tabID: Tab.ID, attempt: Int = 0, dropIfRefused: Bool = false,
                       askingThePageIfRefused: Bool = false, cause: TaskManagerTabEvent.Cause = .automatic) -> Bool {
-        let unloaded = { [weak self] () -> Bool in
-            self?.tabsSleptByHand.remove(tabID)
-            self?.tabWindowClosedAt[tabID] = nil
-            self?.taskManager.noteTabControl(.unloaded, sidebarID: tabID.uuidString, cause: cause)
-            return true
-        }
         guard let discarding = engine as? TabDiscarding else {
             dropEngineAsUnloaded(tabID, cause: cause)
             return true
         }
         switch discarding.discard() {
         case .discarded:
-            unloadedTabIDs.remove(tabID)
-            // The page is gone: the reader's answer for it is asked again when the tab loads.
-            reader.pageReloading(tabID: tabID)
-            return unloaded()
+            noteDiscarded(tabID, cause: cause)
+            return true
         case .refusedForNow where attempt < discardRetryDelays.count:
             DispatchQueue.main.asyncAfter(deadline: .now() + discardRetryDelays[attempt]) { [weak self, weak engine] in
                 guard let self, let engine, !self.isTabInAWindow(tabID),
@@ -158,7 +151,7 @@ extension BrowserViewModel {
                 dropEngineAsUnloaded(tabID, cause: cause)
                 return true
             }
-            if askingThePageIfRefused { unloadThroughItsPage(engine, tabID: tabID, cause: cause) }
+            if askingThePageIfRefused { unloadAskingThePage(engine, tabID: tabID, cause: cause) }
             return false
         case .unsupported:
             dropEngineAsUnloaded(tabID, cause: cause)
@@ -414,14 +407,70 @@ extension BrowserViewModel {
         tabLastShownWindow[id] = nil
     }
 
-    /// The automatic unload of a page the engine will not discard: the page
+    /// A discard went through: the tab is unloaded and keeps its back and
+    /// forward history; its page reloads when it is shown.
+    private func noteDiscarded(_ tabID: Tab.ID, cause: TaskManagerTabEvent.Cause) {
+        unloadedTabIDs.remove(tabID)
+        // The page is gone: the reader's answer for it is asked again when the tab loads.
+        reader.pageReloading(tabID: tabID)
+        tabsSleptByHand.remove(tabID)
+        tabWindowClosedAt[tabID] = nil
+        taskManager.noteTabControl(.unloaded, sidebarID: tabID.uuidString, cause: cause)
+    }
+
+    /// The automatic unload of a page the engine will not discard as it is (a
+    /// handler for leaving it). An engine that can ask the page first
+    /// (`TabDiscardAsking`, Chromium ABI 1.84) discards it in place after the
+    /// page agrees: the tab keeps its back and forward list, with each entry's
+    /// page state. A page with unsaved input, which would ask "Leave site?",
+    /// is answered Stay by the engine with nothing shown, stays loaded and is
+    /// not asked again until it has been shown (`tabsThatAskedToStay`). A tab
+    /// that changed meanwhile is left to the next check.
+    ///
+    /// Any other engine (an older Chromium, WebKit) asks the page to close
+    /// instead (`unloadThroughItsPage`), and the history goes. The same holds
+    /// on both paths: unsaved changes and Keep (`unloadHold`).
+    func unloadAskingThePage(_ engine: any WebEngine, tabID: Tab.ID, cause: TaskManagerTabEvent.Cause = .automatic) {
+        guard let asking = engine as? TabDiscardAsking, asking.canDiscardAskingPage else {
+            return unloadThroughItsPage(engine, tabID: tabID, cause: cause)
+        }
+        guard !tabsAskedToCloseForUnload.contains(tabID), let candidate = tabSleepCandidatesByTab()[tabID],
+              !candidate.isInUse, !candidate.isUnloaded, candidate.unloadHold == nil else { return }
+        tabsAskedToCloseForUnload.insert(tabID)
+        let asked = asking.discardAskingPage { [weak self, weak engine] outcome in
+            guard let self else { return }
+            self.tabsAskedToCloseForUnload.remove(tabID)
+            // The tab was closed meanwhile, or has another page by now: nothing of this one is left to settle.
+            guard let engine, let tab = self.store.tab(withID: tabID),
+                  self.engineHost.engine(forTabID: tabID, profileID: self.profileID(for: tab)) === engine else { return }
+            switch outcome {
+            case .discarded:
+                self.noteDiscarded(tabID, cause: cause)
+                self.tabSleepLog.write(TabFreezeJournal.discardedAfterAsking(tabID))
+            case .askedToStay:
+                self.tabsThatAskedToStay.insert(tabID)
+                self.tabSleepLog.write(TabFreezeJournal.askedToStay(tabID))
+            case .changed:
+                break
+            }
+        }
+        if asked {
+            tabSleepLog.write(TabFreezeJournal.askedToDiscard(tabID))
+        } else {
+            tabsAskedToCloseForUnload.remove(tabID)
+        }
+    }
+
+    /// The automatic unload of a page the engine will not discard, on an
+    /// engine that cannot ask it first (`unloadAskingThePage`): the page
     /// is asked to close, as ⌘W asks it (`PageClosing`), with nobody to
     /// answer. Its beforeunload runs. A page with unsaved input, which would
     /// ask "Leave site?", is answered Stay with nothing shown: it stays
     /// loaded and is not asked again until it has been shown
     /// (`tabsThatAskedToStay`). Any other page closes, its engine goes, and
     /// the tab stays in the sidebar unloaded: it loads its address when it is
-    /// chosen, with its page's back and forward list gone (a discard keeps it).
+    /// chosen, with its page's back and forward list gone (a discard keeps it:
+    /// the path of an engine with `TabDiscardAsking`).
     ///
     /// Asked only of a tab the checks would unload now: hidden, not in use,
     /// not loading. An engine that cannot ask its page leaves it loaded, as
