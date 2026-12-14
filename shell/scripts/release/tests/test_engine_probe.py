@@ -343,9 +343,20 @@ class RouteGuardTests(unittest.TestCase):
         self.assertEqual(stop.exception.code, 3)
 
     def test_the_probes_use_the_launchers_guard(self):
-        for name in ("check-closed-tab-process.py", "check-no-apps-folder.py", "check-autofill-server-egress.py"):
+        for name in ("check-closed-tab-process.py", "check-no-apps-folder.py"):
             text = (Path(PROBE).parent / name).read_text()
             self.assertIn("engine_probe.route_guard(NAME", text, name)
+            self.assertNotIn('"route", "-n", "get"', text, f"{name} asks route itself")
+        # The Autofill check's launch is check-search-preconnect-egress.py's too (security EG-04):
+        # the guard is asked in the name of the check that launches, the Autofill check's by default.
+        autofill = (Path(PROBE).parent / "check-autofill-server-egress.py").read_text()
+        self.assertIn("    engine_probe.route_guard(check, name)\n", autofill)
+        self.assertIn('drop_disabled=(), check=NAME, page="/form", read=None):', autofill)
+        self.assertLess(autofill.index("engine_probe.route_guard(check, name)"), autofill.index("subprocess.Popen("), "before the launch")
+        preconnect = (Path(PROBE).parent / "check-search-preconnect-egress.py").read_text()
+        self.assertIn("check=NAME, page=PAGE_PATH, read=analyse)", preconnect)
+        self.assertNotIn("Popen", preconnect, "its launch is the Autofill check's run, guard and all")
+        for name, text in (("check-autofill-server-egress.py", autofill), ("check-search-preconnect-egress.py", preconnect)):
             self.assertNotIn('"route", "-n", "get"', text, f"{name} asks route itself")
         aim = (Path(PROBE).parent / "check-aim-eligibility-egress.sh").read_text()
         self.assertIn('"$ENGINE_PROBE" route-guard --name check-aim-eligibility-egress', aim)

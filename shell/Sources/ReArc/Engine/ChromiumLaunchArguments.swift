@@ -177,6 +177,23 @@ enum ChromiumLaunchArguments {
     ///   recognised. Nothing on disk changes; an older build asks again.
     ///   Checks: `scripts/check-autofill-server-egress.py` (headless) and
     ///   `engine/tests/run_c_abi.py autofill_local` (the bridge's own tabs, with the fill).
+    /// - `PreconnectToSearch` (on by default in Chromium, and named by the testing config's
+    ///   `PreconnectToSearchDesktop` study, which only sets its two parameters; security EG-04,
+    ///   ruled 2026-12-14 in security/PRE-drm-widevine.md, for the next nightly). With it,
+    ///   Chromium's `SearchEnginePreconnector` opens a connection to the default search engine's
+    ///   origin (`https://www.google.com` on a new profile) about 5 s after each profile starts,
+    ///   and again whenever that connection closes while Darni is in use: a TLS or QUIC
+    ///   connection with credentials allowed and no HTTP request, traffic annotation
+    ///   `search_engine_preconnect`. It told the chosen search engine, from each Mac's address,
+    ///   when Darni started and that it was in use, before the person searched; every release
+    ///   before this entry did it. It is the class of `Prewarm` above. The one feature gates it:
+    ///   `SearchEnginePreconnector::PreconnectDSE` returns before it reads anything, and the
+    ///   refresh of the search engine's device-bound sessions that rides on it
+    ///   (`DeviceBoundSessionsDsePrewarmer`, on for the Mac in the testing config) is made only
+    ///   after that gate, in the mode the testing config leaves it in. Off, the first connection
+    ///   to the search engine is the one a search makes. Nothing on disk changes; an older build
+    ///   connects again. Check: `scripts/check-search-preconnect-egress.py` (headless, with a
+    ///   control that leaves the feature on).
     /// - The engine's AI features, `noAIEngineFeatureNames` (security NA-01).
     static let disabledEngineFeatureNames: [String] = ["SafeBrowsingLocalListsUseSBv5", "LazyBrowserInterfaceBroker", "PreemptiveSodaDownload",
                                                        "RemoveOldDownloadsFromHistory", "TriggerNetworkDataMigration",
@@ -194,7 +211,8 @@ enum ChromiumLaunchArguments {
                                                        "SiteTokenProviderEnabled",
                                                        "PrivateInsightsFeature", "PrivateInsightsUploadTaskPipeline",
                                                        "PrivateInsightsStorageAccess",
-                                                       "AutofillServerCommunication"]
+                                                       "AutofillServerCommunication",
+                                                       "PreconnectToSearch"]
         + noAIEngineFeatureNames
     /// Darni ships no AI, so every launch, shipped or not, turns off the engine's AI features:
     /// the list and the ruling are security's, `security/NA-01-no-ai-engine-features.md`
