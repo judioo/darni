@@ -35,7 +35,8 @@ struct LocalPasskeysSettingsGroup: View {
 
 /// The list, and the confirmation that takes its place while one passkey is
 /// asked about. Text the site chose (the account) is always a line of its
-/// own, cleaned and cut (`LocalPasskey.accountLine`).
+/// own, cleaned and cut (`LocalPasskey.accountLine`). Its buttons are Darni's
+/// sheet buttons (`DarniSheetButtons`).
 struct LocalPasskeysSheet: View {
     let passkeys: LocalPasskeysModel
     let profileName: String
@@ -64,6 +65,7 @@ struct LocalPasskeysSheet: View {
         }
         .padding(18)
         .frame(width: Self.width)
+        .darniSheetChrome()
         .onAppear { passkeys.refresh() }
         // Escape closes the confirmation first, and never deletes.
         .onExitCommand {
@@ -142,9 +144,7 @@ struct LocalPasskeysSheet: View {
             } else if passkeys.phase == .loaded, !passkeys.passkeys.isEmpty {
                 Text(LocalPasskeyText.count(passkeys.passkeys.count)).font(.callout).foregroundStyle(.secondary)
             }
-            Spacer()
-            Button("Done") { dismiss() }
-                .keyboardShortcut(.defaultAction)
+            DarniSheetButtons(primary: DarniSheetButton("Done") { dismiss() })
         }
     }
 
@@ -166,14 +166,11 @@ struct LocalPasskeysSheet: View {
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
             .settingsBox()
-            HStack {
+            // Cancel is the filled button and Return's; Delete takes a click of its own.
+            DarniSheetButtons(cancel: DarniSheetButton(LocalPasskeyText.cancelButton, isEnabled: !passkeys.isDeleting) { passkeys.cancelDelete() },
+                              primary: DarniSheetButton(LocalPasskeyText.deleteButton, isEnabled: !passkeys.isDeleting) { passkeys.confirmDelete() },
+                              cancelIsDefault: true) {
                 if passkeys.isDeleting { ProgressView().controlSize(.small) }
-                Spacer()
-                Button(LocalPasskeyText.cancelButton) { passkeys.cancelDelete() }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(passkeys.isDeleting)
-                Button(LocalPasskeyText.deleteButton, role: .destructive) { passkeys.confirmDelete() }
-                    .disabled(passkeys.isDeleting)
             }
         }
     }

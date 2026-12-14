@@ -60,13 +60,10 @@ struct DarniConfirm: View {
                         .toggleStyle(PromptCheckboxStyle())
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                HStack(spacing: 8) {
-                    Spacer()
-                    Button(cancelTitle) { answer(cancel) }
-                        .buttonStyle(PromptButtonStyle(prominent: cancelIsDefault, large: true))
-                    Button(action) { answer(confirm) }
-                        .buttonStyle(PromptButtonStyle(prominent: !cancelIsDefault, large: true))
-                }
+                // The keys are the key view's (`DarniConfirmKeys`), so the row carries none.
+                DarniSheetButtons(cancel: DarniSheetButton(cancelTitle) { answer(cancel) },
+                                  primary: DarniSheetButton(action) { answer(confirm) },
+                                  cancelIsDefault: cancelIsDefault, keys: false)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }

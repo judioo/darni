@@ -146,8 +146,10 @@ private struct AssistantRow: View {
     }
 }
 
-/// Add Your Own…: name, keyword and an https address with one %s.
-private struct AddAssistantSheet: View {
+/// Add Your Own…: name, keyword and an https address with one %s. Cancel and
+/// Add are Darni's sheet buttons (`DarniSheetButtons`): Escape cancels and
+/// Return adds.
+struct AddAssistantSheet: View {
     /// The problem to show, or nil once added.
     let add: (String, String, String) -> String?
     @Environment(\.dismiss) private var dismiss
@@ -168,22 +170,22 @@ private struct AddAssistantSheet: View {
                 TextField("Address", text: $template, prompt: Text("https://example.com/?q=%s"))
             }
             .formStyle(.columns)
+            // Return in a field is the sheet's answer (the row gives Return to a field that has the keyboard).
+            .onSubmit(addAssistant)
             if let problem {
                 Text(problem).font(.callout).foregroundStyle(.red)
             }
-            HStack {
-                Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Add") {
-                    problem = add(name, keyword, template)
-                    if problem == nil { dismiss() }
-                }
-                .keyboardShortcut(.defaultAction)
-            }
+            DarniSheetButtons(cancel: DarniSheetButton("Cancel") { dismiss() }, primary: DarniSheetButton("Add", action: addAssistant))
         }
         .padding(20)
         .frame(width: 420)
-        .buttonStyle(.automatic)
+        .darniSheetChrome()
+        .onExitCommand { dismiss() }
+    }
+
+    private func addAssistant() {
+        problem = add(name, keyword, template)
+        if problem == nil { dismiss() }
     }
 }
 

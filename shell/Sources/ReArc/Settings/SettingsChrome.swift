@@ -62,11 +62,13 @@ struct SettingsPopUp<Value: Hashable>: View {
     @Binding var selection: Value
     let options: [(value: Value, title: String)]
     var unavailable: Set<Value> = []
+    /// Rows after the choices, under a line (`DarniPopUpButton.more`).
+    var more: [DarniMenuItem] = []
     var minWidth: CGFloat = 110
 
     var body: some View {
         // Darni's own menu under Darni's own button: never a stock pop-up.
-        DarniPopUpButton(label: label, selection: $selection, options: options, unavailable: unavailable) {
+        DarniPopUpButton(label: label, selection: $selection, options: options, unavailable: unavailable, more: more) {
             HStack(spacing: 8) {
                 Text(options.first { $0.value == selection }?.title ?? "——").font(.system(size: 13))
                 Spacer(minLength: 0)

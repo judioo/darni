@@ -118,6 +118,7 @@ final class ExtensionReinstallSession {
 }
 
 /// Opened only when the user asks for details from the toast or command bar.
+/// Its buttons are Darni's sheet buttons (`DarniSheetButtons`); Return is Done.
 struct ExtensionReinstallView: View {
     @Bindable var session: ExtensionReinstallSession
 
@@ -136,6 +137,7 @@ struct ExtensionReinstallView: View {
                             }
                             Spacer()
                             Button("Open in Web Store") { session.openStore(item) }
+                                .buttonStyle(.darniSheet)
                         }
                     }
                     ForEach(session.unavailable, id: \.key) { item in
@@ -147,9 +149,10 @@ struct ExtensionReinstallView: View {
                     }
                 }.padding(2)
             }.frame(maxHeight: 320)
-            HStack { Spacer(); Button("Done") { session.postpone() }.keyboardShortcut(.defaultAction) }
+            DarniSheetButtons(primary: DarniSheetButton("Done") { session.postpone() })
         }
         .padding(24)
         .frame(width: 520)
+        .darniSheetChrome()
     }
 }
