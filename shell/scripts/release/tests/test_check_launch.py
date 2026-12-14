@@ -5,6 +5,8 @@ import subprocess
 import tempfile
 import unittest
 
+import window_fakes
+
 SCRIPT = Path(__file__).resolve().parents[2] / "check-launch.sh"
 
 # `open -n -W --env K=V -a APP --stderr LOG --stdout LOG [URL] --args ...`, run in the foreground.
@@ -66,7 +68,9 @@ class CheckLaunchTests(unittest.TestCase):
         self.crashpad = root / "Crashpad"
         self.env = dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}", TMPDIR=str(tmp),
                         REARC_CRASH_REPORTS=str(self.reports), REARC_TEST_REPORTS=str(self.reports),
-                        REARC_CRASHPAD_DIRS=str(self.crashpad))
+                        REARC_CRASHPAD_DIRS=str(self.crashpad),
+                        # A first look at the windows, as release.sh has taken one (security PT-01).
+                        DARNI_PROMPT_WATCH=window_fakes.first_look(root / "prompt-look.json"))
 
     def tearDown(self):
         self.temp.cleanup()

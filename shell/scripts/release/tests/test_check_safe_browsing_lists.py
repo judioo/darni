@@ -5,6 +5,8 @@ import subprocess
 import tempfile
 import unittest
 
+import window_fakes
+
 SCRIPT = Path(__file__).resolve().parents[1] / "check-safe-browsing-lists.sh"
 
 # Stands in for `open -n -g --env K=V --stdout F --stderr F -a APP --args ...`: runs the
@@ -66,7 +68,9 @@ class CheckSafeBrowsingTests(unittest.TestCase):
         log.touch()
         tmp = root / "tmp"
         tmp.mkdir()
+        # DARNI_PROMPT_WATCH: a first look at the windows, as release.sh has taken one (security PT-01).
         env = dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}", TEST_LOG=str(log), TMPDIR=str(tmp),
+                   DARNI_PROMPT_WATCH=window_fakes.first_look(root / "prompt-look.json"),
                    REARC_SB_TIMEOUT=timeout, REARC_SB_POLL="1", REARC_SB_LAUNCH_WAIT="5", **stub)
         result = subprocess.run(["bash", SCRIPT, str(app)], capture_output=True, text=True, env=env, timeout=120)
         return result, log.read_text().splitlines(), tmp

@@ -5,6 +5,8 @@ import subprocess
 import tempfile
 import unittest
 
+import window_fakes
+
 SCRIPT = Path(__file__).resolve().parents[1] / "check-upgrade.sh"
 PLIST = """<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -27,7 +29,9 @@ class CheckUpgradeTests(unittest.TestCase):
             (tools / name).chmod(0o755)
         (self.root / "tmp").mkdir()
         self.env = dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}", TEST_LOG=str(self.log),
-                        TMPDIR=str(self.root / "tmp"), REARC_UPGRADE_SIGN=str(tools / "sign"), REARC_UPGRADE_SETTLE_SECONDS="0")
+                        TMPDIR=str(self.root / "tmp"), REARC_UPGRADE_SIGN=str(tools / "sign"), REARC_UPGRADE_SETTLE_SECONDS="0",
+                        # A first look at the windows, as release.sh has taken one (security PT-01).
+                        DARNI_PROMPT_WATCH=window_fakes.first_look(self.root / "prompt-look.json"))
 
     def tearDown(self):
         self.temp.cleanup()

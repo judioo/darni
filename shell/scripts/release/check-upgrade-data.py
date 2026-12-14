@@ -36,6 +36,16 @@ import urllib.parse
 PORT = int(os.environ.get("REARC_UPGRADE_DATA_PORT", "18765"))
 STORES = ("ls", "idb", "ck", "cache")
 BUNDLES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "upgrade-bundles.sh")
+PROMPT_WATCH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "prompt-window-watch.py")
+
+
+def under_prompt_watch():
+    """The apps run between two looks at this Mac's windows (security PT-01): release.sh's own
+    (DARNI_PROMPT_WATCH names it) or, run by itself, this check again under the watch, whose
+    status is 77 when a prompt window appeared. Does not return when it starts the watch."""
+    if os.environ.get("DARNI_PROMPT_WATCH"):
+        return
+    os.execv(sys.executable, [sys.executable, "-I", PROMPT_WATCH, "run", "--", sys.executable, *sys.argv])
 # Beside the data in a --keep directory: the label the chain stored last.
 LABEL_FILE = ".rearc-upgrade-data-label"
 PAGE = b"""<!doctype html><meta charset="utf-8"><title>ReArc upgrade probe</title><script>
@@ -157,6 +167,7 @@ def main():
     for app in apps:
         if not os.access(os.path.join(app, "Contents", "MacOS", "ReArc"), os.X_OK):
             sys.exit(f"check-upgrade-data: no app bundle (Contents/MacOS/ReArc) at {app}")
+    under_prompt_watch()
     if subprocess.run([BUNDLES, "new", apps[-1]]).returncode != 0:
         sys.exit("check-upgrade-data: the new build must be the bundle release.sh is verifying")
     # The path a process runs under (pids() matches on it): /var is a link to /private/var.

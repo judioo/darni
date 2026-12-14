@@ -77,7 +77,8 @@ PRIVATE_RETURN_LOOP=1
 SCREEN_CHECK=""
 LAUNCH_RETRIED=0
 QA=0
-die() { echo "release: $*" >&2; exit 1; }
+PROMPT_WATCH_LOOK=""
+die() { echo "release: $*" >&2; [[ -z $PROMPT_WATCH_LOOK ]] || rm -f "$PROMPT_WATCH_LOOK"; exit 1; }
 # --screen-check: the step named in $1 starts only when the check passes (status 76 otherwise).
 screen_check() {
   [[ -n $SCREEN_CHECK ]] || return 0
@@ -85,6 +86,7 @@ screen_check() {
   "$SCREEN_CHECK" "$1" || status=$?
   [[ $status == 0 ]] && return 0
   echo "release: the screen check refused the $1 (status $status); nothing was started" >&2
+  [[ -z $PROMPT_WATCH_LOOK ]] || rm -f "$PROMPT_WATCH_LOOK"
   exit 76
 }
 while [[ $# -gt 0 ]]; do
@@ -309,6 +311,56 @@ owner_watch_end() {
   return "$status"
 }
 owner_watch_failed() { die "the person's data folder changed during the $1, or the copy did not quit (log $DIST/owner-data-watch.log)"; }
+# This Mac's windows are looked at before the first start of the copy and after each group of
+# starts (security PT-01): the copy has the bundle identifier of the person's own Darni, so a
+# privacy prompt or a Little Snitch alert it raises asks about their app. The checks before this
+# one did not see the window of macOS's Local Network prompt. A new prompt window stops the run
+# and is named; nothing here answers, closes or pictures a window
+# (scripts/release/prompt-window-watch.py).
+prompt_watch() { python3 -I "$LIVE_SHELL/scripts/release/prompt-window-watch.py" "$@"; }
+# prompt_watch_begin WHAT: the first look, once, before anything of the copy runs. Every script
+# this run starts finds it in DARNI_PROMPT_WATCH; qa_start_guard starts no copy without it.
+prompt_watch_begin() {
+  [[ -z $PROMPT_WATCH_LOOK ]] || return 0
+  local look status
+  look="$(mktemp "${TMPDIR:-/tmp}/rearc-prompt-watch.XXXXXX")"
+  set +e
+  prompt_watch snapshot --out "$look" 2>&1 | sed "s/^/[$1] /" | tee -a "$DIST/prompt-window-watch.log"
+  status=${PIPESTATUS[0]}
+  set -e
+  if [[ $status != 0 ]]; then
+    rm -f "$look"
+    die "this Mac's windows could not be looked at before the $1 (status $status, log $DIST/prompt-window-watch.log); nothing was started"
+  fi
+  PROMPT_WATCH_LOOK="$look"
+  export DARNI_PROMPT_WATCH="$look"
+}
+# prompt_watch_check WHAT: a later look, after a group of starts; its status is the watch's (77:
+# a new prompt window). The copy's own windows are no prompt (--own-app); a prompt owner's are.
+prompt_watch_check() {
+  local status
+  set +e
+  prompt_watch compare --before "$PROMPT_WATCH_LOOK" --keep --own-app "$APP" 2>&1 | sed "s/^/[$1] /" | tee -a "$DIST/prompt-window-watch.log"
+  status=${PIPESTATUS[0]}
+  set -e
+  return "$status"
+}
+prompt_watch_failed() { die "a prompt window appeared during the $1, or the windows could not be looked at (named above, log $DIST/prompt-window-watch.log); answer none of them: tell the owner (security PT-01, QD-05)"; }
+# die_after_look WHAT MESSAGE: a check that started the copy failed. The windows are looked at
+# first, so a prompt that caused it is named.
+die_after_look() { prompt_watch_check "$1" || prompt_watch_failed "$1"; die "$2"; }
+# The last look is done: the first is removed, and nothing after this starts the copy.
+prompt_watch_end() {
+  [[ -n $PROMPT_WATCH_LOOK ]] || return 0
+  rm -f "$PROMPT_WATCH_LOOK"
+  PROMPT_WATCH_LOOK=""
+  unset DARNI_PROMPT_WATCH
+}
+# A run that will start the copy must be able to look at the windows: said now, before the build,
+# and not after it. The look that counts is taken just before the first start.
+if [[ $VERIFY == 1 || $QA == 1 || $DMG == 1 ]]; then
+  prompt_watch list || die "this Mac's windows cannot be looked at (scripts/release/prompt-window-watch.py, security PT-01); nothing was built"
+fi
 heavy_job_begin release
 START=$SECONDS
 REARC_ICLOUD_CONTAINER="" "$SHELL_DIR/scripts/bundle-chromium.sh" --release --engine-out "$OUT" --dist "$DIST"
@@ -377,6 +429,7 @@ if [[ $QA == 1 && $VERIFY == 0 ]]; then
   # Output to a file, never a pipe (security AG-02).
   start=(env REARC_RELEASE_VERIFICATION=1 timeout 60 "$APP/Contents/MacOS/ReArc" --rearc-launch-probe="$PROBE_DIR/result"
          --user-data-dir="$PROBE_DIR/profile")
+  prompt_watch_begin "qa launch probe"
   qa_start_guard "${start[@]}" || die "the --qa launch probe was not started"
   owner_watch_begin "qa launch probe"
   "${start[@]}" >"$DIST/qa-launch-probe.log" 2>&1 || probe_status=$?
@@ -389,6 +442,7 @@ if [[ $QA == 1 && $VERIFY == 0 ]]; then
   for _ in 1 2 3 4 5; do rm -rf "$PROBE_DIR" 2>/dev/null && break; sleep 1; done
   [[ ! -e $PROBE_DIR ]] || echo "==> NOTE: could not remove the probe folder $PROBE_DIR" >&2
   owner_watch_end "qa launch probe" || owner_watch_failed "qa launch probe"
+  prompt_watch_check "qa launch probe" || prompt_watch_failed "qa launch probe"
   [[ $probe_status == 0 && $probe_result == *"ready=1"* ]] \
     || die "the --qa bundle does not start (status $probe_status, result '${probe_result}', log $DIST/qa-launch-probe.log); check REARC_ICLOUD_ENVIRONMENT against the profile"
   echo "==> --qa bundle starts (launch probe passed)"
@@ -412,6 +466,7 @@ if [[ $VERIFY == 1 ]]; then
   }
   : >"$DIST/check-launch.log"
   screen_check "launch check"
+  prompt_watch_begin "launch check"
   owner_watch_begin "launch check"
   launch_status=0
   launch_check || launch_status=$?
@@ -424,6 +479,9 @@ if [[ $VERIFY == 1 ]]; then
   fi
   owner_status=0
   owner_watch_end "launch check" || owner_status=$?
+  # The windows, once the probes have gone and before the launch check's own result: a prompt
+  # is the likelier cause of a probe that failed, and the owner must hear of it.
+  prompt_watch_check "launch check" || prompt_watch_failed "launch check"
   [[ $launch_status == 0 ]] || die "launch check failed (log $DIST/check-launch.log)"
   [[ $owner_status == 0 ]] || owner_watch_failed "launch check"
   LOG="$DIST/selftest-release.log"
@@ -460,7 +518,7 @@ if [[ $VERIFY == 1 ]]; then
     sample "$pid" 5 -file "$DIST/selftest-stall-sample.txt" >/dev/null 2>&1 || true
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
-    die "self-test still running after ${SELFTEST_TIMEOUT}s (Keychain prompt?); sample in $DIST/selftest-stall-sample.txt"
+    die_after_look "self-test" "self-test still running after ${SELFTEST_TIMEOUT}s (no new prompt window was found); sample in $DIST/selftest-stall-sample.txt"
   fi
   set +e; wait "$pid"; status=$?; set -e
   echo "exit status: $status (${SECONDS}s total, $((SECONDS - t0))s self-test)" >>"$LOG"
@@ -468,8 +526,13 @@ if [[ $VERIFY == 1 ]]; then
   # whatever the self-test's own result, which is judged first below.
   owner_status=0
   owner_watch_end "self-test" || owner_status=$?
+  prompt_status=0
+  prompt_watch_check "self-test" || prompt_status=$?
   rm -rf "$RUN_DIR/fixture"
   grep -E "^\[selftest|SELFTEST|ABI-GAP" "$LOG" | tail -n 20 || true
+  # A prompt window is judged before the self-test's own result: it explains a step that was
+  # refused or stalled, and it is the owner's to answer.
+  [[ $prompt_status == 0 ]] || prompt_watch_failed "self-test"
   # --private-return-loop: the count the self-test printed, said whatever the run's result. A run
   # that printed none did not reach the step, and a run that passed without the whole count did
   # not run the loop it was asked for (a bundle that does not know the flag).
@@ -494,8 +557,10 @@ if [[ $DMG == 1 ]]; then
   if [[ $ALLOW_NO_SAFE_BROWSING == 1 ]]; then
     echo "==> WARNING: --allow-no-safe-browsing: Safe Browsing list downloads were NOT checked" >&2
   else
+    prompt_watch_begin "Safe Browsing lists check"
     "$SHELL_DIR/scripts/release/check-safe-browsing-lists.sh" "$APP" 2>&1 | tee "$DIST/check-safe-browsing-lists.log" \
-      || die "Safe Browsing stored no phishing and malware lists (log $DIST/check-safe-browsing-lists.log); pass --allow-no-safe-browsing only for a build that is not distributed"
+      || die_after_look "Safe Browsing lists check" "Safe Browsing stored no phishing and malware lists (log $DIST/check-safe-browsing-lists.log); pass --allow-no-safe-browsing only for a build that is not distributed"
+    prompt_watch_check "Safe Browsing lists check" || prompt_watch_failed "Safe Browsing lists check"
   fi
 fi
 
@@ -509,11 +574,12 @@ if [[ $DMG == 1 ]]; then
       || die "a DMG needs --previous-app PATH (the app of the release now on the feed, ReArc.app or Darni.app) for the upgrade check, or --allow-no-upgrade-check for a build that is not distributed"
     # REARC_UPGRADE_PROFILES: extra saved data directories of older builds, colon-separated.
     IFS=: read -r -a upgrade_profiles <<<"${REARC_UPGRADE_PROFILES:-}"
+    prompt_watch_begin "upgrade check"
     "$SHELL_DIR/scripts/release/check-upgrade.sh" "$APP" "$PREVIOUS_APP" ${upgrade_profiles[@]+"${upgrade_profiles[@]}"} 2>&1 \
-      | tee "$DIST/check-upgrade.log" || die "the upgrade check failed (log $DIST/check-upgrade.log)"
+      | tee "$DIST/check-upgrade.log" || die_after_look "upgrade check" "the upgrade check failed (log $DIST/check-upgrade.log)"
     # Opening is not enough: 605 opened every older profile and read its site data as empty.
     "$SHELL_DIR/scripts/release/check-upgrade-data.py" "$PREVIOUS_APP" "$APP" 2>&1 \
-      | tee "$DIST/check-upgrade-data.log" || die "stored site data did not survive the upgrade (log $DIST/check-upgrade-data.log)"
+      | tee "$DIST/check-upgrade-data.log" || die_after_look "upgrade check" "stored site data did not survive the upgrade (log $DIST/check-upgrade-data.log)"
     # REARC_UPGRADE_DATA_PROFILES: data directories saved with check-upgrade-data.py --keep
     # (for example a chain that ran 605), colon-separated; this build must read back what each
     # chain stored last.
@@ -522,10 +588,13 @@ if [[ $DMG == 1 ]]; then
     for profile in ${data_profiles[@]+"${data_profiles[@]}"}; do
       n=$((n + 1))
       "$SHELL_DIR/scripts/release/check-upgrade-data.py" --profile "$profile" "$APP" 2>&1 \
-        | tee "$DIST/check-upgrade-data-$n.log" || die "stored site data in $profile did not survive the upgrade (log $DIST/check-upgrade-data-$n.log)"
+        | tee "$DIST/check-upgrade-data-$n.log" || die_after_look "upgrade check" "stored site data in $profile did not survive the upgrade (log $DIST/check-upgrade-data-$n.log)"
     done
+    prompt_watch_check "upgrade check" || prompt_watch_failed "upgrade check"
   fi
 fi
+# The last start of the copy is behind: no look is owed any more.
+prompt_watch_end
 heavy_job_end
 
 # 5d. The shipped bundle: without the verification key, signed again (Info.plist is sealed by

@@ -253,6 +253,11 @@ PY
       # A data directory with a sidebar is an existing install: no first-run onboarding.
       [[ -f "$WORK/data/sidebar.json" ]] || echo '{"version":1,"spaces":[],"profiles":[]}' >"$WORK/data/sidebar.json"
     fi
+    # A first look at this Mac's windows before the copy starts; `verify` takes the last, and a
+    # prompt window that appeared in between fails it (security PT-01). Read-only.
+    rm -f "$WORK/prompt-window-look.json"
+    python3 -I "$HERE/prompt-window-watch.py" snapshot --out "$WORK/prompt-window-look.json" \
+      || die "this Mac's windows could not be looked at before the start (scripts/release/prompt-window-watch.py); nothing was started"
     note "opening build $(key "$app" CFBundleVersion) at $app in the background; it expects build $EXPECT_BUILD from the feed"
     open -n -g "$app"
     ;;
@@ -296,6 +301,11 @@ PY
     if security find-generic-password -s "Darni Safe Storage" >/dev/null 2>&1; then fail "a \"Darni Safe Storage\" Keychain item exists: the engine made a new key"; fi
     security find-generic-password -s "ReArc Safe Storage" -a ReArc >/dev/null 2>&1 || fail "no \"ReArc Safe Storage\" Keychain item"
     [[ ! -e "$HOME/Library/Application Support/Darni" ]] || fail "$HOME/Library/Application Support/Darni exists: the data folder must stay Application Support/ReArc"
+    # The windows since `launch`'s first look: a prompt the copy raised is named and never answered
+    # (security PT-01, QD-05). The look is kept, so verify can be run again.
+    [[ -f "$WORK/prompt-window-look.json" ]] || fail "no first look at this Mac's windows from launch ($WORK/prompt-window-look.json): a prompt could not be told from one already there"
+    [[ ! -f "$WORK/prompt-window-look.json" ]] || python3 -I "$HERE/prompt-window-watch.py" compare --before "$WORK/prompt-window-look.json" --keep \
+      || fail "a prompt window appeared since launch, or the windows could not be looked at; answer none (lines above)"
     [[ $failed == 0 ]] || { echo "check-rename-update: FAIL ($app)" >&2; exit 1; }
     note "PASS: $INSTALLED_AS is build $EXPECT_BUILD, named Darni, id com.rearc.browser, same path, Keychain item and data kept"
     ;;

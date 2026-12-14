@@ -25,6 +25,10 @@ die() { echo "check-safe-browsing-lists: $*" >&2; exit 1; }
 APP="$(cd "$1" && pwd)"
 EXE="$APP/Contents/MacOS/ReArc"
 [[ -x $EXE ]] || die "no executable at $EXE"
+# The copy runs between two looks at this Mac's windows (security PT-01): release.sh's own, or,
+# run by itself, this script again under the watch (status 77 when a prompt window appeared).
+source "$(cd "$(dirname "$0")" && pwd)/qa-start-guard.sh"
+qa_under_prompt_watch "$0" "$@"
 # A shipped release bundle ignores REARC_DATA_DIR, --user-data-dir and the verification modes
 # (RC-0.1.0-602 T-04): launched here it would open the person's own profile. Only the bundle
 # scripts/release.sh is verifying (ReArcReleaseVerification in its signed Info.plist) takes them.
