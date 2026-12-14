@@ -110,6 +110,11 @@ final class SelfTestOwnerDataWatch {
     static let digestLimit: Int64 = 256 * 1024 * 1024
     /// The engine profile's folder: never looked into, whatever it is.
     static let engineFolderName = ShellDataLocation.defaultEngineFolder.lastPathComponent
+    /// The folder that is watched: the person's own, named outright. Never "this copy's default
+    /// folder" (`ShellDataLocation.defaultRoot`), which in a verify copy is the copy's own: the
+    /// watch would have moved there without a word and the person's folder would have gone
+    /// unwatched (the same slip as the defaults watch, security/PRE-verify-bundle-identifier.md, 8).
+    static var personsFolder: URL { ShellDataLocation.personRoot }
     /// The engine's own link in its profile folder, to "<host>-<pid>" of the process that holds it.
     static let profileLockName = "SingletonLock"
     /// The files a running Darni saves by itself while another app's windows come and go.
@@ -137,7 +142,7 @@ final class SelfTestOwnerDataWatch {
     /// Takes the folder as it is now, and which process holds the person's engine profile
     /// (`owner`), whether that is the person's own app (`personsApp`: why not, or nil) and the
     /// time (`clock`); tests give their own.
-    init(folder: URL = ShellDataLocation.defaultRoot, owner: @escaping (URL) -> OwnerProcess? = { SelfTestOwnerDataWatch.ownerProcess(of: $0) },
+    init(folder: URL = SelfTestOwnerDataWatch.personsFolder, owner: @escaping (URL) -> OwnerProcess? = { SelfTestOwnerDataWatch.ownerProcess(of: $0) },
          personsApp: @escaping (OwnerProcess?) -> String? = { SelfTestOwnerDataWatch.whyNotThePersonsApp($0) },
          clock: @escaping () -> Date = { Date() }) {
         self.folder = folder
@@ -156,7 +161,7 @@ final class SelfTestOwnerDataWatch {
     /// Why this launch must not run at all: its data root is the person's folder, or inside it.
     /// Nil for a launch on a folder of its own.
     static func rootProblem(root: URL = ShellDataLocation.root, place: ShellDataLocation.Place = ShellDataLocation.place,
-                            personRoot: URL = ShellDataLocation.defaultRoot) -> String? {
+                            personRoot: URL = SelfTestOwnerDataWatch.personsFolder) -> String? {
         let own = SelfTestDiskScan.canonicalPath(root)
         let person = SelfTestDiskScan.canonicalPath(personRoot)
         if place == .person || own == person || own.hasPrefix(person.hasSuffix("/") ? person : person + "/") {
@@ -173,6 +178,7 @@ final class SelfTestOwnerDataWatch {
         case .person: why = "the person's own"
         case .given: why = "\(ShellDataLocation.environmentKey)"
         case .throwaway(let reason): why = "made for \(reason.rawValue)"
+        case .verifyCopy: why = "a verify copy's own default folder"
         }
         return "\(root.path) (\(why)); the person's folder is not this launch's"
     }

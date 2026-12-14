@@ -322,4 +322,26 @@ final class SelfTestOwnerDataWatchTests: XCTestCase {
         // This test process's own root is one a self-test could run on.
         XCTAssertNil(Watch.rootProblem())
     }
+
+    /// The folder watched is the person's, named outright: `~/Library/Application Support/ReArc`.
+    /// In a verify copy "this copy's default folder" is the copy's own, and a watch on that would
+    /// leave the person's unwatched without a word (security/PRE-verify-bundle-identifier.md, 8).
+    func testTheFolderWatchedIsThePersonsInEveryCopy() throws {
+        XCTAssertEqual(Watch.personsFolder, ShellDataLocation.personRoot)
+        XCTAssertEqual(Watch.personsFolder.lastPathComponent, "ReArc")
+        let support = URL(fileURLWithPath: "/Users/someone/Library/Application Support", isDirectory: true)
+        let verifyDefault = ShellDataLocation.defaultRoot(bundleIdentifier: BundleIdentity.verifyIdentifier, applicationSupport: support)
+        XCTAssertEqual(verifyDefault.lastPathComponent, "com.rearc.browser.verify", "a verify copy's default folder is another one")
+        // A verify copy on its own default folder is not on the person's; a self-test still never runs there.
+        let person = support.appendingPathComponent("ReArc", isDirectory: true)
+        XCTAssertTrue(Watch.rootSummary(root: verifyDefault, place: .verifyCopy).contains("a verify copy's own default folder"))
+        XCTAssertNil(Watch.rootProblem(root: verifyDefault, place: .verifyCopy, personRoot: person))
+        XCTAssertNotNil(Watch.rootProblem(root: person, place: .verifyCopy, personRoot: person))
+        // Neither default names the copy's own default folder.
+        let source = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Sources/ReArc/Engine/SelfTestOwnerDataWatch.swift"), encoding: .utf8)
+        XCTAssertFalse(source.contains("= ShellDataLocation.defaultRoot"), "the watch must name ShellDataLocation.personRoot")
+        XCTAssertTrue(source.contains("init(folder: URL = SelfTestOwnerDataWatch.personsFolder"))
+        XCTAssertTrue(source.contains("personRoot: URL = SelfTestOwnerDataWatch.personsFolder"))
+    }
 }

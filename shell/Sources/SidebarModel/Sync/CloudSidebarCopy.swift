@@ -293,7 +293,7 @@ extension SidebarBackup {
     /// copies here, and Clear Browsing Data's rewrite of the sidebar's copies
     /// (`forgetForClear`). One test for both.
     static func isThePersonsFolderInATest(_ fileURL: URL) -> Bool {
-        ShellFileLog.isTestProcess && fileURL.standardizedFileURL.path.hasPrefix(ShellDataLocation.defaultRoot.standardizedFileURL.path + "/")
+        ShellFileLog.isTestProcess && fileURL.standardizedFileURL.path.hasPrefix(ShellDataLocation.personRoot.standardizedFileURL.path + "/")
     }
 
     /// The names of a file's extended attributes (a link is not followed).

@@ -52,6 +52,10 @@ public enum ShellDataLocation {
         case given(String)
         /// A new folder made for this launch alone.
         case throwaway(Throwaway)
+        /// A verify copy (`BundleIdentity.verifyIdentifier`) started with no mode and no
+        /// `REARC_DATA_DIR`: its own default folder, never the person's
+        /// (`defaultRoot(bundleIdentifier:)`). Not the person's own run.
+        case verifyCopy
     }
 
     /// This process's.
@@ -61,7 +65,7 @@ public enum ShellDataLocation {
     /// and removed when the process ends.
     public static let root: URL = {
         switch place {
-        case .person: return defaultRoot
+        case .person, .verifyCopy: return defaultRoot
         case .given(let dir): return URL(fileURLWithPath: dir, isDirectory: true).standardizedFileURL
         case .throwaway:
             let made = makeThrowawayRoot(sweeps: .behind)
@@ -71,7 +75,9 @@ public enum ShellDataLocation {
     }()
 
     /// Whether the root is somewhere other than the user's data: `REARC_DATA_DIR`
-    /// moved it, or the launch is not the person's own.
+    /// moved it, or the launch is not the person's own. Always so in a verify
+    /// copy, whose default folder is its own: it is never the person's own run
+    /// (no iCloud, no look at their sidebar's backups).
     public static let isOverridden: Bool = place != .person
 
     /// The data root of this copy when the environment names none: the person's own for the
@@ -119,22 +125,30 @@ public enum ShellDataLocation {
     /// a folder of its own; only what is left is the person's. A shipped
     /// bundle (`honoursOverride` false) is always the person's: it has no
     /// self-test, probe or bench, and refuses `--user-data-dir` at launch.
+    ///
+    /// A verify copy is never the person's, whatever else is said: with no
+    /// `REARC_DATA_DIR` and no mode it is `.verifyCopy`, on its own default
+    /// folder. (It refuses to start without its verification key, so
+    /// `honoursOverride` is true in every verify copy that runs.)
     public static func place(arguments: [String], environment: [String: String],
                              honoursOverride: Bool = !ShippedBuild.current,
-                             testProcess: Bool = ShellFileLog.isTestProcess) -> Place {
-        guard honoursOverride else { return .person }
+                             testProcess: Bool = ShellFileLog.isTestProcess,
+                             verifyCopy: Bool = BundleIdentity.isVerifyCopy) -> Place {
+        guard honoursOverride else { return verifyCopy ? .verifyCopy : .person }
         if let dir = override(in: environment, honoursOverride: true) { return .given(dir) }
         if let why = throwaway(arguments: arguments) { return .throwaway(why) }
+        if verifyCopy { return .verifyCopy }
         return testProcess ? .throwaway(.testProcess) : .person
     }
 
-    /// The person's own engine folder: `Chromium` in their data root.
+    /// This copy's own engine folder when nothing names another: `Chromium` in its default
+    /// data root (the person's for the product, a verify copy's own for a verify copy).
     public static var defaultEngineFolder: URL { defaultRoot.appendingPathComponent("Chromium", isDirectory: true) }
 
     /// Why a launch with these arguments is not the person's own, or nil.
     /// The program's own path (the first element) is never read as a flag.
-    /// `--user-data-dir` naming the person's own engine folder says nothing:
-    /// that is where a launch without it runs.
+    /// `--user-data-dir` naming the copy's own default engine folder says
+    /// nothing: that is where a launch without it runs.
     public static func throwaway(arguments: [String], ownEngineFolder: URL = defaultEngineFolder) -> Throwaway? {
         var found: Throwaway?
         for argument in arguments.dropFirst() {
@@ -307,7 +321,7 @@ public enum VerifyCopyData {
         guard inVerificationMode else { return verificationModeRefusal }
         var named: [String] = []
         if let dir = environment[ShellDataLocation.environmentKey], !dir.isEmpty { named.append(dir) }
-        let flag = "--user-data-dir"
+        let flag = ShellDataLocation.userDataDirFlag
         let rest = Array(arguments.dropFirst())
         for (index, argument) in rest.enumerated() {
             if argument.hasPrefix(flag + "=") {

@@ -18,8 +18,8 @@ final class SelfTestIdentityTests: XCTestCase {
         XCTAssertTrue(lines[1].hasPrefix("keychain: MOCK (--use-mock-keychain, verify copy"), lines[1])
         XCTAssertTrue(lines[1].contains("'ReArc Safe Storage' is never read"), lines[1])
         XCTAssertTrue(lines[1].contains("real Keychain path is not tested here"), lines[1])
-        XCTAssertTrue(lines[2].hasPrefix("TCC steps skipped: the screen read of the live video (no Screen Recording grant); "
-                + "clicks and drags through the window server (no Accessibility grant)."), lines[2])
+        XCTAssertTrue(lines[2].hasPrefix("TCC steps skipped: the screen read of the live video (not asked for with "
+                + "REARC_SELFTEST_SCREEN_CAPTURE=1, or no Screen Recording grant); clicks and drags through the window server (no Accessibility grant)."), lines[2])
     }
 
     func testTheProductsIdentifierSaysWhatItShares() {
@@ -41,7 +41,7 @@ final class SelfTestIdentityTests: XCTestCase {
     func testAStepRunsOnlyWithAGrantAlreadyThere() {
         XCTAssertEqual(all.skippedSteps, [])
         XCTAssertEqual(SelfTestPermissions(screenRecording: false, postsInput: true).skippedSteps,
-                       ["the screen read of the live video (no Screen Recording grant)"])
+                       ["the screen read of the live video (not asked for with REARC_SELFTEST_SCREEN_CAPTURE=1, or no Screen Recording grant)"])
         XCTAssertEqual(SelfTestPermissions(screenRecording: true, postsInput: false).skippedSteps,
                        ["clicks and drags through the window server (no Accessibility grant)"])
         XCTAssertEqual(none.skippedSteps.count, 2)
@@ -65,9 +65,14 @@ final class SelfTestIdentityTests: XCTestCase {
                      "CGPreflightScreenCaptureAccess", "CGPreflightPostEventAccess", "ScreenRecordingSettings.open"] {
             XCTAssertFalse(selfTest.contains(call), "ChromiumSelfTest.swift calls \(call); read grants through SelfTestPermissions")
         }
-        XCTAssertTrue(selfTest.contains("permissions.screenRecording") && selfTest.contains("permissions.postsInput"))
+        // The screen is read only through `SelfTestScreenCapture` (the opt-in first, then the
+        // preflight); posting input through `SelfTestPermissions`.
+        XCTAssertTrue(selfTest.contains("SelfTestScreenCapture.currentSkipReason()") && selfTest.contains("permissions.postsInput"))
         let identity = try String(contentsOf: sources.appendingPathComponent("Engine/SelfTestIdentity.swift"), encoding: .utf8)
-        XCTAssertTrue(identity.contains("CGPreflightScreenCaptureAccess()") && identity.contains("CGPreflightPostEventAccess()"))
+        XCTAssertTrue(identity.contains("SelfTestScreenCapture.currentSkipReason() == nil") && identity.contains("CGPreflightPostEventAccess()"))
+        let capture = try String(contentsOf: sources.appendingPathComponent("Engine/SelfTestScreenCapture.swift"), encoding: .utf8)
+        XCTAssertTrue(capture.contains("CGPreflightScreenCaptureAccess()"))
+        XCTAssertFalse(capture.contains("CGRequest"))
         // In code, not in its comment, which names the call it must not make.
         let code = identity.split(separator: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }.joined(separator: "\n")
         XCTAssertFalse(code.contains("CGRequest"))

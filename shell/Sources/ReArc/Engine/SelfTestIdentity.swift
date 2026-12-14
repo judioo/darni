@@ -16,7 +16,9 @@ struct SelfTestPermissions: Equatable {
     /// Accessibility (posting input through the window server): the steps that click and drag.
     var postsInput: Bool
 
-    static func current(screenRecording: () -> Bool = { CGPreflightScreenCaptureAccess() },
+    /// The screen is read only when the person running the self-test asked for it and the grant
+    /// is there (`SelfTestScreenCapture`, which calls the preflight only after the opt-in).
+    static func current(screenRecording: () -> Bool = { SelfTestScreenCapture.currentSkipReason() == nil },
                         postsInput: () -> Bool = { CGPreflightPostEventAccess() }) -> SelfTestPermissions {
         SelfTestPermissions(screenRecording: screenRecording(), postsInput: postsInput())
     }
@@ -24,7 +26,7 @@ struct SelfTestPermissions: Equatable {
     /// The steps this run skips, each with the grant it lacks.
     var skippedSteps: [String] {
         var skipped: [String] = []
-        if !screenRecording { skipped.append("the screen read of the live video (no Screen Recording grant)") }
+        if !screenRecording { skipped.append("the screen read of the live video (not asked for with \(SelfTestScreenCapture.optInKey)=1, or no Screen Recording grant)") }
         if !postsInput { skipped.append("clicks and drags through the window server (no Accessibility grant)") }
         return skipped
     }
