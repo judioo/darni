@@ -255,10 +255,12 @@ final class CommandBarSearchFirstTests: XCTestCase {
                                 ("javascript:1", "javascript"), ("x-custom://thing", "x-custom"), ("tel:5551234", "tel")] {
             XCTAssertEqual(URLEntry.scheme(of: typed), scheme, typed)
         }
-        for typed in ["localhost:3000", "nas:8080/files", "note: buy milk", "site:example.com swift", "define:serendipity", "C:\\Users\\x",
+        for typed in ["localhost:3000", "nas:8080/files", "note: buy milk", "site:example.com swift", "define:serendipity",
                       "example.com", ":colon", "3:30 pm", "inst", ""] {
             XCTAssertNil(URLEntry.scheme(of: typed), typed)
         }
+        // Any other name:rest with no whitespace is a scheme (security's ruling on CB-02; `SchemeRuleParityTests`).
+        XCTAssertEqual(URLEntry.scheme(of: "C:\\Users\\x"), "c")
     }
 
     // MARK: ⌘L's own address
@@ -339,10 +341,11 @@ final class CommandBarSearchFirstTests: XCTestCase {
         XCTAssertEqual(kind("https://example.com/a b"), "open https://example.com/a%20b", "a scheme makes it an address, spaces and all")
         XCTAssertEqual(kind("data:text/html,hi"), "open data:text/html,hi")
         XCTAssertEqual(kind("chrome://settings", engine: .chromium), "open chrome://settings")
-        // Not a port, not an address.
-        XCTAssertEqual(kind("localhost:99999"), "search")
+        // Not a port, not an address. A name, a colon and more with no whitespace is a scheme,
+        // and one Darni does not open (security's ruling on CB-02): nothing, never a search.
+        XCTAssertEqual(kind("localhost:99999"), "nothing")
+        XCTAssertEqual(kind("nas:port"), "nothing")
         XCTAssertEqual(kind("256.1.1.1"), "search")
-        XCTAssertEqual(kind("nas:port"), "search")
         // Addresses the shell refuses are nothing here, never a search (the command bar's first row says so).
         XCTAssertEqual(kind("chrome://settings"), "nothing")
         XCTAssertEqual(kind("chrome://flags", engine: .chromium), "nothing")
