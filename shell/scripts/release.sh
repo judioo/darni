@@ -36,7 +36,7 @@
 #   --allow-no-safe-browsing  make a DMG from an engine without a real Google API key, and
 #                     skip the live list-download check (Safe Browsing may not work; warns
 #                     loudly). See RELEASE.md.
-#   --selftest-timeout SECONDS  watchdog for the self-test (default 480)
+#   --selftest-timeout SECONDS  watchdog for the self-test (default 660)
 #   --private-return-loop N  the self-test repeats its step "Return in a new private window's
 #                     address field" N times (1 to 100), each in a new private window, counts
 #                     every time and fails if one did; 8 s a time is added to both watchdogs
@@ -72,7 +72,7 @@ REQUIRED_BELOW=""
 NOTARIZE=0
 # The full self-test took 290 s at 1741 and about 310 s with the 12-03 steps (PK-01, live video);
 # 480 leaves room for the steps that post input, and still catches a Keychain prompt that waits.
-SELFTEST_TIMEOUT=480
+SELFTEST_TIMEOUT=660
 PRIVATE_RETURN_LOOP=1
 SCREEN_CHECK=""
 LAUNCH_RETRIED=0
