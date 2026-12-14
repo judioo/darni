@@ -23,13 +23,13 @@ spec = importlib.util.spec_from_file_location("check_component_update_egress", S
 check = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(check)
 
-MANIFEST, ACTOR, TTS = (check.REFUSED[name]["id"] for name in (
+# The fixtures come from the reviewed list the check reads (docs/engine/NA-01/components.tsv).
+ROWS = check.component_list.load()
+MANIFEST, ACTOR, TTS = (check.component_list.by_name(ROWS, name)["id"] for name in (
     "Optimization Guide On DeviceModels Manifest", "Actor Safety Lists", "WASM TTS Engine"))
 CRLSET = check.CONTROL_ID
-HINTS = "lmelglejhemejginpboagddgdfbepgmp"
-KEPT = ("Amount Extraction Heuristic Regexes", "Captcha Providers", "Certificate Error Assistant", "CRLSet", "Crowd Deny",
-        "File Type Policies", "MEI Preload", "Optimization Hints", "Origin Trials", "PKI Metadata", "Safety Tips",
-        "Subresource Filter Rules", "Trust Token Key Commitments", "Zxcvbn Data Dictionaries")
+HINTS = check.component_list.by_name(ROWS, "Optimization Hints")["id"]
+KEPT = tuple(row["name"] for row in ROWS if row["status"] == "allowed")
 
 
 def body(*ids, protocol="4.0"):
@@ -75,8 +75,6 @@ class RequestTests(unittest.TestCase):
             letters = "".join(chr(ord("a") + int(digit, 16)) for digit in digest.replace(" ", ""))
             self.assertEqual(check.REFUSED[name]["id"], letters, name)
         self.assertEqual(sorted(check.REFUSED), sorted(hashes))
-        self.assertEqual({component["folder"] for component in check.REFUSED.values()},
-                         {"OptimizationGuideModelsManifest", "ActorSafetyLists", "WasmTtsEngine"})
 
     def test_an_update_check_is_a_request_to_the_update_address_that_names_a_component(self):
         self.assertTrue(check.is_update_check(FULL))
@@ -146,15 +144,22 @@ class JudgeTests(unittest.TestCase):
         verdict, method = check.judge([PAGE, FULL], list(KEPT), ["/profile/WasmTtsEngine"])
         self.assertEqual((verdict, method), (["the folder WasmTtsEngine of an earlier build is still in the profile"], []))
 
-    def test_the_refused_names_are_off_the_component_gates_allowed_list(self):
+    def test_both_gates_read_one_list(self):
+        """Consistency should 1 (REVIEW-2422811ae-5cb4afe59): the refused list and the control
+        come from docs/engine/NA-01/components.tsv, not from the other gate's constants."""
+        self.assertEqual(check.REFUSED, check.component_list.refused(ROWS))
+        self.assertEqual(check.components_gate.ALLOWED_COMPONENTS, check.component_list.allowed(ROWS))
         self.assertTrue(set(check.REFUSED).isdisjoint(check.components_gate.ALLOWED_COMPONENTS))
-        self.assertEqual(sorted(check.components_gate.ALLOWED_COMPONENTS), sorted(KEPT))
-        self.assertIn(check.CONTROL_NAME, check.components_gate.ALLOWED_COMPONENTS)
+        self.assertIn(check.CONTROL_NAME, check.components_gate.ALLOWED_COMPONENTS, "the control is a component every Darni keeps")
+        text = SCRIPT.read_text()
+        self.assertNotIn("components_gate.REFUSED", text)
+        self.assertNotIn("components_gate.ALLOWED", text)
+        self.assertNotIn(CRLSET, text, "the control's id is read from the file")
 
     def test_the_folders_are_seeded_as_an_earlier_build_left_them(self):
         with tempfile.TemporaryDirectory() as profile:
             paths, neighbour = check.seed_folders(profile)
-            self.assertEqual(sorted(Path(path).name for path in paths), ["ActorSafetyLists", "OptimizationGuideModelsManifest", "WasmTtsEngine"])
+            self.assertEqual(sorted(Path(path).name for path in paths), sorted(c["folder"] for c in check.REFUSED.values()))
             for path in paths + [neighbour]:
                 self.assertTrue((Path(path) / "1.0.0.0/manifest.json").is_file(), path)
 

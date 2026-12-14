@@ -6,8 +6,8 @@ traffic annotation update_client) for a new version of every component it has re
 request's body lists each component's id, so a registered component is named to Google at every
 check, and fetched when Google offers it. Darni ships no AI: a shipped 2565 or 2606 still
 registered, named and fetched the on-device models manifest, and registered Actor Safety Lists
-and the WASM TTS Engine. Engine patch tab/124 stops all three
-(REFUSED_COMPONENTS in release/check-no-ai-components.py). Checked with the updater's own check
+and the WASM TTS Engine. Engine patch tab/124 stops all three: the refused rows of
+docs/engine/NA-01/components.tsv, read through release/component_list.py. Checked with the updater's own check
 going out, and nothing leaving this Mac:
 
   One launch: the engine out dir's Chromium (a QA copy, through engine_probe.py), headless, on a
@@ -78,9 +78,11 @@ def _load(name, file):
 
 
 # The one engine launcher (security 12-05), the net-log reading of the Autofill and AI Mode
-# checks, and the component gate's list of refused components, certificate and DevTools client.
+# checks, the reviewed component list, and the component gate's certificate and DevTools client
+# (shared helpers for those are consistency's should 2 and could 3, REVIEW-2422811ae-5cb4afe59).
 engine_probe = _load("engine_probe", "engine_probe.py")
 autofill_egress = _load("check_autofill_server_egress", "check-autofill-server-egress.py")
+component_list = _load("component_list", os.path.join("release", "component_list.py"))
 components_gate = _load("check_no_ai_components", os.path.join("release", "check-no-ai-components.py"))
 netlog = autofill_egress.netlog
 launch_features = engine_probe.launch_features
@@ -89,9 +91,11 @@ NAME = "check-component-update-egress"
 QA_NAME = "component-egress"
 UPDATE_HOST = "update.googleapis.com"
 UPDATE_PATH = "/service/update2/json"
-REFUSED = components_gate.REFUSED_COMPONENTS
+COMPONENTS = component_list.load()
+REFUSED = component_list.refused(COMPONENTS)
 # A component every Darni registers: an update check that does not name it was not read.
-CONTROL_ID, CONTROL_NAME = "hfnkpimlhhgieaddgfemjhofmfblmnib", "CRLSet"
+CONTROL_NAME = "CRLSet"
+CONTROL_ID = component_list.by_name(COMPONENTS, CONTROL_NAME)["id"]
 RESOLVER_RULES = ("--host-resolver-rules=MAP %s:443 127.0.0.1:{tls}, MAP %s:80 127.0.0.1:{plain}, "
                   "MAP * ~NOTFOUND, EXCLUDE 127.0.0.1" % (UPDATE_HOST, UPDATE_HOST))
 COMPONENT_ID = re.compile(r"(?<![a-p])[a-p]{32}(?![a-p])")

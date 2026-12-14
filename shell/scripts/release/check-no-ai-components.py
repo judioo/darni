@@ -20,13 +20,15 @@ profile and FAILS if:
      Google's AI Mode (https://www.google.com/search?udm=50…); now it must be an error page. The
      shell also refuses the host (NavigationURLPolicy.refusedAIWebUIHosts), but this checks the
      engine alone and fails whatever the shell does;
-  6. the component updater has a component that is not in ALLOWED_COMPONENTS (chrome://components).
+  6. the component updater has a component that is not allowed (chrome://components). The list is
+     data, docs/engine/NA-01/components.tsv (read through component_list.py), beside the country
+     rule's list; security edits it at a pin.
      Chromium 160 removed the feature that gated the on-device model's proactive download
      (OnDeviceModelBackgroundDownload), so the off list no longer names it: what shows that no
      model is fetched is that no model component is registered (security's condition R-2,
      RULING-BUMP-160-first-inputs.md). The allowed list is what the 160.0.8195.20 engine with
      engine patch tab/124 registers: 14. Until that patch the engine registered 17. The three
-     that left are REFUSED_COMPONENTS: the on-device models *manifest* (NA-02, which a shipped
+     that left are the file's refused rows: the on-device models *manifest* (NA-02, which a shipped
      2565 and 2606 fetched), Actor Safety Lists and the WASM TTS Engine (NA-05), by security's
      addendum of 2026-12-14 in NA-01-no-ai-engine-features.md. One of them registered again
      fails by name; any other new name at a pin fails until security rules on it.
@@ -61,27 +63,18 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 SWIFT = HERE.parents[1] / "Sources/ReArc/Engine/ChromiumLaunchArguments.swift"
 ALLOWED_EXTENSIONS = {"mhjfbmdgcfjbbpaeojofohoefgiehjai": "Chromium PDF Viewer"}
-# What the component updater registers on a fresh profile (the names chrome://components shows),
-# reviewed at 160.0.8195.20 (security R-2), less the three of REFUSED_COMPONENTS.
-ALLOWED_COMPONENTS = frozenset((
-    "Amount Extraction Heuristic Regexes", "Captcha Providers", "Certificate Error Assistant",
-    "CRLSet", "Crowd Deny", "File Type Policies", "MEI Preload",
-    "Optimization Hints", "Origin Trials", "PKI Metadata", "Safety Tips", "Subresource Filter Rules",
-    "Trust Token Key Commitments", "Zxcvbn Data Dictionaries"))
-# The components engine patch tab/124 no longer registers (security NA-02 and NA-05, 2026-12-14),
-# by the name chrome://components shows: the id an update request would name (the letters of the
-# key hash in the component's installer, in the engine's tree), the folder an earlier build
-# downloaded it into (in the user data folder), and the finding.
-REFUSED_COMPONENTS = {
-    "Optimization Guide On DeviceModels Manifest": {
-        "id": "ceofaddefefcbblgcgnibnonglccbfja", "folder": "OptimizationGuideModelsManifest", "finding": "NA-02"},
-    "Actor Safety Lists": {"id": "ninodabcejpeglfjbkhdplaoglpcbffj", "folder": "ActorSafetyLists", "finding": "NA-05"},
-    "WASM TTS Engine": {"id": "bjbcblmdcnggnibecjikpoljcgkbgphl", "folder": "WasmTtsEngine", "finding": "NA-05"},
-}
 HEADER = "Chrome-Search-Capabilities-Version"
 QA_NAME = "noai"
 
 import importlib.util as _importlib_util
+
+# The reviewed component list, docs/engine/NA-01/components.tsv (security R-2, NA-02, NA-05).
+_spec = _importlib_util.spec_from_file_location("component_list", HERE / "component_list.py")
+component_list = _importlib_util.module_from_spec(_spec)
+_spec.loader.exec_module(component_list)
+_rows = component_list.load()
+ALLOWED_COMPONENTS = component_list.allowed(_rows)
+REFUSED_COMPONENTS = component_list.refused(_rows)
 
 # The one engine launcher (security 12-05) and, through it, the shell's feature lists (loaded by path for python3 -I).
 _spec = _importlib_util.spec_from_file_location("engine_probe", HERE.parent / "engine_probe.py")
