@@ -192,6 +192,8 @@ struct PrivateSidebarView: View {
             }
             // The sidebar's place for the keyboard while it is on a tab's row.
             .background(PrivateSidebarKeys(model: model, window: window))
+            // The session's own downloads: no browser window shows them (PD-01).
+            PrivateDownloadsBar(downloads: model.downloads, session: window.session)
             Text("Nothing from this window is kept. Its cookies and site data are erased when it closes.")
                 .font(.system(size: 11))
                 .foregroundStyle(chrome.tertiaryText)

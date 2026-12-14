@@ -45,6 +45,10 @@ struct DownloadOrigin: Equatable {
     /// The engine whose page started it, while that is known: a tab with a
     /// download still running is neither frozen nor unloaded by itself.
     var engine: ObjectIdentifier?
+    /// The private session of an off-the-record page, when its engine knows
+    /// it. A private window's is its `PrivateWindowModel.session`; a Peek's
+    /// page has one of its own, which is no window's.
+    var privateSession: UUID?
 }
 
 /// The downloads tray's model, shared by every window: the recent list
@@ -105,6 +109,15 @@ final class DownloadsController {
     @ObservationIgnored var onStarted: ((DownloadStartCue, DownloadOrigin?) -> Void)?
     @ObservationIgnored private var cues = DownloadStartCues()
 
+    /// The downloads of private windows, by private session (PD-01): listed,
+    /// cued and counted in that session's windows only, and never saved.
+    /// Nothing above (`list`, `recent`, `activeCount`, `startCue`) has them.
+    private(set) var privateDownloads = PrivateDownloads()
+    /// Whether a private session is a private window's. The model answers
+    /// from its open private windows; alone, the controller takes every
+    /// session for one, so that nothing private reaches the shared list.
+    @ObservationIgnored var isPrivateWindowSession: (UUID) -> Bool = { _ in true }
+
     @ObservationIgnored let webKit = WebKitDownloadCenter()
     /// Chromium's backend when the engine has `downloads` (ABI 1.17).
     @ObservationIgnored weak var chromium: DownloadBackend? {
@@ -122,6 +135,8 @@ final class DownloadsController {
     /// The Library search's folded names and sites, kept between keystrokes.
     @ObservationIgnored private var searchIndex = LibraryDownloads.SearchIndex()
     @ObservationIgnored private let fileURL: URL?
+    /// The file the shared list is saved to (the self-test reads it back: PD-01).
+    var savedFileURL: URL? { fileURL }
     @ObservationIgnored private var saveWorkItem: DispatchWorkItem?
     /// When the pending save runs; a change due no sooner rides on it.
     @ObservationIgnored private(set) var saveDeadline: DispatchTime?
@@ -245,7 +260,7 @@ final class DownloadsController {
     @discardableResult
     func keep(_ id: String) -> Bool {
         flushPending()
-        guard let record = list.record(withID: id), canKeep(record) else { return false }
+        guard let record = self.record(withID: id), canKeep(record) else { return false }
         return backend(for: record)?.resolveDanger(.keep, id: id) ?? false
     }
 
@@ -275,6 +290,34 @@ final class DownloadsController {
     var hasPendingWork: Bool { !pending.isEmpty }
 
     private func applyNow<Events: Collection>(_ events: Events)
+    where Events.Element == (event: DownloadEvent, source: DownloadSource, now: Date) {
+        // Until a private window downloads something, every event is the shared list's.
+        guard !privateDownloads.isEmpty else { return applyShared(events) }
+        var shared: [(event: DownloadEvent, source: DownloadSource, now: Date)] = []
+        for item in events {
+            if privateDownloads.session(of: item.event.guid) != nil {
+                applyPrivate(item.event, source: item.source, now: item.now)
+            } else {
+                shared.append(item)
+            }
+        }
+        if !shared.isEmpty { applyShared(shared) }
+    }
+
+    /// An event of a private window's download: it changes its session's
+    /// list and nothing else. It is not saved and never tidied; its warning
+    /// and its page are forgotten as for any download.
+    private func applyPrivate(_ event: DownloadEvent, source: DownloadSource, now: Date) {
+        let origin = origins[event.guid]
+        let outcome = privateDownloads.apply(event, source: source, now: now)
+        if event.kind == .removed || event.state != .inProgress {
+            origins[event.guid] = nil
+            if warnings[event.guid] != nil { warnings[event.guid] = nil }
+        }
+        if let cue = outcome?.cue { onStarted?(cue, origin) }
+    }
+
+    private func applyShared<Events: Collection>(_ events: Events)
     where Events.Element == (event: DownloadEvent, source: DownloadSource, now: Date) {
         let changes = list.apply(events)
         var immediately = false
@@ -313,13 +356,51 @@ final class DownloadsController {
     /// A download this engine's page started is still running (or paused).
     func hasLiveDownload(startedBy engine: AnyObject) -> Bool {
         let id = ObjectIdentifier(engine)
-        return origins.contains { $0.value.engine == id && list.record(withID: $0.key)?.isActive != false }
+        return origins.contains { $0.value.engine == id && self.record(withID: $0.key)?.isActive != false }
     }
 
     /// The engine says where a download started; the first report stands.
     func noteOrigin(_ origin: DownloadOrigin, for id: String) {
         guard !id.isEmpty, origins[id] == nil else { return }
         origins[id] = origin
+        // A private window's download is its session's from here on (PD-01), unless it already has a shared row.
+        if origin.isPrivate, let session = origin.privateSession, isPrivateWindowSession(session), list.record(withID: id) == nil {
+            privateDownloads.adopt(id, session: session)
+        }
+    }
+
+    /// A row by its id: the shared list's, or a private session's.
+    func record(withID id: String) -> DownloadRecord? {
+        list.record(withID: id) ?? privateDownloads.record(withID: id)
+    }
+
+    /// A row waits for Keep or Discard in this private session.
+    func hasDangerous(inPrivateSession session: UUID) -> Bool {
+        privateDownloads.list(in: session).records.contains(where: needsDecision)
+    }
+
+    /// Clear, in a private window: its session's finished rows.
+    func clearFinished(inPrivateSession session: UUID) {
+        flushPending()
+        let finished = privateDownloads.clearFinished(in: session)
+        chromium?.removeFinished(finished.filter { $0.source == .chromium }.map(\.id))
+        webKit.removeFinished(finished.filter { $0.source == .webKit }.map(\.id))
+    }
+
+    /// The private session's last window closed: what still downloads is
+    /// cancelled (its window, and on Chromium its profile, are going), and
+    /// the session's rows are forgotten. The files already saved stay.
+    func endPrivateSession(_ session: UUID) {
+        flushPending()
+        let rows = privateDownloads.list(in: session).records
+        for record in rows where record.isActive { _ = backend(for: record)?.perform(.cancel, id: record.id) }
+        for record in rows {
+            origins[record.id] = nil
+            if warnings[record.id] != nil { warnings[record.id] = nil }
+        }
+        privateDownloads.endSession(session)
+        // The backend's own note of each row, after the session's rows are gone: its events find nothing.
+        for record in rows { _ = backend(for: record)?.perform(.remove, id: record.id) }
     }
 
     /// Use Original Name (the tray, the toast's Undo): the file goes back to
@@ -418,7 +499,7 @@ final class DownloadsController {
 
     func perform(_ action: DownloadAction, on id: String) {
         flushPending()
-        guard let record = list.record(withID: id) else { return }
+        guard let record = self.record(withID: id) else { return }
         // The engine still holds the name it saved: a renamed file is opened here.
         let renamed = record.originalPath != nil && (action == .open || action == .reveal)
         let handled = renamed ? false : backend(for: record)?.perform(action, id: id) ?? false
@@ -430,9 +511,13 @@ final class DownloadsController {
         case .remove:
             // Chromium confirms with a removed event; anything else goes now.
             if !handled || record.source == .webKit {
-                list.remove(id: id)
-                cues.forget(id)
-                refreshSummary()
+                if privateDownloads.session(of: id) != nil {
+                    privateDownloads.remove(id: id)
+                } else {
+                    list.remove(id: id)
+                    cues.forget(id)
+                    refreshSummary()
+                }
             }
             scheduleSave(immediately: true)
         case .pause, .resume, .cancel:
@@ -444,7 +529,7 @@ final class DownloadsController {
     /// the bottom bar's recent downloads and Library › Downloads.
     func perform(_ item: DownloadMenuItem, on ids: [String], trashed: ((Int) -> Void)? = nil) {
         flushPending()
-        let records = ids.compactMap { list.record(withID: $0) }
+        let records = ids.compactMap { self.record(withID: $0) }
         let files = records.filter(\.hasFileOnDisk)
         switch item {
         case .open: files.forEach { perform(.open, on: $0.id) }
@@ -496,7 +581,7 @@ final class DownloadsController {
     /// (ABI 1.24), otherwise it is cancelled and dropped from the list.
     func discard(_ id: String) {
         flushPending()
-        if let record = list.record(withID: id), canKeep(record),
+        if let record = self.record(withID: id), canKeep(record),
            backend(for: record)?.resolveDanger(.discard, id: id) == true {
             warnings[id] = nil
             return
