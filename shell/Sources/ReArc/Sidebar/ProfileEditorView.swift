@@ -125,7 +125,10 @@ struct ProfileEditorView: View {
                 ProfileAvatarImageIntake.loadSource(from: providers) { if let source = $0 { adopt(source) } }
             }
             .darniHelp("Drop or paste an image here to use it as the avatar")
+            // One element for VoiceOver, so the menu's Show Menu has a home.
+            .accessibilityElement(children: .ignore)
             .accessibilityLabel("Avatar")
+            .accessibilityAddTraits(.isImage)
             .darniMenu("Avatar") { avatarMenuItems }
     }
 

@@ -273,7 +273,7 @@ final class DarniSheetsTests: XCTestCase {
     // MARK: 6. Add an Assistant
 
     func testTheAssistantSheetHasDarnisButtonsAndReturnAdds() throws {
-        T.assertIsADarniSheet(try T.code("ReArc/Settings/MaxSettingsPane.swift", from: "struct AddAssistantSheet", to: "// MARK: Drawings"),
+        T.assertIsADarniSheet(try T.code("ReArc/Settings/MaxSettingsPane.swift", from: "struct AddAssistantSheet", to: "enum MaxPalette"),
                               "add an assistant", buttons: 0)
 
         var added: [[String]] = []
@@ -337,7 +337,7 @@ final class DarniSheetsTests: XCTestCase {
 
         // The avatar's menu is a Darni menu of what the buttons under it offer.
         XCTAssertGreaterThanOrEqual(DarniMenuTesting.menuHosts(in: host).count, 1)
-        let avatar = try T.button("Avatar", in: host)
+        let avatar = try XCTUnwrap(AccessibilityTree.element(labelled: "Avatar", in: host, maxDepth: 30), "the avatar is an element of its own")
         XCTAssertTrue((avatar.accessibilityPerformShowMenu?() as Bool?) ?? false, "the avatar takes Show Menu")
         DarniMenuTesting.settle(host)
         let menu = try XCTUnwrap(DarniMenuPresenter.shared.state)
