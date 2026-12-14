@@ -17,7 +17,7 @@ extension BrowserViewModel {
     /// pane the selection did not load): make and load it, after the view
     /// update. Only a live tab that some window shows gets one.
     func loadShownTab(_ id: Tab.ID) {
-        guard !startupDeferred, let tab = store.tab(withID: id), isTabVisible(id),
+        guard !startupDeferred, let tab = store.tab(withID: id), isTabShownOrRemembered(id),
               shownEngine(for: tab) == nil else { return }
         let engine = engineHost.engine(for: tab, profileID: profileID(for: tab))
         configureLinkPeek(on: engine, tab: tab)

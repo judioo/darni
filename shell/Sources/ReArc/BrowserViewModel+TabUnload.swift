@@ -166,11 +166,15 @@ extension BrowserViewModel {
         }
     }
 
-    /// Tabs a window may be showing: every space's selected item and every
-    /// window's own (a split's panes too); the peeked page's tab is not one of them.
-    /// Wider than what is on screen: a space no window shows counts with the tab it
-    /// would show when it comes back. Tab sleep asks `tabIDsInWindows`.
-    var visibleTabIDs: Set<Tab.ID> {
+    /// Tabs a window shows or a space remembers: every space's selected item and
+    /// every window's own (a split's panes too); the peeked page's tab is not one
+    /// of them. Wider than what is on screen, as its name says: a space no window
+    /// shows counts with the tab it would show when it comes back (engines start
+    /// for these, `BrowserViewModel+ShownEngines`). What is on screen is
+    /// `tabIDsInWindows`, which tab sleep asks; before 2026-12-14 this was
+    /// `visibleTabIDs`, and tab sleep took the wider set by mistake (consistency's
+    /// could 3 on the tab unload fix).
+    var tabIDsShownOrRemembered: Set<Tab.ID> {
         var visible: Set<Tab.ID> = []
         let selected = store.visibleSpaces.map { store.selectedItemID(inSpace: $0.id) }
             + store.focusedSpaceByWindow.keys.map { store.selectedItemID(in: $0) }
@@ -184,8 +188,8 @@ extension BrowserViewModel {
         return visible
     }
 
-    func isTabVisible(_ id: Tab.ID) -> Bool {
-        visibleTabIDs.contains(id)
+    func isTabShownOrRemembered(_ id: Tab.ID) -> Bool {
+        tabIDsShownOrRemembered.contains(id)
     }
 
     /// What each browser window shows now (`visibleTabIDs(in:)`: its selected
@@ -201,7 +205,7 @@ extension BrowserViewModel {
     }
 
     /// The tabs on screen, as tab sleep counts them: what a window shows now.
-    /// Not `visibleTabIDs`: the tab a space off screen remembers is on no
+    /// Not `tabIDsShownOrRemembered`: the tab a space off screen remembers is on no
     /// screen. Until 2026-12-14 tab sleep counted it, so in every space
     /// nobody was looking at one loaded tab stayed "Active / Now": marked
     /// shown at every check, never frozen and never unloaded (the owner's
@@ -213,7 +217,7 @@ extension BrowserViewModel {
     /// Whether a window shows the tab now (`tabIDsInWindows`: the key
     /// window's selection or another window's own, a split's panes too).
     /// Not what a space off screen would show when it comes back;
-    /// `visibleTabIDs` counts that too.
+    /// `tabIDsShownOrRemembered` counts that too.
     func isTabInAWindow(_ id: Tab.ID) -> Bool {
         tabIDsInWindows.contains(id)
     }

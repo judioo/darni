@@ -535,7 +535,7 @@ final class PageClosedTests: XCTestCase {
                 XCTAssertEqual(settled, [.tabUnloaded], what)
                 XCTAssertNotNil(store.tab(withID: shown.id), "\(what): the row stays")
                 XCTAssertNil(store.selectedItemID, "\(what): the window is blank")
-                XCTAssertEqual(model.visibleTabIDs, [], "no tab took its place")
+                XCTAssertEqual(model.tabIDsShownOrRemembered, [], "no tab took its place")
                 XCTAssertTrue(model.isTabUnloaded(shown.id), "\(what): its row dims")
                 XCTAssertNil(model.shownEngine(for: shown), "its engine is dropped, not kept closed")
                 XCTAssertEqual(events(model, shown), ["unloaded engine"], what)

@@ -81,14 +81,14 @@ final class UnloadToBlankTests: XCTestCase {
         let unload = { (tab: Tab) in
             if let cause { model.unloadTab(tab.id, cause: cause) } else { model.unloadTab(tab.id) }
         }
-        XCTAssertTrue(model.isTabVisible(shown.id), file: file, line: line)
+        XCTAssertTrue(model.isTabShownOrRemembered(shown.id), file: file, line: line)
 
         unload(shown)
         XCTAssertNil(store.selectedItemID, "nothing is selected", file: file, line: line)
         XCTAssertNil(model.selectedTab(in: nil), "the window shows no tab", file: file, line: line)
         XCTAssertNil(model.focusedEngine(in: nil), file: file, line: line)
         XCTAssertFalse(store.isSelected(tabs["below"]!.id, inSpace: store.activeSpaceID), "the tab below is not selected", file: file, line: line)
-        XCTAssertEqual(model.visibleTabIDs, [], "no tab is on screen", file: file, line: line)
+        XCTAssertEqual(model.tabIDsShownOrRemembered, [], "no tab is on screen", file: file, line: line)
 
         // The page went, and the tab stayed where it was.
         XCTAssertEqual(engines["shown"]!.calls, ["discard"], file: file, line: line)
@@ -127,7 +127,7 @@ final class UnloadToBlankTests: XCTestCase {
             model.unloadTab(tabs["hidden"]!.id, cause: cause)
             XCTAssertEqual(model.store.selectedItemID, tabs["shown"]!.id, "\(cause)")
             XCTAssertEqual(model.selectedTab(in: nil)?.id, tabs["shown"]!.id)
-            XCTAssertEqual(model.visibleTabIDs, [tabs["shown"]!.id])
+            XCTAssertEqual(model.tabIDsShownOrRemembered, [tabs["shown"]!.id])
             XCTAssertEqual(engines["shown"]!.calls, [], "the tab on screen is not touched")
             XCTAssertEqual(engines["hidden"]!.calls, ["discard"])
             XCTAssertTrue(model.isTabUnloaded(tabs["hidden"]!.id))
@@ -147,7 +147,7 @@ final class UnloadToBlankTests: XCTestCase {
         model.unloadTab(shown.id, cause: .taskManager)
         XCTAssertNil(model.store.selectedItemID, "the window is blank before the page goes")
         XCTAssertFalse(model.isTabInAWindow(shown.id), "so the retry is not held back as for a tab on screen")
-        XCTAssertFalse(model.isTabVisible(shown.id))
+        XCTAssertFalse(model.isTabShownOrRemembered(shown.id))
         XCTAssertEqual(engine.calls, ["discard"])
         XCTAssertFalse(model.isTabUnloaded(shown.id), "refused: the page is still there")
 
@@ -202,7 +202,7 @@ final class UnloadToBlankTests: XCTestCase {
         XCTAssertEqual(engines["shown"]!.calls, ["discard"])
         model.selectTab(shown.id)
         XCTAssertEqual(model.store.selectedItemID, shown.id)
-        XCTAssertTrue(model.isTabVisible(shown.id), "on screen again: the engine loads a discarded page it shows")
+        XCTAssertTrue(model.isTabShownOrRemembered(shown.id), "on screen again: the engine loads a discarded page it shows")
         XCTAssertTrue(engine(model, shown) === engines["shown"]!, "the same engine, with its history")
         XCTAssertEqual(events(model, shown), ["unloaded sidebar", "loaded shown"])
     }
@@ -217,13 +217,13 @@ final class UnloadToBlankTests: XCTestCase {
         let split = try XCTUnwrap(store.createSplit(tabIDs: [tabs["left"]!.id, tabs["right"]!.id], orientation: .horizontal))
         model.selectSplit(split.id, focusTabID: tabs["left"]!.id)
         for engine in engines.values { engine.calls = [] }
-        XCTAssertEqual(model.visibleTabIDs, [tabs["left"]!.id, tabs["right"]!.id])
+        XCTAssertEqual(model.tabIDsShownOrRemembered, [tabs["left"]!.id, tabs["right"]!.id])
 
         for cause in [TaskManagerTabEvent.Cause.taskManager, .sidebar] {
             model.unloadTab(tabs["right"]!.id, cause: cause)
             XCTAssertNil(store.selectedItemID, "\(cause): the window is blank, not on the next row outside the split")
             XCTAssertNil(model.activeSplit(in: nil))
-            XCTAssertEqual(model.visibleTabIDs, [])
+            XCTAssertEqual(model.tabIDsShownOrRemembered, [])
             XCTAssertEqual(engines["right"]!.calls, ["discard"], "the pane's page went")
             XCTAssertTrue(model.isTabUnloaded(tabs["right"]!.id))
             XCTAssertEqual(engines["left"]!.calls, [], "the other pane's page is as it was")
@@ -236,7 +236,7 @@ final class UnloadToBlankTests: XCTestCase {
             // Choosing the split's row shows both panes again.
             model.selectSplit(split.id)
             XCTAssertEqual(store.selectedItemID, split.id)
-            XCTAssertEqual(model.visibleTabIDs, [tabs["left"]!.id, tabs["right"]!.id])
+            XCTAssertEqual(model.tabIDsShownOrRemembered, [tabs["left"]!.id, tabs["right"]!.id])
             // The made-up engine stays discarded; a second unload has nothing to do, so put its page back.
             engines["right"]!.isDiscarded = false
             for engine in engines.values { engine.calls = [] }
@@ -293,7 +293,7 @@ final class UnloadToBlankTests: XCTestCase {
             let shared = tabs["shared"]!
             XCTAssertEqual(model.selectedTab(in: b)?.id, shared.id)
             XCTAssertEqual(model.selectedTab(in: c)?.id, shared.id, "two windows show the same tab")
-            XCTAssertTrue(model.isTabVisible(shared.id))
+            XCTAssertTrue(model.isTabShownOrRemembered(shared.id))
             XCTAssertTrue(model.isTabInAWindow(shared.id))
             // As the engine answers while the page's view is still in the windows.
             engines["shared"]!.discardAnswer = .refusedForNow
@@ -301,7 +301,7 @@ final class UnloadToBlankTests: XCTestCase {
 
             model.unloadTab(shared.id, cause: cause)
             XCTAssertFalse(model.isTabInAWindow(shared.id), "no window shows it")
-            XCTAssertTrue(model.isTabVisible(shared.id), "Work, off the key window's screen, would still show it: that does not hold the unload")
+            XCTAssertTrue(model.isTabShownOrRemembered(shared.id), "Work, off the key window's screen, would still show it: that does not hold the unload")
             engines["shared"]!.discardAnswer = .discarded
             waitUntil { engines["shared"]!.isDiscarded }
             XCTAssertNil(model.selectedItemID(in: b), "\(cause)")
@@ -310,10 +310,10 @@ final class UnloadToBlankTests: XCTestCase {
             XCTAssertEqual(model.space(in: c).name, "Work")
             XCTAssertEqual(model.selectedTab(in: key)?.id, tabs["homeTab"]!.id, "the key window keeps its tab")
             XCTAssertEqual(model.store.selectedItemID, tabs["homeTab"]!.id)
-            XCTAssertFalse(model.isTabVisible(shared.id))
+            XCTAssertFalse(model.isTabShownOrRemembered(shared.id))
             // Work, back on screen in a window of its own, would show its loaded tab focused last
             // (`older` counts as on screen for that); no window shows it now, and nothing loads it.
-            XCTAssertEqual(model.visibleTabIDs, [tabs["homeTab"]!.id, tabs["older"]!.id])
+            XCTAssertEqual(model.tabIDsShownOrRemembered, [tabs["homeTab"]!.id, tabs["older"]!.id])
 
             XCTAssertEqual(Set(engines["shared"]!.calls), ["discard"])
             XCTAssertTrue(model.isTabUnloaded(shared.id), "discarded on a retry")
@@ -377,7 +377,7 @@ final class UnloadToBlankTests: XCTestCase {
         model.unloadTab(favorite.id, cause: .taskManager)
         XCTAssertNil(model.store.selectedItemID)
         XCTAssertFalse(model.isTabInAWindow(favorite.id))
-        XCTAssertTrue(model.isTabVisible(favorite.id), "space B would show it")
+        XCTAssertTrue(model.isTabShownOrRemembered(favorite.id), "space B would show it")
         XCTAssertFalse(model.isTabUnloaded(favorite.id), "refused while its view was in the window")
 
         engine.discardAnswer = .discarded
@@ -443,7 +443,7 @@ final class UnloadToBlankTests: XCTestCase {
         XCTAssertEqual(model.runAutoUnload(now: now), [idle.id])
         XCTAssertTrue(store.selectTabInItsSpace(idle.id), "now the tab B shows when it comes back")
         XCTAssertFalse(model.isTabInAWindow(idle.id))
-        XCTAssertTrue(model.isTabVisible(idle.id))
+        XCTAssertTrue(model.isTabShownOrRemembered(idle.id))
         engines[2].discardAnswer = .discarded
         waitUntil { engines[2].isDiscarded }
         XCTAssertTrue(engines[2].isDiscarded, "discarded on a retry")

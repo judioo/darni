@@ -375,7 +375,7 @@ final class TabUnloadFixTests: XCTestCase {
         store.selectSpace(a)
         model.selectTab(front.id)
         for engine in [frontEngine, mailEngine] { engine.calls = [] }
-        XCTAssertTrue(model.isTabVisible(mail.id), "space B would show it when it comes back")
+        XCTAssertTrue(model.isTabShownOrRemembered(mail.id), "space B would show it when it comes back")
         XCTAssertFalse(model.isTabInAWindow(mail.id), "and no window shows space B")
         XCTAssertEqual(model.tabIDsInWindows, [front.id])
 

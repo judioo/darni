@@ -8219,7 +8219,7 @@ extension ChromiumSelfTest {
         // Blank at once: nothing selected, and no tab of the three counts as on screen.
         try check(store.selectedItemID == nil && model.selectedTab(in: nil) == nil,
                   "after the unload the window shows \(store.selectedTab?.title ?? "a row that is not a tab")")
-        try check(model.visibleTabIDs.isDisjoint(with: [shown.id, cold.id, loaded.id]), "a tab of the step is still on screen")
+        try check(model.tabIDsShownOrRemembered.isDisjoint(with: [shown.id, cold.id, loaded.id]), "a tab of the step is still on screen")
         if runtime.capabilities.tabDiscard {
             try await wait("the shown tab's view left the window and its page was discarded", timeout: 10) {
                 shownEngine.attachmentID == nil && shownEngine.isDiscarded && shownEngine.queryDiscardState() == true
