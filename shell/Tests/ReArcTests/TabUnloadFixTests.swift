@@ -24,6 +24,32 @@ final class TabUnloadFixTests: XCTestCase {
 
     // MARK: Fixtures
 
+    /// One domain for the class, emptied before and after each test and removed with its
+    /// file at the end: the app's own defaults are never written, and nothing is left behind.
+    private static let domain = "darni-unload-fix-tests"
+
+    private static func clearDefaults() {
+        UserDefaults.standard.removePersistentDomain(forName: domain)
+        CFPreferencesAppSynchronize(domain as CFString)
+    }
+
+    override func setUp() {
+        super.setUp()
+        Self.clearDefaults()
+    }
+
+    override func tearDown() {
+        Self.clearDefaults()
+        super.tearDown()
+    }
+
+    override class func tearDown() {
+        clearDefaults()
+        let file = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Preferences/\(domain).plist")
+        try? FileManager.default.removeItem(at: file)
+        super.tearDown()
+    }
+
     private func makeModel(_ store: SidebarStore) -> BrowserViewModel {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("darni-unload-fix-\(UUID().uuidString)")
         let model = BrowserViewModel(
@@ -32,13 +58,7 @@ final class TabUnloadFixTests: XCTestCase {
             syncEngine: LocalSyncEngine(),
             faviconStore: FaviconStore(directory: nil)
         )
-        let domain = "darni-unload-fix-\(UUID().uuidString)"
-        model.tabUnloadDefaults = UserDefaults(suiteName: domain)!
-        addTeardownBlock {
-            UserDefaults.standard.removePersistentDomain(forName: domain)
-            let file = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Preferences/\(domain).plist")
-            try? FileManager.default.removeItem(at: file)
-        }
+        model.tabUnloadDefaults = UserDefaults(suiteName: Self.domain)!
         model.tabFreezeThreshold = .thirtyMinutes
         model.tabUnloadThreshold = .fourHours
         model.discardRetryDelays = [0.01, 0.01, 0.01]
