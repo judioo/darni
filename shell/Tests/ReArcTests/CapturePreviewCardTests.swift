@@ -84,13 +84,16 @@ final class CapturePreviewCardTests: XCTestCase {
         func count(_ pattern: String) -> Int {
             (try? NSRegularExpression(pattern: pattern))?.numberOfMatches(in: code, range: NSRange(code.startIndex..., in: code)) ?? -1
         }
-        XCTAssertEqual(count(#"(?<![A-Za-z0-9_])Button\s*\("#), 3, "Copy, Add to Easel and Delete")
+        XCTAssertEqual(count(#"(?<![A-Za-z0-9_])Button\s*\("#), 2, "Copy and Delete")
+        XCTAssertEqual(count(#"DarniMenuButton\s*\("#), 1, "and Add to Easel, the button that opens a Darni menu")
         XCTAssertEqual(count(#"\.buttonStyle\(Self\.buttonStyle\)"#), 3, "each in the card's one style")
         XCTAssertEqual(count(#"\.buttonStyle\("#), 3, "and in no other")
         XCTAssertTrue(code.contains("static let buttonStyle = PromptButtonStyle(large: true)"), "which is Darni's sheet button")
         XCTAssertEqual(DarniMenuTesting.stockMenus(in: code), [], "Add to Easel is no stock menu")
-        XCTAssertTrue(code.contains("DarniMenuHost(opener: easelMenu)"), "it opens a Darni menu under its button")
-        XCTAssertTrue(code.contains(".environment(\\.themeChrome, Self.chrome(dark: colorScheme == .dark))"), "the buttons' inks are set by the card")
+        XCTAssertTrue(code.contains("DarniMenuButton(label: Self.addToEaselTitle, chevron: true, items: easelItems)"),
+                      "it opens a Darni menu under its button, with the shared button's chevron")
+        XCTAssertFalse(code.contains("DarniMenuHost("), "the menu's host and keys are the shared button's")
+        XCTAssertEqual(count(#"\.darniSheetChrome\(\)"#), 1, "the buttons' inks are the shared sheet chrome's")
 
         // The style itself: the page sheets' and DarniConfirm's, a size up from the toast cards', with no accent fill.
         let style: PromptButtonStyle = CapturePreviewSheet.buttonStyle
@@ -115,6 +118,81 @@ final class CapturePreviewCardTests: XCTestCase {
         XCTAssertLessThan(try brightness(CapturePreviewSheet.chrome(dark: false).title), 0.4, "dark ink in a light sheet")
         XCTAssertGreaterThan(try brightness(CapturePreviewSheet.chrome(dark: true).title), 0.6, "light ink in a dark sheet")
         XCTAssertEqual(CapturePreviewSheet.chrome(dark: true).title, ThemeChromeColors.outsideSpaces(dark: true).title)
+    }
+
+    // MARK: The Library's tile
+
+    /// The Media tile's right-click menu is a Darni menu, and its Easel rows are the card's
+    /// (consistency review of 9f451c7ac..5afe671df, should 1): one list of Easels for both.
+    func testTheLibraryTilesMenuIsADarniMenuWithTheCardsEaselRows() throws {
+        let f = try makeFixture()
+        let recipes = try XCTUnwrap(f.model.createEasel(title: "Recipes", select: false))
+        var previews = 0
+        let items = LibraryMediaPage.tileMenuItems(for: f.record, model: f.model) { previews += 1 }
+        XCTAssertEqual(DarniMenuTesting.titles(items),
+                       ["Preview", "Copy", "Open Page", "—", "Add to Recipes", "Add to New Easel", "—", "Delete"],
+                       "the Easels are a group of their own, each row saying what it does")
+
+        // The Easel rows are the card's rows, in its order, with no line of their own inside the group.
+        let card = CapturePreviewSheet.easelMenuItems(for: f.record, model: f.model) {}.filter { !$0.isSeparator }
+        XCTAssertEqual(items[4 ... 5].map(\.title), card.map { LibraryMediaPage.addToEaselTitle($0.title) })
+
+        try DarniMenuTesting.item("Preview", in: items).action()
+        XCTAssertEqual(previews, 1)
+        try DarniMenuTesting.item("Copy", in: items).action()
+        XCTAssertEqual(f.pasteboard.pasteboardItems?.first?.data(forType: .png), f.png)
+        XCTAssertTrue(try DarniMenuTesting.item("Open Page", in: items).isEnabled, "the capture has a page")
+        try DarniMenuTesting.item("Add to Recipes", in: items).action()
+        XCTAssertEqual(f.model.easelStore.document(id: recipes.easelDocumentID)?.blocks.map(\.payload), [.image(captureID: f.record.id)])
+        try DarniMenuTesting.item("Add to New Easel", in: items).action()
+        XCTAssertEqual(f.model.store.allEaselRefs().count, 2)
+        try DarniMenuTesting.item("Delete", in: items).action()
+        XCTAssertTrue(f.model.store.captures.isEmpty)
+    }
+
+    func testATileWithNoEaselAndNoPageStillListsNewEaselAndOpenPageOff() throws {
+        let f = try makeFixture()
+        let orphan = CaptureRecord(sourceURL: nil, sourceTitle: "", scope: .visible)
+        let items = LibraryMediaPage.tileMenuItems(for: orphan, model: f.model) {}
+        XCTAssertEqual(DarniMenuTesting.titles(items), ["Preview", "Copy", "Open Page", "—", "Add to New Easel", "—", "Delete"])
+        XCTAssertFalse(try DarniMenuTesting.item("Open Page", in: items).isEnabled, "no page to open")
+        XCTAssertEqual(LibraryMediaPage.tileMenuLabel(for: orphan), "Capture")
+        XCTAssertEqual(LibraryMediaPage.tileMenuLabel(for: f.record), "Long read")
+    }
+
+    /// The Media page's code has no stock menu left: the tile's menu and the camera's are Darni's.
+    /// (Its Show filter is a segmented control, not a menu.)
+    func testTheMediaPageHasNoStockMenu() throws {
+        let code = try DarniMenuTesting.code("ReArc/Library/LibraryView.swift")
+        let start = try XCTUnwrap(code.range(of: "struct LibraryMediaPage: View {"))
+        let end = try XCTUnwrap(code.range(of: "struct LibraryEaselsPage: View {", range: start.upperBound ..< code.endIndex))
+        let page = String(code[start.lowerBound ..< end.lowerBound])
+        XCTAssertEqual(DarniMenuTesting.stockMenus(in: page.replacingOccurrences(of: "Picker(\"Show\", selection: $filter)", with: "")), [])
+        XCTAssertTrue(page.contains(".pickerStyle(.segmented)"))
+        XCTAssertTrue(page.contains(".darniMenu(Self.tileMenuLabel(for: record)) {"))
+        XCTAssertTrue(page.contains("CapturePreviewSheet.easelMenuItems(for: record, model: model) {}"), "the Easel rows are the card's")
+        XCTAssertTrue(page.contains("DarniMenuButton(label: Self.captureLabel, items: {"), "the camera opens a Darni menu")
+    }
+
+    /// On the page: VoiceOver's Show Menu on a tile opens that Darni menu, and so does the camera's press.
+    func testTheTileAndTheCameraOpenDarniMenus() throws {
+        let f = try makeFixture()
+        let tab = f.model.store.addTab(kind: .today, title: "Site", url: URL(string: "https://food.test/")!)
+        f.model.store.selectTab(tab.id)
+        let host = DarniMenuTesting.mount(LibraryMediaPage(model: f.model), size: NSSize(width: 320, height: 480), test: self)
+        let tile = try button(LibraryMediaPage.tileMenuLabel(for: f.record), in: host)
+        XCTAssertNil(DarniMenuPresenter.shared.state)
+        XCTAssertTrue((tile.accessibilityPerformShowMenu?() as Bool?) ?? false, "the tile takes Show Menu")
+        DarniMenuTesting.settle(host)
+        var menu = try XCTUnwrap(DarniMenuPresenter.shared.state, "Show Menu opens Darni's menu")
+        XCTAssertEqual(menu.label, "Long read")
+        XCTAssertEqual(DarniMenuTesting.titles(menu.items), ["Preview", "Copy", "Open Page", "—", "Add to New Easel", "—", "Delete"])
+        DarniMenuPresenter.shared.close()
+
+        try press(LibraryMediaPage.captureLabel, in: host)
+        menu = try XCTUnwrap(DarniMenuPresenter.shared.state, "the camera opens Darni's menu")
+        XCTAssertEqual(menu.label, LibraryMediaPage.captureLabel)
+        XCTAssertEqual(DarniMenuTesting.titles(menu.items), [CaptureCommandTitle.visibleArea, CaptureCommandTitle.fullPage])
     }
 
     // MARK: What the buttons do

@@ -15,6 +15,10 @@ struct DarniMenuSurface: ViewModifier {
 
     var cornerRadius: CGFloat = DarniMenuMetrics.cornerRadius
     var shadow: Shadow?
+    /// The panel's colour alone, with no material under it: for a panel in a
+    /// window's own content, where what is under it must not show at all
+    /// (the sidebar's downloads list over the tabs).
+    var isOpaque = false
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -36,17 +40,27 @@ struct DarniMenuSurface: ViewModifier {
         content
             .clipShape(shape)
             .background {
-                shape.fill(.regularMaterial)
-                    .overlay(shape.fill(Self.fill(dark: dark).opacity(Self.fillOpacity)))
+                base(shape, dark: dark)
                     .shadow(color: shadow.map { .black.opacity(dark ? $0.darkOpacity : $0.lightOpacity) } ?? .clear,
                             radius: shadow?.radius ?? 0, y: shadow?.y ?? 0)
             }
             .overlay(shape.strokeBorder(Self.edge(dark: dark), lineWidth: Self.edgeWidth))
     }
+
+    @ViewBuilder
+    private func base(_ shape: RoundedRectangle, dark: Bool) -> some View {
+        if isOpaque {
+            shape.fill(Self.fill(dark: dark))
+        } else {
+            shape.fill(.regularMaterial)
+                .overlay(shape.fill(Self.fill(dark: dark).opacity(Self.fillOpacity)))
+        }
+    }
 }
 
 extension View {
-    func darniMenuSurface(cornerRadius: CGFloat = DarniMenuMetrics.cornerRadius, shadow: DarniMenuSurface.Shadow? = nil) -> some View {
-        modifier(DarniMenuSurface(cornerRadius: cornerRadius, shadow: shadow))
+    func darniMenuSurface(cornerRadius: CGFloat = DarniMenuMetrics.cornerRadius, shadow: DarniMenuSurface.Shadow? = nil,
+                          isOpaque: Bool = false) -> some View {
+        modifier(DarniMenuSurface(cornerRadius: cornerRadius, shadow: shadow, isOpaque: isOpaque))
     }
 }

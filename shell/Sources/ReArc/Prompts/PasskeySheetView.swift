@@ -148,27 +148,21 @@ struct PasskeySheet: View {
         }
     }
 
+    /// The step's answer, when it has one: Continue for a PIN, or the step's own.
+    private var primaryButton: DarniSheetButton? {
+        if case .pin = step.kind {
+            return DarniSheetButton("Continue", isEnabled: !isLocked && !prompts.passkeyPin.isEmpty) { prompts.submitPasskeyPin() }
+        }
+        return step.primary.map { primary in
+            DarniSheetButton(primary.title, isEnabled: !isLocked) { prompts.answerPasskey(primary.action) }
+        }
+    }
+
     private var footer: some View {
-        HStack(spacing: 8) {
+        DarniSheetButtons(cancel: DarniSheetButton(step.dismissTitle) { prompts.answerPasskey(.cancel) }, primary: primaryButton) {
             if step.offersAnotherWay {
                 Button("Another Way") { prompts.answerPasskey(.startOver) }
-                    .buttonStyle(PromptButtonStyle(large: true))
                     .darniHelp("Choose another way to sign in")
-                    .disabled(isLocked)
-            }
-            Spacer()
-            Button(step.dismissTitle) { prompts.answerPasskey(.cancel) }
-                .keyboardShortcut(.cancelAction)
-                .buttonStyle(PromptButtonStyle(large: true))
-            if case .pin = step.kind {
-                Button("Continue") { prompts.submitPasskeyPin() }
-                    .keyboardShortcut(.defaultAction)
-                    .buttonStyle(PromptButtonStyle(prominent: true, large: true))
-                    .disabled(isLocked || prompts.passkeyPin.isEmpty)
-            } else if let primary = step.primary {
-                Button(primary.title) { prompts.answerPasskey(primary.action) }
-                    .keyboardShortcut(.defaultAction)
-                    .buttonStyle(PromptButtonStyle(prominent: true, large: true))
                     .disabled(isLocked)
             }
         }

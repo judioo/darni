@@ -62,22 +62,48 @@ struct SettingsPopUp<Value: Hashable>: View {
     @Binding var selection: Value
     let options: [(value: Value, title: String)]
     var unavailable: Set<Value> = []
+    /// Rows after the choices, under a line (`DarniPopUpButton.more`).
+    var more: [DarniMenuItem] = []
     var minWidth: CGFloat = 110
 
     var body: some View {
         // Darni's own menu under Darni's own button: never a stock pop-up.
-        DarniPopUpButton(label: label, selection: $selection, options: options, unavailable: unavailable) {
-            HStack(spacing: 8) {
-                Text(options.first { $0.value == selection }?.title ?? "——").font(.system(size: 13))
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold))
-            }
-            .padding(.horizontal, 10)
-            .frame(minWidth: minWidth, minHeight: 24)
-            .background(SettingsColors.button, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-            .contentShape(Rectangle())
+        DarniPopUpButton(label: label, selection: $selection, options: options, unavailable: unavailable, more: more) {
+            SettingsPopUpLabel(title: options.first { $0.value == selection }?.title ?? "——", minWidth: minWidth)
         }
         .fixedSize()
+    }
+}
+
+/// The face of a Settings pop-up: what is in effect and ⌃⌄ on Arc's flat
+/// grey. `SettingsPopUp` wears it, and so does a pop-up whose rows are more
+/// than choices and opens a menu of its own (`DarniMenuButton`: Download
+/// location), so the look is written once.
+struct SettingsPopUpLabel: View {
+    let title: String
+    var minWidth: CGFloat = 110
+    /// For a title that can be long (a folder's name): it keeps one line and is shortened in the middle past this width.
+    var titleMaxWidth: CGFloat?
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if let titleMaxWidth {
+                Text(title)
+                    .font(.system(size: 13))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: titleMaxWidth, alignment: .leading)
+                    .fixedSize()
+            } else {
+                Text(title).font(.system(size: 13))
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold))
+        }
+        .padding(.horizontal, 10)
+        .frame(minWidth: minWidth, minHeight: 24)
+        .background(SettingsColors.button, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .contentShape(Rectangle())
     }
 }
 

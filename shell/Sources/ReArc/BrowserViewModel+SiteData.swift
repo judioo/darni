@@ -20,15 +20,38 @@ protocol SiteDataClearing: AnyObject {
 /// (ABI 1.82, builds up to 2542) did not, and those builds listed the two rows
 /// off (owner's report, 2026-12-14, on 2501). The rows follow the engine and
 /// nothing else, so an engine without the call would list them off again
-/// with every test passing. The release self-test asks here: on a release
-/// verification run an engine that cannot clear fails the run; any other run
-/// (a development engine, the parity engine) logs the gap and goes on.
+/// with every test passing. So the self-test's step reports the gap as one
+/// a release must not have (`abiGap(_:requiredOnRelease:)`, `ABIGap`): on a
+/// release verification run an engine that cannot clear fails the run; any
+/// other run (a development engine, the parity engine) logs the gap and goes on.
 enum SiteDataReleaseRule {
-    /// The first C ABI minor with the site data calls (engine patch tab/123).
-    static let firstABIMinor = 83
+    /// The first C ABI minor with the site data calls (engine patch tab/123), from the capabilities' own table.
+    static var firstABIMinor: UInt32 { ChromiumCapabilities.introducedIn[ChromiumCapabilities.siteDataFeature] ?? 0 }
 
-    static func isRequired(environment: [String: String]) -> Bool {
-        environment[EngineLaunchOptions.releaseVerificationEnvironmentKey] == "1"
+    /// The gap's line, for an engine without the calls.
+    static func gap(missingSymbols missing: [String]) -> String {
+        "\(ChromiumCapabilities.siteDataFeature) not advertised\(missing.isEmpty ? "" : " (missing \(missing.joined(separator: ", ")))") "
+            + "(ABI 1.\(firstABIMinor)): Clear Cache and Clear Cookies are listed off, and Secure shows no certificate"
+    }
+}
+
+/// A feature the engine under test does not have, in the self-test: an
+/// `ABI-GAP` line, and the run goes on. For a feature that must not ship off
+/// (`requiredOnRelease`), a release verification run fails instead, so a
+/// release cannot be cut on an engine without it. The self-test is not
+/// compiled by `swift test`; what it does about a gap is decided here.
+enum ABIGap {
+    enum Outcome: Equatable {
+        case log(String)
+        case fail(String)
+    }
+
+    static let prefix = "ABI-GAP "
+
+    static func outcome(_ text: String, requiredOnRelease: Bool, environment: [String: String]) -> Outcome {
+        requiredOnRelease && EngineLaunchOptions.isReleaseVerificationRun(environment: environment)
+            ? .fail("a release engine must not have this gap: \(text)")
+            : .log(prefix + text)
     }
 }
 

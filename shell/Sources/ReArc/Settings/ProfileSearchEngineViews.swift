@@ -67,49 +67,69 @@ struct ProfileSearchEngineGroup: View {
     }
 }
 
-/// Settings › Profiles' Download location: the folder downloads are saved
-/// to, with the downloads tray's own chooser. One folder for every profile.
+/// Settings › Profiles' Download location, as Arc's pop-up: the folder
+/// downloads are saved to, Other… (Darni's own folder chooser) and, under a
+/// line, Ask every time (a save panel for each download). One choice for
+/// every profile. Until 2026-12-08 the row had the folder and Change… only,
+/// and Ask every time was in the downloads tray's folder menu, which shows
+/// only while a download runs.
 struct DownloadLocationRow: View {
     let downloads: DownloadsController
 
     static let label = "Download location"
 
     var body: some View {
-        DownloadLocationRowContent(folderName: DownloadLocationText.folderName(downloads.directory)) { downloads.chooseDirectory() }
+        DownloadLocationRowContent(folderName: DownloadLocationText.folderName(downloads.directory),
+                                   asks: downloads.askWhereToSave, canAsk: downloads.canAskWhereToSave) {
+            downloads.chooseLocation($0)
+        }
     }
 }
 
 /// The row for a folder's name, in the 341 pt box beside the profile list
-/// (`ProfilesSettingsPane.detailWidth`). The row did not fit there: its
-/// label (the 174 pt detail line), "Downloads" and the button came to some
-/// 40 pt more than the box, and the stack took it from the button, which
-/// read "Chan…". Now the button and the folder's name keep their own widths
-/// and go first, the detail line is short enough to stay on one line beside
-/// "Downloads", and a long name is shortened in the middle (its tooltip has
-/// it whole) so that the label keeps its line.
+/// (`ProfilesSettingsPane.detailWidth`). The pop-up keeps its own width and
+/// goes first; a long folder name is shortened in the middle (its tooltip has
+/// it whole), so the label and its detail line each keep one line.
 struct DownloadLocationRowContent: View {
     let folderName: String
-    let choose: () -> Void
+    var asks = false
+    var canAsk = true
+    let choose: (DownloadLocationChoice) -> Void
 
-    static let changeTitle = "Change…"
     static let detail = "Shared by every profile."
-    /// The most the folder's name takes: beside it and the button, "Download
+    /// The most the pop-up's title takes: beside the pop-up, "Download
     /// location" still has its 112 pt in the 341 pt box.
-    static let folderNameMaxWidth: CGFloat = 88
+    static let titleMaxWidth: CGFloat = 104
+
+    /// The pop-up's rows as a Darni menu's (`DownloadLocationMenu`).
+    static func items(folderName: String, asks: Bool, canAsk: Bool, choose: @escaping (DownloadLocationChoice) -> Void) -> [DarniMenuItem] {
+        var items: [DarniMenuItem] = []
+        for row in DownloadLocationMenu.rows(folderName: folderName, asks: asks, canAsk: canAsk) {
+            if row.startsGroup { items.append(.separator) }
+            let systemImage: String? = row.choice == .folder ? "folder" : nil
+            items.append(DarniMenuItem(row.title, systemImage: systemImage, isEnabled: row.isEnabled, isChecked: row.isChecked,
+                                       help: row.isEnabled ? nil : "This engine cannot ask where to save a download") {
+                choose(row.choice)
+            })
+        }
+        return items
+    }
 
     var body: some View {
+        let title = DownloadLocationMenu.buttonTitle(folderName: folderName, asks: asks, canAsk: canAsk)
         SettingsLabeledRow(label: DownloadLocationRow.label, detail: Self.detail) {
-            HStack(spacing: 8) {
-                Text(folderName)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .frame(maxWidth: Self.folderNameMaxWidth)
-                    .fixedSize()
-                    .help(folderName)
-                Button(Self.changeTitle, action: choose)
-                    .fixedSize()
+            // Darni's own menu under Darni's own button, never a stock pop-up. Its rows are more than
+            // choices (Other…, the folder's icon, why Ask is off), so it is the menu button with the
+            // rows above, in a Settings pop-up's face: the keys and the look are written once.
+            DarniMenuButton(label: DownloadLocationRow.label, items: {
+                Self.items(folderName: folderName, asks: asks, canAsk: canAsk, choose: choose)
+            }) {
+                SettingsPopUpLabel(title: title, titleMaxWidth: Self.titleMaxWidth)
             }
+            .buttonStyle(.plain)
+            .help(title)
+            .accessibilityValue(title)
+            .fixedSize()
             .layoutPriority(1)
         }
     }

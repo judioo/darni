@@ -9,16 +9,14 @@ import SidebarModel
 /// Its controls are Darni's (owner's report, 2026-12-14: the card's buttons
 /// looked stock): every button is a Darni sheet button (`buttonStyle`, the
 /// `PromptButtonStyle` of `DarniConfirm` and the page sheets), and Add to
-/// Easel opens a Darni menu (`DarniMenuList`'s rows on its panel, the look the
-/// area capture's menu wears), never a stock `Menu`. The sheet is on the
-/// system's background, not on a space's, so the buttons take the default
-/// theme's inks in the sheet's own appearance (`chrome`).
+/// Easel opens a Darni menu (`DarniMenuButton`: `DarniMenuList`'s rows on its
+/// panel, the look the area capture's menu wears), never a stock `Menu`. The
+/// sheet is on the system's background, not on a space's, so the buttons take
+/// the default theme's inks in the sheet's own appearance (`darniSheetChrome`).
 struct CapturePreviewSheet: View {
     let record: CaptureRecord
     let model: BrowserViewModel
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var easelMenu = DarniMenuOpener()
 
     /// The one style of every button on the card.
     static let buttonStyle = PromptButtonStyle(large: true)
@@ -28,7 +26,7 @@ struct CapturePreviewSheet: View {
     static let deleteTitle = "Delete"
 
     /// The buttons' inks: a space's are fitted to its own backdrop, which the sheet does not have.
-    static func chrome(dark: Bool) -> ThemeChromeColors { .outsideSpaces(dark: dark) }
+    static func chrome(dark: Bool) -> ThemeChromeColors { DarniSheetChrome.colors(dark: dark) }
 
     var body: some View {
         VStack(spacing: 16) {
@@ -44,19 +42,8 @@ struct CapturePreviewSheet: View {
             HStack(spacing: 8) {
                 Button(Self.copyTitle) { model.copyCaptureToClipboard(record) }
                     .buttonStyle(Self.buttonStyle)
-                Button(action: openEaselMenu) {
-                    HStack(spacing: 5) {
-                        Text(Self.addToEaselTitle)
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 9, weight: .bold))
-                            .accessibilityHidden(true)
-                    }
-                }
-                .buttonStyle(Self.buttonStyle)
-                .background(DarniMenuHost(opener: easelMenu).accessibilityHidden(true))
-                .onKeyPress(.downArrow) { openEaselMenu(); return .handled }
-                .accessibilityLabel(Self.addToEaselTitle)
-                .accessibilityAction(.showMenu, openEaselMenu)
+                DarniMenuButton(label: Self.addToEaselTitle, chevron: true, items: easelItems) { Text(Self.addToEaselTitle) }
+                    .buttonStyle(Self.buttonStyle)
                 Button(Self.deleteTitle, role: .destructive) {
                     model.deleteCapture(record)
                     dismiss()
@@ -66,7 +53,7 @@ struct CapturePreviewSheet: View {
         }
         .padding()
         .frame(minWidth: 480)
-        .environment(\.themeChrome, Self.chrome(dark: colorScheme == .dark))
+        .darniSheetChrome()
     }
 
     /// Add to Easel's rows, read as the menu opens: every Easel, then New
@@ -87,8 +74,9 @@ struct CapturePreviewSheet: View {
         return items
     }
 
-    private func openEaselMenu() {
+    /// Read as the menu opens; a row closes the card.
+    private func easelItems() -> [DarniMenuItem] {
         let dismiss = dismiss
-        easelMenu.view?.openBelow(Self.easelMenuItems(for: record, model: model) { dismiss() }, label: Self.addToEaselTitle)
+        return Self.easelMenuItems(for: record, model: model) { dismiss() }
     }
 }
