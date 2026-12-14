@@ -1374,14 +1374,29 @@ final class ChromiumSelfTest {
             let raw = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
             return listed || raw.contains(id)
         }
+        /// What of a private row is in the file: its row or id, its file's name, its address (as written or JSON-escaped).
+        func traces(of record: DownloadRecord) -> [String] {
+            var found: [String] = []
+            if isSaved(record.id) { found.append("its row") }
+            let raw = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+            let name = (record.targetPath as NSString).lastPathComponent
+            func written(_ text: String) -> Bool { raw.contains(text) || raw.contains(text.replacingOccurrences(of: "/", with: "\\/")) }
+            if written(name) { found.append("its name '\(name)'") }
+            if written(record.url) { found.append("its address") }
+            return found
+        }
 
         // 1. The private window's page downloads the small attachment: its session's row and cue, and nothing outside.
-        try check(privateEngine.navigateNow(URL(string: "\(base)/download/rearc-small.bin")!) == .rearcOK, "the private download was rejected")
+        // A name and address of its own, so Downloads.json can be searched for them (security asked for name and URL).
+        let privateName = "rearc-small-pd01-\(UUID().uuidString.prefix(8).lowercased()).bin"
+        let privateURL = URL(string: "\(base)/download/\(privateName)")!
+        try check(privateEngine.navigateNow(privateURL) == .rearcOK, "the private download was rejected")
         try await wait("the private window's download complete", timeout: 20) { own().first?.state == .complete }
         let secret = try XUnwrap(own().first)
         let size = (try? FileManager.default.attributesOfItem(atPath: secret.targetPath))?[.size] as? Int ?? -1
-        try check(size == LoopbackFixtureServer.smallDownloadSize && secret.targetPath.hasPrefix(directory.standardizedFileURL.path),
-                  "the private download was saved to '\(secret.targetPath)' (\(size) bytes)")
+        try check(size == LoopbackFixtureServer.smallDownloadSize && secret.targetPath.hasPrefix(directory.standardizedFileURL.path)
+                  && (secret.targetPath as NSString).lastPathComponent == privateName && secret.url == privateURL.absoluteString,
+                  "the private download was saved to '\(secret.targetPath)' (\(size) bytes) from '\(secret.url)'")
         try check(own().count == 1 && downloads.privateDownloads.startCues[session]?.id == secret.id
                   && DownloadsTrayView.records(of: downloads, privateSession: session).map(\.id) == [secret.id],
                   "the private window shows \(own().count) row(s), cue \(String(describing: downloads.privateDownloads.startCues[session]))")
@@ -1390,7 +1405,7 @@ final class ChromiumSelfTest {
                   "the private download cued the browser windows: \(String(describing: downloads.startCue)), start count \(downloads.startCount)")
         try check(Set(downloads.records.map(\.id)) == sharedBefore, "the shared list changed with only a private download")
         try check(downloads.activeCount == 0, "the browser windows' ring counts \(downloads.activeCount) download(s) with only a private one")
-        try check(!isSaved(secret.id), "the private download is written to \(file.lastPathComponent)")
+        try check(traces(of: secret).isEmpty, "\(file.lastPathComponent) holds the private download's \(traces(of: secret).joined(separator: ", "))")
         try await wait("the private tab still on its page after its download", timeout: 5) { privateEngine.currentURL?.path == "/a" }
 
         // 2. A browser tab's download beside it is the shared list's, with the shared cue, and not the session's.
@@ -1403,7 +1418,8 @@ final class ChromiumSelfTest {
                   "the browser tab's download: cue \(String(describing: downloads.startCue)), start count \(downloads.startCount)")
         try check(own().map(\.id) == [secret.id] && downloads.privateDownloads.startCues[session]?.id == secret.id,
                   "the browser tab's download reached the private session: \(own().map(\.id))")
-        try check(isSaved(open.id) && !isSaved(secret.id), "\(file.lastPathComponent) holds the private row, or not the shared one")
+        try check(isSaved(open.id) && traces(of: secret).isEmpty,
+                  "\(file.lastPathComponent) lacks the shared row, or holds the private download's \(traces(of: secret).joined(separator: ", "))")
         try await wait("the browser tab still on its page after its download", timeout: 5) { engine.currentURL == browserPage }
 
         // 3. The private window closes: its download is gone everywhere, and its file is still on disk.
@@ -1417,7 +1433,8 @@ final class ChromiumSelfTest {
                   "the closed private window's session kept \(own().count) row(s)")
         try check(downloads.record(withID: secret.id) == nil && shownOutside(secret.id).isEmpty,
                   "after its window closed the private download is in \(shownOutside(secret.id).joined(separator: ", "))")
-        try check(!isSaved(secret.id), "after its window closed the private download is written to \(file.lastPathComponent)")
+        try check(traces(of: secret).isEmpty,
+                  "after its window closed \(file.lastPathComponent) holds the private download's \(traces(of: secret).joined(separator: ", "))")
         try check(Set(downloads.records.map(\.id)) == sharedBefore.union([open.id]), "after the private window closed the shared list is \(downloads.records.map(\.id))")
         let stays = (try? FileManager.default.attributesOfItem(atPath: secret.targetPath))?[.size] as? Int ?? -1
         try check(stays == LoopbackFixtureServer.smallDownloadSize, "the private download's file went with its window (\(stays) bytes at '\(secret.targetPath)')")
@@ -1426,7 +1443,7 @@ final class ChromiumSelfTest {
         try await wait("the browser tab's row removed") { downloads.record(withID: open.id) == nil }
         log("PASS private downloads (PD-01, the shell's own tray and a real private window): the \(size)-byte download was its session's row and cue only "
             + "(not in the shared list, the quick view, a browser window's tray, the Library or its search; cue, start count and ring untouched; "
-            + "not in \(file.lastPathComponent)); a browser tab's download beside it was the shared list's and was saved; "
+            + "neither its name '\(privateName)', its address nor its id in \(file.lastPathComponent)); a browser tab's download beside it was the shared list's and was saved; "
             + "the window's close left it nowhere and kept its \(stays)-byte file")
     }
 
