@@ -148,7 +148,7 @@ extension BrowserViewModel {
             let tab = window.selectedTab
             guard !tab.isBlank, let pageURL = tab.engine.currentURL else { return }
             let (url, cleaned) = linkForCopying(pageURL)
-            return copyPageLink(url: url, cleaned: cleaned, title: tab.title, engine: tab.engine, format: format, toast: .none)
+            return copyPageLink(url: url, cleaned: cleaned, title: tab.title, engine: tab.engine, format: format, toast: .nowhere)
         }
         // In a key Little Darni window, its own page's link (the address its toolbar's Copy Link
         // copies), with the toast in that window. The browser window's tab used to be copied
@@ -175,14 +175,6 @@ extension BrowserViewModel {
         copyPageLink(url: url, cleaned: cleaned, title: title, engine: engine, format: format)
     }
 
-    /// Where a copy's toast shows: the browser window's, a Little Darni window's, or
-    /// none (a private window has no toast of its own; the browser window's would show beside it).
-    private enum CopyToastPlace {
-        case browserWindow
-        case littleArc(LittleArcWindow.ID)
-        case none
-    }
-
     /// Writes one page's link in `format`; a quote reads the page's selection first.
     private func copyPageLink(url: URL, cleaned: Bool, title: String, engine: (any WebEngine)?, format: PageLinkCopyFormat,
                               toast place: CopyToastPlace = .browserWindow) {
@@ -200,18 +192,7 @@ extension BrowserViewModel {
     /// The last text a copy command wrote (the self-test reads it back), and its toast in `place`.
     private func writeToPasteboard(_ text: String, format: PageLinkCopyFormat, toast place: CopyToastPlace, cleaned: Bool, url: URL) {
         writeCopiedLinks(text)
-        let message = cleaned && format != .quote ? PageLinkCopyFormat.cleanConfirmation : format.confirmation
-        let image = cleaned && format != .quote ? "checkmark.shield.fill" : format == .quote ? "quote.bubble.fill" : "link"
-        switch place {
-        case .none:
-            return
-        case .littleArc(let id):
-            // A Little Darni's toast has no share button, as its toolbar's Copy Link's has none.
-            showLittleArcToast(message, systemImage: image, in: id)
-        case .browserWindow:
-            // Arc's Copied Current URL toast carries a share button (§6).
-            showToast(message, systemImage: image, action: format == .quote ? nil : .share(url))
-        }
+        showCopiedToast(format, cleaned: cleaned, sharing: url, at: place)
     }
 
     /// A toast whose Undo runs `undo`, once, while that toast is up.
