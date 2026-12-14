@@ -358,9 +358,11 @@ class ReleaseTests(Wiring):
         self.assertTrue(home.endswith("/fixture/home"), home)
 
     def test_release_sh_reads_no_process_substitution(self):
-        # release.sh, and the scripts it runs again and again with their output in a pipe: the
-        # screen guard's probe (every second, for hours) and the launch check's report listing.
-        for script in [SCRIPTS / "release.sh", SCRIPTS / "release" / "screen-run-guard.sh", SCRIPTS / "check-launch.sh"]:
+        # Every shell script under shell/scripts (release.sh runs most of them with their output in
+        # a pipe; the screen guard's probe runs every second for hours).
+        scripts = sorted(SCRIPTS.rglob("*.sh"))
+        self.assertIn(SCRIPTS / "release" / "screen-run-guard.sh", scripts)
+        for script in scripts:
             code = [line for line in script.read_text().splitlines() if not line.lstrip().startswith("#")]
             self.assertEqual([line.strip() for line in code if "<(" in line or ">(" in line], [],
                              f"{script.name}: a child that ends by itself can interrupt a later write of the script")
