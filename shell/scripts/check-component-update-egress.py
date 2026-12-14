@@ -18,8 +18,10 @@ going out, and nothing leaving this Mac:
   check as failed and installs nothing.
 
   FAIL when a request to the stand-in names a refused id, when chrome://components (read through
-  DevTools after the check) lists a refused name, or when one of the three folders an earlier
-  build downloaded, put into the profile before the launch, is still there at the end.
+  DevTools after the check) lists a refused name, when one of the three folders an earlier
+  build downloaded, put into the profile before the launch, is still there at the end, or when
+  the neighbour put beside them (a folder whose name starts with one of theirs) is gone:
+  security's condition for the patch's deletions, 2026-12-14.
 
   The check proves nothing, and fails as a method failure, when the stand-in saw no update check,
   or one that does not name CRLSet (the sign that the ids were read), when chrome://components
@@ -93,6 +95,8 @@ CONTROL_ID, CONTROL_NAME = "hfnkpimlhhgieaddgfemjhofmfblmnib", "CRLSet"
 RESOLVER_RULES = ("--host-resolver-rules=MAP %s:443 127.0.0.1:{tls}, MAP %s:80 127.0.0.1:{plain}, "
                   "MAP * ~NOTFOUND, EXCLUDE 127.0.0.1" % (UPDATE_HOST, UPDATE_HOST))
 COMPONENT_ID = re.compile(r"(?<![a-p])[a-p]{32}(?![a-p])")
+# A folder beside the three, its name starting with one of theirs: the engine must leave it.
+NEIGHBOUR = "ActorSafetyListsKept"
 PAGE = b"<!doctype html><meta charset=utf-8><title>blank</title><body>component update check</body>\n"
 
 
@@ -177,21 +181,22 @@ def start_standins(key, cert):
 
 
 def seed_folders(profile):
-    """What an earlier build downloaded, as folders with one file each; returns their paths."""
+    """What an earlier build downloaded, as folders with one file each, and the neighbour the
+    engine must leave; returns (the three folders' paths, the neighbour's path)."""
     paths = []
-    for component in REFUSED.values():
-        folder = os.path.join(profile, component["folder"], "1.0.0.0")
+    for name in [component["folder"] for component in REFUSED.values()] + [NEIGHBOUR]:
+        folder = os.path.join(profile, name, "1.0.0.0")
         os.makedirs(folder)
         with open(os.path.join(folder, "manifest.json"), "w") as manifest:
             manifest.write('{"manifest_version": 2, "name": "seeded by %s", "version": "1.0.0.0"}\n' % NAME)
-        paths.append(os.path.join(profile, component["folder"]))
-    return paths
+        paths.append(os.path.join(profile, name))
+    return paths[:-1], paths[-1]
 
 
-def judge(requests, components, folders_left):
+def judge(requests, components, folders_left, neighbour_kept=True):
     """(the verdict's failures, the method's failures) from what the stand-in saw, what
-    chrome://components listed (a list of names, or None when it was not read) and the seeded
-    folders still on disk."""
+    chrome://components listed (a list of names, or None when it was not read), the seeded
+    folders still on disk and whether the neighbour is."""
     verdict, method = [], []
     checks = [entry for entry in requests if is_update_check(entry)]
     named = sorted({identifier for entry in requests for identifier in entry["ids"]})
@@ -214,6 +219,8 @@ def judge(requests, components, folders_left):
             method.append("chrome://components does not list %s: the list was not read" % CONTROL_NAME)
     for folder in folders_left:
         verdict.append("the folder %s of an earlier build is still in the profile" % os.path.basename(folder))
+    if not neighbour_kept:
+        verdict.append("the folder %s, which is not one of the three, was removed from the profile" % NEIGHBOUR)
     return verdict, method
 
 
@@ -326,7 +333,7 @@ def run(copy, scratch, plain_port, tls_port, spki, seconds, settle, source=None)
     os.makedirs(profile)
     with open(os.path.join(profile, "Local State"), "w") as state:
         state.write('{"dns_over_https":{"mode":"off"}}')  # Secure DNS off before the first start
-    seeded = seed_folders(profile)
+    seeded, neighbour = seed_folders(profile)
     engine_probe.route_guard(NAME, "darni")
     rules = resolver_rules(tls_port, plain_port)
     log_path, net_log = os.path.join(folder, "engine.log"), os.path.join(folder, "netlog.json")
@@ -371,7 +378,9 @@ def run(copy, scratch, plain_port, tls_port, spki, seconds, settle, source=None)
                     process.kill()
                     process.wait()
     return {"requests": list(StandIn.seen), "components": components,
-            "folders_left": [path for path in seeded if os.path.exists(path)], "net_log": net_log, "rules": rules}
+            "folders_left": [path for path in seeded if os.path.exists(path)],
+            "neighbour_kept": os.path.isfile(os.path.join(neighbour, "1.0.0.0", "manifest.json")),
+            "net_log": net_log, "rules": rules}
 
 
 def report(result, scratch=None, out=print):
@@ -392,8 +401,9 @@ def report(result, scratch=None, out=print):
         "; ".join("%s %s [%s]" % (c.get("name"), c.get("version"), c.get("status")) for c in listed or [])))
     out("folders of an earlier build still in the profile: %s" % (
         ", ".join(os.path.basename(path) for path in result["folders_left"]) or "none (all %d removed)" % len(REFUSED)))
+    out("the neighbour folder %s: %s" % (NEIGHBOUR, "kept, with its file" if result["neighbour_kept"] else "REMOVED"))
     names = None if listed is None else [component.get("name") for component in listed]
-    verdict, method = judge(requests, names, result["folders_left"])
+    verdict, method = judge(requests, names, result["folders_left"], result["neighbour_kept"])
     method += net_log_failures(result["net_log"], result["rules"], scratch, out)
     for failure in method:
         out("FAIL (method): %s" % failure)
@@ -402,7 +412,7 @@ def report(result, scratch=None, out=print):
     if not method and not verdict:
         checks = [entry for entry in requests if is_update_check(entry)]
         out("PASS: %d update check(s) named %d components, %s among them and none of %s; chrome://components lists none "
-            "of them; their folders are gone; nothing connected outside this Mac" % (
+            "of them; their folders are gone and the neighbour stays; nothing connected outside this Mac" % (
                 len(checks), len(named), CONTROL_NAME, ", ".join(sorted(REFUSED))))
     return verdict, method
 
@@ -465,6 +475,7 @@ def main():
             with open(options.json, "w") as record:
                 json.dump({"requests": result["requests"], "components": result["components"],
                            "folders_left": [os.path.basename(path) for path in result["folders_left"]],
+                           "neighbour_kept": result["neighbour_kept"],
                            "verdict": verdict, "method": method}, record, indent=1)
         status = 3 if method else 1 if verdict else 0
     finally:

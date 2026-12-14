@@ -153,10 +153,26 @@ class JudgeTests(unittest.TestCase):
 
     def test_the_folders_are_seeded_as_an_earlier_build_left_them(self):
         with tempfile.TemporaryDirectory() as profile:
-            paths = check.seed_folders(profile)
+            paths, neighbour = check.seed_folders(profile)
             self.assertEqual(sorted(Path(path).name for path in paths), ["ActorSafetyLists", "OptimizationGuideModelsManifest", "WasmTtsEngine"])
-            for path in paths:
+            for path in paths + [neighbour]:
                 self.assertTrue((Path(path) / "1.0.0.0/manifest.json").is_file(), path)
+
+    def test_a_neighbour_is_seeded_beside_them_and_must_stay(self):
+        """Security's condition for the deletions (2026-12-14): the three are gone and a neighbour
+        stays. Its name starts with one of theirs, so a delete by prefix would take it."""
+        folders = {component["folder"] for component in check.REFUSED.values()}
+        self.assertNotIn(check.NEIGHBOUR, folders)
+        self.assertTrue(any(check.NEIGHBOUR.startswith(folder) for folder in folders))
+        with tempfile.TemporaryDirectory() as profile:
+            self.assertEqual(Path(check.seed_folders(profile)[1]), Path(profile) / check.NEIGHBOUR)
+        verdict, method = check.judge([PAGE, FULL], list(KEPT), [], neighbour_kept=False)
+        self.assertEqual((verdict, method),
+                         (["the folder ActorSafetyListsKept, which is not one of the three, was removed from the profile"], []))
+        self.assertEqual(check.judge([PAGE, FULL], list(KEPT), [], neighbour_kept=True), ([], []))
+        text = SCRIPT.read_text()
+        self.assertIn('"neighbour_kept": os.path.isfile(os.path.join(neighbour, "1.0.0.0", "manifest.json")),', text)
+        self.assertIn('judge(requests, names, result["folders_left"], result["neighbour_kept"])', text)
 
 
 TYPES = {name: number for number, name in enumerate((
