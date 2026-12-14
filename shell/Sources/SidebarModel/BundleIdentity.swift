@@ -26,6 +26,16 @@ public enum BundleIdentity {
         bundleIdentifier == verifyIdentifier
     }
 
+    /// Whether this copy may start the updater (Sparkle): a release bundle with the product's
+    /// identifier, and nothing else (security/RULING-verify-bundle-id-160-port.md, Q4). A
+    /// verify copy would ask the update feed at every launch, could show an update window on
+    /// the person's screen, and an update it installed would put the build with the product's
+    /// identifier in its place. A copy of the update steps keeps the product's identifier
+    /// (`scripts/release/real-id-exceptions.txt`, "rename-update") and so keeps its updater.
+    public static func startsUpdater(infoDictionary: [String: Any]?, bundleIdentifier: String?) -> Bool {
+        ShippedBuild.isRelease(infoDictionary: infoDictionary) && bundleIdentifier == productIdentifier
+    }
+
     /// The folder name for what a copy keeps under `~/Library/Caches` and the like: its own
     /// identifier, so a verify copy never writes the person's. A process with no bundle (a
     /// command line build) has always used the product's.

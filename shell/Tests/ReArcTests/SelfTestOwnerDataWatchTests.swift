@@ -332,6 +332,22 @@ final class SelfTestOwnerDataWatchTests: XCTestCase {
         let support = URL(fileURLWithPath: "/Users/someone/Library/Application Support", isDirectory: true)
         let verifyDefault = ShellDataLocation.defaultRoot(bundleIdentifier: BundleIdentity.verifyIdentifier, applicationSupport: support)
         XCTAssertEqual(verifyDefault.lastPathComponent, "com.rearc.browser.verify", "a verify copy's default folder is another one")
+        XCTAssertNotEqual(verifyDefault, ShellDataLocation.defaultRoot(bundleIdentifier: BundleIdentity.productIdentifier, applicationSupport: support))
+        // Where the default folder is not the person's, the watch still looks at the person's: a watch
+        // made as the self-test makes it (no folder named), with the copy's default folder beside it.
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("darni-owner-watch-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let persons = home.appendingPathComponent("ReArc", isDirectory: true)
+        let copys = ShellDataLocation.defaultRoot(bundleIdentifier: BundleIdentity.verifyIdentifier, applicationSupport: home)
+        for folder in [persons, copys] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        try Data("{}".utf8).write(to: persons.appendingPathComponent("sidebar.json"))
+        let watch = Watch(folder: persons, owner: { _ in nil }, personsApp: { _ in nil })
+        XCTAssertEqual(watch.folder, persons)
+        try Data("a line".utf8).write(to: copys.appendingPathComponent("debugger.log"))
+        XCTAssertNil(watch.finish(), "a write to the copy's own default folder is not a write to the person's")
+        let judged = Watch(folder: persons, owner: { _ in nil }, personsApp: { _ in nil })
+        try Data("a line".utf8).write(to: persons.appendingPathComponent("debugger.log"))
+        XCTAssertNotNil(judged.finish(), "and the person's folder is still judged")
         // A verify copy on its own default folder is not on the person's; a self-test still never runs there.
         let person = support.appendingPathComponent("ReArc", isDirectory: true)
         XCTAssertTrue(Watch.rootSummary(root: verifyDefault, place: .verifyCopy).contains("a verify copy's own default folder"))

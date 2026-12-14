@@ -74,12 +74,17 @@ final class ChromiumSelfTest {
         Task { @MainActor in
             // First, before any step: which copy this is, which keychain it reads, and what it
             // will not ask macOS for (security/PRE-verify-bundle-identifier.md, "Tests and records").
+            let updaterStarted = AppUpdater.shared.updater != nil
             for line in SelfTestIdentity.lines(bundleIdentifier: Bundle.main.bundleIdentifier, keychain: self.runtime.keychainMode,
                                                safeStorageItem: self.runtime.capabilities.safeStorageKeychainItem,
-                                               permissions: self.permissions) {
+                                               updaterStarted: updaterStarted, permissions: self.permissions) {
                 self.log(line)
             }
             do {
+                // A verify copy has no updater and asks no feed (security's ruling, Q4).
+                if let problem = SelfTestIdentity.updaterProblem(bundleIdentifier: Bundle.main.bundleIdentifier, started: updaterStarted) {
+                    throw Failure(description: problem)
+                }
                 // Before any step: this launch's own files are in a folder of its own (QD-01).
                 if let problem = SelfTestOwnerDataWatch.rootProblem() { throw Failure(description: problem) }
                 self.log("PASS data root: \(SelfTestOwnerDataWatch.rootSummary())")

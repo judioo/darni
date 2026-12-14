@@ -32,13 +32,31 @@ struct SelfTestPermissions: Equatable {
     }
 }
 
-/// The self-test's first log lines: which copy runs, which keychain it reads, and which steps
-/// it skips rather than ask macOS for a permission. An RC record quotes them, so a reader
-/// knows what ran on a verify copy and what did not.
+/// The self-test's first log lines: which copy runs, which keychain it reads, whether it has an
+/// updater, and which steps it skips rather than ask macOS for a permission. An RC record quotes
+/// them, so a reader knows what ran on a verify copy and what did not.
 enum SelfTestIdentity {
+    /// `updaterStarted`: this process made a Sparkle updater (`AppUpdater.shared.updater`).
     static func lines(bundleIdentifier: String?, keychain: ChromiumLaunchArguments.KeychainMode, safeStorageItem: String,
-                      permissions: SelfTestPermissions) -> [String] {
-        [bundleLine(bundleIdentifier), keychainLine(keychain, safeStorageItem: safeStorageItem), permissionsLine(permissions)]
+                      updaterStarted: Bool, permissions: SelfTestPermissions) -> [String] {
+        [bundleLine(bundleIdentifier), keychainLine(keychain, safeStorageItem: safeStorageItem),
+         updaterLine(bundleIdentifier, started: updaterStarted), permissionsLine(permissions)]
+    }
+
+    /// Why the run must stop before any step: a copy that is not the product's has an updater.
+    /// It would ask the update feed, and an update would replace the copy with the product.
+    static func updaterProblem(bundleIdentifier: String?, started: Bool) -> String? {
+        guard started, bundleIdentifier != BundleIdentity.productIdentifier else { return nil }
+        return "this copy (\(bundleIdentifier ?? "no bundle")) started the updater: only a bundle with the identifier "
+            + "\(BundleIdentity.productIdentifier) may (BundleIdentity.startsUpdater)"
+    }
+
+    static func updaterLine(_ bundleIdentifier: String?, started: Bool) -> String {
+        if started { return "updater: started (Sparkle; this copy asks the update feed)" }
+        if BundleIdentity.isVerifyCopy(bundleIdentifier: bundleIdentifier) {
+            return "updater: none (verify copy: Sparkle is not started and the update feed is never asked)"
+        }
+        return "updater: none"
     }
 
     static func bundleLine(_ bundleIdentifier: String?) -> String {

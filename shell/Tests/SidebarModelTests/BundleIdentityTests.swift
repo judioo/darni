@@ -20,6 +20,27 @@ final class BundleIdentityTests: XCTestCase {
         }
     }
 
+    /// Security's ruling on the port to main (Q4): the updater starts only in a release bundle
+    /// with the product's identifier. A verify copy would ask the update feed at every launch,
+    /// and an update would put the product in its place.
+    func testOnlyAReleaseBundleWithTheProductsIdentifierStartsTheUpdater() {
+        let release: [String: Any] = ["ReArcRelease": true]
+        let verification: [String: Any] = ["ReArcRelease": true, "ReArcReleaseVerification": true]
+        XCTAssertTrue(BundleIdentity.startsUpdater(infoDictionary: release, bundleIdentifier: "com.rearc.browser"))
+        // A copy of the update steps (the exception "rename-update") keeps the product's identifier.
+        XCTAssertTrue(BundleIdentity.startsUpdater(infoDictionary: verification, bundleIdentifier: "com.rearc.browser"))
+        for info in [release, verification] {
+            for other in ["com.rearc.browser.verify", "com.rearc.browser.preview", "com.rearc.browser.helper", "COM.REARC.BROWSER",
+                          "com.rearc.browser ", "com.example.other", "", nil] as [String?] {
+                XCTAssertFalse(BundleIdentity.startsUpdater(infoDictionary: info, bundleIdentifier: other), "\(other ?? "nil")")
+            }
+        }
+        // A development bundle never did.
+        XCTAssertFalse(BundleIdentity.startsUpdater(infoDictionary: [:], bundleIdentifier: "com.rearc.browser"))
+        XCTAssertFalse(BundleIdentity.startsUpdater(infoDictionary: nil, bundleIdentifier: "com.rearc.browser"))
+        XCTAssertFalse(BundleIdentity.startsUpdater(infoDictionary: ["ReArcRelease": false], bundleIdentifier: "com.rearc.browser"))
+    }
+
     func testATestProcessIsNoVerifyCopy() {
         XCTAssertFalse(BundleIdentity.isVerifyCopy)
     }
