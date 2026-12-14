@@ -19,8 +19,9 @@ extension SidebarStore {
             // A saved pin is not an open-tab successor. In a folder Arc selects
             // nothing, Today tabs or not: the page goes blank and a collapsed
             // folder shows no tab (checked in Arc, 2026-11-15). At the top
-            // level only Today can take focus (a closed tab group's tabs are not on screen).
-            let today = content(for: activeSpaceID).todayLeaves.first(where: { !isInClosedTabGroup($0.id) })
+            // level only Today can take focus (a closed tab group's tabs are not on screen),
+            // and only a Today row with a live page: a close never loads one (owner, 2026-12-14).
+            let today = content(for: activeSpaceID).todayLeaves.first(where: { !isInClosedTabGroup($0.id) && hasOpenPage($0) })
             selectedItemID = parentFolderID(of: id) == nil ? today?.id : nil
         }
         resetTabToSavedURL(id)
