@@ -3,7 +3,7 @@
 (security PT-01, RC-2026.1214.2606)?
 
   prompt-window-watch.py snapshot --out FILE
-  prompt-window-watch.py compare --before FILE [--own-app APP]… [--keep]
+  prompt-window-watch.py compare --before FILE [--own-app APP]… [--keep] [--twice FILE]
   prompt-window-watch.py run [--own-app APP]… -- COMMAND…
   prompt-window-watch.py list
   prompt-window-watch.py check-look FILE
@@ -51,6 +51,20 @@ it the title rule checks nothing, so a look fails (status 3) rather than pass un
 The first look is written as owner-data-watch.py writes its own (private_file.py): a new
 file only its owner can read, with a link or an older file at that name removed first.
 
+`compare --twice FILE` is for a look that is repeated every few seconds while a copy runs
+(scripts/release/screen-run-guard.sh, and nothing else): a NEW window of a prompt owner fails
+only when it was also there at the look before this one. macOS shows a window of
+CoreServicesUIAgent for a fraction of a second when a newly signed copy is first started (seen
+twice in the trial run of 2026-12-14, docs/releases/next/guard-trial-1214.md); a prompt stays.
+FILE remembers which such windows the look before saw (their numbers and owners' process
+numbers, nothing else). A window seen for the first time is said (ONCE) and the look passes; the
+same window at the next look fails as any prompt does. Only that one rule waits a look: a new
+window that names Darni or ReArc, a known prompt owner's window that came on screen or changed
+size, and a look that cannot be taken all fail at once, and no owner is excused. A FILE that
+cannot be read is no memory: the look is then as strict as one without `--twice`. A look
+without `--twice` (release.sh's after every step, every launcher's) fails at the first sight,
+as before (security MERGE-eae75a852..4dbef5db2-pt-01-prompt-window-guard.md, addendum 2 (c)).
+
 `DARNI_WINDOW_LIST_FILE` names a JSON file read in place of the window server (tests); every
 look then says FAKE, so its lines cannot pass for a check.
 
@@ -88,6 +102,7 @@ _spec.loader.exec_module(private_file)
 
 PREFIX = "prompt windows:"
 MARK = "darni prompt window look"
+MARK_ONCE = "darni prompt windows seen once"
 # The processes that show macOS's permission, Keychain and sign-in prompts, and Little Snitch's
 # connection alert; compared without case, with the window owner's name and its program's name.
 PROMPT_OWNERS = ("UserNotificationCenter", "CoreServicesUIAgent", "SecurityAgent", "coreautha",
@@ -325,16 +340,32 @@ def first_look(seen):
             "windows": [[window["id"], window["pid"], window["owner"]] for window in seen["windows"]], "named": named}
 
 
-def judge(before, seen, own_apps=()):
-    """(failures, notes, known): lists of lines. `before` is a first look, `seen` a later look."""
+def judge(before, seen, own_apps=(), twice=None):
+    """(failures, notes, known): lists of lines. `before` is a first look, `seen` a later look.
+
+    `twice` is None for a look that fails at the first sight of a new prompt owner's window
+    (every look but the guard's repeated one). Otherwise it is a dictionary this fills, for
+    `compare --twice`: "before" holds the identities of the new prompt owners' windows the look
+    before this one saw, and the seconds since it ("apart"). Such a window that is not in it is
+    no failure at this look: its line goes to "once". "now" gets the identities of every new
+    prompt owner's window at this look, for the next one. Nothing else waits a look."""
     was = {(entry[0], entry[1]) for entry in before["windows"]}
     known_before = {(entry["id"], entry["pid"]): entry for entry in before["named"]}
     now = {identity(window): window for window in seen["windows"]}
     failures, notes, known = [], [], []
+    if twice is not None:
+        twice.setdefault("before", set())
+        twice["now"], twice["once"] = [], []
     for key, window in now.items():
         if key in was:
             continue
         reason = why(window, own_apps)
+        if reason and twice is not None and prompt_owner(window):
+            twice["now"].append(key)
+            if key not in twice["before"]:
+                twice["once"].append(f"new window: {describe(window)}: {reason}")
+                continue
+            reason += f", seen at two looks in a row ({twice.get('apart', 0):.0f} s apart)"
         if reason:
             failures.append(f"new window: {describe(window)}: {reason}")
     for key, entry in known_before.items():
@@ -421,6 +452,35 @@ def read_first_look(path):
         sys.exit(STATUS_UNREAD)
 
 
+def read_seen_once(path, fake):
+    """What the look before this one remembers in `path` (`compare --twice`): (identities, the
+    seconds since that look), or (None, why) when the file is there and is no such memory. No
+    file is the first of the repeated looks: nothing was seen before it. A link is not followed,
+    and a memory of a made-up list is none for a look at the window server (`fake`: this look's)."""
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(descriptor, encoding="utf-8") as handle:
+            kept = json.load(handle)
+    except FileNotFoundError:
+        return set(), 0.0
+    except (OSError, ValueError) as error:
+        return None, str(error)
+    try:
+        if not isinstance(kept, dict) or kept.get("what") != MARK_ONCE:
+            raise ValueError("not this check's memory of the look before")
+        if bool(kept.get("fake")) != bool(fake):
+            raise ValueError("one look read the window server and the other a file")
+        return {(int(number), int(pid)) for number, pid in kept["windows"]}, max(0.0, time.time() - float(kept["time"]))
+    except (KeyError, TypeError, ValueError) as error:
+        return None, str(error)
+
+
+def write_seen_once(path, identities, fake):
+    """Numbers only (a window's and its owner's process), written as a first look is."""
+    private_file.write_private(path, json.dumps({"what": MARK_ONCE, "version": 1, "time": time.time(), "fake": fake,
+                                                 "windows": [list(key) for key in identities]}))
+
+
 def reexec_under_watch():
     """For a Python check that starts a copy (it loads this file by path): returns when a first
     look is in the environment (release.sh's, or `run`'s). Otherwise the check runs again under
@@ -432,22 +492,47 @@ def reexec_under_watch():
     os.execv(sys.executable, [sys.executable, "-I", os.path.abspath(__file__), "run", "--", sys.executable, "-I", *sys.argv])
 
 
-def compare(before, own_apps, allow_unread_titles):
+def compare(before, own_apps, twice_file, allow_unread_titles):
+    """A later look. `twice_file` is None but for the guard's repeated look (`compare --twice`)."""
     seen = take(allow_unread_titles)
     apps = [os.path.realpath(app) for app in own_apps]
-    failures, notes, known = judge(before, seen, apps)
+    twice = None
+    if twice_file:
+        remembered, apart = read_seen_once(twice_file, seen["fake"])
+        if remembered is None:
+            say(f"NOTE: {twice_file} is no memory of the look before ({apart}): this look fails at the first sight of a "
+                "prompt owner's window, as a look without --twice")
+        else:
+            twice = {"before": remembered, "apart": apart}
+    failures, notes, known = judge(before, seen, apps, twice)
     for line in known:
         say(line)
     for line in notes:
         say(f"NOTE: {line}")
     if bool(before.get("fake")) != bool(seen["fake"]):
         failures.append("one look read the window server and the other a file: they cannot be compared")
+    once = twice["once"] if twice else []
+    for line in once:
+        say(f"ONCE {line}: seen at this look and not at the one before; it fails if it is still there at the next look")
     for line in failures:
         say(f"FAIL {line}")
+    if twice_file:
+        # What the next look is told. When it cannot be written the next look would know nothing
+        # of this one, and a prompt would be seen "once" at every look: that fails this look.
+        try:
+            write_seen_once(twice_file, twice["now"] if twice else [], seen["fake"])
+        except OSError as error:
+            failures.append(f"what this look saw could not be kept for the next look in {twice_file}: {error}")
+            say(f"FAIL {failures[-1]}")
     if failures:
         say(f"FAIL: {len(failures)} prompt window(s) appeared or changed since the first look. Answer none of them, close "
             "none (security QD-05, PT-01): stop the run and tell the owner", sys.stderr)
         return STATUS_PROMPT
+    if once:
+        say(f"PASS for now: {len(once)} new window(s) of a prompt owner seen at this look only (ONCE, above), none at two "
+            f"looks in a row, and no new window that names Darni or ReArc among {len(seen['windows'])} window(s), "
+            f"{titles(seen)}; {len(known)} known since the first look")
+        return 0
     say(f"PASS: no new prompt window and no new window that names Darni or ReArc among {len(seen['windows'])} window(s), "
         f"{titles(seen)}; {len(known)} known since the first look")
     return 0
@@ -470,7 +555,7 @@ def command_run(arguments):
         status = child.wait()
         if status < 0:
             status = 128 - status
-        result = compare(kept, arguments.own_app, arguments.allow_unread_titles)
+        result = compare(kept, arguments.own_app, None, arguments.allow_unread_titles)
         if result != 0:
             say(f"the command ended with status {status}; this run's status is {result}", sys.stderr)
             return result
@@ -493,6 +578,7 @@ def main():
     comparison = commands.add_parser("compare")
     comparison.add_argument("--before", required=True)
     comparison.add_argument("--keep", action="store_true")
+    comparison.add_argument("--twice", metavar="FILE")
     running = commands.add_parser("run")
     running.add_argument("command", nargs=argparse.REMAINDER)
     listing = commands.add_parser("list")
@@ -537,7 +623,7 @@ def main():
         return 0
     if arguments.mode == "compare":
         before = read_first_look(arguments.before)
-        status = compare(before, arguments.own_app, arguments.allow_unread_titles)
+        status = compare(before, arguments.own_app, arguments.twice, arguments.allow_unread_titles)
         if not arguments.keep:
             try:
                 os.unlink(arguments.before)
