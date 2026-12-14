@@ -22,6 +22,8 @@ while [[ $# -gt 0 ]]; do
   shift
 done
 printf 'open:%s\n' "$app" >> "$TEST_LOG"
+# OPEN_NEVER: `open` returns and no process ever appears, as when the launch is refused.
+[[ -z ${OPEN_NEVER:-} ]] || exit 0
 # OPEN_DELAY: the process appears that long after `open` returns, as a slow launch would.
 ( sleep "${OPEN_DELAY:-0}"; exec env "${envs[@]}" "$app/Contents/MacOS/ReArc" "$@" ) >>"$out" 2>&1 &
 exit 0
@@ -121,10 +123,24 @@ class CheckSafeBrowsingTests(unittest.TestCase):
             self.assertIn("terminated", calls)
 
     def test_an_instance_that_never_appears_is_said_so(self):
+        # `open` starts nothing here. Until 2026-12-14 this test let an instance appear after 2 s and
+        # exit at once: the script looks once a second, and when a look fell in the 50 ms the
+        # instance lived it said "exited before any list arrived" instead, which is also right.
+        # That case, either message, is test_fails_when_the_instance_exits_early.
         with tempfile.TemporaryDirectory(prefix="rearc-sb-test-") as temp:
-            result, _, _ = self.run_check(Path(temp), OPEN_DELAY="2", STUB_EXIT="3")
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("did not appear", result.stderr)
+            result, calls, _ = self.run_check(Path(temp), OPEN_NEVER="1")
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("the launched instance did not appear within 5s", result.stderr)
+            self.assertEqual(len([c for c in calls if c.startswith("open:")]), 1, "the launch was asked for, once")
+            self.assertFalse(any(c.startswith("args:") for c in calls), "no instance ran")
+
+    def test_an_instance_that_appears_late_and_exits_at_once_fails_either_way(self):
+        # The old fixture, with both of the script's true answers taken.
+        with tempfile.TemporaryDirectory(prefix="rearc-sb-test-") as temp:
+            result, calls, _ = self.run_check(Path(temp), OPEN_DELAY="2", STUB_EXIT="3")
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertTrue("did not appear within 5s" in result.stderr or "exited before any list arrived" in result.stderr, result.stderr)
+            self.assertTrue(any(c.startswith("args:") for c in calls), "the instance ran")
 
 
     def test_a_shipped_bundle_is_refused_before_anything_launches(self):
