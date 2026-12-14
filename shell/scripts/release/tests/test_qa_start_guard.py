@@ -175,7 +175,12 @@ class GuardTests(unittest.TestCase):
         words = self.starts_of(real)[1]
         for shell in ["bash", "zsh"]:
             for name in names:
-                self.assertEqual(self.guard_for(words, named=name, shell=shell).returncode, 0, f"{shell}: {name}")
+                result = self.guard_for(words, named=name, shell=shell)
+                self.assertEqual(result.returncode, 0, f"{shell}: {name}")
+                # The name it accepted, in the run's log (security's condition).
+                self.assertEqual(result.stderr, f"qa-start-guard: NOTE: {real} keeps the product's identifier, com.rearc.browser, "
+                                                f"for the listed step '{name}' (scripts/release/real-id-exceptions.txt)\n")
+                self.assertEqual(result.stdout, "")
             # Not a name on the list: nothing near one, no list of names, no empty word, no clip.
             for name in ["", "clip", "qa", "Shipped", "shipped upgrade", "shipped\nupgrade", "ship", "#", "name", "*", ".*"]:
                 result = self.guard_for(words, named=name, shell=shell)
@@ -186,6 +191,8 @@ class GuardTests(unittest.TestCase):
         for identifier in ["com.rearc.browser.verify2", "com.rearc.browser.preview", "com.example.other", "COM.REARC.BROWSER.VERIFY", "", None]:
             app = self.bundle(f"other-{identifier}", identifier)
             self.assertEqual(self.guard_for(self.starts_of(app)[0]).returncode, 64, repr(identifier))
+            # A name on the list is for the product's identifier, and for no other.
+            self.assertEqual(self.guard_for(self.starts_of(app)[0], named="shipped").returncode, 64, repr(identifier))
         # No ReArcRelease: a development bundle (bundle-chromium.sh without --release), as before.
         development = self.bundle("development", "com.rearc.browser", release=False, verification=False)
         self.assertEqual(self.guard_for(self.starts_of(development)[0]).returncode, 0)

@@ -9,10 +9,12 @@
   prompt-window-watch.py check-look FILE
   prompt-window-watch.py is-prompt-owner NAME…
 
-A test copy has the bundle identifier of the person's own Darni, so a privacy prompt it raises
-(Local Network, Keychain, Touch ID, Accessibility) or a Little Snitch alert about it asks about
-their app, and an answer becomes theirs (security QD-05). No run answers one; a run that raised
-one stops and says so. The checks before this one (`wl`, `ncalerts`, the app in front) did not
+A copy with the bundle identifier of the person's own Darni (the bundle that ships, the copies
+of the upgrade checks) raises a privacy prompt (Local Network, Keychain, Touch ID, Accessibility)
+or a Little Snitch alert that asks about their app, and an answer becomes theirs (security
+QD-05). A verify copy's (com.rearc.browser.verify, verify-bundle.sh) asks about the copy, but it
+is on their screen all the same. No run answers either; a run that raised one stops and says so
+(security/RULING-verify-bundle-id-160-port.md). The checks before this one (`wl`, `ncalerts`, the app in front) did not
 see the window that holds macOS's Local Network prompt: it belongs to UserNotificationCenter,
 is not in front and is no notification. This reads the window server's own list of every
 window: all layers, on screen and off, whoever owns it (CGWindowListCopyWindowInfo).

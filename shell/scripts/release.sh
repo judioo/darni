@@ -657,8 +657,9 @@ if [[ $VERIFY == 1 ]]; then
   prompt_status=0
   prompt_watch_check "self-test" || prompt_status=$?
   rm -rf "$RUN_DIR/fixture"
-  # Which copy ran, on which keychain, and what it skipped: the log's first lines.
-  grep -E "^\[selftest[^]]*\] (bundle|keychain|TCC steps skipped):" "$LOG" | head -n 3 || true
+  # Which copy ran, on which keychain, with or without an updater, and what it skipped: the
+  # log's first lines.
+  grep -E "^\[selftest[^]]*\] (bundle|keychain|updater|TCC steps skipped):" "$LOG" | head -n 4 || true
   grep -E "^\[selftest|SELFTEST|ABI-GAP" "$LOG" | tail -n 20 || true
   # A prompt window is judged before the self-test's own result: it explains a step that was
   # refused or stalled, and it is the owner's to answer.

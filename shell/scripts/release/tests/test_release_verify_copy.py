@@ -201,6 +201,8 @@ class VerifyCopyReleaseTests(wiring.ReleaseHarness):
         (self.owner / "sidebar.json").write_text("{}")
         result = self.release()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f"qa-start-guard: NOTE: {self.app} keeps the product's identifier, com.rearc.browser, for the listed step 'shipped'",
+                      result.stderr, "the run's log names the step")
         for log in ["owner-data-watch.log", "prompt-window-watch.log"]:
             text = (self.dist / log).read_text()
             self.assertIn("[launch probe] ", text, log)
@@ -243,6 +245,8 @@ class VerifyCopyReleaseTests(wiring.ReleaseHarness):
         result = self.release("--qa", "--real-id-for", "cloudkit-dev")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.seen_by("launch-check-real-id"), ["cloudkit-dev"])
+        self.assertIn(f"qa-start-guard: NOTE: {self.app} keeps the product's identifier, com.rearc.browser, for the listed step 'cloudkit-dev'",
+                      result.stderr, "the run's log names the step")
         self.assertEqual(self.ran("selftest"), [(PRODUCT, str(self.app))], "the start guard let the self-test's start through")
 
     def test_the_verify_copys_own_windows_are_no_prompt_and_another_programs_are(self):

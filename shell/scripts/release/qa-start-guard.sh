@@ -45,9 +45,12 @@
 #    raises is answered for their own Darni (security QD-05, VB-01). Such a start passes only
 #    when DARNI_REAL_ID_FOR names the step it is for, a name on
 #    scripts/release/real-id-exceptions.txt (`release.sh --qa --real-id-for NAME` builds the
-#    bundle; export the same name before the start). The bundle is the first word that names
-#    an .app or a program inside one. A development bundle (no ReArcRelease in its Info.plist)
-#    is not judged here.
+#    bundle; export the same name before the start). The name is one whole name of the list:
+#    no part of one, no empty word, nothing that is not on it. The guard prints the name it
+#    accepted on standard error, so the run's log says why such a copy ran. The bundle is the
+#    first word that names an .app or a program inside one. Any identifier other than the
+#    product's or the verify copy's is refused. A development bundle (no ReArcRelease in its
+#    Info.plist) is not judged here.
 #
 # Returns 0, or 64 with the reason on standard error. Nothing is started here.
 
@@ -102,8 +105,13 @@ qa_start_guard() {
   plist="$bundle/Contents/Info.plist"
   if [[ -n $bundle && -f $plist && "$(plutil -extract ReArcRelease raw "$plist" 2>/dev/null || true)" == true ]]; then
     identifier="$(plutil -extract CFBundleIdentifier raw "$plist" 2>/dev/null || true)"
-    if [[ $identifier != com.rearc.browser.verify ]] \
-      && ! { [[ -n ${DARNI_REAL_ID_FOR:-} ]] && "$QA_START_GUARD_DIR/verify-bundle.sh" exception "$DARNI_REAL_ID_FOR" 2>/dev/null; }; then
+    if [[ $identifier == com.rearc.browser.verify ]]; then
+      :
+    elif [[ $identifier == com.rearc.browser && -n ${DARNI_REAL_ID_FOR:-} ]] \
+      && "$QA_START_GUARD_DIR/verify-bundle.sh" exception "$DARNI_REAL_ID_FOR" 2>/dev/null; then
+      # Said in the run's log: which listed step a copy with the product's identifier ran for.
+      echo "qa-start-guard: NOTE: $bundle keeps the product's identifier, com.rearc.browser, for the listed step '$DARNI_REAL_ID_FOR' (scripts/release/real-id-exceptions.txt)" >&2
+    else
       {
         echo "qa-start-guard: refused: $bundle has the bundle identifier '$identifier', not a verify copy's"
         echo "qa-start-guard: (com.rearc.browser.verify). A copy with the product's identifier shares the person's defaults"
