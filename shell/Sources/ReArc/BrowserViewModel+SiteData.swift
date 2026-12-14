@@ -15,6 +15,23 @@ protocol SiteDataClearing: AnyObject {
     func clearSiteData(_ kind: SiteDataKind, origin: String) async -> SiteDataClearOutcome
 }
 
+/// Clear Cache and Clear Cookies in a release. Every release engine since
+/// Chromium 160 (build 2565) has `ReArcTabClearSiteData`; the one before it
+/// (ABI 1.82, builds up to 2542) did not, and those builds listed the two rows
+/// off (owner's report, 2026-12-14, on 2501). The rows follow the engine and
+/// nothing else, so an engine without the call would list them off again
+/// with every test passing. The release self-test asks here: on a release
+/// verification run an engine that cannot clear fails the run; any other run
+/// (a development engine, the parity engine) logs the gap and goes on.
+enum SiteDataReleaseRule {
+    /// The first C ABI minor with the site data calls (engine patch tab/123).
+    static let firstABIMinor = 83
+
+    static func isRequired(environment: [String: String]) -> Bool {
+        environment[EngineLaunchOptions.releaseVerificationEnvironmentKey] == "1"
+    }
+}
+
 /// Engines that hand over the page's connection: its certificate chain and,
 /// where they know it, the protocol (WebKit's `serverTrust`; Chromium's
 /// `ReArcTabGetConnectionInfo`, ABI 1.83).

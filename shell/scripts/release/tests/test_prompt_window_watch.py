@@ -185,6 +185,201 @@ class KnownWindows(Lists):
         self.assertIn("NOTE: a known window moved or left the screen (was at 682,100, on screen)", result.stdout)
 
 
+class TwoLooksInARow(Lists):
+    """`compare --twice FILE`: the look screen-run-guard.sh repeats every few seconds while a copy
+    runs (security MERGE-eae75a852..4dbef5db2-pt-01-prompt-window-guard.md, addendum 2 (c)). A new
+    window of a prompt owner fails at the second look in a row that finds it. The windows are the
+    two the trial run of 2026-12-14 saw for a fraction of a second, each when a newly signed copy
+    of the previous release was first started (docs/releases/next/guard-trial-1214.md)."""
+
+    def setUp(self):
+        super().setUp()
+        self.memory = self.root / "seen-once.json"
+        self.windows(fakes.desktop() + [fakes.local_network_prompt()])
+        self.snapshot()
+
+    def flash(self, number=516323, **more):
+        return fakes.window(number, "CoreServicesUIAgent", "", pid=19848, layer=3, bounds=(-1142, -474, 8, 2), **more)
+
+    def look(self, *new, more=()):
+        self.windows(fakes.desktop() + [fakes.local_network_prompt(), *new])
+        return self.compare("--keep", "--twice", str(self.memory), *more)
+
+    def seen_once(self, result, *named):
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("FAIL", result.stdout + result.stderr)
+        self.assertIn(f"prompt windows: PASS for now: {len(named)} new window(s) of a prompt owner seen at this look only", result.stdout)
+        self.assertNotIn("PASS: no new prompt window", result.stdout, "a look that saw one does not say it saw none")
+        once = [line for line in result.stdout.splitlines() if line.startswith("prompt windows: ONCE new window: ")]
+        self.assertEqual(len(once), len(named), result.stdout)
+        for text in named:
+            self.assertTrue(any(text in line for line in once), f"{text!r} in none of {once}")
+
+    def test_a_prompt_owners_window_that_is_gone_at_the_next_look_never_fails(self):
+        self.seen_once(self.look(self.flash()),
+                       'CoreServicesUIAgent "" layer 3 at -1142,-474 8x2 id 516323 pid 19848 (on screen): owned by CoreServicesUIAgent: '
+                       "seen at this look and not at the one before; it fails if it is still there at the next look")
+        after = self.look()
+        self.passes(after)
+        self.assertNotIn("ONCE", after.stdout)
+
+    def test_the_same_window_at_the_next_look_fails(self):
+        self.seen_once(self.look(self.flash()), "CoreServicesUIAgent")
+        result = self.look(self.flash())
+        self.fails(result, 'prompt windows: FAIL new window: CoreServicesUIAgent "" layer 3 at -1142,-474 8x2 id 516323 pid 19848 '
+                           "(on screen): owned by CoreServicesUIAgent, seen at two looks in a row (")
+        self.assertNotIn("ONCE", result.stdout)
+
+    def test_every_prompt_owner_waits_one_look_and_no_more(self):
+        number = 900
+        for owner in ["UserNotificationCenter", "CoreServicesUIAgent", "SecurityAgent", "coreautha", "universalAccessAuthWarn",
+                      "Little Snitch Agent", "Little Snitch Network Monitor", "securityagent"]:
+            number += 1
+            self.seen_once(self.look(fakes.window(number, owner)), owner)
+            self.fails(self.look(fakes.window(number, owner)), "FAIL new window: " + owner, "seen at two looks in a row")
+
+    def test_a_prompt_that_stays_fails_whatever_else_comes_and_goes(self):
+        prompt = fakes.local_network_prompt(number=512400)
+        self.seen_once(self.look(prompt, self.flash()), "UserNotificationCenter", "CoreServicesUIAgent")
+        result = self.look(prompt, self.flash(number=516330))
+        self.assertEqual(result.returncode, fakes.STATUS_PROMPT, result.stdout + result.stderr)
+        self.assertIn("FAIL new window: UserNotificationCenter", result.stdout)
+        self.assertIn("id 512400", result.stdout)
+        self.assertIn("ONCE new window: CoreServicesUIAgent", result.stdout)
+        self.assertIn("id 516330", result.stdout)
+        self.assertNotIn("id 516323", result.stdout)
+        self.assertIn("1 prompt window(s) appeared", result.stderr)
+
+    def test_two_looks_in_a_row_are_two_looks_next_to_each_other(self):
+        # Seen, gone at the next look, seen again: that is once, twice over. Then it stays.
+        self.seen_once(self.look(self.flash()), "CoreServicesUIAgent")
+        self.passes(self.look())
+        self.seen_once(self.look(self.flash()), "CoreServicesUIAgent")
+        self.fails(self.look(self.flash()), "seen at two looks in a row")
+
+    def test_a_window_is_the_same_by_its_number_and_its_owners_process(self):
+        self.seen_once(self.look(self.flash()), "id 516323 pid 19848")
+        # The same number in another process, and another number in the same process: each is new.
+        self.seen_once(self.look(self.flash() | {"pid": 20001}, self.flash(number=516324)), "id 516323 pid 20001", "id 516324 pid 19848")
+
+    def test_a_new_window_that_names_darni_fails_at_the_first_look(self):
+        result = self.look(fakes.window(903, "SomeNewAgent", "Allow “Darni” to find devices on local networks?"))
+        self.fails(result, "FAIL new window: SomeNewAgent", "its title names Darni")
+        self.assertNotIn("ONCE", result.stdout)
+        self.assertNotIn("two looks", result.stdout)
+
+    def test_another_darnis_window_fails_at_the_first_look_and_the_copys_own_passes(self):
+        own = fakes.window(910, "Darni", "Little Darni", exe=COPY_PROGRAM)
+        self.passes(self.look(own, more=["--own-app", COPY]))
+        result = self.look(own, fakes.window(911, "Darni", "Little Darni", exe=PERSONS_PROGRAM), more=["--own-app", COPY])
+        self.fails(result, "id 911", "its title names Darni")
+        self.assertNotIn("ONCE", result.stdout)
+
+    def test_a_prompt_owners_window_in_the_copy_waits_a_look_and_is_never_excused(self):
+        inside = fakes.window(912, "SecurityAgent", "", exe=f"{COPY}/Contents/Helpers/SecurityAgent")
+        self.seen_once(self.look(inside, more=["--own-app", COPY]), "SecurityAgent")
+        self.fails(self.look(inside, more=["--own-app", COPY]), "owned by SecurityAgent, seen at two looks in a row")
+
+    def test_a_known_prompt_owners_window_that_comes_on_screen_or_changes_size_fails_at_the_first_look(self):
+        self.windows(fakes.desktop() + [fakes.local_network_prompt(number=511994, onscreen=False), fakes.local_network_prompt()])
+        self.snapshot()
+        self.windows(fakes.desktop() + [fakes.local_network_prompt(number=511994, onscreen=True), fakes.local_network_prompt()])
+        result = self.compare("--keep", "--twice", str(self.memory))
+        self.fails(result, "FAIL a known window that was off screen is on screen: UserNotificationCenter")
+        self.assertNotIn("ONCE", result.stdout)
+        self.windows(fakes.desktop() + [fakes.local_network_prompt(number=511994, onscreen=False),
+                                        fakes.local_network_prompt(bounds=(682, 100, 410, 520))])
+        result = self.compare("--keep", "--twice", str(self.memory))
+        self.fails(result, "FAIL a known window has another size (was 410x400): UserNotificationCenter")
+        self.assertNotIn("ONCE", result.stdout)
+
+    def test_a_look_without_twice_fails_at_the_first_sight(self):
+        # release.sh's look after each step, and every launcher's: as before.
+        self.windows(fakes.desktop() + [fakes.local_network_prompt(), self.flash()])
+        result = self.compare("--keep")
+        self.fails(result, "FAIL new window: CoreServicesUIAgent")
+        self.assertNotIn("two looks", result.stdout)
+        self.assertFalse(self.memory.exists())
+        # And a window the repeated look has seen once is no more known to it than any other.
+        self.seen_once(self.look(self.flash(number=516330)), "id 516330")
+        self.fails(self.compare("--keep"), "FAIL new window: CoreServicesUIAgent", "id 516330")
+
+    def test_titles_that_cannot_be_read_fail_the_look_as_before(self):
+        self.windows(fakes.desktop() + [fakes.local_network_prompt()], titles_readable=False)
+        result = self.compare("--keep", "--twice", str(self.memory))
+        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        self.assertFalse(self.memory.exists())
+
+    def test_a_memory_that_is_none_makes_the_look_as_strict_as_one_without(self):
+        elsewhere = self.root / "elsewhere.json"
+        for what, make in [("not JSON", lambda: self.memory.write_text("{")),
+                           ("a first look", lambda: self.memory.write_text(self.before.read_text())),
+                           ("windows that are no numbers", lambda: self.memory.write_text(json.dumps(
+                               {"what": watch.MARK_ONCE, "version": 1, "time": 0, "fake": "x", "windows": [["a", "b"]]}))),
+                           ("no time", lambda: self.memory.write_text(json.dumps(
+                               {"what": watch.MARK_ONCE, "version": 1, "fake": "x", "windows": []}))),
+                           ("a link to a memory", lambda: self.memory.symlink_to(elsewhere))]:
+            with self.subTest(what):
+                if self.memory.is_symlink() or self.memory.exists():
+                    self.memory.unlink()
+                elsewhere.write_text(json.dumps({"what": watch.MARK_ONCE, "version": 1, "time": 0, "fake": "x", "windows": []}))
+                kept = elsewhere.read_text()
+                make()
+                result = self.look(self.flash())
+                self.fails(result, "FAIL new window: CoreServicesUIAgent")
+                self.assertIn("is no memory of the look before", result.stdout)
+                self.assertIn("this look fails at the first sight", result.stdout)
+                self.assertNotIn("ONCE", result.stdout)
+                self.assertEqual(elsewhere.read_text(), kept, "nothing is written through a link")
+                self.assertFalse(self.memory.is_symlink(), "the look's own memory takes the link's place")
+
+    def test_a_memory_of_a_made_up_list_is_none_for_a_look_at_the_window_server(self):
+        self.seen_once(self.look(self.flash()), "CoreServicesUIAgent")
+        identities, apart = watch.read_seen_once(str(self.memory), str(self.list))
+        self.assertEqual(identities, {(516323, 19848)})
+        self.assertGreaterEqual(apart, 0)
+        self.assertEqual(watch.read_seen_once(str(self.memory), None), (None, "one look read the window server and the other a file"))
+        self.assertEqual(watch.read_seen_once(str(self.root / "none.json"), None), (set(), 0.0))
+
+    def test_the_memory_holds_numbers_only_and_is_the_owners_alone(self):
+        os.umask(0o022)
+        titled = self.flash() | {"title": "Verifying “Darni”…"}
+        self.seen_once(self.look(titled), "CoreServicesUIAgent")
+        kept = json.loads(self.memory.read_text())
+        self.assertEqual(sorted(kept), ["fake", "time", "version", "what", "windows"])
+        self.assertEqual(kept["windows"], [[516323, 19848]])
+        self.assertNotIn("Verifying", self.memory.read_text())
+        self.assertNotIn("CoreServicesUIAgent", self.memory.read_text())
+        self.assertEqual(stat.S_IMODE(self.memory.stat().st_mode), 0o600)
+        # A look that saw none says so to the next.
+        self.passes(self.look())
+        self.assertEqual(json.loads(self.memory.read_text())["windows"], [])
+
+    def test_a_memory_that_cannot_be_written_fails_the_look(self):
+        # The next look would know nothing of this one, and a prompt would be seen once at every look.
+        self.memory = self.root / "no-such-folder" / "seen-once.json"
+        result = self.look(self.flash())
+        self.assertEqual(result.returncode, fakes.STATUS_PROMPT, result.stdout + result.stderr)
+        self.assertIn("could not be kept for the next look", result.stdout)
+        self.assertNotIn("PASS", result.stdout)
+
+    def test_only_the_guards_look_is_given_twice(self):
+        # The step-end looks stay strict (security's ruling): release.sh, the checks that run
+        # themselves under the watch and the start guard never pass the option.
+        scripts = fakes.WATCH.parents[1]
+        named = sorted(str(path.relative_to(scripts)) for path in scripts.rglob("*")
+                       if path.is_file() and path.suffix in ("", ".sh", ".py", ".zsh", ".bash") and "tests" not in path.parts
+                       and "__pycache__" not in path.parts and b"--twice" in path.read_bytes())
+        self.assertEqual(named, ["release/prompt-window-watch.py", "release/screen-run-guard.sh"])
+        release = (scripts / "release.sh").read_text()
+        self.assertIn('prompt_watch compare --before "$PROMPT_WATCH_LOOK" --keep --own-app "$APP" 2>&1', release)
+        # `compare` alone takes it: `run`, the two looks around a command, has no such option.
+        source = fakes.WATCH.read_text()
+        self.assertEqual(source.count('add_argument("--twice"'), 1)
+        self.assertIn('comparison.add_argument("--twice", metavar="FILE")', source)
+        self.assertEqual(source.count("arguments.twice"), 1)
+
+
 class TheRunsOwnCopy(Lists):
     def titled(self, number, program, owner="Darni"):
         return fakes.window(number, owner, "Darni: Field Notes", exe=program)
@@ -280,8 +475,11 @@ class WhatIsKept(Lists):
     def test_both_watches_write_their_look_with_the_same_function(self):
         owner = fakes.WATCH.with_name("owner-data-watch.py").read_text()
         prompt = fakes.WATCH.read_text()
-        for source in [owner, prompt]:
-            self.assertEqual(source.count("private_file.write_private("), 1)
+        # The prompt watch writes two files: its first look, and what one repeated look tells the
+        # next (`compare --twice`). Neither is written any other way.
+        for source, writes in [(owner, 1), (prompt, 2)]:
+            self.assertEqual(source.count("private_file.write_private("), writes)
+            self.assertNotIn('"w"', source)
             self.assertNotIn("O_TRUNC", source)
             self.assertNotIn("def write_private", source)
         shared = fakes.WATCH.with_name("private_file.py").read_text()

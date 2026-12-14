@@ -318,6 +318,58 @@ final class SiteControlsMenuShellTests: XCTestCase {
         XCTAssertEqual(outcome, .failed)
     }
 
+    // MARK: A release's engine clears
+
+    /// Clear Cache and Clear Cookies are on or off by the engine alone: no build
+    /// number, setting or flag is asked (owner's report, 2026-12-14: both greyed
+    /// out on 2501, whose engine was ABI 1.82).
+    func testTheTwoClearRowsFollowTheEngineAndNothingElse() throws {
+        let model = makeModel()
+        let engine = page(model)
+        for canClear in [true, false] {
+            engine.canClear = canClear
+            let clears = model.siteControlsMenu(for: engine, site: site)[0]
+            XCTAssertEqual(clears.map(\.item), [.clearCache, .clearCookies])
+            XCTAssertEqual(clears.map(\.isEnabled), [canClear, canClear])
+        }
+        XCTAssertTrue(try DarniMenuTesting.code("ReArc/BrowserViewModel+SiteData.swift")
+            .contains("clearsSiteData: (engine as? SiteDataClearing)?.canClearSiteData ?? false"))
+        // The Chromium engine's answer is the channel's: the feature advertised and both calls found.
+        let chromium = try DarniMenuTesting.code("ReArc/Chromium/ChromiumSiteData.swift")
+        XCTAssertTrue(chromium.contains("var canClearSiteData: Bool { ChromiumSiteDataChannel.isUsable }"))
+        XCTAssertTrue(chromium.contains("guard runtime.capabilities.siteData, let calls = ChromiumSiteDataCalls.resolve() else"))
+        XCTAssertTrue(chromium.contains(#"static let symbols = ["ReArcTabClearSiteData", "ReArcTabGetConnectionInfo"]"#))
+    }
+
+    func testAReleaseVerificationRunRequiresAnEngineThatClears() {
+        let key = EngineLaunchOptions.releaseVerificationEnvironmentKey
+        XCTAssertTrue(SiteDataReleaseRule.isRequired(environment: [key: "1"]))
+        for environment in [[:], [key: "0"], [key: ""], ["REARC_SELFTEST": "1"]] {
+            XCTAssertFalse(SiteDataReleaseRule.isRequired(environment: environment), "\(environment)")
+        }
+        XCTAssertEqual(SiteDataReleaseRule.firstABIMinor, 83)
+    }
+
+    /// The self-test is not compiled by `swift test` (REARC_CHROMIUM), so its step is read:
+    /// on an engine that cannot clear it asks the rule and fails before it would log the gap
+    /// and go on. release.sh starts the self-test as a release verification run.
+    func testTheSelfTestFailsAReleaseRunOnAnEngineThatCannotClear() throws {
+        let code = try DarniMenuTesting.code("ReArc/Chromium/ChromiumSelfTest.swift")
+        let start = try XCTUnwrap(code.range(of: "private func siteDataChecks("))
+        let end = try XCTUnwrap(code.range(of: #"let cookie = "darni_selftest_clear""#, range: start.upperBound ..< code.endIndex))
+        let step = String(code[start.lowerBound ..< end.lowerBound])
+        let unusable = try XCTUnwrap(step.range(of: "guard ChromiumSiteDataChannel.isUsable else {"))
+        let asks = try XCTUnwrap(step.range(of: "if SiteDataReleaseRule.isRequired(environment: ProcessInfo.processInfo.environment) {"))
+        let fails = try XCTUnwrap(step.range(of: "throw Failure(description: \"site data: a release engine must clear one site's data"))
+        let logs = try XCTUnwrap(step.range(of: "return log(\"ABI-GAP "))
+        XCTAssertTrue(unusable.lowerBound < asks.lowerBound && asks.lowerBound < fails.lowerBound && fails.lowerBound < logs.lowerBound)
+
+        let release = try String(contentsOf: DarniMenuTesting.sources.deletingLastPathComponent().appendingPathComponent("scripts/release.sh"), encoding: .utf8)
+        let started = try XCTUnwrap(release.range(of: #"start=\(env [^\n]*REARC_RELEASE_VERIFICATION=1[^)]*--rearc-selftest "#, options: .regularExpression),
+                                    "release.sh's self-test is a release verification run")
+        XCTAssertFalse(release[started].contains("--rearc-launch-probe"))
+    }
+
     // MARK: The Secure button
 
     func testSecureShowsTheConnectionAndTheCertificateTheEngineHandedOver() throws {
