@@ -284,6 +284,16 @@ class CheckLaunchWithoutItsModeTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertFalse(self.started.exists())
 
+    def test_by_itself_with_titles_that_cannot_be_read_it_starts_nothing(self):
+        # Security's ruling (c): fail closed. No script passes --allow-unread-titles
+        # (test_no_launcher_allows_unread_titles.py), so the look stops the run.
+        window_fakes.write_list(self.windows, window_fakes.desktop(), titles_readable=False)
+        result = self.run_alone()
+        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        self.assertIn("the title rule would check nothing", result.stderr)
+        self.assertNotIn("OWNER ONLY", result.stdout)
+        self.assertFalse(self.started.exists(), "a copy was started with titles unread")
+
 
 if __name__ == "__main__":
     unittest.main()
