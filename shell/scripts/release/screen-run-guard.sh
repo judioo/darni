@@ -90,8 +90,11 @@ exe_of() { ps -o comm= -p "$1" 2>/dev/null; }
 # The owner away, now: "ok" or why not. $1 = whether to require AWAY_SECS of idle (1), or only
 # no input within INPUT_MS (0, while the run is going).
 away_reason() {
-  local need_idle=$1 hid person ftype locked fpid fname
-  read -r hid person ftype locked fpid fname < <(probe)
+  local need_idle=$1 hid person ftype locked fpid fname seen_now
+  # Captured, not read through `< <(probe)`: the shell waits for probe's end here, so it cannot
+  # interrupt a later write of this script (see release.sh, the fixture host).
+  seen_now=$(probe)
+  read -r hid person ftype locked fpid fname <<<"$seen_now"
   [[ -e $GATE ]] || { echo "no gate file"; return; }
   [[ $locked == 0 ]] || { echo "the screen is locked"; return; }
   case "$fname" in
@@ -132,8 +135,9 @@ export SCREEN_GUARD_LOG="$LOG" SCREEN_GUARD_GATE="$GATE" SCREEN_GUARD_AWAY_SECS=
 
 # Input while the step runs: "" or what was seen. $1 = the attempt folder (the run's own bundle).
 input_seen() {
-  local hid person ftype locked fpid fname
-  read -r hid person ftype locked fpid fname < <(probe)
+  local hid person ftype locked fpid fname seen_now
+  seen_now=$(probe)
+  read -r hid person ftype locked fpid fname <<<"$seen_now"
   [[ -e $GATE ]] || { echo "the gate file is gone"; return; }
   [[ $locked == 0 ]] || { echo "the screen locked"; return; }
   (( person < INPUT_MS )) && { echo "event type $ftype ${person} ms ago (the self-test moves none), $fname in front"; return; }
