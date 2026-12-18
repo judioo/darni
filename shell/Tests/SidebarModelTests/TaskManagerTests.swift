@@ -253,7 +253,7 @@ final class TaskManagerTests: XCTestCase {
 
     func testDarnisProcessesShareOneStackAndEachTabAndExtensionHasItsOwn() {
         let stacks = stacks()
-        XCTAssertEqual(stacks.map(\.id), ["darni", "tab/1", "tab/2", "tab/3", "extension/abcd"])
+        XCTAssertEqual(stacks.map(\.id), ["darni", "tab/1", "tab/2", "tab/3", "extension/10/abcd"], "an extension's stack is per engine profile")
         XCTAssertEqual(stacks.map(\.title), ["Darni", "Tab: Mail", "Tab: News", "Private tab: Bank", "Extension: Reader Mode"])
         XCTAssertEqual(stacks[0].members.map(\.task.title), ["Browser", "GPU Process", "Utility: Network Service", "Renderer"])
         XCTAssertEqual(stacks.map(\.hasChildren), [true, false, false, false, false])
@@ -797,7 +797,7 @@ final class TaskManagerTests: XCTestCase {
         // A private tab's own process: nothing shared.
         XCTAssertEqual(TaskManagerEndPlan(selection: [.row("tab/3")], stacks: stacks()), TaskManagerEndPlan(selection: [.process(310)], stacks: stacks()))
         XCTAssertNil(TaskManagerEndPlan(selection: [.row("tab/3")], stacks: stacks()).confirmation)
-        XCTAssertEqual(TaskManagerEndPlan(selection: [.row("extension/abcd")], stacks: stacks()).pids, [320])
+        XCTAssertEqual(TaskManagerEndPlan(selection: [.row("extension/10/abcd")], stacks: stacks()).pids, [320])
     }
 
     func testTheQuestionNamesSeveralTabsAndCutsALongListShort() {

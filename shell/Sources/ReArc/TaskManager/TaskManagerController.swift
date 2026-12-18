@@ -7,6 +7,13 @@ import SidebarModel
 struct TaskManagerSample {
     var processes: [TaskManagerProcess]
     var directory = TaskManagerDirectory()
+    /// When the CPU totals were read, on `ProcessInfo.systemUptime`'s clock
+    /// (the controller's own): rates divide by the time between two reads,
+    /// not by when the main thread got round to the reading. nil: not known.
+    var readAt: TimeInterval?
+    /// Main-thread CPU seconds the source spent on this reading (naming the
+    /// tabs, turning the engine's list into processes): the Task Manager's own cost.
+    var shellCost: TimeInterval = 0
 }
 
 /// Where the Task Manager's rows come from. The Chromium shell reads the
@@ -67,7 +74,8 @@ final class ShellTaskManagerSource: TaskManagerSource {
     nonisolated init() {}
 
     func sample() async -> TaskManagerSample {
-        TaskManagerSample(processes: [TaskManagerProcessControl.browserProcess()])
+        let process = TaskManagerProcessControl.browserProcess()
+        return TaskManagerSample(processes: [process], readAt: ProcessInfo.processInfo.systemUptime)
     }
 
     func icon(for icon: TaskManagerTask.Icon) -> NSImage? { nil }
@@ -188,6 +196,13 @@ final class TaskManagerController {
     /// Seconds on a clock that never goes back.
     @ObservationIgnored var clock: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     @ObservationIgnored var wallClock: () -> Date = { Date() }
+    /// The main thread's own CPU time, in seconds, for the window's own cost.
+    @ObservationIgnored var threadCPUClock: () -> TimeInterval = TaskManagerController.mainThreadCPUTime
+    /// Runs `work` once the window has drawn what a reading changed (the end
+    /// of the run loop's pass): the drawing's cost is counted with the reading's.
+    @ObservationIgnored var afterDraw: (@escaping @MainActor () -> Void) -> Void = TaskManagerController.afterNextDraw
+    /// What the window's own refresh costs, percent of one core (`TaskManagerOwnCost`); nil until known.
+    private(set) var ownCostPercent: Double?
     /// The focused space's theme (`BrowserViewModel.showTaskManager` sets it).
     @ObservationIgnored var spaceThemeProvider: (() -> SpaceTheme?)?
     /// Runs `work` after a delay: the reading a few seconds after an unload while the window is closed.
@@ -207,6 +222,10 @@ final class TaskManagerController {
     @ObservationIgnored private var pollGeneration = 0
     /// The generation of the reading in flight.
     @ObservationIgnored private var reading: Int?
+    /// The time of the last reading applied: a later one is never filed before it.
+    @ObservationIgnored private var lastReadingTime: TimeInterval?
+    /// The window's own work per reading, while it reads (`ownCostPercent`).
+    @ObservationIgnored private var ownCost = TaskManagerOwnCost()
 
     init(source: any TaskManagerSource = ShellTaskManagerSource(), defaults: UserDefaults = .standard) {
         self.source = source
@@ -249,6 +268,8 @@ final class TaskManagerController {
         timer = nil
         pollGeneration += 1
         sampler.reset()
+        ownCost.reset()
+        if ownCostPercent != nil { ownCostPercent = nil }
     }
 
     /// One reading, unless one is already on its way.
@@ -261,11 +282,53 @@ final class TaskManagerController {
             guard let self else { return }
             if self.reading == generation { self.reading = nil }
             guard generation == self.pollGeneration else { return }
-            self.apply(sample, at: self.clock())
+            self.applyMeasured(sample, generation: generation)
         }
     }
 
+    /// When a reading's figures are from: when the CPU was read (the source
+    /// says), else now. Never before the last reading applied, so the history
+    /// never goes back; a reading no newer than that gets no rate.
+    private func readingTime(of sample: TaskManagerSample) -> TimeInterval {
+        let time = sample.readAt ?? clock()
+        guard let last = lastReadingTime else { return time }
+        return max(time, last)
+    }
+
+    /// The window's reading, with what it costs the main thread counted
+    /// (`ownCostPercent`): the source's naming, the rows, and the drawing the
+    /// reading's changes cause, measured once the run loop's pass has drawn them.
+    private func applyMeasured(_ sample: TaskManagerSample, generation: Int) {
+        let time = readingTime(of: sample)
+        let start = threadCPUClock()
+        apply(sample, at: time)
+        let applied = threadCPUClock()
+        ownCost.add(cpuSeconds: sample.shellCost + (applied - start), at: time)
+        let percent = ownCost.percent
+        if percent != ownCostPercent { ownCostPercent = percent }
+        afterDraw { [weak self] in
+            guard let self, generation == self.pollGeneration else { return }
+            self.ownCost.add(cpuSeconds: self.threadCPUClock() - applied, at: time)
+        }
+    }
+
+    /// The calling thread's CPU time.
+    static func mainThreadCPUTime() -> TimeInterval {
+        Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) / 1_000_000_000
+    }
+
+    /// Once, at the end of the main run loop's current pass, after AppKit and
+    /// Core Animation have drawn and committed what changed (their observers
+    /// run before this one's last-of-all order), in every run loop mode.
+    static func afterNextDraw(_ work: @escaping @MainActor () -> Void) {
+        let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, false, CFIndex.max) { _, _ in
+            MainActor.assumeIsolated { work() }
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+    }
+
     func apply(_ sample: TaskManagerSample, at time: TimeInterval) {
+        lastReadingTime = max(time, lastReadingTime ?? time)
         let usage = sampler.usage(of: sample.processes, at: time)
         let directory = named(sample.directory)
         let groups = TaskManagerRows.groups(processes: sample.processes, usage: usage, directory: directory)
@@ -362,11 +425,12 @@ final class TaskManagerController {
             guard let self else { return }
             self.backgroundReadingInFlight = false
             guard generation == self.backgroundGeneration, !self.isPolling else { return }
-            self.applyInBackground(sample, at: self.clock())
+            self.applyInBackground(sample, at: self.readingTime(of: sample))
         }
     }
 
     func applyInBackground(_ sample: TaskManagerSample, at time: TimeInterval) {
+        lastReadingTime = max(time, lastReadingTime ?? time)
         let directory = named(sample.directory)
         let groups = TaskManagerRows.groups(processes: sample.processes, directory: directory)
         record(TaskManagerRows.stacks(groups, directory: directory), at: time, source: .background)
@@ -489,7 +553,7 @@ final class TaskManagerController {
     }
 
     func figures(for stack: TaskManagerStack) -> String {
-        TaskManagerFigures.text(stack: stack, history: history, timeline: timeline)
+        TaskManagerFigures.text(stack: stack, history: history, timeline: timeline, ownCost: ownCostPercent)
     }
 
     // MARK: Tab controls
@@ -642,7 +706,7 @@ final class TaskManagerController {
             }
             guard let self else { return }
             if !notices.isEmpty {
-                if let fresh, generation == self.pollGeneration { self.apply(fresh, at: self.clock()) }
+                if let fresh, generation == self.pollGeneration { self.apply(fresh, at: self.readingTime(of: fresh)) }
                 self.setEndNotice(notices.joined(separator: " "))
             }
             self.refresh()

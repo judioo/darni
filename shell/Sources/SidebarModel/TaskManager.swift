@@ -143,7 +143,7 @@ public struct TaskManagerClosedTab: Equatable, Sendable {
     /// same site closed in two containers, or in one and in its profile, is
     /// not taken for the other. The Profile column has the profile, as for an open tab.
     public func title(container: String?) -> String {
-        let place = container.flatMap { $0.isEmpty ? nil : " (Container: \($0))" } ?? ""
+        let place = container.flatMap { $0.isEmpty ? nil : " (\(TaskManagerRows.containerLabel($0)))" } ?? ""
         return name.isEmpty ? "Closed tab\(place), still running" : "Closed tab: \(name)\(place), still running"
     }
 
@@ -372,6 +372,8 @@ public struct TaskManagerTask: Equatable, Identifiable, Sendable {
     public var kind: Kind
     /// The site of a page's or a frame's process ("https://mail.google.com/"); empty when not known.
     public var site: String
+    /// An extension's process: its pages the shell has open there (`TaskManagerHelp.extensionProcess`).
+    public var extensionPages: [String] = []
 
     public init(id: String, title: String, icon: Icon, kind: Kind = .helper, site: String = "") {
         self.id = id
@@ -403,6 +405,9 @@ public struct TaskManagerGroup: Equatable, Sendable {
     public var cpuMicros: Int64 = 0
     /// Every engine tab with a frame here, the shell's or not (`TaskManagerProcess.tabIDs`).
     public var tabIDs: [UInt64] = []
+    /// The engine's profile of a renderer, 0 for none (`TaskManagerProcess.profileID`):
+    /// an extension's stack is one per extension and engine profile.
+    public var profileID: UInt64 = 0
 
     /// Everything but ReArc itself can be ended.
     public var isKillable: Bool { kind != .browser && pid > 0 }
@@ -508,10 +513,18 @@ public enum TaskManagerRows {
                     pid: process.pid, kind: process.kind, tasks: tasks,
                     profile: directory.profiles[process.profileID] ?? "", memoryFootprint: process.memoryFootprint,
                     usage: usage[process.pid] ?? TaskManagerUsage(), tabTitles: tabTitles, cpuMicros: process.cpuMicros,
-                    tabIDs: process.tabIDs
+                    tabIDs: process.tabIDs, profileID: process.profileID
                 )
             }
             .sorted(by: inDefaultOrder)
+    }
+
+    /// "Container: Shopping", as the container's chip names it.
+    public static func containerLabel(_ name: String) -> String { "Container: \(name)" }
+
+    /// An extension's stack: one per extension and engine profile.
+    public static func extensionStackID(extensionID: String?, profileID: UInt64, pid: Int32) -> String {
+        "extension/\(profileID)/\(extensionID ?? String(pid))"
     }
 
     /// A utility's name for its row. An engine without `task_manager` gives
@@ -556,7 +569,10 @@ public enum TaskManagerRows {
                 ?? known.lazy.compactMap(\.tab.extensionID).first
             let name = process.details.map(\.extensionName).flatMap { $0.isEmpty ? nil : $0 }
                 ?? id.flatMap { directory.extensions[$0] }
-            return (single(name.map { "Extension: \($0)" } ?? "Extension", .browserExtension(id), .browserExtension), [])
+            var task = TaskManagerTask(id: "\(pid)", title: name.map { "Extension: \($0)" } ?? "Extension",
+                                       icon: .browserExtension(id), kind: .browserExtension)
+            task.extensionPages = known.map { extensionPage($0.tab) }
+            return ([task], [])
         }
 
         // Without `task_manager` the engine does not say which tabs only have
@@ -588,6 +604,16 @@ public enum TaskManagerRows {
         }
         // No page of the shell's: Chrome lists these with the browser's own processes.
         return (single(helperRendererTitle(process, directory: directory), .system), [])
+    }
+
+    /// An extension's page the shell has open in its process, for the
+    /// inspector's line (`TaskManagerHelp.extensionProcess`): its popup or side
+    /// panel (the shell can't tell which), or a tab showing one of its pages.
+    /// A private window's page is not named by its title (security TP-01).
+    static func extensionPage(_ tab: TaskManagerDirectory.Tab) -> String {
+        if tab.isPrivate { return "a private tab" }
+        if tab.page == .extensionPage { return "popup or side panel" }
+        return "tab “\(tab.title)”"
     }
 
     /// The closed tab a renderer with no page of the person's worked for
