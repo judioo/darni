@@ -1073,7 +1073,8 @@ final class PagePromptCenter {
 
     private func copyToPasteboard(_ string: String) {
         guard !string.isEmpty else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(string, forType: .string)
+        let pasteboard = AppPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(string, forType: .string)
     }
 }

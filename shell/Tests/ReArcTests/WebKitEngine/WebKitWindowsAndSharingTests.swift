@@ -198,7 +198,6 @@ final class WebKitWindowsAndSharingTests: XCTestCase {
         server.route("/a", .page(title: "page A"))
         let b = try makeBrowser()
         b.model.copiesCleanLinks = true
-        b.model.linkPasteboard = NSPasteboard(name: NSPasteboard.Name("rearc-webkit-clean-\(UUID().uuidString)"))
         let profile = try XCTUnwrap(b.store.space(withID: b.first)?.profileID)
         let tracked = URL(string: server.url("/a").absoluteString + "?id=7&utm_source=news&fbclid=abc")!
         let tab = b.store.addTab(kind: .today, title: "A", url: tracked, in: b.first)

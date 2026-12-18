@@ -4073,10 +4073,18 @@ final class ChromiumSelfTest {
         try check(!model.isPinnedSectionCollapsed(spaceID: space, in: keyWindow), "Expand Pinned Section left it collapsed")
         log("PASS pinned section: Collapse (menu) hides the pinned rows in the key window, Expand (command) shows them")
 
-        // Copy URL formats, on a private pasteboard; Quote reads the page's selection.
+        // No copy in the self-test reaches the person's clipboard (owner bug 12-18): every copy
+        // default is this run's private pasteboard (AppPasteboard), names compared, the clipboard untouched.
+        try check(!AppPasteboard.usesPersonsClipboard && model.linkPasteboard.name != .general
+                  && model.capturePasteboard.name != .general && model.downloads.pasteboard.name != .general,
+                  "a self-test copy default is the person's clipboard")
+        log("PASS the self-test's copies go to its private pasteboard '\(model.linkPasteboard.name.rawValue)', not the clipboard")
+
+        // Copy URL formats, on this check's own pasteboard; Quote reads the page's selection.
         let realPasteboard = model.linkPasteboard
-        model.linkPasteboard = NSPasteboard(name: NSPasteboard.Name("rearc-selftest-\(UUID().uuidString)"))
-        defer { model.linkPasteboard = realPasteboard }
+        let formatsPasteboard = NSPasteboard.withUniqueName()
+        model.linkPasteboard = formatsPasteboard
+        defer { model.linkPasteboard = realPasteboard; formatsPasteboard.releaseGlobally() }
         model.copyURL(format: .markdown)
         let markdown = "[\(Self.titleA)](\(base)/a)"
         try check(model.linkPasteboard.string(forType: .string) == markdown && model.toast?.message == "Copied Current URL",
@@ -5462,8 +5470,9 @@ extension ChromiumSelfTest {
         // pasteboard and dismisses the engine's request (whose own copy would be the link as it is).
         if let model = prompts.router as? BrowserViewModel, model.copiesCleanLinks {
             let realPasteboard = model.linkPasteboard
-            model.linkPasteboard = NSPasteboard(name: NSPasteboard.Name("rearc-selftest-link-\(UUID().uuidString)"))
-            defer { model.linkPasteboard = realPasteboard }
+            let linkPasteboard = NSPasteboard.withUniqueName()
+            model.linkPasteboard = linkPasteboard
+            defer { model.linkPasteboard = realPasteboard; linkPasteboard.releaseGlobally() }
             _ = try await engine.evaluate("(document.getElementById('link').href = '/a?utm_source=news&id=7&fbclid=x#top', true)", in: .page)
             menus.choice = .copyLink
             let trackedBase = menus.plans.count
@@ -9475,7 +9484,7 @@ extension ChromiumSelfTest {
         try check(abs(piece.width * 2 - full.width) <= 2 && abs(piece.height * 2 - full.height) <= 2,
                   "capture \(piece.width)x\(piece.height) of \(full.width)x\(full.height)")
         let personPasteboard = model.capturePasteboard
-        let pasteboard = NSPasteboard(name: NSPasteboard.Name("darni-selftest-capture-\(UUID().uuidString)"))
+        let pasteboard = NSPasteboard.withUniqueName()
         model.capturePasteboard = pasteboard
         model.performCaptureResultAction(.copy)
         model.capturePasteboard = personPasteboard
@@ -12577,9 +12586,11 @@ extension ChromiumSelfTest {
             self.releaseModifiers(in: window, model: model, delivery: delivery)
         }
         let realPasteboard = model.linkPasteboard
-        model.linkPasteboard = NSPasteboard(name: NSPasteboard.Name("rearc-selftest-keys-\(UUID().uuidString)"))
+        let keysPasteboard = NSPasteboard.withUniqueName()
+        model.linkPasteboard = keysPasteboard
         defer {
             model.linkPasteboard = realPasteboard
+            keysPasteboard.releaseGlobally()
             router.isEnabled = true
         }
         func pageKeys(_ page: ChromiumEngine = engine) async -> [String] {

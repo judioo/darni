@@ -27,7 +27,6 @@ final class PeekSelectionMiniShellTests: XCTestCase {
         )
         model.tabUnloadDefaults = UserDefaults(suiteName: "rearc-psm-\(UUID().uuidString)")!
         model.externalLinkDefaults = UserDefaults(suiteName: "rearc-psm-links-\(UUID().uuidString)")!
-        model.linkPasteboard = NSPasteboard(name: NSPasteboard.Name("rearc-psm-\(UUID().uuidString)"))
         let window = SidebarWindowID()
         model.openSidebarMode(for: window)
         model.store.registerWindow(window)

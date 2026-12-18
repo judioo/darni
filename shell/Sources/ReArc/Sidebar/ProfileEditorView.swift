@@ -174,7 +174,7 @@ struct ProfileEditorView: View {
     }
 
     private func pasteImage() {
-        guard let source = ProfileAvatarImageIntake.source(from: .general) else {
+        guard let source = ProfileAvatarImageIntake.source(from: AppPasteboard.general) else {
             imageProblem = ProfileAvatarImageIntake.nothingToPaste
             return
         }

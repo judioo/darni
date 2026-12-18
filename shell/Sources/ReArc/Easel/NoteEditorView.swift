@@ -93,8 +93,9 @@ struct NoteEditorView: View {
             Spacer()
             Menu {
                 Button("Copy as Markdown") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(document.noteContent.markdown(), forType: .string)
+                    let pasteboard = AppPasteboard.general
+                    pasteboard.clearContents()
+                    pasteboard.setString(document.noteContent.markdown(), forType: .string)
                     model.showToast("Copied note as Markdown", systemImage: "doc.on.doc")
                 }
             } label: {
