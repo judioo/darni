@@ -350,6 +350,18 @@ final class EngineHost {
         return engine
     }
 
+    /// A Little Darni's page becomes `tab`'s with its history and state, as a
+    /// Peek's does (`promoteEphemeral`): the engine moves out of the Little
+    /// Darni set rather than a new one loading the URL. `tab.id` must be the
+    /// window's id, which is its engine's shell identity.
+    func promoteLittleArc(id: UUID, profileID: Profile.ID, to tab: Tab) -> (any WebEngine)? {
+        let key = LittleArcEngineKey(id: id, profileID: profileID)
+        guard tab.id == id, let engine = littleArcEngines.removeValue(forKey: key) else { return nil }
+        (engine as? EngineRoleRetagging)?.retag(as: .tab)
+        adopt(engine, for: tab, profileID: profileID)
+        return engine
+    }
+
     func remove(_ id: Tab.ID) {
         removeTabEngines { $0.tabID == id }
     }

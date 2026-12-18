@@ -697,6 +697,15 @@ public enum LinkOpenPlacement: Equatable, Sendable {
 
     /// Dispositions 1, 4 and 5 must answer with a tab that is active in its window.
     public var isActive: Bool { self != .backgroundTab }
+
+    /// The link opens in a tab: a background or foreground tab, or a split's pane
+    /// (not a Little Darni window, not a decline).
+    public var opensTab: Bool {
+        switch self {
+        case .backgroundTab, .foregroundTab, .split: return true
+        case .littleArc, .decline: return false
+        }
+    }
 }
 
 /// Extensions an import's bulk install is adding. Like Chrome's installs
