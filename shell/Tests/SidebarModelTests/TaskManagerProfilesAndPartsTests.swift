@@ -79,7 +79,7 @@ final class TaskManagerProfilesAndPartsTests: XCTestCase {
         XCTAssertEqual(extensions.map(\.title), ["Extension: Claude", "Extension: Claude"])
         XCTAssertEqual(extensions.map(\.profile), ["Akilu", "Work"])
         XCTAssertEqual(extensions.map(\.pids), [[500], [501]])
-        XCTAssertNotEqual(extensions[0].id, extensions[1].id)
+        XCTAssertEqual(Set(extensions.map(\.id)).count, 2, "two stacks, not one")
     }
 
     func testAnExtensionsGroupKnowsItsEngineProfile() {
