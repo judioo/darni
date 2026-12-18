@@ -24,6 +24,48 @@ that adds the entry, so write it as the last commit before the release, with
 Merged since the last release and not yet in a build. The next release's entry takes these
 lines and this section starts empty again.
 
+## Darni 2026.1219.2768 — 2026-12-19
+
+**Changed**
+- In Little Darni, a link that opens a new tab or window (like a WhatsApp share button) now opens
+  Little Darni as a full Darni window with the new page in front, instead of quietly adding tabs to
+  the window behind. Links that stay on the same page still open in Little Darni, and a private
+  window's pages never do this.
+- A tab you haven't looked at for a while now goes to sleep even if its page didn't want to. If a
+  page asks you to confirm leaving it, it stays awake. Otherwise, when you come back, the tab
+  reloads with its back and forward history. Anything you'd typed into it without saving may be
+  gone. As when you close a tab, the page is told you're leaving it, so it can save what it needs
+  to and may tell its site. Set Unload tabs to Never, or choose Keep on a tab, to stop this.
+- The Task Manager shows an extension once for each profile or space container it runs in,
+  explains what Darni's own row adds up (including the Task Manager's own cost), and gives
+  steadier CPU numbers.
+
+**Security**
+- Darni's engine moves to Chromium 160.0.8195.45, up from 160.0.8195.20. It brings Google's fixes
+  for 96 security bugs that Chrome had already fixed and Darni's engine still lacked, 10 of them
+  rated Critical. Darni also carries Google's own fixes for seven more security bugs that Google
+  fixed for Chrome after 160.0.8195.45. None was known to be exploited. Update when you can.
+
+**Privacy**
+- Darni no longer asks Google for its list of on-device AI models. Darni has no AI features, but
+  until this build the engine still told Google's update server, at every check for updates,
+  that this copy takes that list, and downloaded it (a small list, never a model). The same
+  goes for two other pieces Darni never used: the safety lists of Chrome's AI agent and the
+  voices of Chrome's Reading Mode. All three are gone, and what earlier builds downloaded is
+  removed from your profile at the next start.
+
+**Fixed**
+- Darni now closes pages that no tab, Peek or window holds any more. Until now, a page like this
+  could stay in memory for days, shown as "Leftover page" under Darni in the Task Manager. Darni
+  checks every five minutes and closes such a page within 10 minutes. A page that a window shows
+  is never closed.
+
+**Known issues**
+- As in the last three releases, for anyone updating from Darni 2026.1208.2501 or older: going
+  back from this build to one of those older builds erases saved autofill addresses, payment
+  cards, form entries and custom search engines. Builds before Chromium 160 can't read its copy of
+  them. Your passwords, history, bookmarks, cookies and tabs are kept.
+
 ## Darni 2026.1215.2701 — 2026-12-15
 
 **New**
