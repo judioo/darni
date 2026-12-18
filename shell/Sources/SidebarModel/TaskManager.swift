@@ -511,25 +511,12 @@ public enum TaskManagerRows {
                 let (tasks, tabTitles) = tasks(of: process, directory: directory)
                 return TaskManagerGroup(
                     pid: process.pid, kind: process.kind, tasks: tasks,
-                    profile: profileName(of: process, directory: directory), memoryFootprint: process.memoryFootprint,
+                    profile: directory.profiles[process.profileID] ?? "", memoryFootprint: process.memoryFootprint,
                     usage: usage[process.pid] ?? TaskManagerUsage(), tabTitles: tabTitles, cpuMicros: process.cpuMicros,
                     tabIDs: process.tabIDs, profileID: process.profileID
                 )
             }
             .sorted(by: inDefaultOrder)
-    }
-
-    /// The Profile cell. An extension runs once in each engine profile it is
-    /// installed in, and a space's container is an engine profile of its own
-    /// (docs/SPACE-CONTAINERS.md): the container's extension process says
-    /// the container ("Container: Shopping"), not the profile that owns it,
-    /// so it is not taken for the profile's own. A tab of a container keeps
-    /// its profile, as the sidebar shows it.
-    static func profileName(of process: TaskManagerProcess, directory: TaskManagerDirectory) -> String {
-        if process.isExtension, let container = directory.containers[process.profileID], !container.isEmpty {
-            return containerLabel(container)
-        }
-        return directory.profiles[process.profileID] ?? ""
     }
 
     /// "Container: Shopping", as the container's chip names it.

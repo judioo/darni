@@ -48,8 +48,8 @@ final class TaskManagerProfilesAndPartsTests: XCTestCase {
             "Extension: Claude", "Extension: Claude (Container: Shopping)",
             "Extension: 1Password", "Extension: 1Password (Container: Shopping)",
         ])
-        XCTAssertEqual(extensions.map(\.profile), ["Akilu", "Container: Shopping", "Akilu", "Container: Shopping"],
-                       "the container's own row names the container, not the profile that owns it")
+        XCTAssertEqual(extensions.map(\.profile), ["Akilu", "Akilu", "Akilu", "Akilu"],
+                       "the Profile cell is always the owning profile; the title names the container")
         XCTAssertEqual(extensions.map(\.pids), [[500], [510], [520], [530]])
         XCTAssertEqual(extensions.map(\.memoryFootprint), [70 << 20, 60 << 20, 40 << 20, 30 << 20], "each row is its own process")
         XCTAssertEqual(extensions.map(\.isEstimate), [false, false, false, false], "no ≈: nothing is added up any more")
@@ -58,13 +58,14 @@ final class TaskManagerProfilesAndPartsTests: XCTestCase {
 
         let rows = TaskManagerRows.rows(stacks(ownerProcesses, directory: ownerDirectory), filter: .extensions)
         XCTAssertEqual(rows.map(\.disclosure), [.none, .none, .none, .none], "one process each: nothing to open")
-        XCTAssertEqual(rows.map { $0.text(for: .profile) }, ["Akilu", "Container: Shopping", "Akilu", "Container: Shopping"])
+        XCTAssertEqual(rows.map { $0.text(for: .profile) }, ["Akilu", "Akilu", "Akilu", "Akilu"])
         XCTAssertEqual(rows.map { $0.text(for: .memoryFootprint) }, ["70.0 MB", "60.0 MB", "40.0 MB", "30.0 MB"])
     }
 
-    func testTheContainersExtensionProcessesSayTheContainerToo() {
+    func testTheContainersExtensionIsNamedInItsTitleAndItsProfileIsTheOwners() {
         let stack = stacks(ownerProcesses, directory: ownerDirectory).first { $0.pids == [510] }
-        XCTAssertEqual(stack?.members.map(\.profile), ["Container: Shopping"])
+        XCTAssertEqual(stack?.title, "Extension: Claude (Container: Shopping)")
+        XCTAssertEqual(stack?.members.map(\.profile), ["Akilu"])
         let rows = TaskManagerRows.rows(stacks(ownerProcesses, directory: ownerDirectory), filter: .all, search: "Shopping")
         XCTAssertEqual(rows.map(\.title), ["Extension: Claude (Container: Shopping)", "Extension: 1Password (Container: Shopping)"],
                        "the search finds a container's extensions by its name")
@@ -85,7 +86,7 @@ final class TaskManagerProfilesAndPartsTests: XCTestCase {
     func testAnExtensionsGroupKnowsItsEngineProfile() {
         let groups = TaskManagerRows.groups(processes: ownerProcesses, directory: ownerDirectory)
         XCTAssertEqual(groups.map(\.profileID), [0, 10, 20, 10, 20])
-        XCTAssertEqual(groups.map(\.profile), ["", "Akilu", "Container: Shopping", "Akilu", "Container: Shopping"])
+        XCTAssertEqual(groups.map(\.profile), ["", "Akilu", "Akilu", "Akilu", "Akilu"])
     }
 
     // MARK: What an extension's process runs
