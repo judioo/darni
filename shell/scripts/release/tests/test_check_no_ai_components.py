@@ -14,6 +14,11 @@ RELEASE = HERE.parents[1] / "release.sh"
 spec = importlib.util.spec_from_file_location("check_no_ai_components", SCRIPT)
 check = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(check)
+# The fixtures come from the reviewed list the gate reads (docs/engine/NA-01/components.tsv).
+_spec = importlib.util.spec_from_file_location("component_list", HERE.parent / "component_list.py")
+component_list = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(component_list)
+ROWS = component_list.load()
 
 PDF = {"id": "mhjfbmdgcfjbbpaeojofohoefgiehjai", "name": "Chromium PDF Viewer", "location": "COMPONENT"}
 CLEAN = {
@@ -22,14 +27,13 @@ CLEAN = {
     "skills": {"href": "chrome-error://chromewebdata/", "title": "chrome://skills/"},
     "contextual_tasks": {"href": "chrome-error://chromewebdata/", "title": "chrome://contextual-tasks/", "standin_requests": []},
     "standin_requests": [{"path": "/search", "header": None}, {"path": "/favicon.ico", "header": None}],
-    # What the 159.0.8154.59 and 160.0.8195.20 engines register on a fresh profile (2026-12-13).
+    # Every allowed component of the reviewed list, as a fresh profile lists them.
     "components": {"href": "chrome://components/", "components": [
-        {"name": name, "version": "0.0.0.0", "status": "New collection"} for name in (
-            "Actor Safety Lists", "Amount Extraction Heuristic Regexes", "Captcha Providers", "Certificate Error Assistant",
-            "CRLSet", "Crowd Deny", "File Type Policies", "MEI Preload", "Optimization Guide On DeviceModels Manifest",
-            "Optimization Hints", "Origin Trials", "PKI Metadata", "Safety Tips", "Subresource Filter Rules",
-            "Trust Token Key Commitments", "WASM TTS Engine", "Zxcvbn Data Dictionaries")]},
+        {"name": row["name"], "version": "0.0.0.0", "status": "New collection"} for row in ROWS if row["status"] == "allowed"]},
 }
+# The refused rows: what the 159.0.8154.59 and 160.0.8195.20 engines registered besides, up to
+# builds 2565 and 2606 (security NA-02, NA-05, 2026-12-14).
+REFUSED = tuple(row["name"] for row in ROWS if row["status"] == "refused")
 # What the 159.0.8154.59 engine did on 2026-12-05 before ContextualTasksSidePanel was off (a fresh profile).
 REDIRECTED = {"href": "https://www.google.com/search?udm=50&sourceid=chrome&ccb=1", "title": "stand-in",
               "standin_requests": ["/search", "/pixel.png", "/favicon.ico"]}
@@ -44,8 +48,40 @@ class VerdictTests(unittest.TestCase):
         failures = check.verdict(results)
         self.assertEqual(len(failures), 1, failures)
         self.assertIn("Optimization Guide On Device Model", failures[0])
-        self.assertEqual(len(check.ALLOWED_COMPONENTS), 17)
         self.assertNotIn("Optimization Guide On Device Model", check.ALLOWED_COMPONENTS)
+        self.assertIn("security has not ruled on", failures[0])
+
+    def test_each_refused_component_fails_by_name(self):
+        """Security NA-02 and NA-05 (2026-12-14): the models manifest, Actor Safety Lists and the
+        WASM TTS Engine left the allowed list with engine patch tab/124. An engine without the
+        patch (2565, 2606) fails on all three."""
+        self.assertTrue(REFUSED, "the list has refused rows")
+        self.assertTrue(set(REFUSED).isdisjoint(check.ALLOWED_COMPONENTS))
+        listed = CLEAN["components"]["components"]
+        for name in REFUSED:
+            again = {"name": name, "version": "0.0.0.0", "status": "New collection"}
+            failures = check.verdict({**CLEAN, "components": {"href": "chrome://components/", "components": listed + [again]}})
+            self.assertEqual(len(failures), 1, failures)
+            self.assertIn(name, failures[0])
+            self.assertIn("Darni refuses", failures[0])
+            self.assertIn(check.REFUSED_COMPONENTS[name]["finding"], failures[0])
+        shipped = listed + [{"name": name, "version": "0.0.0.0", "status": "New collection"} for name in REFUSED]
+        self.assertEqual(len(check.verdict({**CLEAN, "components": {"href": "chrome://components/", "components": shipped}})),
+                         len(REFUSED))
+
+    def test_the_gate_reads_its_lists_from_the_reviewed_file(self):
+        """Consistency should 1 (REVIEW-2422811ae-5cb4afe59): the lists are data, not constants."""
+        self.assertEqual(check.ALLOWED_COMPONENTS, component_list.allowed(ROWS))
+        self.assertEqual(check.REFUSED_COMPONENTS, component_list.refused(ROWS))
+        script = SCRIPT.read_text()
+        self.assertIn("component_list.load()", script)
+        for name in ("CRLSet", "Actor Safety Lists", "ninodabcejpeglfjbkhdplaoglpcbffj"):
+            self.assertNotIn(name, script.split('"""', 2)[2], f"{name} is written in the gate's code, not read from the file")
+
+    def test_the_stand_ins_certificate_names_the_host_it_stands_in_for(self):
+        script = SCRIPT.read_text()
+        self.assertIn('def make_cert(scratch, host="www.google.com"):', script)
+        self.assertIn('"-subj", f"/CN={host}", "-addext", f"subjectAltName=DNS:{host}"', script)
 
     def test_a_component_list_that_was_not_read_fails(self):
         for unread in (None, "unreadable", {"href": "chrome-error://chromewebdata/", "components": []},
