@@ -34,6 +34,8 @@ final class LeftoverPagesTests: XCTestCase {
 
     override func setUp() {
         super.setUp()
+        // A Peek notes the key window: the app must exist when this class runs alone.
+        _ = NSApplication.shared
         logFile = FileManager.default.temporaryDirectory.appendingPathComponent("darni-leftover-\(UUID().uuidString).log")
     }
 
