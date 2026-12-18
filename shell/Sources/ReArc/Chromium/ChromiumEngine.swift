@@ -1837,6 +1837,29 @@ extension ChromiumEngine: PageClosing {
     }
 }
 
+extension ChromiumEngine: LeftoverPageClosing {
+    var pageShellID: UUID { shellID }
+
+    var hasOpenPage: Bool { tabID != 0 && closedPage == nil }
+
+    /// A host view holds the page's lease in a visible window, not hidden: someone may be looking at it.
+    var isShownInAWindow: Bool {
+        guard let host = leaseHolder, let window = host.window else { return false }
+        return window.isVisible && !host.isHiddenOrHasHiddenAncestor
+    }
+
+    /// What the shell's release of the engine does (`ChromiumRuntime.releaseTab`):
+    /// `ReArcTabClose` forced, no "Leave site?". The close is the shell's own, so
+    /// its `tab.closed` settles nothing in the model (`PageClose.requestedByShell`).
+    @discardableResult
+    func closeLeftoverPage() -> Bool {
+        guard hasOpenPage, runtime.isReady, !runtime.isStopping else { return false }
+        ChromiumLog.info("tab \(tabID) closed as a leftover page: \(role) page \(shellID.uuidString.prefix(8)), held by nothing of Darni's")
+        runtime.forceCloseTab(tabID)
+        return true
+    }
+}
+
 extension ChromiumEngine: PageSelectionReading {
     /// The DOM selection is shared by every world, so the editor world reads it.
     func selectedText() async -> String? {

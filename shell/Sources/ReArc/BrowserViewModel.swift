@@ -999,6 +999,14 @@ final class BrowserViewModel {
     /// for being "no longer due"; using or showing them does.
     @ObservationIgnored var tabsSleptByHand: Set<Tab.ID> = []
     @ObservationIgnored var tabSleepLog = TabSleepLog.standard
+    /// Every page the engine has open now, whoever holds it, less the engine's own
+    /// tools and extension pages (Chromium: `ChromiumRuntime.openPages`). nil: the
+    /// leftover page check has nothing to look at (WebKit, a test, the self-test's model).
+    @ObservationIgnored var livePages: (() -> [any WebEngine])?
+    /// The leftover page check's sightings (`closeLeftoverPages`).
+    @ObservationIgnored var leftoverPages = LeftoverPageSweep<LeftoverPageKey>()
+    /// Leftovers a window shows, logged once each.
+    @ObservationIgnored var leftoverPagesLoggedOnScreen: Set<UUID> = []
     /// Unload inactive tabs after this long unseen (remembered).
     var tabUnloadThreshold: TabUnloadThreshold = .load(from: .standard) {
         didSet { tabUnloadThreshold.save(to: tabUnloadDefaults) }

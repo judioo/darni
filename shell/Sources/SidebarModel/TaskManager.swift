@@ -495,6 +495,15 @@ public struct TaskManagerSort: Equatable, Sendable {
 /// From process lists to process groups. `TaskManagerStacks.swift` puts
 /// the groups' tasks under their tabs and makes the rows on screen.
 public enum TaskManagerRows {
+    /// The title of a renderer that holds a page nothing of Darni's holds any
+    /// more (`TaskManagerDirectory.Tab.isLeftover`, `LeftoverPageSweep`).
+    public static let leftoverPagePrefix = "Leftover page: "
+
+    /// What such a process is, for the inspector and the row's help: why it
+    /// is there, and that Darni ends it.
+    public static let leftoverPageExplanation =
+        "A page no tab, Peek or window holds any more. Darni closes it at its next check, within 10 minutes"
+
     /// One group per process, ReArc first, then the engine's helpers, then
     /// the pages, each kind by process ID. The order holds from one reading
     /// to the next, so rows do not jump about.
@@ -619,7 +628,7 @@ public enum TaskManagerRows {
         let unloaded = tabs.filter { $0.sleep?.state == .unloaded }.map(name)
         if !unloaded.isEmpty { return "Renderer kept after unload: " + unloaded.joined(separator: ", ") }
         let leftovers = tabs.filter(\.isLeftover).map(name)
-        if !leftovers.isEmpty { return "Leftover page: " + leftovers.joined(separator: ", ") }
+        if !leftovers.isEmpty { return leftoverPagePrefix + leftovers.joined(separator: ", ") }
         return process.details?.isSpare == true ? "Spare renderer" : "Renderer"
     }
 

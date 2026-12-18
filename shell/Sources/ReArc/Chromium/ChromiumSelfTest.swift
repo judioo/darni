@@ -2163,6 +2163,7 @@ final class ChromiumSelfTest {
         try await closeShownTabLoadsNoPageChecks(model: model, store: store)
         try await closedTabChecks(model: model, store: store, window: first)
         try await autoUnloadChecks(model: model, store: store, window: first)
+        try await leftoverPageChecks(model: model, store: store)
         try await contentBlockingChecks(model: model, store: store)
         try await readerViewChecks(model: model, store: store)
         try await readerAlwaysUseChecks(model: model, store: store)
@@ -8320,6 +8321,89 @@ extension ChromiumSelfTest {
                 + "\"Leave site?\" needs the page's activation, so the page that asks to stay is not exercised in this run")
         }
         log("PASS automatic unload of a page the engine will not discard: " + notes.joined(separator: "; "))
+    }
+
+    /// Leftover pages (owner, 2026-12-18, build 2701: ten mail pages listed as "Leftover
+    /// page" in Darni's row, about 3 GB, alive up to 36 hours). A page the shell let go
+    /// that something still refers to keeps its engine tab and its whole renderer; nothing
+    /// closed it. The step makes one the owner's way: a fixture page holding 96 MB in a
+    /// renderer of its own, its tab's engine taken out of the engine host while the step
+    /// keeps a reference to it. Then, with the check's view of the engine limited to that
+    /// page and the front tab's (the control, held by its tab):
+    /// - the page is a leftover: nothing of Darni's holds it;
+    /// - the first check notes it and closes nothing;
+    /// - the next one, the grace later, closes it as the shell's own close (no "Leave
+    ///   site?", `requestedByShell`), and its renderer ends within 5 s;
+    /// - the front tab's page and the leftover's sidebar row stay.
+    /// No input, no Task Manager window. About 10 s.
+    @MainActor
+    private func leftoverPageChecks(model: BrowserViewModel, store: SidebarStore) async throws {
+        typealias Fixture = SelfTestTabUnloadFixture
+        guard runtime.capabilities.perfMetrics else {
+            abiGap("perf_metrics not advertised: the step cannot tell the leftover page's renderer")
+            return
+        }
+        let previous = store.selectedTab?.id
+        let savedLivePages = model.livePages
+        var opened: [Tab.ID] = []
+        defer {
+            model.livePages = savedLivePages
+            for id in opened where store.tab(withID: id) != nil { model.deleteTabNow(id) }
+            if let previous { model.selectTab(previous) }
+        }
+        func megabytes(_ bytes: UInt64) -> String { String(format: "%.0f MB", Double(bytes) / 1_048_576) }
+        /// The renderer that holds `engine`'s page and nothing else.
+        func ownRenderer(_ engine: ChromiumEngine) async -> ChromiumProcessInfo? {
+            await ChromiumPerfMetrics.shared.processes().first { $0.kind == .renderer && $0.tabIDs == [engine.tabID] }
+        }
+
+        guard let appURL = Fixture.url(base: serverBase) else { throw Failure(description: "no address for the leftover step's page from \(serverBase)") }
+        let mail = store.addTab(kind: .today, title: "Leftover: mail", url: appURL)
+        opened.append(mail.id)
+        model.selectTab(mail.id)
+        let mailEngine = try shellEngine(model, mail)
+        loadShellTab(model, mail, mailEngine, appURL)
+        try await wait("the leftover step's page wrote its memory", timeout: 20) { mailEngine.pageTitle == Fixture.readyTitle && !mailEngine.isLoading }
+        let (front, frontEngine) = try openFixtureTab(model, store, title: "Leftover: front", path: "/a")
+        opened.append(front.id)
+        try await wait("the front page on screen", timeout: 10) { frontEngine.attachmentID != nil && frontEngine.pageTitle == Self.titleA && !frontEngine.isLoading }
+        try await wait("the leftover step's page off screen", timeout: 10) { mailEngine.attachmentID == nil }
+        var renderer: ChromiumProcessInfo?
+        _ = await eventuallyAsync(timeout: 10) {
+            renderer = await ownRenderer(mailEngine)
+            return renderer != nil
+        }
+        guard let renderer else { throw Failure(description: "no renderer of its own for the leftover step's page (tab \(mailEngine.tabID))") }
+        try check(renderer.physFootprint >= Fixture.heldBytes / 2,
+                  "the leftover step's renderer \(renderer.pid) holds \(megabytes(renderer.physFootprint)); the page wrote \(megabytes(Fixture.heldBytes))")
+
+        // The owner's case: the shell lets the engine go, something still holds it.
+        let stray = mailEngine
+        model.engineHost.evictEngines(forTabIDs: [mail.id])
+        try check(model.liveEngine(for: mail.id) == nil && stray.hasOpenPage && runtime.openPages.contains { $0 === stray },
+                  "the stray page is not open with its tab's engine gone: open \(stray.hasOpenPage)")
+        model.livePages = { [runtime] in
+            runtime.openPagesOutsideToolsAndExtensions(model.extensions.backend as? ChromiumExtensionHost)
+                .filter { $0 === stray || $0 === frontEngine }
+        }
+        let leftovers = model.leftoverPagesNow()
+        try check(leftovers.count == 1 && leftovers.values.first === stray,
+                  "the check's leftovers: \(leftovers.keys.map(\.shellID)) (the front tab's page is held by its tab)")
+
+        let start = Date()
+        try check(model.closeLeftoverPages(now: start).isEmpty && stray.hasOpenPage, "the first check closed the leftover page")
+        try check(model.closeLeftoverPages(now: start.addingTimeInterval(LeftoverPageSweep<LeftoverPageKey>.grace)) == [mail.id],
+                  "the second check did not close the leftover page")
+        try await wait("the leftover page's tab.closed", timeout: 10) { stray.closedPage != nil }
+        try check(stray.closedPage?.requestedByShell == true && stray.pagePrompts.dialog == nil,
+                  "the leftover's close was not the shell's own: \(stray.closedPage.map { $0.who } ?? "none")")
+        let ended = await eventually(timeout: 5) { !TaskManagerProcessControl.isRunningChild(renderer.pid) }
+        try check(ended, "the leftover page's renderer (pid \(renderer.pid), \(megabytes(renderer.physFootprint))) still runs 5 s after its close")
+        try check(frontEngine.hasOpenPage && frontEngine.attachmentID != nil && store.selectedTab?.id == front.id,
+                  "the front tab's page or selection changed")
+        try check(store.tab(withID: mail.id) != nil, "closing the leftover took its tab's row")
+        log("PASS leftover page: a page held by nothing of Darni's (\(megabytes(renderer.physFootprint)), renderer \(renderer.pid)) "
+            + "noted at the first check, closed at the next as the shell's own close, renderer ended; the front tab's page and the row stayed")
     }
 
     /// Unloading the tab on screen from the Task Manager (owner's recording,

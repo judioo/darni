@@ -403,6 +403,12 @@ final class ChromiumShell: NSObject, BrowserWindowPresenting, NSWindowDelegate {
             // The history's 60 s reading while the window is closed (Settings › Advanced; on by default).
             model.taskManager.engineDidAttach()
         }
+        // The five-minute check closes pages nothing of Darni's holds any more (owner, 12-18:
+        // "Leftover page" rows kept about 3 GB). The engine's own tools and the extensions'
+        // pages are theirs, never leftovers (docs/releases/next/leftover-pages.md).
+        model.livePages = { [runtime, weak model] in
+            runtime.openPagesOutsideToolsAndExtensions(model?.extensions.backend as? ChromiumExtensionHost)
+        }
         // Built-in ad and tracker blocking, when the engine has its calls (CONTENT-BLOCKING.md §5).
         ChromiumContentBlockingEngine.attach(to: model, runtime: runtime)
         ChromiumWebsiteDarkModeEngine.attach(to: model, runtime: runtime)

@@ -396,6 +396,8 @@ extension BrowserViewModel {
             .union(tabsThatAskedToStay).union(tabsAskedToCloseForUnload)
         for id in noted where store.tab(withID: id) == nil { forgetTabSleepState(id) }
         unloadedTabIDs = unloadedTabIDs.filter { store.tab(withID: $0) != nil }
+        // What tab sleep never sees: engines no tab can show, and pages nothing of Darni's holds.
+        runLeftoverPageCheck(now: now)
         return due
     }
 
