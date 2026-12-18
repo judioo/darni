@@ -372,6 +372,8 @@ public struct TaskManagerTask: Equatable, Identifiable, Sendable {
     public var kind: Kind
     /// The site of a page's or a frame's process ("https://mail.google.com/"); empty when not known.
     public var site: String
+    /// An extension's process: its pages the shell has open there (`TaskManagerHelp.extensionProcess`).
+    public var extensionPages: [String] = []
 
     public init(id: String, title: String, icon: Icon, kind: Kind = .helper, site: String = "") {
         self.id = id
@@ -403,6 +405,9 @@ public struct TaskManagerGroup: Equatable, Sendable {
     public var cpuMicros: Int64 = 0
     /// Every engine tab with a frame here, the shell's or not (`TaskManagerProcess.tabIDs`).
     public var tabIDs: [UInt64] = []
+    /// The engine's profile of a renderer, 0 for none (`TaskManagerProcess.profileID`):
+    /// an extension's stack is one per extension and engine profile.
+    public var profileID: UInt64 = 0
 
     /// Everything but ReArc itself can be ended.
     public var isKillable: Bool { kind != .browser && pid > 0 }

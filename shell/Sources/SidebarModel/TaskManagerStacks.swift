@@ -599,6 +599,8 @@ public struct TaskManagerRow: Equatable, Identifiable, Sendable {
     public var summary: String = ""
     /// The "Not loaded" group's Idle cell.
     public var idleRange: String = ""
+    /// The figure cells' tooltip when it says more than "≈" does (Darni's row: what it adds up).
+    public var figureHelp: String?
 
     /// The engine tab a tab's or a frame's row belongs to.
     public var engineTabID: UInt64? {

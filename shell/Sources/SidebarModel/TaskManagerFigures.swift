@@ -26,7 +26,9 @@ public enum TaskManagerViewMode: String, CaseIterable, Sendable {
 
 /// The inspector's Copy figures: the card as plain text, for a bug report.
 public enum TaskManagerFigures {
-    public static func text(stack: TaskManagerStack, history: TaskManagerHistory, timeline: TaskManagerTimeline) -> String {
+    /// `ownCost`: the window's own refresh, percent of one core (`TaskManagerOwnCost`), for Darni's stack.
+    public static func text(stack: TaskManagerStack, history: TaskManagerHistory, timeline: TaskManagerTimeline,
+                            ownCost: Double? = nil) -> String {
         let approx = stack.isEstimate ? "≈ " : ""
         // A private window's page: no title, site or address on the pasteboard (security N-1).
         var lines = ["\(Brand.name) Task Manager · \(stack.isPrivate ? "Private tab" : stack.title)"]

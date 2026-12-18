@@ -7,6 +7,13 @@ import SidebarModel
 struct TaskManagerSample {
     var processes: [TaskManagerProcess]
     var directory = TaskManagerDirectory()
+    /// When the CPU totals were read, on `ProcessInfo.systemUptime`'s clock
+    /// (the controller's own): rates divide by the time between two reads,
+    /// not by when the main thread got round to the reading. nil: not known.
+    var readAt: TimeInterval?
+    /// Main-thread CPU seconds the source spent on this reading (naming the
+    /// tabs, turning the engine's list into processes): the Task Manager's own cost.
+    var shellCost: TimeInterval = 0
 }
 
 /// Where the Task Manager's rows come from. The Chromium shell reads the
@@ -188,6 +195,13 @@ final class TaskManagerController {
     /// Seconds on a clock that never goes back.
     @ObservationIgnored var clock: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     @ObservationIgnored var wallClock: () -> Date = { Date() }
+    /// The main thread's own CPU time, in seconds, for the window's own cost.
+    @ObservationIgnored var threadCPUClock: () -> TimeInterval = TaskManagerController.mainThreadCPUTime
+    /// Runs `work` once the window has drawn what a reading changed (the end
+    /// of the run loop's pass): the drawing's cost is counted with the reading's.
+    @ObservationIgnored var afterDraw: (@escaping @MainActor () -> Void) -> Void = TaskManagerController.afterNextDraw
+    /// What the window's own refresh costs, percent of one core (`TaskManagerOwnCost`); nil until known.
+    private(set) var ownCostPercent: Double?
     /// The focused space's theme (`BrowserViewModel.showTaskManager` sets it).
     @ObservationIgnored var spaceThemeProvider: (() -> SpaceTheme?)?
     /// Runs `work` after a delay: the reading a few seconds after an unload while the window is closed.
@@ -263,6 +277,15 @@ final class TaskManagerController {
             guard generation == self.pollGeneration else { return }
             self.apply(sample, at: self.clock())
         }
+    }
+
+    /// The calling thread's CPU time.
+    static func mainThreadCPUTime() -> TimeInterval {
+        Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) / 1_000_000_000
+    }
+
+    static func afterNextDraw(_ work: @escaping @MainActor () -> Void) {
+        DispatchQueue.main.async { MainActor.assumeIsolated { work() } }
     }
 
     func apply(_ sample: TaskManagerSample, at time: TimeInterval) {
