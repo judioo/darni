@@ -8395,8 +8395,16 @@ extension ChromiumSelfTest {
         opened.append(app.id)
         model.selectTab(app.id)
         let appEngine = try shellEngine(model, app)
+        // ABI 1.84 (`tab_discard_asking`): the page is discarded after asking it, and the tab keeps its
+        // back and forward history. The app page gets an entry before it to go back to.
+        let keepsHistory = appEngine.canDiscardAskingPage
+        if keepsHistory, let first = URL(string: "\(serverBase)/a") {
+            loadShellTab(model, app, appEngine, first)
+            try await wait("the app tab's first page", timeout: 15) { appEngine.pageTitle == Self.titleA && !appEngine.isLoading }
+        }
         loadShellTab(model, app, appEngine, appURL)
         try await wait("the app page wrote its memory", timeout: 20) { appEngine.pageTitle == Fixture.readyTitle && !appEngine.isLoading }
+        try check(!keepsHistory || appEngine.canGoBack, "the app tab has no entry to go back to before the unload")
         let (front, frontEngine) = try openFixtureTab(model, store, title: "Tab unload: front", path: "/a")
         opened.append(front.id)
         try await wait("the front page on screen", timeout: 10) { frontEngine.attachmentID != nil && frontEngine.pageTitle == Self.titleA && !frontEngine.isLoading }
@@ -8416,17 +8424,26 @@ extension ChromiumSelfTest {
         // Not due: the check leaves it.
         model.tabLastShown[app.id] = Date().addingTimeInterval(-3 * 3600)
         try check(!model.runAutoUnload().contains(app.id), "the check unloads a tab unseen for three hours with the unload at four")
-        // Due: the engine is asked and refuses, then the page is asked and closes.
+        // Due: the engine is asked and refuses, then the page is asked: discarded in place after asking
+        // it (ABI 1.84), or on an older engine asked to close.
         model.tabLastShown[app.id] = Date().addingTimeInterval(-4 * 3600 - 60)
         let asked = uptime()
         try check(model.runAutoUnload().contains(app.id), "the check does not find a tab unseen for four hours due")
-        try await wait("the app tab unloaded through its page", timeout: 20) { model.isTabUnloaded(app.id) && engine(of: app) == nil }
+        if keepsHistory {
+            try await wait("the app tab discarded after asking its page", timeout: 20) {
+                model.isTabUnloaded(app.id) && engine(of: app) === appEngine && appEngine.isDiscarded
+            }
+            try check(appEngine.queryDiscardState() == true, "the engine does not say the app page is discarded")
+        } else {
+            try await wait("the app tab unloaded through its page", timeout: 20) { model.isTabUnloaded(app.id) && engine(of: app) == nil }
+        }
         let took = uptime() - asked
         try check(store.tab(withID: app.id) != nil && store.selectedTab?.id == front.id && frontEngine.attachmentID != nil
                     && model.selectedItemID(in: store.keyWindowID) == front.id,
                   "the unload took the app tab's row or moved the selection")
         let ended = await eventually(timeout: 5) { !TaskManagerProcessControl.isRunningChild(appPID) }
         try check(ended, "the unloaded page's renderer (pid \(appPID), \(megabytes(before))) still runs 5 s after its tab was unloaded: nothing came back")
+        let rendererEndedAfter = uptime() - asked
         try await wait("the Task Manager no longer lists the ended renderer", timeout: 10) { !manager.groups.contains { $0.pid == appPID } }
         // The history's figure, when its measuring window caught the page's last reading.
         var effect = "no event"
@@ -8438,16 +8455,28 @@ extension ChromiumSelfTest {
         }
         try check(effect.hasPrefix(TaskManagerTabEvent.Cause.automatic.rawValue), "the Task Manager's history of the unload: \(effect)")
 
-        // Chosen again: it loads, in a new engine.
+        // Chosen again: it loads, in a new engine; with ABI 1.84 the same engine reloads its page, with
+        // its back and forward history, and Back works.
         model.selectTab(app.id)
         let again = try shellEngine(model, app)
         try await wait("the app page loads again when chosen", timeout: 20) {
             again.pageTitle == Fixture.readyTitle && !again.isLoading && again.attachmentID != nil
         }
-        try check(again !== appEngine && !model.isTabUnloaded(app.id), "the tab chosen after its unload did not get a new page")
-        var notes = [String(format: "a page with a pagehide handler holding %@ (row %@, renderer %d): discard refused; due -> asked to close, "
-                                + "unloaded in %.1f s, row kept, selection kept, renderer ended, history \"%@\"; chosen -> loaded again",
-                            megabytes(Fixture.heldBytes), megabytes(before), appPID, took, effect)]
+        var historyNote = "chosen -> loaded again"
+        if keepsHistory {
+            try check(again === appEngine && !again.isDiscarded && !model.isTabUnloaded(app.id),
+                      "the tab chosen after its unload did not reload its own page")
+            try check(again.canGoBack, "the app tab lost its back entry through the unload")
+            again.goBack()
+            try await wait("Back from the reloaded app page", timeout: 15) { again.pageTitle == Self.titleA && !again.isLoading }
+            historyNote = "chosen -> the same tab reloaded with its history, Back went to its first page"
+        } else {
+            try check(again !== appEngine && !model.isTabUnloaded(app.id), "the tab chosen after its unload did not get a new page")
+        }
+        var notes = [String(format: "a page with a pagehide handler holding %@ (row %@, renderer %d): discard refused; due -> %@, "
+                                + "unloaded in %.1f s, row kept, selection kept, renderer ended (%.1f s), history \"%@\"; %@",
+                            megabytes(Fixture.heldBytes), megabytes(before), appPID,
+                            keepsHistory ? "discarded after asking it" : "asked to close", took, rendererEndedAfter, effect, historyNote)]
 
         // 2. Unsaved input: the page stays, and nobody is asked.
         let (leave, leaveEngine) = try openFixtureTab(model, store, title: "Tab unload: unsaved", path: "/leave")

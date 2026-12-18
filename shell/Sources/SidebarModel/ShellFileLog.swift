@@ -77,6 +77,9 @@ public struct TabFreezeJournal: Equatable, Sendable {
     public static func askedToClose(_ id: UUID) -> String { "tab \(id.uuidString) not discarded by the engine; asked to close for the unload" }
     public static func unloadedThroughItsPage(_ id: UUID) -> String { "tab \(id.uuidString) closed its page; unloaded" }
     public static func askedToStay(_ id: UUID) -> String { "tab \(id.uuidString) asked to stay (unsaved changes); left loaded until it is shown" }
+    /// The same, on an engine that asks the page before a discard: the tab keeps its history.
+    public static func askedToDiscard(_ id: UUID) -> String { "tab \(id.uuidString) not discarded by the engine; its page asked before a discard for the unload" }
+    public static func discardedAfterAsking(_ id: UUID) -> String { "tab \(id.uuidString) discarded after asking its page; unloaded, history kept" }
 
     /// A closed tab: nothing more to say of it.
     public mutating func forget(_ id: UUID) {

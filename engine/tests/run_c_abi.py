@@ -206,6 +206,21 @@ if (!query.has('pushed')) later(200, () => {
 </script>"""
 
 
+# c_abi_discard_asking_host.mm (ABI 1.84, tab/125): the page of each case. It counts, by beacon,
+# the handlers of leaving it that ran: pagehide, unload, beforeunload (security's condition 2:
+# does the in-place discard run them?). With bu=1 it has a beforeunload handler that asks to stay
+# once the host has set window.stay (Chromium shows nothing without user activation).
+DISCARD_ASKING_PAGE = b"""<!doctype html><title>dka TAG</title><body style="margin:0;height:100vh">
+<input id=f style="position:absolute;left:0;top:250px"><script>
+const q=new URLSearchParams(location.search),tag=q.get('tag');window.asked=0;
+const beacon=ev=>navigator.sendBeacon('/dka/beacon?ev='+ev+'&tag='+tag,'x');
+addEventListener('pagehide',()=>beacon('pagehide'));
+addEventListener('unload',()=>beacon('unload'));
+if(q.get('bu'))addEventListener('beforeunload',e=>{window.asked++;beacon('beforeunload');
+ if(window.stay){e.preventDefault();e.returnValue='stay';}});
+</script>"""
+
+
 class Fixture(BaseHTTPRequestHandler):
     suggest_queries = []
     # The no_suggest kind (security MS-01, MS-02, MS-06): when each suggest request came and what
@@ -219,6 +234,25 @@ class Fixture(BaseHTTPRequestHandler):
     # The site_data kind (security C5): every request the fixture is asked, with its Host. None
     # while another kind runs.
     site_data_requests = None
+    # The discard_asking kind: beacons by (tag, event).
+    discard_asking_beacons = {}
+    discard_asking_lock = threading.Lock()
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        if length:
+            self.rfile.read(length)
+        if self.path.startswith("/dka/beacon?"):
+            from urllib.parse import parse_qs, urlsplit
+            query = parse_qs(urlsplit(self.path).query)
+            key = (query.get("tag", [""])[0], query.get("ev", [""])[0])
+            with Fixture.discard_asking_lock:
+                Fixture.discard_asking_beacons[key] = Fixture.discard_asking_beacons.get(key, 0) + 1
+            self.send_response(204)
+        else:
+            self.send_response(404)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
     def do_GET(self):
         if Fixture.site_data_requests is not None:
@@ -479,6 +513,21 @@ class Fixture(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
+        elif self.path.startswith("/dka/count?"):
+            from urllib.parse import parse_qs, urlsplit
+            tag = parse_qs(urlsplit(self.path).query).get("tag", [""])[0]
+            with Fixture.discard_asking_lock:
+                counts = {ev: Fixture.discard_asking_beacons.get((tag, ev), 0) for ev in ("beforeunload", "pagehide", "unload")}
+            body = json.dumps(counts, separators=(",", ":")).encode()
+            mime = "application/json"
+        elif self.path.startswith("/dka/page?"):
+            from urllib.parse import parse_qs, urlsplit
+            tag = parse_qs(urlsplit(self.path).query).get("tag", [""])[0]
+            body = DISCARD_ASKING_PAGE.replace(b"TAG", tag.encode())
+            mime = "text/html"
+        elif self.path == "/dka/probe":
+            body = b"<!doctype html><title>dka probe</title><p>beacon counts are read from here"
+            mime = "text/html"
         elif self.path.split("?")[0] in DARK_PAGES:
             body = DARK_PAGES[self.path.split("?")[0]]
             mime = "text/html"
@@ -2076,12 +2125,13 @@ def main():
     if lsof:
         lsof.thread.start()
     try:
-        for kind in (sys.argv[1:] or ("launch", "devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "history", "danger", "discard", "passwords", "context", "permissions", "files", "dialogs", "helpers", "find", "downloads", "webui", "migration", "shutdown", "shutdown_veto", "fast_quit", "core", "services", "urls", "eval", "scheme_return", "profiles", "containers", "identity", "zoom", "messages", "branding", "theme", "display_capture", "dark_mode", "freeze", "freeze_now", "local_passkeys", "native_messaging", "safe_browsing_state", "old_downloads", "initial_preferences", "external_extensions", "otr_actions", "otr_visibility", "boost_markers", "debugger_sessions", "agent_compat", "extension_tab_groups", "pending_address", "no_ipv6_probe", "no_suggest", "site_data", "autofill_local", "no_dns_probe")):
+        for kind in (sys.argv[1:] or ("launch", "devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "history", "danger", "discard", "passwords", "context", "permissions", "files", "dialogs", "helpers", "find", "downloads", "webui", "migration", "shutdown", "shutdown_veto", "fast_quit", "core", "services", "urls", "eval", "scheme_return", "profiles", "containers", "identity", "zoom", "messages", "branding", "theme", "display_capture", "dark_mode", "freeze", "freeze_now", "local_passkeys", "native_messaging", "safe_browsing_state", "old_downloads", "initial_preferences", "external_extensions", "otr_actions", "otr_visibility", "boost_markers", "debugger_sessions", "agent_compat", "extension_tab_groups", "pending_address", "no_ipv6_probe", "no_suggest", "site_data", "autofill_local", "no_dns_probe", "discard_asking")):
             if lsof:
                 lsof.kind = kind
             ran_kinds.append(kind)
             Fixture.suggest_probe = kind == "no_suggest"
             Fixture.site_data_requests = [] if kind == "site_data" else None
+            Fixture.discard_asking_beacons = {}
             Fixture.suggest_requests = []
             # Security (PRE-tab-117): no IPv6 route to the probe address, or the kind is not started.
             route = ipv6_probe_route()
@@ -2273,7 +2323,7 @@ def main():
                 netlog = workspace / f"netlog-{kind}{suffix}.json"
                 quiet_local_state(profile)
                 with log.open("wb") as output:
-                    result = subprocess.run(host_command(app, profile, timeout=scaled_timeout("300" if kind in ("freeze", "freeze_now") else "120" if kind in ("devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "helpers", "webui", "urls", "profiles", "migration", "dialogs", "files", "permissions", "context", "passwords", "display_capture", "dark_mode", "otr_actions", "otr_visibility", "boost_markers", "debugger_sessions", "agent_compat", "extension_tab_groups", "pending_address", "no_suggest", "site_data", "autofill_local", "no_dns_probe") else "45"), switches=[
+                    result = subprocess.run(host_command(app, profile, timeout=scaled_timeout("300" if kind in ("freeze", "freeze_now") else "120" if kind in ("devtools", "client_certificates", "links", "interstitials", "auth", "save", "leak", "autofill", "extensions", "pip", "pip_embedded", "perf", "drops", "print", "fullscreen", "search", "helpers", "webui", "urls", "profiles", "migration", "dialogs", "files", "permissions", "context", "passwords", "display_capture", "dark_mode", "otr_actions", "otr_visibility", "boost_markers", "debugger_sessions", "agent_compat", "extension_tab_groups", "pending_address", "no_suggest", "site_data", "autofill_local", "no_dns_probe", "discard_asking") else "45"), switches=[
                         f"--log-net-log={netlog}",
                         "--enable-logging=stderr",  # so an ignored test switch shows in the log (below)
                         # Chromium's "Your profile could not be opened correctly" is a modal alert on
@@ -2286,7 +2336,7 @@ def main():
                         *(["--process-per-site", *(["--disable-features=WebContentsDiscard"] if phase else [])] if kind == "discard" else []),
                         *(["--safebrowsing-manual-download-blacklist=" + hashlib.sha256(b"a" * 65536).hexdigest()] if kind == "danger" else []),
                         *(["--remote-debugging-port=0", "--enable-logging=stderr", "--vmodule=close_controller=1,rearc_keep_alive=1,keep_alive_registry=1,devtools_ui_bindings=1"] if kind in ("display_capture", "devtools", "webui", "helpers", "permissions", "passwords", "fullscreen", "pip", "extensions", "autofill", "leak", "save", "interstitials") else []),
-                        *(["--disable-backgrounding-occluded-windows"] if kind in ("freeze", "freeze_now", "display_capture", "dark_mode", "theme", "devtools", "helpers", "permissions", "passwords", "fullscreen", "pip", "pip_embedded", "perf", "extensions", "otr_actions", "otr_visibility", "boost_markers", "debugger_sessions", "agent_compat", "extension_tab_groups", "pending_address", "autofill", "leak", "save", "interstitials", "site_data", "autofill_local", "no_dns_probe") else []),
+                        *(["--disable-backgrounding-occluded-windows"] if kind in ("freeze", "freeze_now", "display_capture", "dark_mode", "theme", "devtools", "helpers", "permissions", "passwords", "fullscreen", "pip", "pip_embedded", "perf", "extensions", "otr_actions", "otr_visibility", "boost_markers", "debugger_sessions", "agent_compat", "extension_tab_groups", "pending_address", "autofill", "leak", "save", "interstitials", "site_data", "autofill_local", "no_dns_probe", "discard_asking") else []),
                         *(["--use-fake-device-for-media-stream"] if kind == "permissions" else []),
                         # Chromium's own parameters: a tab hidden a second ago may be frozen (a release
                         # keeps five minutes). The sound of the page that must not be frozen goes to a
@@ -2304,6 +2354,8 @@ def main():
                         # The bridge logs every activation it ignores (ReArcTabDelegate::ActivateContents);
                         # the count says whether the page's own focus() of steps 7 and 8 reached it.
                         *(["--vmodule=tab_delegate=1"] if kind == "pip_embedded" else []),
+                        # The discard ask's answers and replies (discard_adapter.cc), for the record.
+                        *(["--vmodule=discard_adapter=1,close_controller=1"] if kind == "discard_asking" else []),
                         # Chromium's testing configuration turns this on; named here so the run does
                         # not depend on that (c_abi_old_downloads_host.mm).
                         *(["--enable-features=RemoveOldDownloadsFromHistory"] if kind == "old_downloads" and phase else []),

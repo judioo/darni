@@ -67,7 +67,7 @@ private let snapshotCallback: ReArcSnapshotCallback = { context, status, _, gene
 /// engine profile is open (named profiles open asynchronously); commands
 /// issued earlier wait for it.
 @Observable
-final class ChromiumEngine: WebEngine, NavigationCommitReporting, FirstPaintReporting, TabDiscarding, TabFreezing, PageActivationReporting, PageCloseReporting, PageFullscreenControlling, LiveVideoProviding, MediaCaptureProviding, ScreenShareProviding, SiteAccessProviding {
+final class ChromiumEngine: WebEngine, NavigationCommitReporting, FirstPaintReporting, TabDiscarding, TabDiscardAsking, TabFreezing, PageActivationReporting, PageCloseReporting, PageFullscreenControlling, LiveVideoProviding, MediaCaptureProviding, ScreenShareProviding, SiteAccessProviding {
     let profileContext: EngineProfileContext
     /// Only a Peek's changes, to `.tab`, when it is expanded (`retag(as:)`).
     @ObservationIgnored private(set) var role: EngineRole
@@ -509,6 +509,39 @@ final class ChromiumEngine: WebEngine, NavigationCommitReporting, FirstPaintRepo
         default:
             return .unsupported
         }
+    }
+
+    // MARK: Discard asking the page (ABI 1.84, `TabDiscardAsking`)
+
+    var canDiscardAskingPage: Bool {
+        runtime.capabilities.tabDiscardAsking && tabID != 0 && runtime.isReady && !runtime.isStopping
+            && ChromiumTabDiscardAskingCalls.shared != nil
+    }
+
+    /// The page is asked as for a discard: Chromium answers Stay for a page
+    /// that wants "Leave site?" and shows nothing. On leave it is discarded as
+    /// `discard()` does, and the kind 5 event follows.
+    func discardAskingPage(_ completion: @escaping (AskedDiscardOutcome) -> Void) -> Bool {
+        guard canDiscardAskingPage, !isDiscarded, let calls = ChromiumTabDiscardAskingCalls.shared else { return false }
+        let tab = tabID
+        let receiver = Unmanaged.passRetained(ChromiumDiscardAskingReceiver { [weak self] status in
+            ChromiumLog.info("tab \(tab) discard asking the page -> \(status.rearcName)")
+            let outcome = ChromiumTabDiscardAskingCalls.outcome(status)
+            if outcome == .discarded, let self, self.tabID == tab {
+                // As `discard()`: the shell shows the state right away.
+                self.isDiscarded = true
+                self.isLoading = false
+            }
+            completion(outcome)
+        })
+        let status = calls.discardAskingPage(tab, chromiumDiscardAskingAnswered, receiver.toOpaque())
+        guard status == .rearcOK else {
+            // Refused: no completion will come.
+            receiver.release()
+            ChromiumLog.info("tab \(tab) discard asking the page refused: \(status.rearcName)")
+            return false
+        }
+        return true
     }
 
     // MARK: Freeze (ABI 1.71)

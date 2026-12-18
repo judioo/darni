@@ -980,9 +980,10 @@ final class BrowserViewModel {
     /// How long after its window closed a tab is unloaded.
     @ObservationIgnored var closedWindowUnloadWait: TimeInterval = TabUnloadPolicy.closedWindowWait
     /// Tabs whose page answered the automatic unload with "Leave site?": left loaded
-    /// until they have been shown again (`unloadThroughItsPage`).
+    /// until they have been shown again (`unloadAskingThePage`, `unloadThroughItsPage`).
     @ObservationIgnored var tabsThatAskedToStay: Set<Tab.ID> = []
-    /// Tabs whose page the automatic unload has asked to close and that have not answered yet.
+    /// Tabs whose page the automatic unload has asked, to discard it or to close it, and that
+    /// have not answered yet: one question at a time.
     @ObservationIgnored var tabsAskedToCloseForUnload: Set<Tab.ID> = []
     /// When each sidebar tab was first shown or loaded in Darni, kept in
     /// `TabOpened.json` beside the sidebar file, local only (`BrowserViewModel+TabOpenedMarks.swift`).

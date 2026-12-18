@@ -10,7 +10,7 @@ private typealias Tab = SidebarModel.Tab
 /// A tab's engine as the sleep checks drive it: it records what the shell
 /// asks and answers as the test says. Its page is "loaded" at `currentURL`.
 /// `UnloadToBlankTests` drives it too.
-final class SleepEngine: WebEngine, TabDiscarding, TabFreezing, PageClosing {
+final class SleepEngine: WebEngine, TabDiscarding, TabDiscardAsking, TabFreezing, PageClosing {
     var currentURL: URL?
     var pageTitle: String?
     var isLoading = false
@@ -106,6 +106,31 @@ final class SleepEngine: WebEngine, TabDiscarding, TabFreezing, PageClosing {
             isFreezeRequested = false
         }
         return discardAnswer
+    }
+
+    /// What the page answers a discard that asks it first (`TabDiscardAsking`, Chromium
+    /// ABI 1.84); nil: the engine has no such call (an older Chromium), and the shell asks
+    /// the page to close instead.
+    var discardAskingAnswer: AskedDiscardOutcome?
+    /// The answers still on their way, when `holdsDiscardAsking` keeps them back.
+    var pendingDiscardAsks: [() -> Void] = []
+    var holdsDiscardAsking = false
+
+    var canDiscardAskingPage: Bool { discardAskingAnswer != nil }
+
+    /// As Chromium's: the answer comes on a later turn of the main queue, and a page that
+    /// agrees is discarded in place (the same engine, its history kept).
+    func discardAskingPage(_ completion: @escaping (AskedDiscardOutcome) -> Void) -> Bool {
+        guard let answer = discardAskingAnswer else { return false }
+        calls.append("discardAsking")
+        // As the engine does before it asks the page: a frozen page thaws.
+        isFreezeRequested = false
+        let deliver = { [weak self] in
+            if answer == .discarded { self?.isDiscarded = true }
+            completion(answer)
+        }
+        if holdsDiscardAsking { pendingDiscardAsks.append(deliver) } else { DispatchQueue.main.async(execute: deliver) }
+        return true
     }
 
     func count(_ call: String) -> Int { calls.filter { $0 == call }.count }

@@ -243,6 +243,30 @@ protocol TabDiscarding: AnyObject {
     func discard() -> DiscardOutcome
 }
 
+/// What became of a discard that asked the page first.
+enum AskedDiscardOutcome: Equatable {
+    /// Discarded in place: the tab keeps its back and forward history.
+    case discarded
+    /// The page has unsaved input and asked to stay (or gave no answer in time): it stays loaded.
+    case askedToStay
+    /// The tab changed meanwhile (shown, loading, another page, closing): the next check decides.
+    case changed
+}
+
+/// Engines that can discard a hidden page that has a handler for leaving it,
+/// after asking it (Chromium `tab_discard_asking`, ABI 1.84). A page that
+/// would ask "Leave site?" is answered Stay by the engine, with nothing shown,
+/// and stays. The automatic unload uses it for a page `discard()` keeps
+/// refusing, so the tab keeps its back and forward history; without it the
+/// page is asked to close (`PageClosing`) and its history goes.
+protocol TabDiscardAsking: AnyObject {
+    /// This engine has the call for this tab now.
+    var canDiscardAskingPage: Bool { get }
+    /// Starts it. False when the engine refused at once (nothing follows);
+    /// otherwise `completion` runs once, on a later turn of the main queue.
+    func discardAskingPage(_ completion: @escaping (AskedDiscardOutcome) -> Void) -> Bool
+}
+
 /// What a freeze request did.
 enum FreezeOutcome: Equatable {
     /// The engine holds the request: the page is frozen, or will be when the

@@ -138,6 +138,21 @@ OVERRIDES=()
   || die "refusing to write $DIST (development bundles live there)"
 [[ -d "$OUT/Chromium.app" ]] || die "no release engine at $OUT (scripts/build-engine-release.sh)"
 [[ ! -e "$OUT/libchrome_dll.dylib" ]] || die "$OUT is a component (dev) build"
+# The engine's source tree is the one its out dir was built from (out/<dir> under src), not
+# whatever engine/chromium points at: with --engine-out naming another checkout (a clone with a
+# patched engine), the overlay stamped below, the testing config, the gates' trees and the bridge
+# headers the shell is built against all come from that checkout (consistency should 1,
+# REVIEW-561c4c611-3b4e4cb09-engine-1216.md). For the default out dir it is engine/chromium/src.
+ENGINE_SRC="$(cd "$OUT/../.." && pwd)"
+# The overlay that tree is at must be the one the engine was built from: build-engine-release.sh
+# writes it into the out dir after a build, and a tree moved since (another checkout, a patch
+# applied or dropped without a build) would stamp a ReArcEngineRevision the engine does not have
+# (security's should, MERGE-561c4c611..3b4e4cb09-engine-1216-integration.md).
+ENGINE_OVERLAY="$(git -C "$ENGINE_SRC" rev-parse HEAD)" || die "cannot read the engine source tree $ENGINE_SRC"
+BUILT_OVERLAY="$(cat "$OUT/rearc-engine-overlay" 2>/dev/null)" \
+  || die "$OUT has no rearc-engine-overlay, so which overlay it was built from is not known; build it with scripts/build-engine-release.sh"
+[[ "$BUILT_OVERLAY" == "$ENGINE_OVERLAY" ]] \
+  || die "the engine at $OUT was built from overlay ${BUILT_OVERLAY:0:10}, but its source tree $ENGINE_SRC is at ${ENGINE_OVERLAY:0:10}; build it again or check out the overlay it was built from"
 # Widevine needs the CDM helper and its signing checks first (security/PRE-drm-widevine.md,
 # conditions 1-8); until then no distributable bundle carries an engine built with it.
 if [[ $QA == 0 ]] && { grep -Eq '^[[:space:]]*enable_widevine[[:space:]]*=[[:space:]]*true' "$OUT/args.gn" 2>/dev/null \
@@ -154,7 +169,7 @@ if [[ $DMG == 1 ]]; then
   # Every feature the shell turns off must exist in this engine's tree: Chromium ignores an
   # unknown name in --disable-features, so a renamed AI feature would quietly come back on
   # (security NA-01). The tree is the one the out dir was built from.
-  python3 -I "$REPO/engine/scripts/check_disabled_features_exist.py" --src "$OUT/../.." \
+  python3 -I "$REPO/engine/scripts/check_disabled_features_exist.py" --src "$ENGINE_SRC" \
     || die "a feature the shell turns off is not defined in the engine's tree, or a Gemini/Glic/contextual-tasks/skills/AI Mode/actor feature is neither off nor reviewed (security NA-01); fix the list in ChromiumLaunchArguments.swift or ask security for a ruling"
   # The engine itself, headless with the shell's lists on a scratch profile: no AI component
   # extension, no "AI in Chrome" page or chrome://skills, no contextual-tasks capability header
@@ -195,17 +210,28 @@ if [[ $DMG == 1 ]]; then
   # skipped.
   python3 -I -B "$SHELL_DIR/scripts/check-search-preconnect-egress.py" --out-dir "$OUT" \
     || die "the release engine connected to the search engine before a search, or the check could not show that it does not (security EG-04); see the output above"
+  # The component updater names no component Darni refuses (security NA-02 and NA-05,
+  # 2026-12-14). A registered component is named to Google in every update check and fetched
+  # when one is offered: 2565 and 2606 registered, named and fetched the on-device models
+  # manifest, and registered Actor Safety Lists and the WASM TTS Engine. Engine patch tab/124
+  # stops the three. The check starts this engine headless with the update server's name mapped
+  # to a stand-in on loopback, waits for the updater's own check (a minute after the start) and
+  # reads the ids its requests name, chrome://components, and whether the folders an earlier
+  # build downloaded are gone. A launch that shows no update check, or one without CRLSet in
+  # it, fails too. Off-screen and loopback only; it takes no option here.
+  python3 -I -B "$SHELL_DIR/scripts/check-component-update-egress.py" --out-dir "$OUT" \
+    || die "the release engine's component updater names, lists or keeps a component Darni refuses (the on-device models manifest, Actor Safety Lists, the WASM TTS Engine), or the check could not show that it does not (security NA-02, NA-05); see the output above"
   # Every feature named on a command line (the shell's, the test runner's, the bridge's) and its
   # parameters, on the same tree. The floor stops a reader that quietly reads fewer names
   # (engine/tests/test_check_feature_names.py keeps it honest).
-  python3 -I "$REPO/engine/tests/check_feature_names.py" --src "$OUT/../.." --min-names 60 \
+  python3 -I "$REPO/engine/tests/check_feature_names.py" --src "$ENGINE_SRC" --min-names 60 \
     || die "a feature name the engine is given is not defined in its tree, or the check read too few names"
   # A feature whose default depends on the country (new in Chromium 160). Darni has no variations
   # seed, so there is no country: a feature that is "disabled for" some countries is ON. Security
   # rules on each at a pin (security/RULING-BUMP-160-first-inputs.md): the AI, personal-context,
   # wallet and sync ones are on the off lists. The list is printed for the release's record, and
   # a feature that is on, not off in Darni and not in the reviewed list stops the release.
-  python3 -I "$REPO/engine/scripts/list_country_features.py" --src "$OUT/../.." \
+  python3 -I "$REPO/engine/scripts/list_country_features.py" --src "$ENGINE_SRC" \
     --framework "$OUT/Chromium.app/Contents/Frameworks/Chromium Framework.framework/Chromium Framework" \
     --fail-on-new "$REPO/docs/engine/NA-01/country-features.tsv" \
     || die "the engine has a feature that is on by its country default and that security has not ruled on (engine/scripts/list_country_features.py)"
@@ -221,7 +247,7 @@ if [[ $DMG == 1 ]]; then
   # The header is what the build asked for; the framework is what ships (RC-0.1.0-602 T-11).
   python3 -I "$SHELL_DIR/scripts/release/check-fieldtrial-binary.py" \
     "$OUT/Chromium.app/Contents/Frameworks/Chromium Framework.framework/Chromium Framework" \
-    "$REPO/engine/chromium/src/testing/variations/fieldtrial_testing_config.json" \
+    "$ENGINE_SRC/testing/variations/fieldtrial_testing_config.json" \
     || die "the release engine binary lacks Chromium's field-trial testing config, which changes storage formats under existing profiles; rebuild it (scripts/build-engine-release.sh)"
   pinned="$(awk '!/^[[:space:]]*(#|$)/ {v=$0} END {print v}' "$REPO/engine/CHROMIUM_PIN")"
   built="$(plutil -extract CFBundleShortVersionString raw "$OUT/Chromium.app/Contents/Info.plist")"
@@ -384,7 +410,8 @@ if [[ $VERIFY == 1 || $QA == 1 || $DMG == 1 ]]; then
 fi
 heavy_job_begin release
 START=$SECONDS
-REARC_ICLOUD_CONTAINER="" "$SHELL_DIR/scripts/bundle-chromium.sh" --release --engine-out "$OUT" --dist "$DIST"
+REARC_ENGINE_BRIDGE="${REARC_ENGINE_BRIDGE:-$ENGINE_SRC/chrome/browser/rearc_bridge}" \
+  REARC_ICLOUD_CONTAINER="" "$SHELL_DIR/scripts/bundle-chromium.sh" --release --engine-out "$OUT" --dist "$DIST"
 APP="$DIST/Darni.app"
 PLIST="$APP/Contents/Info.plist"
 
@@ -408,7 +435,7 @@ python3 -I -B "$SHELL_DIR/scripts/release/check-no-test-guard.py" "$APP" \
 [[ -z $REQUIRED_BELOW ]] || (( REQUIRED_BELOW <= BUILD_NUMBER )) \
   || die "--required-below $REQUIRED_BELOW is above this build ($BUILD_NUMBER)"
 ENGINE_VERSION="$(plutil -extract CFBundleShortVersionString raw "$OUT/Chromium.app/Contents/Info.plist")"
-OVERLAY="$(git -C "$REPO/engine/chromium/src" rev-parse HEAD)"
+OVERLAY="$ENGINE_OVERLAY"
 plutil -replace CFBundleShortVersionString -string "$DISPLAY_VERSION" "$PLIST"
 plutil -replace CFBundleVersion -string "$BUILD_NUMBER" "$PLIST"
 plutil -replace ReArcEngineVersion -string "$ENGINE_VERSION" "$PLIST"
