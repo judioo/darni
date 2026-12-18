@@ -594,6 +594,27 @@ class EngineBuildTests(Wiring):
         self.assertEqual(self.seen_by("autoninja"), ["held=engine-build owner=engine-build"])
         self.assertFalse(self.lock.exists())
 
+    def overlay_record(self):
+        src = self.repo / "engine" / "chromium" / "src"
+        outs = list(src.glob("out/ReArc-release-*/rearc-engine-overlay"))
+        head = git_isolation.run(["git", "-C", str(src), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        return outs, head
+
+    def test_the_build_records_the_overlay_it_was_built_from(self):
+        # release.sh checks ReArcEngineRevision against it (security's should, MERGE-561c4c611..3b4e4cb09).
+        result = self.build()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        outs, head = self.overlay_record()
+        self.assertEqual(len(outs), 1, outs)
+        self.assertEqual(outs[0].read_text(), head + "\n")
+
+    def test_a_failed_build_leaves_no_overlay_record(self):
+        self.assertEqual(self.build().returncode, 0)
+        result = self.build(STUB_BUILD_FAILS="1")
+        self.assertEqual(result.returncode, 1)
+        outs, _ = self.overlay_record()
+        self.assertEqual(outs, [], "the record of the earlier build is gone with the failed one")
+
     def test_the_job_count_reaches_the_build(self):
         stub(self.bin / "autoninja", "autoninja", 'echo "args $*" >> "$STUB_CALLS"\n' + AUTONINJA.replace("$2", "$4"))
         result = self.build("--jobs=3")
