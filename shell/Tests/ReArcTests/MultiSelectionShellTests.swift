@@ -19,7 +19,6 @@ final class MultiSelectionShellTests: XCTestCase {
         )
         model.tabUnloadDefaults = UserDefaults(suiteName: "rearc-multi-\(UUID().uuidString)")!
         model.externalLinkDefaults = UserDefaults(suiteName: "rearc-multi-links-\(UUID().uuidString)")!
-        model.linkPasteboard = NSPasteboard(name: NSPasteboard.Name("rearc-multi-\(UUID().uuidString)"))
         return model
     }
 

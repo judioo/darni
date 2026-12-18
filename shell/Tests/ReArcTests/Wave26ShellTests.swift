@@ -22,7 +22,6 @@ final class Wave26ShellTests: XCTestCase {
         )
         model.tabUnloadDefaults = UserDefaults(suiteName: "rearc-w26-\(UUID().uuidString)")!
         model.externalLinkDefaults = UserDefaults(suiteName: "rearc-w26-links-\(UUID().uuidString)")!
-        model.linkPasteboard = NSPasteboard(name: NSPasteboard.Name("rearc-w26-\(UUID().uuidString)"))
         return model
     }
 

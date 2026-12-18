@@ -24,7 +24,7 @@ final class WindowFrameIsolationTests: XCTestCase {
 
     func testThePersonsOwnLaunchKeepsItsNames() {
         // A test process's own data root is never the person's (QD-01), so the launch is described here.
-        WindowFrameIsolation.decide(selfTest: false, launchProbe: false, bench: false, dataElsewhere: false)
+        WindowFrameIsolation.decide(selfTest: false, launchProbe: false, bench: false, notPersons: false)
         XCTAssertEqual(SettingsWindowController.frameName, "ReArcSettings")
 #if REARC_CHROMIUM
         XCTAssertEqual(TaskManagerWindow.frameName, "ReArcTaskManager")
@@ -36,7 +36,7 @@ final class WindowFrameIsolationTests: XCTestCase {
     /// A launch on a data folder that is not the person's, whatever made it so (`REARC_DATA_DIR`,
     /// an engine folder of its own, a test process), saves no frame under the person's names.
     func testALaunchOnAnotherDataFolderSavesNoFrameUnderThePersonsNames() {
-        WindowFrameIsolation.decide(selfTest: false, launchProbe: false, bench: false, dataElsewhere: true)
+        WindowFrameIsolation.decide(selfTest: false, launchProbe: false, bench: false, notPersons: true)
         XCTAssertEqual(SettingsWindowController.frameName, "ReArcSettings.isolated")
         XCTAssertEqual(LittleArcFrameMemory.defaultsKey, "ReArcLittleDarniFrame.isolated")
         // This test process is such a launch by itself.

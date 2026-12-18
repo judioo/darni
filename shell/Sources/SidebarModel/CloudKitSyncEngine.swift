@@ -6,7 +6,7 @@ import Security
 /// unless the running code signature carries it for the container the bundle
 /// names (docs/ICLOUD-SETUP.md). SwiftPM, `swift test` and ad-hoc bundles never do.
 ///
-/// A run that is not the person's own (`ShellDataLocation.isOverridden`: QA on
+/// A run that is not the person's own (`PersonalResource.iCloudSync`, the one rule: QA on
 /// `REARC_DATA_DIR`, the self-test, a launch probe, the bench, a test) never does
 /// either, whatever its signature says (security QD-03). A QA copy carries the
 /// shipped bundle's identifier and entitlement, and the Mac it runs on is signed in
@@ -55,7 +55,7 @@ public enum CloudKitSyncAvailability {
 
     public static var current: Availability {
         let configured = Bundle.main.object(forInfoDictionaryKey: infoPlistKey) as? String
-        return check(configuredContainer: configured, personsOwnRun: !ShellDataLocation.isOverridden, entitlement: signedEntitlement)
+        return check(configuredContainer: configured, personsOwnRun: PersonalResource.iCloudSync.isPersons, entitlement: signedEntitlement)
     }
 
     public static var hasCloudKitEntitlement: Bool {

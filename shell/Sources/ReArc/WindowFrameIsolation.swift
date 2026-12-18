@@ -6,13 +6,13 @@ import SidebarModel
 /// self-test, the launch probe and the bench. Those save under names ending in ".isolated",
 /// so they never move or resize the person's windows (12-01: the 159 RC self-test wrote the
 /// Settings and Task Manager frames into the person's domain). `ReArcMain` decides once,
-/// before any window exists.
+/// before any window exists. Whose run it is comes from the one rule, `PersonalResource`.
 enum WindowFrameIsolation {
-    nonisolated(unsafe) private(set) static var isOn = ShellDataLocation.isOverridden
+    nonisolated(unsafe) private(set) static var isOn = !PersonalResource.windowFrames.isPersons
 
-    /// `dataElsewhere`: the launch's data root is not the person's folder (`ShellDataLocation`).
-    static func decide(selfTest: Bool, launchProbe: Bool, bench: Bool, dataElsewhere: Bool = ShellDataLocation.isOverridden) {
-        isOn = dataElsewhere || selfTest || launchProbe || bench
+    /// `notPersons`: the run is not the person's own (`PersonalResource.windowFrames`).
+    static func decide(selfTest: Bool, launchProbe: Bool, bench: Bool, notPersons: Bool = !PersonalResource.windowFrames.isPersons) {
+        isOn = notPersons || selfTest || launchProbe || bench
     }
 
     /// `base`, or `base.isolated` for a launch that isn't the person's.

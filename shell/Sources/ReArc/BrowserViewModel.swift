@@ -622,8 +622,8 @@ final class BrowserViewModel {
     var fullscreenEscapes: [Int: FullscreenEscape] = [:]
     var fullscreenHintID: UUID?
     @ObservationIgnored var lastCopiedLinkText: String?
-    /// Copy URL's pasteboard (tests use a private one).
-    @ObservationIgnored var linkPasteboard: NSPasteboard = .general
+    /// Copy URL's pasteboard: the person's clipboard, private in tests and the self-test (`AppPasteboard`).
+    @ObservationIgnored var linkPasteboard: NSPasteboard = AppPasteboard.general
     var isCommandBarPresented = false {
         didSet {
             if isCommandBarPresented { cancelTabSwitcher() }
@@ -917,8 +917,8 @@ final class BrowserViewModel {
     var pageCaptureSession: PageCaptureSession?
     /// An area or element capture on its page, with its menu beside it.
     var pageCaptureResult: PageCaptureResult?
-    /// Where the capture menu's Copy writes; tests use a named pasteboard.
-    @ObservationIgnored var capturePasteboard: NSPasteboard = .general
+    /// Where the capture menu's Copy writes (`AppPasteboard`: private in tests and the self-test).
+    @ObservationIgnored var capturePasteboard: NSPasteboard = AppPasteboard.general
     @ObservationIgnored var captureSharing: CaptureSharing = SystemCaptureSharing()
     @ObservationIgnored var captureDestinationChooser: CaptureDestinationChoosing = SavePanelCaptureChooser()
     /// Where copies for Messages and Markup go (`CaptureShareFolders`); tests use their own.

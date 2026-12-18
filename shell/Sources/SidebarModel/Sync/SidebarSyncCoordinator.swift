@@ -279,7 +279,7 @@ public final class SidebarSyncCoordinator {
 
     /// A run that is not the person's own (`ShellDataLocation.isOverridden`: a test, QA)
     /// copies only from a stand-in for iCloud. Set in tests.
-    var isPersonsOwnRun = !ShellDataLocation.isOverridden
+    var isPersonsOwnRun = PersonalResource.iCloudSync.isPersons
 
     /// Reads everything in the sidebar zone, for a copy kept on this Mac ("Save a Copy of
     /// What's in iCloud", security/PRE-mac-icloud-save-a-copy.md). It reads the way a look

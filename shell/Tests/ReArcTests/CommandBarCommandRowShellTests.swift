@@ -71,7 +71,6 @@ final class CommandBarCommandRowShellTests: XCTestCase {
 
     func testCopyURLStillNeedsAnAddress() {
         let model = makeModel()
-        model.linkPasteboard = NSPasteboard(name: NSPasteboard.Name("rearc-command-rows-\(UUID().uuidString)"))
         model.performCommandBarRowAction(.copyURL, on: CommandBarSearch.Result(id: "s", kind: .search, title: "peek"))
         XCTAssertNil(model.linkPasteboard.string(forType: .string))
     }

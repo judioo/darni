@@ -40,9 +40,9 @@ final class CapturePreviewCardTests: XCTestCase {
         )
         model.tabUnloadDefaults = UserDefaults(suiteName: "darni-capture-card-\(UUID().uuidString)")!
         model.externalLinkDefaults = UserDefaults(suiteName: "darni-capture-card-links-\(UUID().uuidString)")!
-        let pasteboard = NSPasteboard(name: NSPasteboard.Name("darni-capture-card-\(UUID().uuidString)"))
-        model.linkPasteboard = pasteboard
-        model.capturePasteboard = pasteboard
+        // Copy URL and the capture menu share this test's private board (AppPasteboard).
+        let pasteboard = model.capturePasteboard
+        XCTAssertTrue(pasteboard === model.linkPasteboard)
 
         let rep = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 40, pixelsHigh: 120, bitsPerSample: 8,
                                                  samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,

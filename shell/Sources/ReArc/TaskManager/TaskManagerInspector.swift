@@ -302,8 +302,9 @@ struct TaskManagerInspector: View {
                         .help("Opens Darni's Developer Tools for this tab, on the Elements panel.")
                 }
                 Button(copied ? "Copied" : "Copy figures") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(controller.figures(for: stack), forType: .string)
+                    let pasteboard = AppPasteboard.general
+                    pasteboard.clearContents()
+                    pasteboard.setString(controller.figures(for: stack), forType: .string)
                     copied = true
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copied = false }
                 }

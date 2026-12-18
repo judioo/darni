@@ -47,7 +47,7 @@ public final class CloudKitSyncTransport: SidebarSyncTransport, SidebarCloudEdit
     private var zoneDeletion: SyncTransportError?
     private var sent = SyncModifyResult()
 
-    public init(containerIdentifier: String, personsOwnRun: Bool = !ShellDataLocation.isOverridden) {
+    public init(containerIdentifier: String, personsOwnRun: Bool = PersonalResource.iCloudSync.isPersons) {
         if personsOwnRun {
             CloudKitActivity.note()
             let container = CKContainer(identifier: containerIdentifier)

@@ -141,8 +141,8 @@ final class DownloadsController {
     /// When the pending save runs; a change due no sooner rides on it.
     @ObservationIgnored private(set) var saveDeadline: DispatchTime?
     @ObservationIgnored private let workspace: NSWorkspace
-    /// Copy and Copy Download Link write here (a private pasteboard in tests).
-    @ObservationIgnored var pasteboard: NSPasteboard = .general
+    /// Copy and Copy Download Link write here (`AppPasteboard`: private in tests and the self-test).
+    @ObservationIgnored var pasteboard: NSPasteboard = AppPasteboard.general
     /// Move to Trash, off the main thread (a slow volume can block it).
     @ObservationIgnored var trashItem: @Sendable (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
     /// Main-thread time a turn may spend applying events before the rest
