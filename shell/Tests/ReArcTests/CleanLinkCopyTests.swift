@@ -46,7 +46,6 @@ final class CleanLinkCopyTests: XCTestCase {
         )
         model.tabUnloadDefaults = UserDefaults(suiteName: "rearc-clean-\(UUID().uuidString)")!
         model.externalLinkDefaults = UserDefaults(suiteName: "rearc-clean-links-\(UUID().uuidString)")!
-        model.linkPasteboard = NSPasteboard(name: NSPasteboard.Name("rearc-clean-\(UUID().uuidString)"))
         model.copiesCleanLinks = true
         return model
     }

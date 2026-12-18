@@ -20,8 +20,6 @@ final class PeekAtURLShellTests: XCTestCase {
         )
         model.tabUnloadDefaults = UserDefaults(suiteName: "rearc-peek-url-\(UUID().uuidString)")!
         model.externalLinkDefaults = UserDefaults(suiteName: "rearc-peek-url-links-\(UUID().uuidString)")!
-        // A private pasteboard: the app may read it freely (no paste alert).
-        model.linkPasteboard = NSPasteboard(name: NSPasteboard.Name("rearc-peek-url-\(UUID().uuidString)"))
         return model
     }
 
@@ -254,7 +252,8 @@ final class PeekAtURLShellTests: XCTestCase {
 
     func testThePasteboardReadRulesFollowTheSystemSetting() {
         // Named pasteboards are always readable; only the general one can ask.
-        let named = NSPasteboard(name: NSPasteboard.Name("rearc-peek-url-rules-\(UUID().uuidString)"))
+        let named = NSPasteboard.withUniqueName()
+        defer { named.releaseGlobally() }
         XCTAssertFalse(BrowserViewModel.pasteboardReadAsks(named))
     }
 

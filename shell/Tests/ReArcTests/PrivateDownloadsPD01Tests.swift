@@ -152,7 +152,6 @@ final class PrivateDownloadsPD01Tests: XCTestCase {
         let controller = DownloadsController(fileURL: nil)
         let backend = Backend()
         controller.chromium = backend
-        controller.pasteboard = NSPasteboard.withUniqueName()
         start("secret", in: session, on: controller, path: "/d/Secret.docx")
         start("done", in: session, on: controller, path: "/d/Done.zip", state: .complete)
         controller.apply(event(.created, "open", path: "/d/open.zip", state: .complete), source: .chromium)

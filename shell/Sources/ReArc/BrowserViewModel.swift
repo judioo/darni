@@ -622,8 +622,8 @@ final class BrowserViewModel {
     var fullscreenEscapes: [Int: FullscreenEscape] = [:]
     var fullscreenHintID: UUID?
     @ObservationIgnored var lastCopiedLinkText: String?
-    /// Copy URL's pasteboard (tests use a private one).
-    @ObservationIgnored var linkPasteboard: NSPasteboard = .general
+    /// Copy URL's pasteboard: the person's clipboard, private in tests and the self-test (`AppPasteboard`).
+    @ObservationIgnored var linkPasteboard: NSPasteboard = AppPasteboard.general
     var isCommandBarPresented = false {
         didSet {
             if isCommandBarPresented { cancelTabSwitcher() }
@@ -917,8 +917,8 @@ final class BrowserViewModel {
     var pageCaptureSession: PageCaptureSession?
     /// An area or element capture on its page, with its menu beside it.
     var pageCaptureResult: PageCaptureResult?
-    /// Where the capture menu's Copy writes; tests use a named pasteboard.
-    @ObservationIgnored var capturePasteboard: NSPasteboard = .general
+    /// Where the capture menu's Copy writes (`AppPasteboard`: private in tests and the self-test).
+    @ObservationIgnored var capturePasteboard: NSPasteboard = AppPasteboard.general
     @ObservationIgnored var captureSharing: CaptureSharing = SystemCaptureSharing()
     @ObservationIgnored var captureDestinationChooser: CaptureDestinationChoosing = SavePanelCaptureChooser()
     /// Where copies for Messages and Markup go (`CaptureShareFolders`); tests use their own.
@@ -2318,15 +2318,10 @@ final class BrowserViewModel {
             ?? store.archivedLittleArcWindows.first(where: { $0.id == id })?.window.profileID
         // The last focused browser window: Little Arc never becomes it.
         let target = store.keyWindowID
-        guard store.promoteLittleArcToTab(id: id, into: spaceID) != nil else { return }
-        if let originProfile {
-            engineHost.removeLittleArc(id, profileID: originProfile)
-        }
-        if focusedLittleArcID == id { focusedLittleArcID = nil }
-        loadSelectedIfNeeded()
-        // Otherwise AppKit keys whichever window is next when the Little Arc
-        // closes, and a browser window on another space would take over.
-        if let target { windowPresenter?.focusBrowserWindow(target) }
+        guard let originProfile, store.promoteLittleArcToTab(id: id, into: spaceID) != nil else { return }
+        // The browser window comes forward: otherwise AppKit keys whichever window is next
+        // when the Little Arc closes, and a browser window on another space would take over.
+        littleArcLeftForTab(id, profileID: originProfile, to: target)
     }
 
     func promoteFocusedLittleArcToTab() {
