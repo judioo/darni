@@ -397,6 +397,12 @@ rename_gate=("$SHELL_DIR/scripts/release/check-rename.sh" "$APP" --engine-out "$
 "${rename_gate[@]}" 2>&1 | tee "$DIST/check-rename.log" \
   || die "the rename gate failed (log $DIST/check-rename.log)"
 
+# 2c. No test-only code: the test bundles' pasteboard guard (shell/Sources/PasteboardTestGuard)
+#     replaces the general pasteboard and fails or exits on a touch. It must never be in a bundle
+#     (security MERGE-c2519635d..fb43ed80b, Should 2).
+python3 -I -B "$SHELL_DIR/scripts/release/check-no-test-guard.py" "$APP" \
+  || die "the bundle holds the test-only PasteboardTestGuard; it is linked into the test targets only (Package.swift)"
+
 # 3. Version stamp (RELEASE.md, "Versioning"). The engine framework keeps its own version.
 # Checked before the build: builds from this one on must not count as required.
 [[ -z $REQUIRED_BELOW ]] || (( REQUIRED_BELOW <= BUILD_NUMBER )) \

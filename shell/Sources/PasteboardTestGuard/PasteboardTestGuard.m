@@ -5,9 +5,10 @@
 // HTML copy. This target is linked into every test target only (Package.swift);
 // the app never links it.
 //
-// How: at load, +[NSPasteboard generalPasteboard] and +[NSPasteboard
-// pasteboardWithName:] (for the general name) are replaced so they return a
-// private stand-in and note the touch. The stand-in keeps the clipboard safe
+// How: at load, PasteboardStandIn (the one implementation, shared with the app
+// and the C-ABI hosts) replaces +[NSPasteboard generalPasteboard] and
+// +[NSPasteboard pasteboardWithName:] (for the general name) so they return a
+// private stand-in, and calls noteTouch on each touch. The stand-in keeps the clipboard safe
 // whatever the code under test does (AppKit's and WebKit's own copy paths
 // included); the note makes the touch a failure, so a leak is fixed in the
 // code and not hidden by the stand-in.
@@ -20,6 +21,7 @@
 // listed at exit, and it fails nothing: no test can route it.
 
 #import "PasteboardTestGuard.h"
+#import "PasteboardStandIn.h"
 
 #import <AppKit/AppKit.h>
 #import <objc/message.h>
@@ -34,7 +36,6 @@ NSNotificationName const PasteboardTestGuardTestCaseWillStart = @"DarniTestCaseW
 NSNotificationName const PasteboardTestGuardTestCaseDidFinish = @"DarniTestCaseDidFinish";
 
 static NSPasteboard *standIn;
-static IMP systemNamed;
 static NSLock *lock;
 static NSUInteger touches;
 /// Touches with no XCTest test running (Swift Testing, start-up, between tests).
@@ -47,12 +48,9 @@ static BOOL installed;
 static NSCountedSet<NSString *> *systemTouches;
 
 static void noteTouch(void);
-static NSPasteboard *guardedGeneral(id self, SEL _cmd);
-static NSPasteboard *guardedNamed(id self, SEL _cmd, NSPasteboardName name);
 
 static BOOL isGuardFrame(const Dl_info *info) {
-    void *start = info->dli_saddr;
-    return start == (void *)noteTouch || start == (void *)guardedGeneral || start == (void *)guardedNamed;
+    return info->dli_saddr == (void *)noteTouch || PasteboardStandInIsOwnFunction(info->dli_saddr);
 }
 
 static BOOL isSystemImage(const char *path) {
@@ -116,19 +114,6 @@ static void noteTouch(void) {
     }
 }
 
-static NSPasteboard *guardedGeneral(__unused id self, __unused SEL _cmd) {
-    noteTouch();
-    return standIn;
-}
-
-static NSPasteboard *guardedNamed(id self, SEL _cmd, NSPasteboardName name) {
-    if ([name isEqualToString:NSPasteboardNameGeneral]) {
-        noteTouch();
-        return standIn;
-    }
-    return ((NSPasteboard * (*)(id, SEL, NSPasteboardName)) systemNamed)(self, _cmd, name);
-}
-
 static void reportStraysAtExit(void) {
     [standIn releaseGlobally];
     [lock lock];
@@ -183,16 +168,10 @@ static void reportStraysAtExit(void) {
     strays = [NSMutableArray new];
     systemTouches = [NSCountedSet new];
     standIn = [NSPasteboard pasteboardWithUniqueName];
-    Class meta = object_getClass(NSPasteboard.class);
-    Method general = class_getClassMethod(NSPasteboard.class, @selector(generalPasteboard));
-    Method named = class_getClassMethod(NSPasteboard.class, @selector(pasteboardWithName:));
-    if (standIn == nil || general == NULL || named == NULL) {
+    if (standIn == nil || !PasteboardStandInInstall(standIn, noteTouch)) {
         fprintf(stderr, "error: PasteboardTestGuard could not stand in for the general pasteboard\n");
         _exit(1);
     }
-    systemNamed = method_getImplementation(named);
-    class_replaceMethod(meta, @selector(generalPasteboard), (IMP)guardedGeneral, method_getTypeEncoding(general));
-    class_replaceMethod(meta, @selector(pasteboardWithName:), (IMP)guardedNamed, method_getTypeEncoding(named));
     installed = YES;
     atexit(reportStraysAtExit);
 

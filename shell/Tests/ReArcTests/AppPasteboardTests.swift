@@ -1,4 +1,5 @@
 import AppKit
+import PasteboardStandIn
 import PasteboardTestGuard
 @testable import ReArc
 import SidebarModel
@@ -9,19 +10,23 @@ import XCTest
 /// default). `AppPasteboard.general` is the one default every copy and paste
 /// path takes; in a test process it is a private board per test.
 final class AppPasteboardTests: XCTestCase {
-    func testOnlyThePersonsOwnRunsUseTheirClipboard() {
-        func uses(_ place: ShellDataLocation.Place, test: Bool = false) -> Bool {
-            AppPasteboard.usesPersonsClipboard(place: place, testProcess: test)
-        }
-        XCTAssertTrue(uses(.person))
-        XCTAssertTrue(uses(.given("/tmp/darni-preview")), "REARC_DATA_DIR (Darni Preview) is a person's run")
-        XCTAssertTrue(uses(.throwaway(.engineFolder)), "a launch on another engine folder is a person's run")
-        XCTAssertFalse(uses(.throwaway(.selfTest)))
-        XCTAssertFalse(uses(.throwaway(.launchProbe)))
-        XCTAssertFalse(uses(.throwaway(.bench)))
-        XCTAssertFalse(uses(.throwaway(.testProcess)))
-        XCTAssertFalse(uses(.person, test: true), "a test process never, whatever its data folder")
+    /// The clipboard follows the one rule for whose run this is (`PersonalResource`, pinned in
+    /// SidebarModelTests' PersonalResourceTests); a run that is not the person's puts its private
+    /// board in place of the general pasteboard for the whole process, except a test process,
+    /// where the test guard already has.
+    func testTheClipboardFollowsTheOneRuleAndOnlyOtherRunsStandIn() {
         XCTAssertFalse(AppPasteboard.usesPersonsClipboard, "this test process")
+        XCTAssertEqual(AppPasteboard.usesPersonsClipboard, PersonalResource.clipboard.isPersons)
+        XCTAssertTrue(AppPasteboard.shouldInstallStandIn(usesPersonsClipboard: false, testProcess: false),
+                      "QA, verify and clip copies, REARC_DATA_DIR, the self-test")
+        XCTAssertFalse(AppPasteboard.shouldInstallStandIn(usesPersonsClipboard: true, testProcess: false),
+                       "never in the person's own run, nor Darni Preview")
+        XCTAssertFalse(AppPasteboard.shouldInstallStandIn(usesPersonsClipboard: false, testProcess: true), "the guard's")
+        let before = PasteboardTestGuardTouchCount()
+        XCTAssertFalse(AppPasteboard.installStandIn(), "a test process keeps the guard's stand-in")
+        XCTAssertEqual(PasteboardStandInBoard()?.name.rawValue, PasteboardTestGuardStandInName(),
+                       "the one stand-in implementation is the guard's here")
+        XCTAssertEqual(PasteboardTestGuardTouchCount(), before)
     }
 
     /// Every copy and paste default in the shell is this test's private board.

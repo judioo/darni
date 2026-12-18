@@ -17,6 +17,12 @@ import SwiftUI
 /// every step passed and the engine
 /// shut down cleanly. Optional steps run only when the engine advertises
 /// them; an older engine logs ABI-GAP lines instead.
+///
+/// Clipboard (owner bug 12-18): the self-test never uses the person's clipboard. Every copy, the
+/// engine's own inside a page included, goes to the run's private pasteboard, which stands in for
+/// the general one in the whole process (`AppPasteboard.installStandIn`); the Copy URL formats step
+/// checks it (`AppPasteboard.systemPasteboardIsPrivate`). A step that copies or pastes inside a page
+/// must come after that check, and reads the result from `AppPasteboard.general`.
 final class ChromiumSelfTest {
     private struct Failure: Error, CustomStringConvertible {
         let description: String
@@ -4074,11 +4080,17 @@ final class ChromiumSelfTest {
         log("PASS pinned section: Collapse (menu) hides the pinned rows in the key window, Expand (command) shows them")
 
         // No copy in the self-test reaches the person's clipboard (owner bug 12-18): every copy
-        // default is this run's private pasteboard (AppPasteboard), names compared, the clipboard untouched.
+        // default is this run's private pasteboard (AppPasteboard), and the same board stands in
+        // for the general pasteboard in the whole process (AppPasteboard.installStandIn), so a copy
+        // or paste INSIDE A PAGE (the engine's ui::Clipboard, ⌘C/⌘V on page content, a context
+        // menu's Copy) uses it too. Any step that copies inside a page relies on this check;
+        // keep it before such steps (security MERGE-c2519635d..fb43ed80b).
         try check(!AppPasteboard.usesPersonsClipboard && model.linkPasteboard.name != .general
                   && model.capturePasteboard.name != .general && model.downloads.pasteboard.name != .general,
                   "a self-test copy default is the person's clipboard")
-        log("PASS the self-test's copies go to its private pasteboard '\(model.linkPasteboard.name.rawValue)', not the clipboard")
+        try check(AppPasteboard.systemPasteboardIsPrivate && model.linkPasteboard.name == AppPasteboard.privateBoardName,
+                  "the self-test's private pasteboard does not stand in for the general one: a copy inside a page would reach the person's clipboard")
+        log("PASS the self-test's copies, the engine's own included, go to its private pasteboard '\(model.linkPasteboard.name.rawValue)', not the clipboard")
 
         // Copy URL formats, on this check's own pasteboard; Quote reads the page's selection.
         let realPasteboard = model.linkPasteboard

@@ -208,6 +208,8 @@ class ReleaseTests(Wiring):
         # The keychain access group gate of the bundle as it ships (python3 -I, so a Python stub).
         (self.scripts / "release" / "check-keychain-groups.py").write_text(
             "import sys\nsys.argv[1:] = ['keychain-groups-' + sys.argv[1]]\n" + FAKE_PERF.replace("import os, sys\n", "import os\n"))
+        # The gate against the test-only pasteboard guard (test_check_no_test_guard covers it).
+        (self.scripts / "release" / "check-no-test-guard.py").write_text('print("no-test-guard")\n')
         blocklists = self.scripts / "blocklists" / "build-blocklists.py"
         blocklists.parent.mkdir()
         blocklists.write_text('print("packed")\n')

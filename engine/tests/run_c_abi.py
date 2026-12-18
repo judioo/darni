@@ -2121,7 +2121,9 @@ def main():
             subprocess.run([
                 "xcrun", "clang++", "-std=c++20", "-fobjc-arc", f"-I{BRIDGE}",
                 # c_abi_no_activation.mm keeps an off-screen host inactive (see above);
-                # c_abi_private_pasteboard.mm keeps the engine's clipboard off the person's.
+                # c_abi_private_pasteboard.mm keeps the engine's clipboard off the person's, with
+                # the shell's one stand-in (shell/Sources/PasteboardStandIn, included as source).
+                f"-I{ENGINE.parent / 'shell/Sources/PasteboardStandIn/include'}",
                 str(source), str(ENGINE / "tests/c_abi_no_activation.mm"),
                 str(ENGINE / "tests/c_abi_private_pasteboard.mm"), "-framework", "AppKit", "-framework", "QuartzCore", "-framework", "ImageIO", f"-F{OUT}", "-framework",
                 "Chromium Framework", f"-Wl,-rpath,{OUT}", "-o", str(executable),
