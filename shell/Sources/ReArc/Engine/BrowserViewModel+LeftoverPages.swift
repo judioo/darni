@@ -54,36 +54,32 @@ extension BrowserViewModel {
         return dropped.map(\.tabID)
     }
 
-    /// The engines Darni holds on purpose: every engine of the engine host
-    /// (tabs, Peeks, Little Darni windows, spares), the private windows' pages
-    /// and the Developer Tools' own pages. Extension pages and the engine's
-    /// own tools are left out of `livePages` by the engine's side.
+    /// The engines Darni holds on purpose: the keys of `pageHolders`, the same
+    /// walk the Task Manager names its rows by, so a page the check keeps is
+    /// never listed as a leftover and a page listed as one is what it closes.
     func pagesHeldByDarni() -> Set<ObjectIdentifier> {
-        var held = Set(engineHost.heldEngines.map(ObjectIdentifier.init))
-        for window in privateWindows.values {
-            for tab in window.tabs { held.insert(ObjectIdentifier(tab.engine as AnyObject)) }
-        }
-        for engine in devToolsEngines.values { held.insert(ObjectIdentifier(engine as AnyObject)) }
-        for toolbox in devToolsToolboxes.values { held.insert(ObjectIdentifier(toolbox.engine as AnyObject)) }
-        return held
+        Set(pageHolders().keys)
     }
 
     /// The pages open now that nothing of Darni's holds, by key. A page a
-    /// visible window shows is not one: nobody is to lose what they look at.
+    /// visible window shows is held (`TaskManagerPage.inAWindow`): nobody is to
+    /// lose what they look at. The log says so once for each.
     func leftoverPagesNow() -> [LeftoverPageKey: any LeftoverPageClosing] {
         guard let livePages else { return [:] }
-        let held = pagesHeldByDarni()
+        let holders = pageHolders()
         var leftovers: [LeftoverPageKey: any LeftoverPageClosing] = [:]
         for engine in livePages() {
-            guard let page = engine as? LeftoverPageClosing, page.hasOpenPage,
-                  !held.contains(ObjectIdentifier(engine as AnyObject)) else { continue }
-            if page.isShownInAWindow {
+            guard let page = engine as? LeftoverPageClosing, page.hasOpenPage else { continue }
+            switch holders[ObjectIdentifier(engine as AnyObject)] {
+            case .page(.inAWindow)?:
                 if leftoverPagesLoggedOnScreen.insert(page.pageShellID).inserted {
                     tabSleepLog.write(LeftoverPageJournal.keptOnScreen(page.pageShellID, facts(of: engine, leftoverFor: 0)))
                 }
-                continue
+            case nil:
+                leftovers[LeftoverPageKey(object: ObjectIdentifier(engine as AnyObject), shellID: page.pageShellID)] = page
+            case _?:
+                break
             }
-            leftovers[LeftoverPageKey(object: ObjectIdentifier(engine as AnyObject), shellID: page.pageShellID)] = page
         }
         return leftovers
     }

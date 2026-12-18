@@ -23,6 +23,10 @@ public enum TaskManagerPage: Equatable, Sendable {
     case devTools
     /// An extension's popup or side panel.
     case extensionPage
+    /// A page a visible window shows that no tab, Peek or window of Darni's
+    /// holds: the leftover check leaves it open (`LeftoverPageSweep`), so it is
+    /// never listed as a leftover.
+    case inAWindow
 
     /// The row's title before the page's own: "Peek: Wikipedia".
     public var label: String {
@@ -32,6 +36,7 @@ public enum TaskManagerPage: Equatable, Sendable {
         case .privateWindow: return "Private tab"
         case .devTools: return "Tab"
         case .extensionPage: return "Extension page"
+        case .inAWindow: return "Page in a window"
         }
     }
 
@@ -43,6 +48,7 @@ public enum TaskManagerPage: Equatable, Sendable {
         case .privateWindow: return "A private window's page: runs while the window is open. Tab sleep doesn't put it to sleep."
         case .devTools: return "Developer Tools: run while they're open. Tab sleep doesn't put them to sleep."
         case .extensionPage: return "An extension's popup or side panel: runs while it's open. Tab sleep doesn't put it to sleep."
+        case .inAWindow: return "A page a window shows that no tab holds: \(Brand.name) leaves it open while it's shown. Tab sleep doesn't put it to sleep."
         }
     }
 }

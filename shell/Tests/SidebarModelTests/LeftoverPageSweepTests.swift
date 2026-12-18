@@ -56,6 +56,27 @@ final class LeftoverPageSweepTests: XCTestCase {
                        "tab 11111111-2222-3333-4444-555555555555 engine of a tab no longer in the sidebar dropped")
     }
 
+    /// The row is flagged where its title is made (consistency's could 2), and a page a window
+    /// shows, which the check keeps, is a page row in use, never "Leftover page".
+    func testALeftoverRowIsFlaggedAndAPageAWindowShowsIsNoLeftover() throws {
+        var directory = TaskManagerDirectory()
+        directory.tabs = [
+            1: .live(title: "Mail", holder: nil, sidebarID: "A"),
+            2: .live(title: "Shown", holder: .page(.inAWindow), sidebarID: "B"),
+        ]
+        let leftover = TaskManagerProcess(pid: 11, kind: .renderer, profileID: 1, tabIDs: [1], memoryFootprint: 40 << 20)
+        let shown = TaskManagerProcess(pid: 12, kind: .renderer, profileID: 1, tabIDs: [2], memoryFootprint: 40 << 20)
+        let groups = TaskManagerRows.groups(processes: [leftover, shown], directory: directory)
+        let leftoverTask = try XCTUnwrap(groups.first { $0.pid == 11 }?.tasks.first)
+        XCTAssertEqual(leftoverTask.title, "Leftover page: Mail")
+        XCTAssertTrue(leftoverTask.isLeftoverPage)
+        let shownTask = try XCTUnwrap(groups.first { $0.pid == 12 }?.tasks.first)
+        XCTAssertEqual(shownTask.title, "Page in a window: Shown")
+        XCTAssertFalse(shownTask.isLeftoverPage)
+        XCTAssertEqual(shownTask.kind, .tab)
+        XCTAssertEqual(directory.tabs[2]?.sleep?.state, .inUse(.inAWindow))
+    }
+
     func testTheTaskManagerSaysWhatALeftoverIs() {
         XCTAssertEqual(TaskManagerRows.leftoverPagePrefix, "Leftover page: ")
         XCTAssertTrue(TaskManagerRows.leftoverPageExplanation.contains("Darni closes it"))

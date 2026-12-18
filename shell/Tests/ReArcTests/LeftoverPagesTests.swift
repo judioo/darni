@@ -279,19 +279,64 @@ final class LeftoverPagesTests: XCTestCase {
         XCTAssertEqual(logLines.filter { $0.hasSuffix("; closed") }.count, 10)
     }
 
+    // MARK: One answer to "which pages does Darni hold"
+
+    /// Consistency's should 1 (REVIEW-c2519635d-ae64b9af0): the Task Manager names a row
+    /// "Leftover page" by the same walk the check closes by (`pageHolders`). Every page held
+    /// for one is held for the other, and a page is a leftover row exactly when the check
+    /// counts it as one: also a preview (an ephemeral page that is not the current Peek),
+    /// Developer Tools' pages, a tab's engine of another profile, and a page a window shows.
+    func testTheTaskManagerAndTheCheckHoldTheSamePages() throws {
+        let (model, front, back, pages) = makeModel()
+        model.showPeek(url: URL(string: "https://peek.test/")!)
+        let preview = strayPage(pages)
+        model.engineHost.adoptEphemeral(preview, id: UUID(), profileID: model.store.activeProfileID)
+        let record = model.openLittleArc(url: URL(string: "https://little.test/")!)
+        _ = model.littleArcEngine(for: record.id)
+        _ = model.openPrivateWindow(url: URL(string: "https://private.test/")!)
+        model.engineHost.prepareTransientEngines(profileID: model.store.activeProfileID)
+        let devTools = strayPage(pages)
+        model.devToolsEngines[front.id] = devTools
+        let toolbox = strayPage(pages)
+        model.devToolsToolboxes[back.id] = (tabID: 42, engine: toolbox)
+        let otherProfile = try XCTUnwrap(model.engineHost.engine(for: back, profileID: UUID()) as? SleepEngine)
+        let stray = strayPage(pages)
+        let shown = strayPage(pages)
+        shown.shownInAWindow = true
+
+        let taskManager = model.taskManagerPageHolders(sleep: model.taskManagerTabSleep().byTab)
+        XCTAssertEqual(Set(taskManager.keys), model.pagesHeldByDarni(), "the Task Manager's held pages and the check's")
+        let leftovers = Set(model.leftoverPagesNow().keys.map(\.object))
+        for page in pages.all where page.pageOpen {
+            let id = ObjectIdentifier(page)
+            XCTAssertEqual(taskManager[id] == nil, leftovers.contains(id),
+                           "page \(page.leftoverShellID): Task Manager \(String(describing: taskManager[id])), check leftover \(leftovers.contains(id))")
+        }
+        XCTAssertEqual(leftovers, [ObjectIdentifier(stray), ObjectIdentifier(otherProfile)])
+        XCTAssertEqual(taskManager[ObjectIdentifier(preview)], .page(.peek))
+        XCTAssertEqual(taskManager[ObjectIdentifier(devTools)], .page(.devTools))
+        XCTAssertEqual(taskManager[ObjectIdentifier(toolbox)], .page(.devTools))
+        XCTAssertEqual(taskManager[ObjectIdentifier(shown)], .page(.inAWindow), "kept by the check, so never a leftover row")
+        XCTAssertNil(taskManager[ObjectIdentifier(otherProfile)], "never the State of the tab's current page")
+    }
+
     // MARK: The Task Manager's words
 
     /// A leftover page's process says why it is there and that Darni ends it, not
     /// "Engine work shared by every tab".
     func testTheInspectorSaysWhatALeftoverPageIs() {
-        func member(_ title: String) -> TaskManagerStack.Member {
-            TaskManagerStack.Member(
-                task: TaskManagerTask(id: "1/x", title: title, icon: .system, kind: .helper),
-                pid: 83101, processKind: .renderer, profile: "", memoryFootprint: 72 << 20, usage: .init(), isKillable: true, sharedBy: 1
+        func member(_ title: String, leftover: Bool) -> TaskManagerStack.Member {
+            var task = TaskManagerTask(id: "1/x", title: title, icon: .system, kind: .helper)
+            task.isLeftoverPage = leftover
+            return TaskManagerStack.Member(
+                task: task, pid: 83101, processKind: .renderer, profile: "", memoryFootprint: 72 << 20, usage: .init(), isKillable: true, sharedBy: 1
             )
         }
-        let leftover = TaskManagerInspector.explanation(member(TaskManagerRows.leftoverPagePrefix + "Inbox - Mail"))
+        let leftover = TaskManagerInspector.explanation(member(TaskManagerRows.leftoverPagePrefix + "Inbox - Mail", leftover: true))
         XCTAssertEqual(leftover, "A page no tab, Peek or window holds any more. Darni closes it at its next check, within 10 minutes · pid 83101")
-        XCTAssertEqual(TaskManagerInspector.explanation(member("GPU Process")), "Engine work shared by every tab · pid 83101")
+        XCTAssertEqual(TaskManagerInspector.explanation(member("GPU Process", leftover: false)), "Engine work shared by every tab · pid 83101")
+        // The flag, not the title, says it (consistency's could 2).
+        XCTAssertEqual(TaskManagerInspector.explanation(member("Leftover page: a page titled so", leftover: false)),
+                       "Engine work shared by every tab · pid 83101")
     }
 }
