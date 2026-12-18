@@ -2120,8 +2120,10 @@ def main():
                 subprocess.run(["plutil", "-remove", "LSBackgroundOnly", info], capture_output=True)
             subprocess.run([
                 "xcrun", "clang++", "-std=c++20", "-fobjc-arc", f"-I{BRIDGE}",
-                # c_abi_no_activation.mm keeps an off-screen host inactive (see above).
-                str(source), str(ENGINE / "tests/c_abi_no_activation.mm"), "-framework", "AppKit", "-framework", "QuartzCore", "-framework", "ImageIO", f"-F{OUT}", "-framework",
+                # c_abi_no_activation.mm keeps an off-screen host inactive (see above);
+                # c_abi_private_pasteboard.mm keeps the engine's clipboard off the person's.
+                str(source), str(ENGINE / "tests/c_abi_no_activation.mm"),
+                str(ENGINE / "tests/c_abi_private_pasteboard.mm"), "-framework", "AppKit", "-framework", "QuartzCore", "-framework", "ImageIO", f"-F{OUT}", "-framework",
                 "Chromium Framework", f"-Wl,-rpath,{OUT}", "-o", str(executable),
             ], check=True)
             build_gate()
