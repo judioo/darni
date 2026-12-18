@@ -519,6 +519,28 @@ final class ChromiumExtensionHost: ExtensionToolbarBackend {
             runtime.respondLinkOpen(event.requestID, tab: tabID)
             return
         }
+        // A link in a Little Darni's page opened in a new tab (⌘-click, ⇧⌘-click, the page
+        // menu's new tab): the window expands into the browser window and the link opens
+        // there, selected (owner 12-15). A Little Darni placement (⇧-click, ⌥⌘-click, the
+        // menu's Open Link in Little Darni) is the person's ask for another one: it stays so.
+        if placement.opensTab, let little = source.flatMap(model.littleArcWindow(showing:)) {
+            var linkTab: UInt64?
+            let expansion = model.expandLittleArc(little.id) { space, opener in
+                guard let (tabID, tab) = adoptBlankTab(profile: event.profileID, in: space, model: model,
+                                                       title: URL(string: event.url)?.host() ?? "New Tab", link: .link(from: opener)) else {
+                    return nil
+                }
+                linkTab = tabID
+                return tab
+            }
+            if expansion != nil {
+                ChromiumLog.info("link open \(event.requestID) from Little Darni \(little.id.uuidString.prefix(8)): the window expanded")
+                reconcileWindows()
+                guard let linkTab else { return declineLink(event, "tab creation failed") }
+                runtime.respondLinkOpen(event.requestID, tab: linkTab)
+                return
+            }
+        }
         switch placement {
         case .decline(let reason):
             declineLink(event, reason)

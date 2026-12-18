@@ -57,7 +57,7 @@ extension BrowserViewModel {
 
     /// The address the window shows now, when it shows a page: its record can
     /// be a navigation behind. Nil for a blank window and for one with no engine.
-    private func liveLittleArcURL(_ id: LittleArcWindow.ID, profileID: Profile.ID) -> URL? {
+    func liveLittleArcURL(_ id: LittleArcWindow.ID, profileID: Profile.ID) -> URL? {
         // A link's error page is not the window's address (`IncomingLinkCommit`).
         guard !incomingLinkWaits(id), let url = engineHost.existingLittleArcEngine(id, profileID: profileID)?.currentURL,
               url.absoluteString != "about:blank" else { return nil }
@@ -69,7 +69,7 @@ extension BrowserViewModel {
     /// key Little Darni, the browser window loads what it now shows and comes
     /// forward. Without that last step AppKit keys whichever window is next
     /// when the Little Darni closes.
-    private func littleArcWindowHandedOver(_ id: LittleArcWindow.ID, profileID: Profile.ID, to target: SidebarWindowID?) {
+    func littleArcWindowHandedOver(_ id: LittleArcWindow.ID, profileID: Profile.ID, to target: SidebarWindowID?) {
         engineHost.removeLittleArc(id, profileID: profileID)
         if focusedLittleArcID == id { focusedLittleArcID = nil }
         if keyLittleArcID == id { keyLittleArcID = nil }

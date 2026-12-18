@@ -1640,6 +1640,146 @@ final class ChromiumSelfTest {
                   "\(label): \(runtime.registeredWindowCount) windows registered with the engine, \(registeredWindows) before (a closed window was registered)")
     }
 
+    /// A link in Little Darni that opens a new page expands the window into the browser
+    /// window, and the page opens there, in front (owner bug 12-15, build 2701: WhatsApp's
+    /// target=_blank button did nothing in Little Darni and put a tab, one per click, in the
+    /// window behind it). A plain link first: it stays in Little Darni, with no tab anywhere.
+    /// Then the target=_blank link (the engine's adopted contents) and a ⌘-click (a link-open
+    /// request), each from its own Little Darni: the window closes, its page is a tab of the
+    /// browser window with the same document (moved, not loaded again), the link's page is
+    /// selected there, that window is key, and no other space gains a tab. Without input the
+    /// page menu's Open Link in New Tab drives the same expansion.
+    @MainActor
+    private func littleDarniNewPageExpandsChecks(model: BrowserViewModel, shell: ChromiumShell, store: SidebarStore,
+                                                 base: String, window: NSWindow) async throws {
+        let previous = store.selectedTab?.id
+        let activeSpace = store.activeSpaceID
+        func otherSpacesTabs() -> [Space.ID: [Tab.ID]] {
+            Dictionary(uniqueKeysWithValues: store.spaces.filter { $0.id != activeSpace }.map { ($0.id, store.displayTabs(in: $0.id).map(\.id)) })
+        }
+        let othersBefore = otherSpacesTabs()
+        var made: [Tab.ID] = []
+        defer {
+            for id in made where store.tab(withID: id) != nil { model.deleteTabNow(id) }
+            for record in store.littleArcLiveWindows where record.url.path == "/links" { shell.dismissLittleArcWindow(record.id) }
+            focus(window)
+            if let previous { model.selectTab(previous) }
+        }
+        let links = try XUnwrap(URL(string: "\(base)/links"), "links address")
+
+        /// A Little Darni on the link fixture, key, its page shown.
+        func openOnLinks() async throws -> (LittleArcWindow, ChromiumEngine, NSWindow) {
+            let record = model.openLittleArc(url: links)
+            guard let littleWindow = shell.window(forLittleArc: record.id),
+                  let little = model.littleArcEngine(for: record.id) as? ChromiumEngine else {
+                throw Failure(description: "new page from Little Darni: no window or engine")
+            }
+            focus(littleWindow)
+            try await wait("new page from Little Darni: the window key on the link fixture", timeout: 20) {
+                little.pageTitle == "links" && !little.isLoading && little.attachmentID != nil && model.keyLittleArcID == record.id
+            }
+            return (record, little, littleWindow)
+        }
+
+        /// The window expanded: checks the browser window, both tabs and the page's document.
+        func checkExpanded(_ record: LittleArcWindow, _ little: ChromiumEngine, document: ChromiumDocumentIdentity?,
+                           generation: UInt64, how: String) async throws {
+            try await wait("\(how): the Little Darni window closed and its page became a tab", timeout: 15) {
+                store.littleArcWindow(withID: record.id) == nil && shell.window(forLittleArc: record.id) == nil
+                    && store.tab(withID: record.id) != nil
+            }
+            made.append(record.id)
+            let opened = try XUnwrap(store.selectedTab, "\(how): a selected tab")
+            made.append(opened.id)
+            try check(opened.id != record.id && store.spaceContaining(tabID: opened.id) == activeSpace
+                      && store.spaceContaining(tabID: record.id) == activeSpace && model.tabOpeners.opener(of: opened.id) == record.id,
+                      "\(how): the link's page is not the selected tab below the Little Darni page in the active space")
+            let openedEngine = try shellEngine(model, opened)
+            try await wait("\(how): the link's page loaded in the browser window, which is key", timeout: 20) {
+                openedEngine.currentURL?.path == "/a" && !openedEngine.isLoading && openedEngine.leaseHolder?.window === window
+                    && window.isKeyWindow
+            }
+            try check(otherSpacesTabs() == othersBefore, "\(how): another space gained or lost a tab")
+            // The Little Darni page moved as it was: the same engine and document, shown when selected.
+            let pageTab = try XUnwrap(store.tab(withID: record.id), "\(how): the page's tab")
+            try check(model.engineHost.engine(forTabID: pageTab.id, profileID: model.profileID(for: pageTab)) === little
+                      && little.role == .tab && model.littleArcWindow(showing: little) == nil,
+                      "\(how): the page's tab has another engine than the Little Darni's (role \(little.role))")
+            model.selectTab(pageTab.id)
+            try await wait("\(how): the Little Darni page shown in the browser window", timeout: 15) {
+                little.attachmentID != nil && little.leaseHolder?.window === window && !little.isLoading
+            }
+            let documentAfter = runtime.documentIdentity(tab: little.tabID)
+            let sameDocument = document.flatMap { before in documentAfter.map { $0.isSameDocument(as: before) } } ?? true
+            try check(little.currentURL?.path == "/links" && little.contentGeneration == generation && sameDocument,
+                      "\(how): the Little Darni page was loaded again (\(little.currentURL?.path ?? "nil"), generation "
+                        + "\(generation) -> \(little.contentGeneration), same document \(sameDocument))")
+        }
+
+        // 1. A plain link navigates the Little Darni page and nothing else.
+        var (record, little, littleWindow) = try await openOnLinks()
+        let tabsBefore = store.displayTabs(in: activeSpace).map(\.id)
+        let deliverable = inputDeliverable(littleWindow)
+        if deliverable {
+            model.noteMouseDown(modifiers: [])
+            click(littleWindow, engine: little, at: try await cssCenter(of: "#plain", in: little))
+            try await wait("new page from Little Darni: the plain link loaded in Little Darni", timeout: 20) {
+                little.currentURL?.path == "/a" && !little.isLoading
+            }
+            try check(store.littleArcWindow(withID: record.id) != nil && shell.window(forLittleArc: record.id) === littleWindow
+                      && store.displayTabs(in: activeSpace).map(\.id) == tabsBefore && otherSpacesTabs() == othersBefore
+                      && model.keyLittleArcID == record.id && !window.isKeyWindow,
+                      "new page from Little Darni: a plain link expanded the window or added a tab")
+            little.load(links)
+            try await wait("new page from Little Darni: back on the link fixture", timeout: 20) {
+                little.pageTitle == "links" && !little.isLoading
+            }
+        } else {
+            log("NOTE new page from Little Darni: synthesized input is not deliverable (app active \(NSApp.isActive)); "
+                + "the plain link and the clicks are not exercised, the page menu's new tab is")
+        }
+
+        // 2. The target=_blank link (Chromium's adopted contents), or without input the page menu's new tab.
+        var document = runtime.documentIdentity(tab: little.tabID)
+        var generation = little.contentGeneration
+        var how = "target=_blank"
+        if deliverable {
+            let blank = try await cssCenter(of: "#blank", in: little)
+            var expanded = false
+            for _ in 0..<3 where !expanded {
+                focus(littleWindow)
+                model.noteMouseDown(modifiers: [])
+                click(littleWindow, engine: little, at: blank)
+                expanded = await eventually(timeout: 3) { store.littleArcWindow(withID: record.id) == nil }
+            }
+        } else {
+            how = "Open Link in New Tab (page menu)"
+            model.openLinkInNewTab(try XUnwrap(URL(string: "\(base)/a"), "link address"), from: little.pagePrompts)
+        }
+        try await checkExpanded(record, little, document: document, generation: generation, how: how)
+        var passed = [how]
+
+        // 3. A ⌘-click on the plain link (a link-open request for a background tab).
+        if deliverable {
+            (record, little, littleWindow) = try await openOnLinks()
+            document = runtime.documentIdentity(tab: little.tabID)
+            generation = little.contentGeneration
+            let plain = try await cssCenter(of: "#plain", in: little)
+            var expanded = false
+            for _ in 0..<3 where !expanded {
+                focus(littleWindow)
+                model.noteMouseDown(modifiers: [.command])
+                click(littleWindow, engine: little, at: plain, modifiers: [.command])
+                expanded = await eventually(timeout: 3) { store.littleArcWindow(withID: record.id) == nil }
+            }
+            try await checkExpanded(record, little, document: document, generation: generation, how: "⌘-click")
+            passed.append("⌘-click")
+        }
+        log("PASS new page from Little Darni: \(deliverable ? "a plain link stayed in Little Darni; " : "")"
+            + "\(passed.joined(separator: " and ")) expanded the window into the browser window, which came forward with the "
+            + "link's page selected below the Little Darni page (same engine and document), and no other space gained a tab")
+    }
+
     /// A new Little Darni window opens where the last one was left, on that
     /// screen (owner, 2026-11-23: it always opened in the same place). One
     /// opened while another sits there steps off it. The self-test's shell
@@ -2080,6 +2220,7 @@ final class ChromiumSelfTest {
             + "\(little.attachmentID == nil)) and archived; app still running")
         try await littleArcOpenInOtherProfileChecks(model: model, shell: shell, store: store, base: base)
         try await littleArcPlacementChecks(model: model, shell: shell, store: store, base: base)
+        try await littleDarniNewPageExpandsChecks(model: model, shell: shell, store: store, base: base, window: first)
 
         // Zoom commands: Cmd+= on the focused tab; Chromium's per-host zoom also
         // reaches a sibling same-host tab of the same profile.
