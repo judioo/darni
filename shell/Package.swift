@@ -83,21 +83,29 @@ let package = Package(
             name: "SunrisePrototype",
             dependencies: ["Onboarding"]
         ),
+        // Test only: puts a private stand-in behind NSPasteboard.general in every test
+        // process and fails any test that touches it, so no test reaches the person's
+        // clipboard (owner bug 12-18). Every test target depends on it; the app never does.
+        .target(
+            name: "PasteboardTestGuard",
+            cSettings: [.unsafeFlags(["-fobjc-arc"])],
+            linkerSettings: [.linkedFramework("AppKit")]
+        ),
         .testTarget(
             name: "OnboardingTests",
-            dependencies: ["Onboarding"]
+            dependencies: ["Onboarding", "PasteboardTestGuard"]
         ),
         .testTarget(
             name: "ArcBenchCoreTests",
-            dependencies: ["ArcBenchCore"]
+            dependencies: ["ArcBenchCore", "PasteboardTestGuard"]
         ),
         .testTarget(
             name: "SidebarModelTests",
-            dependencies: ["SidebarModel"]
+            dependencies: ["SidebarModel", "PasteboardTestGuard"]
         ),
         .testTarget(
             name: "ReArcTests",
-            dependencies: ["ReArc", "SidebarModel", "Onboarding"]
+            dependencies: ["ReArc", "SidebarModel", "Onboarding", "PasteboardTestGuard"]
         ),
     ]
 )
