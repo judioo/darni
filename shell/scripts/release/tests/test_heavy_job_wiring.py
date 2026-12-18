@@ -3,6 +3,7 @@ in a throwaway checkout where every tool it calls is a stub that notes whether t
 when it ran. No build, no measurement, no app, no signing; the lock is a temporary path.
 (check-webkit.sh's part is in test_check_webkit.py.)"""
 import json
+import re
 import os
 from pathlib import Path
 import plistlib
@@ -16,6 +17,8 @@ import git_isolation  # first: no GIT_DIR or the like reaches any git these test
 import window_fakes
 
 SCRIPTS = Path(__file__).resolve().parents[2]
+# release.sh's own default, read as SelfTestWatchdogTests reads it (consistency could 2).
+SELFTEST_TIMEOUT = int(re.search(r"^SELFTEST_TIMEOUT=(\d+)$", (SCRIPTS / "release.sh").read_text(), re.M).group(1))
 
 # A stub's first lines: "<what> held=<the nesting variable> owner=<who has the lock>".
 NOTE = '''echo "{what} held=${{DARNI_HEAVY_JOB_HELD-none}} owner=$(sed -n 's/^name=//p' "$DARNI_HEAVY_JOB_LOCK/owner" 2>/dev/null)" >> "$STUB_CALLS"\n'''
@@ -148,7 +151,8 @@ class PerfCheckTests(Wiring):
         self.assertEqual(self.seen_by("measure"), [])
 
 
-BUNDLE = '''dist=""
+BUNDLE = '''echo "bundle-bridge ${REARC_ENGINE_BRIDGE:-}" >> "$STUB_CALLS"
+dist=""
 while [[ $# -gt 0 ]]; do [[ $1 == --dist ]] && dist="$2"; shift; done
 app="$dist/Darni.app/Contents"
 mkdir -p "$app/MacOS" "$app/Resources/Blocklists"
@@ -217,8 +221,15 @@ class ReleaseTests(Wiring):
         self.git("init", "-q")
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "fixture")
-        self.engine = self.root / "engine-out"
+        # The engine out dir sits in its own source tree (out/<dir> under src), as a clone's does,
+        # with a commit of its own: release.sh reads that tree, not the repo's engine/chromium.
+        self.engine_src = self.root / "engine-src"
+        self.engine = self.engine_src / "out" / "ReArc-codecs-arm64"
         (self.engine / "Chromium.app" / "Contents").mkdir(parents=True)
+        (self.engine_src / "keep").touch()
+        self.git("init", "-q", cwd=self.engine_src)
+        self.git("add", "keep", cwd=self.engine_src)
+        self.git("commit", "-q", "-m", "engine fixture", cwd=self.engine_src)
         (self.engine / "Chromium.app" / "Contents" / "Info.plist").write_bytes(plistlib.dumps({"CFBundleShortVersionString": "156.0.1.2"}))
         self.dist = self.root / "dist"
 
@@ -372,6 +383,24 @@ class ReleaseTests(Wiring):
         home = next(line for line in self.seen_by("selftest-environment"))
         self.assertTrue(home.endswith("/fixture/home"), home)
 
+    def test_the_overlay_and_the_bridge_are_the_engine_out_dirs_tree(self):
+        # Consistency should 1 (REVIEW-561c4c611-3b4e4cb09-engine-1216.md): --engine-out naming
+        # another checkout stamps that checkout's overlay and builds against its bridge headers.
+        result = self.release()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        head = lambda tree: git_isolation.run(["git", "-C", str(tree), "rev-parse", "HEAD"], capture_output=True, text=True,
+                                              check=True).stdout.strip()
+        self.assertIn(f"overlay {head(self.engine_src)[:10]}", result.stdout)
+        self.assertNotIn(f"overlay {head(self.repo)[:10]}", result.stdout)
+        self.assertEqual(self.seen_by("bundle-bridge"), [str(self.engine_src / "chrome/browser/rearc_bridge")])
+        stamped = plistlib.loads((self.dist / "Darni.app" / "Contents" / "Info.plist").read_bytes())
+        self.assertEqual(stamped["ReArcEngineRevision"], head(self.engine_src))
+
+    def test_a_bridge_the_caller_names_is_kept(self):
+        result = self.release(REARC_ENGINE_BRIDGE="/somewhere/rearc_bridge")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.seen_by("bundle-bridge"), ["/somewhere/rearc_bridge"])
+
     def test_release_sh_reads_no_process_substitution(self):
         # Every shell script under shell/scripts (release.sh runs most of them with their output in
         # a pipe; the screen guard's probe runs every second for hours).
@@ -419,7 +448,7 @@ class ReleaseTests(Wiring):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn(self.LOOP_FLAG, self.seen_by("selftest-arguments")[0])
         self.assertNotIn("private Return loop", result.stdout)
-        self.assertIn("watchdog 660s", result.stdout)
+        self.assertIn(f"watchdog {SELFTEST_TIMEOUT}s", result.stdout)
 
     def test_the_private_return_loop_is_passed_on_and_its_count_said(self):
         result = self.release("--private-return-loop", "20", STUB_SELFTEST_SAYS="private Return loop: 20/20 passed")
@@ -428,7 +457,7 @@ class ReleaseTests(Wiring):
         self.assertIn(self.LOOP_FLAG + "20", arguments)
         self.assertIn("--rearc-selftest", arguments, "in the one start the guard checked")
         self.assertIn("==> private Return loop: 20/20 passed", result.stdout)
-        self.assertIn("watchdog 812s", result.stdout, "8 s more for each of the 19 times after the first")
+        self.assertIn(f"watchdog {SELFTEST_TIMEOUT + 19 * 8}s", result.stdout, "8 s more for each of the 19 times after the first")
 
     def test_a_private_return_loop_that_failed_says_its_count(self):
         result = self.release("--private-return-loop", "20", STUB_SELFTEST_SAYS="private Return loop: 18/20 passed", STUB_SELFTEST_STATUS="1")
