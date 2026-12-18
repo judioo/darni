@@ -144,6 +144,15 @@ OVERRIDES=()
 # headers the shell is built against all come from that checkout (consistency should 1,
 # REVIEW-561c4c611-3b4e4cb09-engine-1216.md). For the default out dir it is engine/chromium/src.
 ENGINE_SRC="$(cd "$OUT/../.." && pwd)"
+# The overlay that tree is at must be the one the engine was built from: build-engine-release.sh
+# writes it into the out dir after a build, and a tree moved since (another checkout, a patch
+# applied or dropped without a build) would stamp a ReArcEngineRevision the engine does not have
+# (security's should, MERGE-561c4c611..3b4e4cb09-engine-1216-integration.md).
+ENGINE_OVERLAY="$(git -C "$ENGINE_SRC" rev-parse HEAD)" || die "cannot read the engine source tree $ENGINE_SRC"
+BUILT_OVERLAY="$(cat "$OUT/rearc-engine-overlay" 2>/dev/null)" \
+  || die "$OUT has no rearc-engine-overlay, so which overlay it was built from is not known; build it with scripts/build-engine-release.sh"
+[[ "$BUILT_OVERLAY" == "$ENGINE_OVERLAY" ]] \
+  || die "the engine at $OUT was built from overlay ${BUILT_OVERLAY:0:10}, but its source tree $ENGINE_SRC is at ${ENGINE_OVERLAY:0:10}; build it again or check out the overlay it was built from"
 # Widevine needs the CDM helper and its signing checks first (security/PRE-drm-widevine.md,
 # conditions 1-8); until then no distributable bundle carries an engine built with it.
 if [[ $QA == 0 ]] && { grep -Eq '^[[:space:]]*enable_widevine[[:space:]]*=[[:space:]]*true' "$OUT/args.gn" 2>/dev/null \
@@ -420,7 +429,7 @@ rename_gate=("$SHELL_DIR/scripts/release/check-rename.sh" "$APP" --engine-out "$
 [[ -z $REQUIRED_BELOW ]] || (( REQUIRED_BELOW <= BUILD_NUMBER )) \
   || die "--required-below $REQUIRED_BELOW is above this build ($BUILD_NUMBER)"
 ENGINE_VERSION="$(plutil -extract CFBundleShortVersionString raw "$OUT/Chromium.app/Contents/Info.plist")"
-OVERLAY="$(git -C "$ENGINE_SRC" rev-parse HEAD)"
+OVERLAY="$ENGINE_OVERLAY"
 plutil -replace CFBundleShortVersionString -string "$DISPLAY_VERSION" "$PLIST"
 plutil -replace CFBundleVersion -string "$BUILD_NUMBER" "$PLIST"
 plutil -replace ReArcEngineVersion -string "$ENGINE_VERSION" "$PLIST"

@@ -230,6 +230,10 @@ class ReleaseTests(Wiring):
         self.git("init", "-q", cwd=self.engine_src)
         self.git("add", "keep", cwd=self.engine_src)
         self.git("commit", "-q", "-m", "engine fixture", cwd=self.engine_src)
+        # What build-engine-release.sh writes after a build: the overlay the engine was built from.
+        self.engine_head = git_isolation.run(["git", "-C", str(self.engine_src), "rev-parse", "HEAD"], capture_output=True,
+                                             text=True, check=True).stdout.strip()
+        (self.engine / "rearc-engine-overlay").write_text(self.engine_head + "\n")
         (self.engine / "Chromium.app" / "Contents" / "Info.plist").write_bytes(plistlib.dumps({"CFBundleShortVersionString": "156.0.1.2"}))
         self.dist = self.root / "dist"
 
@@ -395,6 +399,22 @@ class ReleaseTests(Wiring):
         self.assertEqual(self.seen_by("bundle-bridge"), [str(self.engine_src / "chrome/browser/rearc_bridge")])
         stamped = plistlib.loads((self.dist / "Darni.app" / "Contents" / "Info.plist").read_bytes())
         self.assertEqual(stamped["ReArcEngineRevision"], head(self.engine_src))
+
+    def test_an_engine_built_from_another_overlay_is_refused(self):
+        # Security's should (MERGE-561c4c611..3b4e4cb09): the stamp is the overlay the engine was built from.
+        (self.engine / "rearc-engine-overlay").write_text("0" * 40 + "\n")
+        result = self.release()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"was built from overlay 0000000000, but its source tree {self.engine_src} is at {self.engine_head[:10]}",
+                      result.stdout + result.stderr)
+        self.assertEqual(self.seen_by("bundle"), [], "refused before the bundle is built")
+
+    def test_an_engine_without_its_overlay_record_is_refused(self):
+        (self.engine / "rearc-engine-overlay").unlink()
+        result = self.release()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("has no rearc-engine-overlay", result.stdout + result.stderr)
+        self.assertEqual(self.seen_by("bundle"), [])
 
     def test_a_bridge_the_caller_names_is_kept(self):
         result = self.release(REARC_ENGINE_BRIDGE="/somewhere/rearc_bridge")

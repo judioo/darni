@@ -44,7 +44,10 @@ class EngineSourceTests(unittest.TestCase):
         text = "\n".join(line for _, line in code_lines())
         self.assertEqual(text.count('--src "$ENGINE_SRC"'), 3, "check_disabled_features_exist, check_feature_names, list_country_features")
         self.assertIn('"$ENGINE_SRC/testing/variations/fieldtrial_testing_config.json"', text)
-        self.assertIn('OVERLAY="$(git -C "$ENGINE_SRC" rev-parse HEAD)"', text)
+        self.assertIn('ENGINE_OVERLAY="$(git -C "$ENGINE_SRC" rev-parse HEAD)"', text)
+        self.assertIn('\nOVERLAY="$ENGINE_OVERLAY"\n', text, "the stamp is the checked overlay")
+        self.assertIn('BUILT_OVERLAY="$(cat "$OUT/rearc-engine-overlay" 2>/dev/null)"', text)
+        self.assertIn('[[ "$BUILT_OVERLAY" == "$ENGINE_OVERLAY" ]]', text)
         self.assertIn('REARC_ENGINE_BRIDGE="${REARC_ENGINE_BRIDGE:-$ENGINE_SRC/chrome/browser/rearc_bridge}"', text)
 
 
