@@ -134,18 +134,22 @@ final class TaskManagerReadingTimeTests: XCTestCase {
         }
         var draws: [@MainActor () -> Void] = []
         controller.afterDraw = { draws.append($0) }
+        func draw() {
+            guard !draws.isEmpty else { return XCTFail("no drawing was measured") }
+            draws.removeFirst()()
+        }
 
         await read(controller, source, readAt: 10, appliedAt: 10, clock: &now)
         XCTAssertNil(controller.ownCostPercent, "one reading: nothing to divide by yet")
         XCTAssertEqual(draws.count, 1, "the drawing is measured after the reading's changes are drawn")
         cpu += 0.003 // drawing the table
-        draws.removeFirst()()
+        draw()
 
         await read(controller, source, readAt: 11, appliedAt: 11, clock: &now)
         // Source 4 ms + rows 1 ms + drawing 4 ms (3 ms + the look) for the reading at 10, over 1 s.
         XCTAssertEqual(controller.ownCostPercent ?? 0, 0.9, accuracy: 0.0001)
         cpu += 0.003
-        draws.removeFirst()()
+        draw()
         await read(controller, source, readAt: 12, appliedAt: 12, clock: &now)
         XCTAssertEqual(controller.ownCostPercent ?? 0, 0.9, accuracy: 0.0001)
 
@@ -153,7 +157,7 @@ final class TaskManagerReadingTimeTests: XCTestCase {
         controller.stopPolling()
         XCTAssertNil(controller.ownCostPercent)
         cpu += 1
-        draws.removeFirst()()
+        draw()
         await read(controller, source, readAt: 30, appliedAt: 30, clock: &now)
         XCTAssertNil(controller.ownCostPercent, "a fresh start after the window comes back")
     }

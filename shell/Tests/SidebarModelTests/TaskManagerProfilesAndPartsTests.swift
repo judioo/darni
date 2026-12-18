@@ -63,8 +63,8 @@ final class TaskManagerProfilesAndPartsTests: XCTestCase {
     }
 
     func testTheContainersExtensionProcessesSayTheContainerToo() {
-        let stack = stacks(ownerProcesses, directory: ownerDirectory).first { $0.pids == [510] }!
-        XCTAssertEqual(stack.members.map(\.profile), ["Container: Shopping"])
+        let stack = stacks(ownerProcesses, directory: ownerDirectory).first { $0.pids == [510] }
+        XCTAssertEqual(stack?.members.map(\.profile), ["Container: Shopping"])
         let rows = TaskManagerRows.rows(stacks(ownerProcesses, directory: ownerDirectory), filter: .all, search: "Shopping")
         XCTAssertEqual(rows.map(\.title), ["Extension: Claude (Container: Shopping)", "Extension: 1Password (Container: Shopping)"],
                        "the search finds a container's extensions by its name")
@@ -168,6 +168,7 @@ final class TaskManagerProfilesAndPartsTests: XCTestCase {
             "Other engine services", "Pages no tab holds",
         ])
         XCTAssertEqual(parts.map(\.pids), [[100], [200], [250], [260], [270, 275], [280, 290], [330]])
+        guard parts.count == 7 else { return }
         XCTAssertEqual(parts[4].processes, ["Utility: Audio Service", "Utility: Video Capture Service"])
         XCTAssertEqual(parts[6].processes, ["Spare renderer"])
         XCTAssertEqual(parts.map(\.memoryFootprint), [500 << 20, 150 << 20, 20 << 20, 15 << 20, 18 << 20, 9 << 20, 30 << 20])
