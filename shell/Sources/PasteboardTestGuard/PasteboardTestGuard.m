@@ -11,13 +11,22 @@
 // whatever the code under test does (AppKit's and WebKit's own copy paths
 // included); the note makes the touch a failure, so a leak is fixed in the
 // code and not hidden by the stand-in.
+//
+// A touch is ours when our code (the test bundle: tests and the code under
+// test) is on the stack before the nearest hand-off from libdispatch or the run
+// loop. Apple's own asynchronous work also touches the general pasteboard
+// (ShareKit while it lists sharing services for a share menu; AppKit's
+// +[NSApplication initialize]); the stand-in answers it, it is counted and
+// listed at exit, and it fails nothing: no test can route it.
 
 #import "PasteboardTestGuard.h"
 
 #import <AppKit/AppKit.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
+#include <dlfcn.h>
 #include <stdio.h>
+#include <string.h>
 #include <stdlib.h>
 #include <unistd.h>
 
@@ -34,6 +43,42 @@ static NSMutableArray<NSString *> *strays;
 static __weak id running;
 static __weak id failed;
 static BOOL installed;
+/// Apple's own touches (see the top), by the first frame outside the guard.
+static NSCountedSet<NSString *> *systemTouches;
+
+static void noteTouch(void);
+static NSPasteboard *guardedGeneral(id self, SEL _cmd);
+static NSPasteboard *guardedNamed(id self, SEL _cmd, NSPasteboardName name);
+
+static BOOL isGuardFrame(const Dl_info *info) {
+    void *start = info->dli_saddr;
+    return start == (void *)noteTouch || start == (void *)guardedGeneral || start == (void *)guardedNamed;
+}
+
+static BOOL isSystemImage(const char *path) {
+    return strncmp(path, "/System/", 8) == 0 || strncmp(path, "/usr/lib/", 9) == 0
+        || strstr(path, ".app/Contents/Developer/") != NULL   // XCTest, Swift Testing
+        || strncmp(path, "/Library/Developer/", 19) == 0;     // the command line tools' copies
+}
+
+/// Whether our code made this touch (nil `top` stays nil then), or else the
+/// first frame outside the guard, for the system touches' list.
+static BOOL touchIsOurs(NSString **top) {
+    NSArray<NSNumber *> *addresses = [NSThread callStackReturnAddresses];
+    NSArray<NSString *> *symbols = [NSThread callStackSymbols];
+    BOOL first = YES;
+    for (NSUInteger i = 1; i < addresses.count; i++) {
+        Dl_info info;
+        if (!dladdr((const void *)addresses[i].unsignedLongValue, &info) || info.dli_fname == NULL) continue;
+        if (isGuardFrame(&info)) continue;
+        if (first && top && i < symbols.count) *top = symbols[i];
+        first = NO;
+        if (strstr(info.dli_fname, "/libdispatch.dylib")) return NO;
+        if (info.dli_sname && strstr(info.dli_sname, "__CFRUNLOOP_IS_CALLING_OUT")) return NO;
+        if (!isSystemImage(info.dli_fname)) return YES;
+    }
+    return NO;
+}
 
 static NSString *callers(void) {
     NSArray<NSString *> *stack = [NSThread callStackSymbols];
@@ -43,6 +88,14 @@ static NSString *callers(void) {
 }
 
 static void noteTouch(void) {
+    NSString *top = nil;
+    if (!touchIsOurs(&top)) {
+        [lock lock];
+        touches += 1;
+        [systemTouches addObject:top ?: @"?"];
+        [lock unlock];
+        return;
+    }
     NSString *where = callers();
     [lock lock];
     touches += 1;
@@ -80,7 +133,14 @@ static void reportStraysAtExit(void) {
     [standIn releaseGlobally];
     [lock lock];
     NSArray<NSString *> *found = [strays copy];
+    NSCountedSet<NSString *> *system = [systemTouches copy];
     [lock unlock];
+    if (system.count > 0) {
+        fprintf(stderr, "\nnote: PasteboardTestGuard: Apple's own asynchronous work touched the general pasteboard "
+                        "(the stand-in answered; not a failure):\n");
+        for (NSString *top in system) fprintf(stderr, "  %lu x %s\n", (unsigned long)[system countForObject:top], top.UTF8String);
+        fflush(stderr);
+    }
     if (found.count == 0) return;
     fprintf(stderr, "\nerror: PasteboardTestGuard: %lu touch(es) of NSPasteboard.general outside an XCTest test "
                     "(Swift Testing, start-up or between tests). The person's clipboard was not touched "
@@ -121,6 +181,7 @@ static void reportStraysAtExit(void) {
 + (void)load {
     lock = [NSLock new];
     strays = [NSMutableArray new];
+    systemTouches = [NSCountedSet new];
     standIn = [NSPasteboard pasteboardWithUniqueName];
     Class meta = object_getClass(NSPasteboard.class);
     Method general = class_getClassMethod(NSPasteboard.class, @selector(generalPasteboard));

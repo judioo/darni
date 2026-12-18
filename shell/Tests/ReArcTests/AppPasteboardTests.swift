@@ -56,7 +56,7 @@ final class AppPasteboardTests: XCTestCase {
         let next = AppPasteboard.general
         XCTAssertNotEqual(next.name, first.name)
         XCTAssertNil(next.string(forType: .string))
-        XCTAssertEqual(AppPasteboard.testCaseDidFinish.rawValue, PasteboardTestGuardTestCaseDidFinish.rawValue,
+        XCTAssertEqual(AppPasteboard.testCaseDidFinish, Notification.Name.PasteboardTestGuardTestCaseDidFinish,
                        "the name the guard posts")
     }
 
