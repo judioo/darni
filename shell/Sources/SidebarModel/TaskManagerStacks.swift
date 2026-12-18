@@ -599,6 +599,8 @@ public struct TaskManagerRow: Equatable, Identifiable, Sendable {
     public var summary: String = ""
     /// The "Not loaded" group's Idle cell.
     public var idleRange: String = ""
+    /// The figure cells' tooltip when it says more than "≈" does (Darni's row: what it adds up).
+    public var figureHelp: String?
 
     /// The engine tab a tab's or a frame's row belongs to.
     public var engineTabID: UInt64? {
@@ -685,10 +687,14 @@ extension TaskManagerRows {
                 case .browserExtension:
                     var extensionID: String?
                     if case .browserExtension(let id) = task.icon { extensionID = id }
-                    let id = "extension/\(extensionID ?? String(group.pid))"
+                    // One stack per extension and engine profile: a space's
+                    // container is a profile of its own, with its own process.
+                    let id = extensionStackID(extensionID: extensionID, profileID: group.profileID, pid: group.pid)
                     member.task.id = "\(id)/\(group.pid)"
+                    let title = directory.containers[group.profileID].flatMap { $0.isEmpty ? nil : $0 }
+                        .map { "\(task.title) (\(containerLabel($0)))" } ?? task.title
                     add(id, {
-                        TaskManagerStack(id: id, kind: .browserExtension, title: task.title, name: task.title, icon: task.icon,
+                        TaskManagerStack(id: id, kind: .browserExtension, title: title, name: title, icon: task.icon,
                                          profile: group.profile, members: [])
                     }, member)
                 case .closedTab:
@@ -884,7 +890,10 @@ extension TaskManagerRows {
             profile: stack.profile, memoryFootprint: stack.memoryFootprint, usage: stack.usage, isEstimate: stack.isEstimate,
             sharedBy: alone?.sharedBy ?? 1, sleep: stack.sleep, context: nil,
             isKillable: !stack.endablePIDs.isEmpty, tab: stack.tab,
-            historyKey: stack.kind == .notLoaded ? "" : stack.historyKey, summary: stack.summary, idleRange: stack.idleRange
+            historyKey: stack.kind == .notLoaded ? "" : stack.historyKey,
+            // Darni's row says what it adds up, in its grey words and its figures' tooltip.
+            summary: stack.kind == .browser ? TaskManagerHelp.browserNote : stack.summary, idleRange: stack.idleRange,
+            figureHelp: TaskManagerHelp.browserCell(stack)
         )
     }
 
