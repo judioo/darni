@@ -191,10 +191,12 @@ struct LittleDarniNewPageExpandsTests {
 
         engine.load(next)
         f.model.handleLittleArcNavigationCommit(windowID: little.id, url: next, title: "Car 8")
+        #expect(f.store.littleArcWindow(withID: little.id)?.url == next)
+        // The address field, too: the window takes the address it goes to.
         #expect(f.model.navigateLittleArc(little.id, to: "https://rentals.test/cars/9"))
 
         let record = try #require(f.store.littleArcWindow(withID: little.id))
-        #expect(record.url == next)
+        #expect(record.url == URL(string: "https://rentals.test/cars/9")!)
         #expect(f.model.keyLittleArcID == little.id)
         #expect(f.model.littleArcEngine(for: little.id) === engine)
         #expect(f.model.engineHost.existingLittleArcEngine(little.id, profileID: f.personal) === engine)
