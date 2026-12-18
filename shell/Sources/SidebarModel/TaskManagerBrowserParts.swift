@@ -105,9 +105,11 @@ extension TaskManagerBrowserPart.Kind {
 }
 
 /// What the Task Manager's own refresh costs: the main thread's CPU time for
-/// each reading (naming the tabs, building the rows, drawing the window), as
-/// a percent of one core over the last few seconds. It is part of the app's
-/// own figure, and shown as such.
+/// each reading (parsing the engine's answer, naming the tabs, building the
+/// rows, drawing the window), as a percent of one core over the last few
+/// seconds. It is part of the app's own figure, and shown as such. The
+/// engine's own pass over its processes (tab/063 `FillUsage`, in C++ on the
+/// same thread) is not measured from the shell.
 public struct TaskManagerOwnCost: Equatable, Sendable {
     /// The span the percent is over.
     public static let window: TimeInterval = 10
@@ -181,7 +183,7 @@ extension TaskManagerHelp {
     /// The inspector's line for the window's own cost; nil before it is known.
     public static func ownCost(_ percent: Double?) -> String? {
         guard let percent else { return nil }
-        return "Of which this window's own refresh: ≈ \(TaskManagerFormat.cpu(percent)) % of one core (reading, building the rows, drawing). "
+        return "Of which this window's own refresh: ≈ \(TaskManagerFormat.cpu(percent)) % of one core (naming the processes, building the rows, drawing them). "
             + "It stops when the window closes."
     }
 }

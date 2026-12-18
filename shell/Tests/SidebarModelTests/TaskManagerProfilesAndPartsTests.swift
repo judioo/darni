@@ -238,7 +238,7 @@ final class TaskManagerProfilesAndPartsTests: XCTestCase {
     func testTheOwnCostIsShownAsPartOfTheApp() {
         XCTAssertNil(TaskManagerHelp.ownCost(nil))
         XCTAssertEqual(TaskManagerHelp.ownCost(1.234),
-                       "Of which this window's own refresh: ≈ 1.2 % of one core (reading, building the rows, drawing). "
+                       "Of which this window's own refresh: ≈ 1.2 % of one core (naming the processes, building the rows, drawing them). "
                            + "It stops when the window closes.")
     }
 
