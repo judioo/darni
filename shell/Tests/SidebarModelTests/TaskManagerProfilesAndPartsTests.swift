@@ -222,15 +222,15 @@ final class TaskManagerProfilesAndPartsTests: XCTestCase {
         XCTAssertNil(cost.percent, "one reading: no span yet")
         cost.add(cpuSeconds: 0.002, at: 10) // the first reading's drawing
         cost.add(cpuSeconds: 0.005, at: 11)
-        XCTAssertEqual(cost.percent!, 0.6, accuracy: 0.0001, "6 ms of work for the reading at 10, over 1 s")
+        XCTAssertEqual(cost.percent ?? -1, 0.6, accuracy: 0.0001, "6 ms of work for the reading at 10, over 1 s")
         cost.add(cpuSeconds: 0.001, at: 11)
         cost.add(cpuSeconds: 0.010, at: 12)
         // (6 + 6) ms over 2 s; the newest reading's drawing isn't in yet, so it doesn't count.
-        XCTAssertEqual(cost.percent!, 0.6, accuracy: 0.0001)
+        XCTAssertEqual(cost.percent ?? -1, 0.6, accuracy: 0.0001)
 
         // Only the last 10 seconds count.
         for second in 13 ... 30 { cost.add(cpuSeconds: 0.02, at: TimeInterval(second)) }
-        XCTAssertEqual(cost.percent!, 2, accuracy: 0.0001)
+        XCTAssertEqual(cost.percent ?? -1, 2, accuracy: 0.0001)
 
         cost.reset()
         XCTAssertNil(cost.percent)
