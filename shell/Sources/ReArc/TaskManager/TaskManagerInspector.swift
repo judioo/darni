@@ -153,7 +153,9 @@ struct TaskManagerInspector: View {
         case .subframe: line = "A frame of another site in this page, in a process of its own"
         case .browserExtension: line = TaskManagerHelp.extensionProcess(pages: member.task.extensionPages)
         case .browser: line = "Darni itself: windows, tabs, the sidebar"
-        case .helper: line = "Engine work shared by every tab"
+        case .helper:
+            // A leftover page is no engine work: it says why it is there, and that it goes.
+            line = member.task.isLeftoverPage ? TaskManagerRows.leftoverPageExplanation : "Engine work shared by every tab"
         case .closedTab: line = "Left running by the closed tab: a service worker or shared worker of the site, or the page's last work"
         }
         if member.sharedBy > 1 {

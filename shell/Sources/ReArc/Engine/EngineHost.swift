@@ -300,6 +300,22 @@ final class EngineHost {
         removeTabEngines { !keys.contains($0) }
     }
 
+    /// Drops the tab engines `isStale` picks (a tab that left the sidebar, an
+    /// engine of another profile than its tab's now) and says which went.
+    /// Narrower than a reconcile: a tab no space shows keeps its engine.
+    @discardableResult
+    func dropStaleTabEngines(where isStale: (TabEngineKey) -> Bool) -> [TabEngineKey] {
+        let stale = engines.keys.filter(isStale)
+        removeTabEngines(where: isStale)
+        return stale
+    }
+
+    /// Every Peek's and preview's page this host keeps (`BrowserViewModel.pageHolders`).
+    var allEphemeralEngines: [any WebEngine] { Array(ephemeralEngines.values) }
+
+    /// Every Little Darni page this host keeps (`BrowserViewModel.pageHolders`).
+    var allLittleArcEngines: [any WebEngine] { Array(littleArcEngines.values) }
+
     func pruneLittleArcEngines(retaining keys: Set<LittleArcEngineKey>) {
         guard littleArcEngines.keys.contains(where: { !keys.contains($0) }) else { return }
         littleArcEngines = littleArcEngines.filter { keys.contains($0.key) }

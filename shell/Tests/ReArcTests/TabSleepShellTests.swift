@@ -45,6 +45,11 @@ final class SleepEngine: WebEngine, TabDiscarding, TabDiscardAsking, TabFreezing
     var holdsPageClose = false
     /// "Leave site?" questions put to the person (`askingThePerson`).
     var questionsShown = 0
+    /// The leftover page check's view of it (`LeftoverPageClosing`, LeftoverPagesTests):
+    /// the shell id it was made with, whether its page is open, whether a window shows it.
+    var leftoverShellID = UUID()
+    var pageOpen = true
+    var shownInAWindow = false
 
     init(url: URL) { currentURL = url }
 

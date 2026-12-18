@@ -374,6 +374,9 @@ public struct TaskManagerTask: Equatable, Identifiable, Sendable {
     public var site: String
     /// An extension's process: its pages the shell has open there (`TaskManagerHelp.extensionProcess`).
     public var extensionPages: [String] = []
+    /// A renderer whose page nothing of Darni's holds ("Leftover page: …"), which the
+    /// leftover check closes (`TaskManagerDirectory.Tab.isLeftover`, `LeftoverPageSweep`).
+    public var isLeftoverPage = false
 
     public init(id: String, title: String, icon: Icon, kind: Kind = .helper, site: String = "") {
         self.id = id
@@ -500,6 +503,15 @@ public struct TaskManagerSort: Equatable, Sendable {
 /// From process lists to process groups. `TaskManagerStacks.swift` puts
 /// the groups' tasks under their tabs and makes the rows on screen.
 public enum TaskManagerRows {
+    /// The title of a renderer that holds a page nothing of Darni's holds any
+    /// more (`TaskManagerDirectory.Tab.isLeftover`, `LeftoverPageSweep`).
+    public static let leftoverPagePrefix = "Leftover page: "
+
+    /// What such a process is, for the inspector and the row's help: why it
+    /// is there, and that Darni ends it.
+    public static let leftoverPageExplanation =
+        "A page no tab, Peek or window holds any more. Darni closes it at its next check, within 10 minutes"
+
     /// One group per process, ReArc first, then the engine's helpers, then
     /// the pages, each kind by process ID. The order holds from one reading
     /// to the next, so rows do not jump about.
@@ -603,7 +615,10 @@ public enum TaskManagerRows {
             return ([TaskManagerTask(id: "\(pid)/closed", title: title, icon: .closedTab, kind: .closedTab, site: site)], [])
         }
         // No page of the shell's: Chrome lists these with the browser's own processes.
-        return (single(helperRendererTitle(process, directory: directory), .system), [])
+        let helper = helperRenderer(process, directory: directory)
+        var helperTasks = single(helper.title, .system)
+        for index in helperTasks.indices { helperTasks[index].isLeftoverPage = helper.isLeftoverPage }
+        return (helperTasks, [])
     }
 
     /// An extension's page the shell has open in its process, for the
@@ -636,17 +651,22 @@ public enum TaskManagerRows {
     /// nothing of Darni's holds any more ("Leftover page: Mail"); Chromium's
     /// own warmed-up spare; or a renderer the shell has no name for.
     static func helperRendererTitle(_ process: TaskManagerProcess, directory: TaskManagerDirectory) -> String {
+        helperRenderer(process, directory: directory).title
+    }
+
+    /// `helperRendererTitle`, and whether the renderer holds a leftover page.
+    static func helperRenderer(_ process: TaskManagerProcess, directory: TaskManagerDirectory) -> (title: String, isLeftoverPage: Bool) {
         let tabs = process.tabIDs.compactMap { directory.tabs[$0] }
         let spares = tabs.compactMap(\.spare)
-        if !spares.isEmpty { return "Spare page: " + spares.joined(separator: ", ") }
+        if !spares.isEmpty { return ("Spare page: " + spares.joined(separator: ", "), false) }
         // Darni's stack is not private: a private page is never named by its
         // title here (Copy figures on Darni's card would carry it; security TP-01).
         func name(_ tab: TaskManagerDirectory.Tab) -> String { tab.isPrivate ? "Private tab" : tab.title }
         let unloaded = tabs.filter { $0.sleep?.state == .unloaded }.map(name)
-        if !unloaded.isEmpty { return "Renderer kept after unload: " + unloaded.joined(separator: ", ") }
+        if !unloaded.isEmpty { return ("Renderer kept after unload: " + unloaded.joined(separator: ", "), false) }
         let leftovers = tabs.filter(\.isLeftover).map(name)
-        if !leftovers.isEmpty { return "Leftover page: " + leftovers.joined(separator: ", ") }
-        return process.details?.isSpare == true ? "Spare renderer" : "Renderer"
+        if !leftovers.isEmpty { return (leftoverPagePrefix + leftovers.joined(separator: ", "), true) }
+        return (process.details?.isSpare == true ? "Spare renderer" : "Renderer", false)
     }
 
     // MARK: Order

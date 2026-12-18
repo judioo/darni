@@ -794,30 +794,47 @@ extension BrowserViewModel {
         return (byTab, unloaded)
     }
 
-    /// What holds each live page's engine, by the engine's identity
-    /// (`ObjectIdentifier`), for the Task Manager's rows: a tab of a space
-    /// with tab sleep's State (`byTab`, from `taskManagerTabSleep`), the open
-    /// Peek, a Little Darni window, a private window, a spare page. An engine
-    /// in none of these is a page nothing of Darni's holds any more (a
-    /// leftover). Engines are matched by identity, not shell ID: a tab's
-    /// engine of another profile, which the next reconcile drops, never takes
-    /// the State of the tab's current one.
+    /// What holds each live page's engine, for the Task Manager's rows: one
+    /// walk, `pageHolders`, with tab sleep's State and Idle on each tab of a
+    /// space (`byTab`, from `taskManagerTabSleep`). An engine it does not list
+    /// is a page nothing of Darni's holds: the row "Leftover page: …", which
+    /// the leftover check closes (`closeLeftoverPages` reads the same walk).
     func taskManagerPageHolders(sleep byTab: [Tab.ID: TaskManagerTabSleep]) -> [ObjectIdentifier: TaskManagerPageHolder] {
+        pageHolders(sleep: byTab)
+    }
+
+    /// The one answer to "which pages does Darni hold", by the engine's
+    /// identity (`ObjectIdentifier`), read by the Task Manager's rows and by the
+    /// leftover check (consistency's should 1, REVIEW-c2519635d-ae64b9af0):
+    /// - a tab of a space: its own engine in its profile now (`liveEngine`), with
+    ///   tab sleep's State from `sleep` (Active when it has none); never a tab's
+    ///   engine of another profile, which the check drops (`dropStaleTabEngines`);
+    /// - every Peek and preview page (the engine host's ephemeral engines);
+    /// - every Little Darni page the engine host keeps;
+    /// - the spares; every private window's pages; Developer Tools' pages;
+    /// - last, a page nothing above holds that a visible window shows: the
+    ///   check never closes it, so it is never called a leftover.
+    /// The engine's own tools and the extensions' pages are told apart on the
+    /// engine's side (`ChromiumRuntime.openPagesOutsideToolsAndExtensions`, and
+    /// the Chromium Task Manager source before it asks here).
+    func pageHolders(sleep: [Tab.ID: TaskManagerTabSleep] = [:]) -> [ObjectIdentifier: TaskManagerPageHolder] {
         func key(_ engine: any WebEngine) -> ObjectIdentifier { ObjectIdentifier(engine as AnyObject) }
         var holders: [ObjectIdentifier: TaskManagerPageHolder] = [:]
-        // A tab's own engine, in its profile (`liveEngine(for:)`): never another profile's, which the next reconcile drops.
-        for (id, sleep) in byTab {
-            guard let engine = liveEngine(for: id) else { continue }
-            holders[key(engine)] = .sidebarTab(sleep)
+        for (id, profile, engine) in engineHost.allTabEngines() {
+            guard let tab = store.tab(withID: id), profileID(for: tab) == profile else { continue }
+            holders[key(engine)] = .sidebarTab(sleep[id] ?? TaskManagerTabSleep(state: .active))
         }
+        for engine in engineHost.allEphemeralEngines { holders[key(engine)] = .page(.peek) }
+        for engine in engineHost.allLittleArcEngines { holders[key(engine)] = .page(.littleDarni) }
         for spare in engineHost.spareEngines { holders[key(spare.engine)] = .spare(spare.name) }
-        if let peek = peekEngine { holders[key(peek)] = .page(.peek) }
-        for window in store.littleArcLiveWindows {
-            guard let engine = engineHost.existingLittleArcEngine(window.id, profileID: window.profileID) else { continue }
-            holders[key(engine)] = .page(.littleDarni)
-        }
         for window in privateWindows.values {
             for tab in window.tabs { holders[key(tab.engine)] = .page(.privateWindow) }
+        }
+        for engine in devToolsEngines.values { holders[key(engine)] = .page(.devTools) }
+        for toolbox in devToolsToolboxes.values { holders[key(toolbox.engine)] = .page(.devTools) }
+        for engine in livePages?() ?? [] where holders[key(engine)] == nil {
+            guard let page = engine as? LeftoverPageClosing, page.hasOpenPage, page.isShownInAWindow else { continue }
+            holders[key(engine)] = .page(.inAWindow)
         }
         return holders
     }

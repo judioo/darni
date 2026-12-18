@@ -1402,6 +1402,22 @@ final class ChromiumRuntime {
         engines[tabID]?.value
     }
 
+    /// Every shell engine with an engine tab open now, whoever holds it. One the
+    /// shell let go closes in its deinit (`releaseTab`); one still here that
+    /// nothing of Darni's holds is a leftover (`BrowserViewModel.closeLeftoverPages`).
+    var openPages: [ChromiumEngine] {
+        engines.compactMap { tabID, ref in ref.value.flatMap { $0.tabID == tabID && $0.closedPage == nil ? $0 : nil } }
+    }
+
+    /// The open pages that can be leftovers (`BrowserViewModel.livePages`): every one but
+    /// the engine's own tools (Developer Tools) and the extensions' pages (popups, side panels).
+    func openPagesOutsideToolsAndExtensions(_ extensions: ChromiumExtensionHost?) -> [ChromiumEngine] {
+        openPages.filter { page in
+            !devToolsFrontends.contains(page.tabID) && !devToolsToolboxes.contains(page.tabID)
+                && extensions?.showsExtensionPage(tab: page.tabID) != true
+        }
+    }
+
     func register(_ engine: ChromiumEngine, tabID: UInt64) {
         engines[tabID] = WeakRef(engine)
         engineTabIDs[engine.shellID] = tabID
