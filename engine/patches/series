@@ -145,7 +145,30 @@ tab/125-discard-asking-page.patch # P-TAB-001 ABI 1.84, bridge 0.98.0, feature t
 # and 156.0.8078.129) are in the pin and were dropped on 2026-12-13, each after a
 # reverse-apply check against the tag and an ancestry check of its upstream commit
 # (docs/engine/BUMP-160.md). Backports 001 to 014 were dropped at 159.0.8154.34
-# (docs/engine/BUMP-159.md). The next backport is security/021.
+# (docs/engine/BUMP-159.md).
+# At 160.0.8195.45 (2026-12-19, security FINDING PIN-45): 021 to 036 are Google's own M160
+# merges of fixes that landed on the 8195 branch after .45 (8195@{#1760} to {#1844}); their
+# M159/M156 picks shipped in Chrome 159.0.8154.107 to .113 and 156.0.8078.157/.159, which the
+# rule-2 fix check covers (engine/pin-fix-check/160.0.8195.45.txt,
+# docs/engine/BUMP-160.0.8195.45). Each is the upstream diff unchanged (patch-id identical);
+# none touches a file a ReArc patch touches. 021 and 024 are prerequisites of 032 and 028.
+# The next backport is security/037.
+security/021-crbug-597008796-fix-teardown-crash-on-submit.patch # upstream b13ac8746 (M160 pick of main 817a3b153, 8195@{#1760}, after 160.0.8195.45; its M159/M156 picks shipped 12-15 to 12-17): [ContextualTasks] Fix teardown crash on submit; PIN-45 fix check
+security/022-crbug-597408243-guard-focused-tab-group-restore-to-whole-window.patch # upstream 691a11cb7 (M160 pick of main 6045ca7ac, 8195@{#1763}, after 160.0.8195.45; its M159/M156 picks shipped 12-15 to 12-17): [Focus] Guard Focused Tab Group Restore to Whole-Window Restores; PIN-45 fix check
+security/023-crbug-597379153-leveldb-disable-reuse-logs.patch # upstream 26a7c7809 (M160 pick of main 992b2cd6b, 8195@{#1765}, after 160.0.8195.45; its M159/M156 picks shipped 12-15 to 12-17): LevelDB: disable reuse_logs; PIN-45 fix check
+security/024-crbug-572438172-don-t-use-entry-after-client-calls-that-can-free.patch # upstream a5c89757c (M160 pick of main 0c45cf577, 8195@{#1770}, after 160.0.8195.45; its M159/M156 picks shipped 12-15 to 12-17): [Download Service] Don't use Entry after client calls that can free it; PIN-45 fix check
+security/025-crbug-597471470-gate-contextualsearchboxhandler-tab-lookups-on-p.patch # upstream 92e203308 (M160 pick of main 3d72264d5, 8195@{#1773}, after 160.0.8195.45; its M159/M156 picks shipped 12-15 to 12-17): [omnibox] Gate ContextualSearchboxHandler tab lookups on Profile; PIN-45 fix check
+security/026-crbug-597471470-validate-profile-and-window-in-webuiomniboxhandl.patch # upstream 69f373f93 (M160 pick of main b1361e6e0, 8195@{#1774}, after 160.0.8195.45; its M159/M156 picks shipped 12-15 to 12-17): [omnibox] Validate Profile and window in WebuiOmniboxHandler; PIN-45 fix check
+security/027-crbug-592451980-don-t-use-tab-wide-upgrade-state-for-non-primary.patch # upstream 70b9de06d (M160 pick of main ec219a8e3, 8195@{#1783}, after 160.0.8195.45; its M159/M156 picks shipped 12-15 to 12-17): [HFM] Don't use tab-wide upgrade state for non-primary or non-GET navs; PIN-45 fix check
+security/028-crbug-595017531-prevent-non-get-retry-downgrade-and-stale-header.patch # upstream e79c9ed79 (M160 pick of main 70b45644a, 8195@{#1786}, after 160.0.8195.45; its M159/M156 picks shipped 12-15 to 12-17): [BackgroundFetch] Prevent non-GET retry downgrade and stale headers; PIN-45 fix check
+security/029-crbug-597332447-prerender-update-frametree-for-proxy-only-render.patch # upstream 3c66a786f (M160 pick of main 8a5343b1e, 8195@{#1796}, after 160.0.8195.45; its M159/M156 picks shipped 12-15 to 12-17): Prerender: Update FrameTree for proxy-only RenderViewHosts on activation; PIN-45 fix check
+security/030-crbug-597332447-prerender-add-kill-switch-for-proxy-only-renderv.patch # upstream 2ef778997 (M160 pick of main 868a31000, 8195@{#1802}, after 160.0.8195.45; its M159/M156 picks shipped 12-15 to 12-17): Prerender: Add kill switch for proxy-only RenderViewHost activation fix; PIN-45 fix check
+security/031-crbug-597422559-type-validate-copied-launch-extras.patch # upstream 7cd60a5ad (M160 pick of main bb1f9e3c8, 8195@{#1824}, after 160.0.8195.45; its M159/M156 picks shipped 12-15 to 12-17): [webapps] Type-validate copied launch extras; PIN-45 fix check
+security/032-crbug-597471470-gate-tab-context-helpers-and-userdata-on-profile.patch # upstream b9cbf08b8 (M160 pick of main 3f8eaa781, 8195@{#1825}, after 160.0.8195.45; its M159/M156 picks shipped 12-15 to 12-17): [ContextualTasks] Gate tab context helpers and UserData on Profile; PIN-45 fix check
+security/033-crbug-597471470-gate-composebox-and-pagehandler-tab-lookups.patch # upstream c8a9fa12e (M160 pick of main 897cc9250, 8195@{#1841}, after 160.0.8195.45; its M159/M156 picks shipped 12-15 to 12-17): [ContextualTasks] Gate Composebox and PageHandler tab lookups; PIN-45 fix check
+security/034-crbug-597471470-deduplicate-aim-url-prefix-in-coordinator-tests.patch # upstream 5087e3baf (M160 pick of main ed37f5a22, 8195@{#1842}, after 160.0.8195.45; its M159/M156 picks shipped 12-15 to 12-17): [ContextualTasks] Deduplicate AIM URL prefix in coordinator tests; PIN-45 fix check
+security/035-crbug-597471470-gate-coordinator-and-extension-tabhandle-lookups.patch # upstream 794a1b72a (M160 pick of main 586a827ac, 8195@{#1843}, after 160.0.8195.45; its M159/M156 picks shipped 12-15 to 12-17): [ContextualTasks] Gate coordinator and extension TabHandle lookups; PIN-45 fix check
+security/036-crbug-597471470-profile-gate-desktopquerycontextualizerdelegate.patch # upstream 7303766e8 (M160 pick of main fc861c860, 8195@{#1844}, after 160.0.8195.45; its M159/M156 picks shipped 12-15 to 12-17): [ContextualTasks] Profile-gate DesktopQueryContextualizerDelegate; PIN-45 fix check
 #
 # Planned inventory (see README.md and engine/docs/ENGINE.md §4);
 # uncomment as patches land:

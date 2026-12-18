@@ -1,0 +1,212 @@
+From: ReArc Authors
+Subject: [PATCH] security backport: [Focus] Guard Focused Tab Group Restore to Whole-Window Restores
+
+Upstream 691a11cb7 ("[M160] [Focus] Guard Focused Tab Group Restore to Whole-Window Restores", refs/branch-heads/8195@{#1763}), the M160 pick of
+main 6045ca7ac (refs/heads/main@{#1763319}); Google merged it to the 8195 branch after 160.0.8195.45
+(8195@{#1756}), so the pin lacks it.
+Upstream-Commit: 691a11cb78e18ca9a6a2a364d429563cbb57e8c7
+Bugs: 597408243, 585798277, 579214222
+Found by the rule-2 fix check of 160.0.8195.45 (docs/engine/BUMP-160.0.8195.45): its
+M159/M156 picks shipped in Chrome 159.0.8154.107-.113 or 156.0.8078.157/.159 (2026-12-15 to 12-17).
+
+Upstream change unchanged, tests included: the same hunks (patch-id identical).
+Drop this patch when the pin moves to a build that has the fix.
+
+Last rebased: 2026-12-19 onto Chromium 160.0.8195.45.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+diff --git a/chrome/browser/sessions/tab_restore_service_unittest.cc b/chrome/browser/sessions/tab_restore_service_unittest.cc
+index b93739f5116d54656122c2370c972357a9264b68..82ca82c48b2b0909e75cea206fdc0fe7c1d45100 100644
+--- a/chrome/browser/sessions/tab_restore_service_unittest.cc
++++ b/chrome/browser/sessions/tab_restore_service_unittest.cc
+@@ -2302,3 +2302,139 @@ TEST_F(TabRestoreServiceImplWithMockClientTest,
+   EXPECT_EQ(migrated_saved_id,
+             window_ptr->tab_groups.at(group_id)->saved_group_id);
+ }
++
++namespace {
++
++std::unique_ptr<Window> CreateSingleTabWindowEntry(
++    std::optional<tab_groups::TabGroupId> group_id = std::nullopt,
++    std::optional<base::Uuid> saved_group_id = std::nullopt,
++    std::optional<tab_groups::TabGroupVisualData> group_visuals =
++        std::nullopt) {
++  auto window = std::make_unique<Window>();
++  auto tab = std::make_unique<Tab>();
++  tab->navigations.push_back(
++      ContentTestHelper::CreateNavigation("http://0", "0"));
++  tab->current_navigation_index = 0;
++  tab->group = group_id;
++  window->tabs.push_back(std::move(tab));
++  if (group_id.has_value()) {
++    auto group = std::make_unique<sessions::tab_restore::Group>();
++    group->group_id = *group_id;
++    group->saved_group_id = saved_group_id;
++    if (group_visuals.has_value()) {
++      group->visual_data = *group_visuals;
++    }
++    window->tab_groups[*group_id] = std::move(group);
++  }
++  window->selected_tab_index = 0;
++  return window;
++}
++
++}  // namespace
++
++TEST_F(TabRestoreServiceImplWithMockClientTest,
++       RestoreSoleTabFromWindowDoesNotRestoreFocusedTabGroup) {
++  auto window = CreateSingleTabWindowEntry();
++  const SessionID restored_tab_id = window->tabs[0]->id;
++  mutable_entries()->push_back(std::move(window));
++
++  const tab_groups::TabGroupId existing_focused_group =
++      tab_groups::TabGroupId::GenerateNew();
++  testing::NiceMock<MockLiveTabContext> existing_context;
++  testing::NiceMock<MockLiveTab> restored_live_tab;
++  ON_CALL(existing_context, GetSessionID())
++      .WillByDefault(Return(SessionID::NewUnique()));
++  ON_CALL(existing_context, GetInitialFocusedTabGroup())
++      .WillByDefault(Return(existing_focused_group));
++  ON_CALL(existing_context, AddRestoredTab(_, _, _, _, _))
++      .WillByDefault(Return(&restored_live_tab));
++  EXPECT_CALL(existing_context, GetInitialFocusedTabGroup()).Times(0);
++  EXPECT_CALL(existing_context, SetFocusedTabGroup(_)).Times(0);
++
++  std::optional<std::vector<sessions::LiveTab*>> restored_tabs =
++      service_->RestoreEntryById(
++          &existing_context, restored_tab_id,
++          ui::mojom::WindowOpenDisposition::kNewForegroundTab);
++
++  EXPECT_THAT(restored_tabs,
++              Optional(UnorderedElementsAre(&restored_live_tab)));
++  EXPECT_TRUE(service_->entries().empty());
++}
++
++TEST_F(TabRestoreServiceImplWithMockClientTest,
++       RestoreWindowWithLocalFocusedTabGroup) {
++  const tab_groups::TabGroupId focused_group =
++      tab_groups::TabGroupId::GenerateNew();
++  auto window = CreateSingleTabWindowEntry(focused_group);
++  const SessionID window_entry_id = window->id;
++  mutable_entries()->push_back(std::move(window));
++
++  testing::NiceMock<MockLiveTabContext> existing_context;
++  ON_CALL(existing_context, GetInitialFocusedTabGroup())
++      .WillByDefault(Return(tab_groups::TabGroupId::GenerateNew()));
++  EXPECT_CALL(existing_context, GetInitialFocusedTabGroup()).Times(0);
++  EXPECT_CALL(existing_context, SetFocusedTabGroup(_)).Times(0);
++
++  testing::NiceMock<MockLiveTabContext> restored_context;
++  ON_CALL(restored_context, GetSessionID())
++      .WillByDefault(Return(SessionID::NewUnique()));
++  ON_CALL(restored_context, GetInitialFocusedTabGroup())
++      .WillByDefault(Return(focused_group));
++  EXPECT_CALL(*mock_tab_restore_service_client_,
++              CreateLiveTabContext(&existing_context, _, _, _, _, _, _, _))
++      .WillOnce(Return(&restored_context));
++  EXPECT_CALL(restored_context, GetGroupIdForSavedGroup(_)).Times(0);
++  EXPECT_CALL(restored_context, SetFocusedTabGroup(focused_group)).Times(1);
++
++  service_->RestoreEntryById(
++      &existing_context, window_entry_id,
++      ui::mojom::WindowOpenDisposition::kNewForegroundTab);
++  EXPECT_TRUE(service_->entries().empty());
++}
++
++TEST_F(TabRestoreServiceImplWithMockClientTest,
++       RestoreWindowWithSavedFocusedTabGroupRemapsGroupId) {
++  const tab_groups::TabGroupId old_group_id =
++      tab_groups::TabGroupId::GenerateNew();
++  const tab_groups::TabGroupId remapped_group_id =
++      tab_groups::TabGroupId::GenerateNew();
++  const base::Uuid saved_group_id = base::Uuid::GenerateRandomV4();
++  const tab_groups::TabGroupVisualData group_visuals(
++      u"Saved", tab_groups::TabGroupColorId::kBlue, /*is_collapsed=*/true);
++
++  auto window =
++      CreateSingleTabWindowEntry(old_group_id, saved_group_id, group_visuals);
++  const SessionID window_entry_id = window->id;
++  mutable_entries()->push_back(std::move(window));
++
++  testing::NiceMock<MockLiveTabContext> existing_context;
++  ON_CALL(existing_context, GetInitialFocusedTabGroup())
++      .WillByDefault(Return(tab_groups::TabGroupId::GenerateNew()));
++  EXPECT_CALL(existing_context, GetInitialFocusedTabGroup()).Times(0);
++  EXPECT_CALL(existing_context, SetFocusedTabGroup(_)).Times(0);
++
++  testing::NiceMock<MockLiveTabContext> restored_context;
++  ON_CALL(restored_context, GetSessionID())
++      .WillByDefault(Return(SessionID::NewUnique()));
++  ON_CALL(restored_context, GetInitialFocusedTabGroup())
++      .WillByDefault(Return(old_group_id));
++  ON_CALL(restored_context, GetGroupIdForSavedGroup(saved_group_id))
++      .WillByDefault(Return(remapped_group_id));
++  EXPECT_CALL(*mock_tab_restore_service_client_,
++              CreateLiveTabContext(&existing_context, _, _, _, _, _, _, _))
++      .WillOnce(Return(&restored_context));
++
++  {
++    testing::InSequence seq;
++    EXPECT_CALL(restored_context,
++                SetVisualDataForGroup(remapped_group_id, group_visuals))
++        .Times(1);
++    EXPECT_CALL(restored_context, SetFocusedTabGroup(remapped_group_id))
++        .Times(1);
++  }
++
++  service_->RestoreEntryById(
++      &existing_context, window_entry_id,
++      ui::mojom::WindowOpenDisposition::kNewForegroundTab);
++  EXPECT_TRUE(service_->entries().empty());
++}
+diff --git a/components/sessions/core/tab_restore_service_helper.cc b/components/sessions/core/tab_restore_service_helper.cc
+index fddf2d92e877ad7751e2653be2da641d52428ebb..0f22381d1ea640743f94ae47da3550ff5e64cb61 100644
+--- a/components/sessions/core/tab_restore_service_helper.cc
++++ b/components/sessions/core/tab_restore_service_helper.cc
+@@ -1092,6 +1092,7 @@ std::optional<std::vector<LiveTab*>> TabRestoreServiceHelper::RestoreEntryById(
+       // single tab within it. If the entry's ID matches the one to restore, or
+       // the entry corresponds to an application, then the entire window will be
+       // restored.
++      std::optional<tab_groups::TabGroupId> focused_group_to_restore;
+       if (entry_id_matches_restore_id || !window.app_name.empty()) {
+         context = client_->CreateLiveTabContext(
+             context, window.window_type, window.app_name, window.bounds,
+@@ -1143,6 +1144,17 @@ std::optional<std::vector<LiveTab*>> TabRestoreServiceHelper::RestoreEntryById(
+         if (auto browser_id = window.tabs[0]->browser_id) {
+           UpdateTabBrowserIDs(browser_id, context->GetSessionID());
+         }
++
++        if (std::optional<tab_groups::TabGroupId> focused_group =
++                context->GetInitialFocusedTabGroup()) {
++          auto it = window.tab_groups.find(*focused_group);
++          if (it != window.tab_groups.end() &&
++              it->second->saved_group_id.has_value()) {
++            focused_group =
++                context->GetGroupIdForSavedGroup(*it->second->saved_group_id);
++          }
++          focused_group_to_restore = focused_group;
++        }
+       } else {
+         // Restore a single entry from the window. It could be a single tab, or
+         // an entire group.
+@@ -1166,17 +1178,8 @@ std::optional<std::vector<LiveTab*>> TabRestoreServiceHelper::RestoreEntryById(
+         }
+       }
+ 
+-      if (std::optional<tab_groups::TabGroupId> focused_group =
+-              context->GetInitialFocusedTabGroup()) {
+-        auto it = window.tab_groups.find(*focused_group);
+-        if (it != window.tab_groups.end() &&
+-            it->second->saved_group_id.has_value()) {
+-          focused_group =
+-              context->GetGroupIdForSavedGroup(*it->second->saved_group_id);
+-        }
+-        if (focused_group.has_value()) {
+-          context->SetFocusedTabGroup(*focused_group);
+-        }
++      if (focused_group_to_restore.has_value()) {
++        context->SetFocusedTabGroup(*focused_group_to_restore);
+       }
+ 
+       context->ShowBrowserWindow();

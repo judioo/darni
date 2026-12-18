@@ -1,0 +1,1196 @@
+From: ReArc Authors
+Subject: [PATCH] security backport: [ContextualTasks] Gate tab context helpers and UserData on Profile
+
+Upstream b9cbf08b8 ("[M160] [ContextualTasks] Gate tab context helpers and UserData on Profile", refs/branch-heads/8195@{#1825}), the M160 pick of
+main 3f8eaa781 (refs/heads/main@{#1766409}); Google merged it to the 8195 branch after 160.0.8195.45
+(8195@{#1756}), so the pin lacks it.
+Upstream-Commit: b9cbf08b8d7cde438e649a1bf476b5a9443b1e5c
+Bugs: 597471470, b:583365959
+Found by the rule-2 fix check of 160.0.8195.45 (docs/engine/BUMP-160.0.8195.45): its
+M159/M156 picks shipped in Chrome 159.0.8154.107-.113 or 156.0.8078.157/.159 (2026-12-15 to 12-17).
+
+Upstream change unchanged, tests included: the same hunks (patch-id identical).
+Drop this patch when the pin moves to a build that has the fix.
+
+Last rebased: 2026-12-19 onto Chromium 160.0.8195.45.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+diff --git a/chrome/browser/contextual_tasks/BUILD.gn b/chrome/browser/contextual_tasks/BUILD.gn
+index 22cec7668bf94bf061b1811e392a92c0bd23523b..ca960517bdbdb340411f54ae8d535e650e5c7964 100644
+--- a/chrome/browser/contextual_tasks/BUILD.gn
++++ b/chrome/browser/contextual_tasks/BUILD.gn
+@@ -953,6 +953,7 @@ source_set("unit_tests") {
+     "//components/permissions",
+     "//components/permissions:test_support",
+     "//components/search_engines:test_support",
++    "//components/tabs:public",
+     "//components/tabs:test_support",
+     "//components/variations:test_support",
+     "//components/vector_icons",
+diff --git a/chrome/browser/contextual_tasks/active_task_context_provider_impl.cc b/chrome/browser/contextual_tasks/active_task_context_provider_impl.cc
+index b2d1b99b8ec3e15a5c8a8ea8fdd9fab801a40796..c7ffffad4b644483b62068f740c24e6afc2e04d2 100644
+--- a/chrome/browser/contextual_tasks/active_task_context_provider_impl.cc
++++ b/chrome/browser/contextual_tasks/active_task_context_provider_impl.cc
+@@ -352,12 +352,14 @@ void ActiveTaskContextProviderImpl::AddLocalTabUnderline(
+   if (!source_web_contents) {
+     return;
+   }
+-  if (tabs::TabInterface* tab = tab_handle.Get()) {
+-    ObserveTab(tab);
+-    if (auto it = tab_navigation_observers_.find(tab);
+-        it != tab_navigation_observers_.end()) {
+-      it->second->UpdateLastCommittedUrl();
+-    }
++  tabs::TabInterface* const tab = tab_handle.Get();
++  if (!tab || tab->GetBrowserWindowInterface() != browser_window_) {
++    return;
++  }
++  ObserveTab(tab);
++  if (auto it = tab_navigation_observers_.find(tab);
++      it != tab_navigation_observers_.end()) {
++    it->second->UpdateLastCommittedUrl();
+   }
+   if (IsPanelWebContents(source_web_contents)) {
+     if (!panel_web_contents_observers_.contains(source_web_contents)) {
+diff --git a/chrome/browser/contextual_tasks/active_task_context_provider_impl_unittest.cc b/chrome/browser/contextual_tasks/active_task_context_provider_impl_unittest.cc
+index 762b317c4d3a4358ba9b12390e2df5765eebf5ff..707a871188a87e47ec73a42b0f4be7b3b21226dc 100644
+--- a/chrome/browser/contextual_tasks/active_task_context_provider_impl_unittest.cc
++++ b/chrome/browser/contextual_tasks/active_task_context_provider_impl_unittest.cc
+@@ -533,6 +533,61 @@ TEST_F(ActiveTaskContextProviderImplTest, LocalTabUnderlines) {
+   provider_->ClearAllLocalTabUnderlines();
+ }
+ 
++TEST_F(ActiveTaskContextProviderImplTest,
++       AddLocalTabUnderlineIgnoresInvalidDetachedAndCrossWindowTabs) {
++  // `AddLocalTabUnderline()` is a no-op for a null source, so pass a live
++  // source `WebContents` to exercise the tab checks.
++  tabs::TabInterface* own_tab = CreateMockTab();
++  content::WebContents* const source_contents = own_tab->GetContents();
++
++  MockBrowserWindowInterface other_window;
++  std::unique_ptr<content::WebContents> cross_window_contents =
++      content::WebContentsTester::CreateTestWebContents(profile_.get(),
++                                                        nullptr);
++  tabs::MockTabInterface cross_window_tab;
++  ON_CALL(cross_window_tab, GetContents())
++      .WillByDefault(Return(cross_window_contents.get()));
++  ON_CALL(cross_window_tab, GetBrowserWindowInterface())
++      .WillByDefault(Return(&other_window));
++
++  std::unique_ptr<content::WebContents> detached_contents =
++      content::WebContentsTester::CreateTestWebContents(profile_.get(),
++                                                        nullptr);
++  tabs::MockTabInterface detached_tab;
++  ON_CALL(detached_tab, GetContents())
++      .WillByDefault(Return(detached_contents.get()));
++  ON_CALL(detached_tab, GetBrowserWindowInterface())
++      .WillByDefault(Return(nullptr));
++
++  int32_t closed_handle_id = tabs::TabHandle::NullValue;
++  {
++    tabs::MockTabInterface closed_tab;
++    closed_handle_id = closed_tab.GetHandle().raw_value();
++  }
++
++  EXPECT_CALL(observer_, OnContextTabsChanged(_)).Times(0);
++  provider_->AddLocalTabUnderline(tabs::TabHandle::Null(), source_contents);
++  provider_->AddLocalTabUnderline(tabs::TabHandle(closed_handle_id),
++                                  source_contents);
++  provider_->AddLocalTabUnderline(cross_window_tab.GetHandle(),
++                                  source_contents);
++  provider_->AddLocalTabUnderline(detached_tab.GetHandle(), source_contents);
++
++  // Navigating rejected tabs must not fire navigation-observer updates on
++  // `provider_`.
++  content::WebContentsTester::For(cross_window_contents.get())
++      ->NavigateAndCommit(GURL("https://example.com/cross"));
++  content::WebContentsTester::For(detached_contents.get())
++      ->NavigateAndCommit(GURL("https://example.com/detached"));
++  testing::Mock::VerifyAndClearExpectations(&observer_);
++
++  // Positive control: a same-window tab is underlined without leaking any of
++  // the rejected handles into the active underline set.
++  std::set<tabs::TabHandle> expected_tabs = {own_tab->GetHandle()};
++  EXPECT_CALL(observer_, OnContextTabsChanged(expected_tabs)).Times(1);
++  provider_->AddLocalTabUnderline(own_tab->GetHandle(), source_contents);
++}
++
+ TEST_F(ActiveTaskContextProviderImplTest,
+        PrimaryPageChangedClearsLocalUnderlines) {
+   base::test::ScopedFeatureList scoped_feature_list;
+diff --git a/chrome/browser/contextual_tasks/contextual_tasks_extension_handler.cc b/chrome/browser/contextual_tasks/contextual_tasks_extension_handler.cc
+index 52eff60d457d9ff36baa95fefa6d1e96cf8eae32..a8fecf96df000d46ea580978154a5f70d1b29da9 100644
+--- a/chrome/browser/contextual_tasks/contextual_tasks_extension_handler.cc
++++ b/chrome/browser/contextual_tasks/contextual_tasks_extension_handler.cc
+@@ -645,7 +645,7 @@ void ContextualTasksExtensionHandler::AddTabContext(
+ 
+   const bool should_attach_tab = tab_contents && session_id.is_valid();
+   auto result = contextual_tasks::CaptureAndUploadTabContext(
+-      tab_id, session_handle,
++      tab_id, profile, session_handle,
+       /*on_context_uploaded=*/
+       base::BindRepeating(
+           [](base::WeakPtr<contextual_tasks::ContextualTasksWebContentsUserData>
+diff --git a/chrome/browser/contextual_tasks/contextual_tasks_side_panel_coordinator.cc b/chrome/browser/contextual_tasks/contextual_tasks_side_panel_coordinator.cc
+index aa70d45036b9092d051ccfcade0ae60e9ac08a33..30a5e885435477c0baf8b0d46554a6ab8f381ef1 100644
+--- a/chrome/browser/contextual_tasks/contextual_tasks_side_panel_coordinator.cc
++++ b/chrome/browser/contextual_tasks/contextual_tasks_side_panel_coordinator.cc
+@@ -3254,9 +3254,9 @@ void ContextualTasksSidePanelCoordinator::AttachTabsToTask(
+           weak_ptr_factory_.GetWeakPtr(),
+           panel_contents ? panel_contents->GetWeakPtr() : nullptr);
+ 
+-      auto result = CaptureAndUploadTabContext(tab_handle_id, session_handle,
+-                                               std::move(on_context_uploaded),
+-                                               browser_window_, user_data);
++      auto result = CaptureAndUploadTabContext(
++          tab_handle_id, browser_window_->GetProfile(), session_handle,
++          std::move(on_context_uploaded), browser_window_, user_data);
+       base::UnguessableToken token =
+           result.has_value() ? *result : session_handle->CreateContextToken();
+       if (!result.has_value() && active_task_context_provider_) {
+diff --git a/chrome/browser/contextual_tasks/contextual_tasks_utils.cc b/chrome/browser/contextual_tasks/contextual_tasks_utils.cc
+index ead538bb3c56a6166a6feaa9b97dcc0bf05ab961..09c15caf51af38a1f003afe36945433e2c7dfd60 100644
+--- a/chrome/browser/contextual_tasks/contextual_tasks_utils.cc
++++ b/chrome/browser/contextual_tasks/contextual_tasks_utils.cc
+@@ -474,20 +474,26 @@ tabs::TabInterface* GetTabForProfile(int32_t tab_id,
+ 
+ #if !BUILDFLAG(IS_ANDROID)
+ void RemoveTabUnderline(int32_t tab_id,
++                        const Profile* expected_profile,
+                         BrowserWindowInterface* browser_window_interface,
+                         content::WebContents* source_web_contents) {
+-  if (base::FeatureList::IsEnabled(omnibox::kContextManagementInComposebox) ||
+-      IsContextualTasksSidePanelRearchitectureEnabled()) {
+-    const tabs::TabHandle handle = tabs::TabHandle(tab_id);
+-    tabs::TabInterface* const tab = handle.Get();
+-    auto* browser_window =
+-        browser_window_interface
+-            ? browser_window_interface
+-            : (tab ? tab->GetBrowserWindowInterface() : nullptr);
+-    if (browser_window) {
+-      if (auto* provider = ActiveTaskContextProvider::From(browser_window)) {
+-        provider->RemoveLocalTabUnderline(handle, source_web_contents);
+-      }
++  if (!expected_profile ||
++      (!base::FeatureList::IsEnabled(omnibox::kContextManagementInComposebox) &&
++       !IsContextualTasksSidePanelRearchitectureEnabled())) {
++    return;
++  }
++  const tabs::TabHandle handle = tabs::TabHandle(tab_id);
++  tabs::TabInterface* const tab = handle.Get();
++  if (tab && tab->GetProfile() != expected_profile) {
++    return;
++  }
++  auto* browser_window =
++      browser_window_interface
++          ? browser_window_interface
++          : (tab ? tab->GetBrowserWindowInterface() : nullptr);
++  if (browser_window && browser_window->GetProfile() == expected_profile) {
++    if (auto* provider = ActiveTaskContextProvider::From(browser_window)) {
++      provider->RemoveLocalTabUnderline(handle, source_web_contents);
+     }
+   }
+ }
+@@ -496,6 +502,7 @@ base::expected<base::UnguessableToken,
+                contextual_search::ContextUploadErrorType>
+ CaptureAndUploadTabContext(
+     int32_t tab_id,
++    const Profile* expected_profile,
+     contextual_search::ContextualSearchSessionHandle* session_handle,
+     base::RepeatingClosure on_context_uploaded,
+     BrowserWindowInterface* browser_window_interface,
+@@ -505,8 +512,7 @@ CaptureAndUploadTabContext(
+         contextual_search::ContextUploadErrorType::kBrowserProcessingError);
+   }
+ 
+-  const tabs::TabHandle handle = tabs::TabHandle(tab_id);
+-  tabs::TabInterface* const tab = handle.Get();
++  tabs::TabInterface* const tab = GetTabForProfile(tab_id, expected_profile);
+   if (!tab) {
+     return base::unexpected(
+         contextual_search::ContextUploadErrorType::kBrowserProcessingError);
+@@ -541,7 +547,8 @@ CaptureAndUploadTabContext(
+                                    : tab->GetBrowserWindowInterface()) {
+       if (auto* provider = ActiveTaskContextProvider::From(browser_window)) {
+         provider->AddLocalTabUnderline(
+-            handle, user_data ? &user_data->GetWebContents() : nullptr);
++            tab->GetHandle(),
++            user_data ? &user_data->GetWebContents() : nullptr);
+       }
+     }
+   }
+@@ -568,8 +575,12 @@ CaptureAndUploadTabContext(
+              base::WeakPtr<ContextualTasksWebContentsUserData> user_data,
+              base::UnguessableToken context_token) {
+             if (user_data) {
+-              RemoveTabUnderline(tab_id, user_data->GetBrowserWindowInterface(),
+-                                 &user_data->GetWebContents());
++              RemoveTabUnderline(
++                  tab_id,
++                  Profile::FromBrowserContext(
++                      user_data->GetWebContents().GetBrowserContext()),
++                  user_data->GetBrowserWindowInterface(),
++                  &user_data->GetWebContents());
+               user_data->DeleteContext(context_token);
+               user_data->NotifyExtensionFramesTabContextUpdated();
+             }
+diff --git a/chrome/browser/contextual_tasks/contextual_tasks_utils.h b/chrome/browser/contextual_tasks/contextual_tasks_utils.h
+index 3d8bc36f0e90d1d9f724f869d6fd4f5afac7c7c2..8541dbe6cbf92baf4d4a6f5915418cc7773a9c88 100644
+--- a/chrome/browser/contextual_tasks/contextual_tasks_utils.h
++++ b/chrome/browser/contextual_tasks/contextual_tasks_utils.h
+@@ -146,10 +146,12 @@ void RecordTabAddedMetric(
+ 
+ #if !BUILDFLAG(IS_ANDROID)
+ // Captures page context for the given `tab_id` and uploads it to
+-// `session_handle`. Creates a context token on `session_handle`, initiates
+-// async page context extraction via TabContextualizationController, underlines
+-// the tab strip if enabled, and on completion checks that the token is still an
+-// uploaded context token before starting the upload.
++// `session_handle` if the tab matches `expected_profile` (exact pointer
++// identity; fails closed if `expected_profile` is null). Creates a context
++// token on `session_handle`, initiates async page context extraction via
++// TabContextualizationController, underlines the tab strip if enabled, and on
++// completion checks that the token is still an uploaded context token before
++// starting the upload.
+ // If `user_data` is provided, marks the created token's upload as started
+ // before invoking `GetPageContext()` and notifies `user_data` with a terminal
+ // validation failure if `GetPageContext()` completes without page content.
+@@ -162,16 +164,21 @@ base::expected<base::UnguessableToken,
+                contextual_search::ContextUploadErrorType>
+ CaptureAndUploadTabContext(
+     int32_t tab_id,
++    const Profile* expected_profile,
+     contextual_search::ContextualSearchSessionHandle* session_handle,
+     base::RepeatingClosure on_context_uploaded = base::DoNothing(),
+     BrowserWindowInterface* browser_window_interface = nullptr,
+     ContextualTasksWebContentsUserData* user_data = nullptr);
+ 
+ // Removes the local tab underline for `tab_id` if context management is
+-// enabled. When `source_web_contents` belongs to the Contextual Tasks side
+-// panel, only that panel's local underline for `tab_id` is removed.
++// enabled, `expected_profile` is non-null, and any resolved live tab matches
++// `expected_profile` (closed tab handles still clear stale underlines on
++// `browser_window_interface`). When `source_web_contents` belongs to the
++// Contextual Tasks side panel, only that panel's local underline for `tab_id`
++// is removed.
+ void RemoveTabUnderline(
+     int32_t tab_id,
++    const Profile* expected_profile,
+     BrowserWindowInterface* browser_window_interface = nullptr,
+     content::WebContents* source_web_contents = nullptr);
+ #endif
+diff --git a/chrome/browser/contextual_tasks/contextual_tasks_utils_unittest.cc b/chrome/browser/contextual_tasks/contextual_tasks_utils_unittest.cc
+index c36c44952e1eb6fed689def194ebc1849faa126a..59564bc43f15448b7dbf098f1b1e1517e621ee37 100644
+--- a/chrome/browser/contextual_tasks/contextual_tasks_utils_unittest.cc
++++ b/chrome/browser/contextual_tasks/contextual_tasks_utils_unittest.cc
+@@ -60,8 +60,11 @@
+ #include "ui/gfx/image/image_skia_operations.h"
+ 
+ #if !BUILDFLAG(IS_ANDROID)
++#include "chrome/browser/contextual_tasks/active_task_context_provider.h"
+ #include "chrome/browser/themes/theme_service.h"
+ #include "chrome/browser/themes/theme_service_factory.h"
++#include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
++#include "ui/base/unowned_user_data/unowned_user_data_host.h"
+ #endif
+ 
+ namespace contextual_tasks {
+@@ -703,13 +706,146 @@ TEST_F(ContextualTasksUtilsTest,
+ }
+ 
+ #if !BUILDFLAG(IS_ANDROID)
+-TEST_F(ContextualTasksUtilsTest, RemoveTabUnderline_ClosedTabDoesNotCrash) {
++class MockActiveTaskContextProvider : public ActiveTaskContextProvider {
++ public:
++  MOCK_METHOD(void, AddObserver, (Observer*), (override));
++  MOCK_METHOD(void, RemoveObserver, (Observer*), (override));
++  MOCK_METHOD(void, RefreshContext, (), (override));
++  MOCK_METHOD(void,
++              SetContextualTasksPanelController,
++              (ContextualTasksPanelController*),
++              (override));
++  MOCK_METHOD(void,
++              AddLocalTabUnderline,
++              (tabs::TabHandle, content::WebContents*),
++              (override));
++  MOCK_METHOD(void,
++              RemoveLocalTabUnderline,
++              (tabs::TabHandle, content::WebContents*),
++              (override));
++  MOCK_METHOD(void, ClearAllLocalTabUnderlines, (), (override));
++};
++
++TEST_F(ContextualTasksUtilsTest,
++       RemoveTabUnderline_EnforcesExpectedProfileAndAllowsSameOrClosedTab) {
+   base::test::ScopedFeatureList feature_list;
+   feature_list.InitAndEnableFeature(omnibox::kContextManagementInComposebox);
+-  // Passing an unmapped/closed tab ID and browser window interface should
+-  // safely resolve without crashing.
+-  RemoveTabUnderline(999999, browser_window_.get());
+-  RemoveTabUnderline(999999, nullptr);
++
++  ui::UnownedUserDataHost own_host;
++  ON_CALL(*browser_window_, GetUnownedUserDataHost())
++      .WillByDefault(testing::ReturnRef(own_host));
++  testing::NiceMock<MockActiveTaskContextProvider> own_provider;
++  ui::ScopedUnownedUserData<ActiveTaskContextProvider> own_reg(own_host,
++                                                               own_provider);
++
++  TestingProfile other_profile;
++  ui::UnownedUserDataHost other_host;
++  testing::NiceMock<MockBrowserWindowInterface> other_window;
++  ON_CALL(other_window, GetProfile())
++      .WillByDefault(testing::Return(&other_profile));
++  ON_CALL(other_window, GetUnownedUserDataHost())
++      .WillByDefault(testing::ReturnRef(other_host));
++  testing::NiceMock<MockActiveTaskContextProvider> other_provider;
++  ui::ScopedUnownedUserData<ActiveTaskContextProvider> other_reg(
++      other_host, other_provider);
++
++  tabs::MockTabInterface same_tab;
++  ON_CALL(same_tab, GetProfile())
++      .WillByDefault(testing::Return(profile_.get()));
++  ON_CALL(same_tab, GetBrowserWindowInterface())
++      .WillByDefault(testing::Return(browser_window_.get()));
++
++  tabs::MockTabInterface cross_tab;
++  ON_CALL(cross_tab, GetProfile())
++      .WillByDefault(testing::Return(&other_profile));
++  ON_CALL(cross_tab, GetBrowserWindowInterface())
++      .WillByDefault(testing::Return(&other_window));
++
++  Profile* otr_profile = profile_->GetPrimaryOTRProfile(true);
++  tabs::MockTabInterface otr_tab;
++  ON_CALL(otr_tab, GetProfile()).WillByDefault(testing::Return(otr_profile));
++  ON_CALL(otr_tab, GetBrowserWindowInterface())
++      .WillByDefault(testing::Return(&other_window));
++
++  int32_t closed_id = 0;
++  {
++    tabs::MockTabInterface transient_tab;
++    closed_id = transient_tab.GetHandle().raw_value();
++  }
++
++  // Null expected_profile, cross-profile tab, and OTR tab never remove any
++  // underline on either window (even when browser_window_interface is null).
++  EXPECT_CALL(own_provider, RemoveLocalTabUnderline(testing::_, testing::_))
++      .Times(0);
++  EXPECT_CALL(other_provider, RemoveLocalTabUnderline(testing::_, testing::_))
++      .Times(0);
++  RemoveTabUnderline(same_tab.GetHandle().raw_value(), nullptr,
++                     browser_window_.get());
++  RemoveTabUnderline(closed_id, nullptr, browser_window_.get());
++  RemoveTabUnderline(cross_tab.GetHandle().raw_value(), profile_.get(),
++                     browser_window_.get());
++  RemoveTabUnderline(cross_tab.GetHandle().raw_value(), profile_.get(),
++                     nullptr);
++  RemoveTabUnderline(otr_tab.GetHandle().raw_value(), profile_.get(), nullptr);
++  // Reverse direction: OTR expected_profile must reject a regular-profile tab.
++  RemoveTabUnderline(same_tab.GetHandle().raw_value(), otr_profile,
++                     browser_window_.get());
++  RemoveTabUnderline(same_tab.GetHandle().raw_value(), otr_profile, nullptr);
++  // Foreign browser window whose profile does not match expected_profile must
++  // never have underlines removed, even for a closed handle or same-profile
++  // tab.
++  RemoveTabUnderline(closed_id, profile_.get(), &other_window);
++  RemoveTabUnderline(same_tab.GetHandle().raw_value(), profile_.get(),
++                     &other_window);
++  testing::Mock::VerifyAndClearExpectations(&own_provider);
++  testing::Mock::VerifyAndClearExpectations(&other_provider);
++
++  // Same-profile live tab (both explicit and tab-derived window) and closed
++  // handle on explicit own window remove underlines cleanly.
++  EXPECT_CALL(other_provider, RemoveLocalTabUnderline(testing::_, testing::_))
++      .Times(0);
++  EXPECT_CALL(own_provider,
++              RemoveLocalTabUnderline(same_tab.GetHandle(), testing::_))
++      .Times(2);
++  EXPECT_CALL(own_provider,
++              RemoveLocalTabUnderline(tabs::TabHandle(closed_id), testing::_))
++      .Times(1);
++  RemoveTabUnderline(same_tab.GetHandle().raw_value(), profile_.get(),
++                     browser_window_.get());
++  RemoveTabUnderline(same_tab.GetHandle().raw_value(), profile_.get(), nullptr);
++  RemoveTabUnderline(closed_id, profile_.get(), browser_window_.get());
++  RemoveTabUnderline(closed_id, profile_.get(), nullptr);
++  testing::Mock::VerifyAndClearExpectations(&own_provider);
++
++  // Feature-flag gating: both underline features disabled -> no-op; side-panel
++  // rearchitecture alone enabled -> removes underline on matching profile only.
++  {
++    base::test::ScopedFeatureList disabled_features;
++    disabled_features.InitWithFeatures(
++        {}, {omnibox::kContextManagementInComposebox,
++             kContextualTasksSidePanelRearchitecture});
++    EXPECT_CALL(own_provider, RemoveLocalTabUnderline(testing::_, testing::_))
++        .Times(0);
++    RemoveTabUnderline(same_tab.GetHandle().raw_value(), profile_.get(),
++                       browser_window_.get());
++    testing::Mock::VerifyAndClearExpectations(&own_provider);
++  }
++  {
++    base::test::ScopedFeatureList side_panel_rearch;
++    side_panel_rearch.InitWithFeatures(
++        {kContextualTasksSidePanelRearchitecture},
++        {omnibox::kContextManagementInComposebox});
++    EXPECT_CALL(other_provider, RemoveLocalTabUnderline(testing::_, testing::_))
++        .Times(0);
++    EXPECT_CALL(own_provider,
++                RemoveLocalTabUnderline(same_tab.GetHandle(), testing::_))
++        .Times(1);
++    RemoveTabUnderline(cross_tab.GetHandle().raw_value(), profile_.get(),
++                       browser_window_.get());
++    RemoveTabUnderline(same_tab.GetHandle().raw_value(), profile_.get(),
++                       browser_window_.get());
++    testing::Mock::VerifyAndClearExpectations(&own_provider);
++  }
+ }
+ #endif
+ 
+diff --git a/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.cc b/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.cc
+index 9338b6898a8835799db31fa51168b7413290deda..c9249ee039976973aefd4b6fadb1a63b89fe4d75 100644
+--- a/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.cc
++++ b/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.cc
+@@ -75,6 +75,7 @@
+ #include "components/sessions/content/session_tab_helper.h"
+ #include "components/sessions/core/session_id.h"
+ #include "components/signin/public/identity_manager/identity_manager.h"
++#include "components/tabs/public/tab_handle_factory.h"
+ #include "components/tabs/public/tab_interface.h"
+ #include "content/public/browser/page.h"
+ #include "content/public/browser/page_user_data.h"
+@@ -243,17 +244,19 @@ void RemoveAttachedTabUnderline(
+     return;
+   }
+   content::WebContents* source_web_contents = &user_data.GetWebContents();
++  const Profile* const profile = browser_window_interface->GetProfile();
+   if (std::optional<int32_t> open_tab_handle_id =
+           FindOpenTabHandleForSessionTabId(*session_tab_id,
+                                            browser_window_interface)) {
+-    contextual_tasks::RemoveTabUnderline(
+-        *open_tab_handle_id, browser_window_interface, source_web_contents);
++    contextual_tasks::RemoveTabUnderline(*open_tab_handle_id, profile,
++                                         browser_window_interface,
++                                         source_web_contents);
+     return;
+   }
+   if (std::optional<int32_t> tab_handle_id =
+           user_data.GetTabHandleForSessionTabId(*session_tab_id)) {
+     contextual_tasks::RemoveTabUnderline(
+-        *tab_handle_id, browser_window_interface, source_web_contents);
++        *tab_handle_id, profile, browser_window_interface, source_web_contents);
+   }
+ }
+ #endif
+@@ -2587,7 +2590,9 @@ void ContextualTasksWebContentsUserData::DeleteContext(
+ 
+ void ContextualTasksWebContentsUserData::DeleteTabContext(int32_t tab_id) {
+   std::optional<int32_t> session_tab_id;
+-  tabs::TabInterface* const tab = tabs::TabHandle(tab_id).Get();
++  Profile* const profile =
++      Profile::FromBrowserContext(GetWebContents().GetBrowserContext());
++  tabs::TabInterface* const tab = GetTabForProfile(tab_id, profile);
+   if (tab && tab->GetContents()) {
+     SessionID session_id =
+         sessions::SessionTabHelper::IdForTab(tab->GetContents());
+@@ -2631,10 +2636,10 @@ void ContextualTasksWebContentsUserData::DeleteTabContext(int32_t tab_id) {
+     return;
+   }
+ #if !BUILDFLAG(IS_ANDROID)
+-  contextual_tasks::RemoveTabUnderline(tab_id, GetBrowserWindowInterface(),
+-                                       &GetWebContents());
+-  RemoveAttachedTabUnderline(*session_tab_id, *this,
+-                             GetBrowserWindowInterface());
++  auto* const browser_window_interface = GetBrowserWindowInterface();
++  contextual_tasks::RemoveTabUnderline(
++      tab_id, profile, browser_window_interface, &GetWebContents());
++  RemoveAttachedTabUnderline(*session_tab_id, *this, browser_window_interface);
+ #endif
+   if (is_attached && attached_tab->url.is_valid()) {
+     dismissed_implicit_urls_.insert(attached_tab->url);
+@@ -3032,7 +3037,10 @@ void ContextualTasksWebContentsUserData::OnManualTabContextAdded(
+ 
+ std::optional<tabs::TabHandle>
+ ContextualTasksWebContentsUserData::GetAutoSuggestedTabHandle() const {
+-  return (implicit_tab_ && implicit_tab_->handle.Get())
++  const Profile* const profile = Profile::FromBrowserContext(
++      const_cast<content::WebContents&>(GetWebContents()).GetBrowserContext());
++  return (implicit_tab_ &&
++          GetTabForProfile(implicit_tab_->handle.raw_value(), profile))
+              ? std::make_optional(implicit_tab_->handle)
+              : std::nullopt;
+ }
+@@ -3220,6 +3228,16 @@ ContextualTasksWebContentsUserData::ResolveAndRecordTabHandleForSessionTabId(
+     RecordTabIdMapping(*open_tab_handle_id, session_tab_id);
+     return open_tab_handle_id;
+   }
++  const int32_t mapped_handle =
++      tabs::SessionMappedTabHandleFactory::GetInstance().GetHandleForSessionId(
++          session_tab_id);
++  const Profile* const profile =
++      Profile::FromBrowserContext(GetWebContents().GetBrowserContext());
++  if (mapped_handle != tabs::TabHandle::NullValue &&
++      GetTabForProfile(mapped_handle, profile)) {
++    RecordTabIdMapping(mapped_handle, session_tab_id);
++    return mapped_handle;
++  }
+   return std::nullopt;
+ }
+ 
+diff --git a/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.h b/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.h
+index 43b629d0519cde3dc4f56abadd53d9982a827b9f..b1f8e2b774256927aaf4022bffb228f43699c09f 100644
+--- a/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.h
++++ b/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.h
+@@ -354,6 +354,12 @@ class ContextualTasksWebContentsUserData
+   // Unblocks `url` and clears `implicit_tab_` when manually attaching a tab.
+   void OnManualTabContextAdded(const GURL& url, SessionID tab_session_id);
+   std::optional<tabs::TabHandle> GetAutoSuggestedTabHandle() const;
++  void SetAutoSuggestedTabForTesting(tabs::TabHandle handle) {
++    implicit_tab_ = ImplicitTab{
++        .token = base::UnguessableToken::Create(),
++        .handle = handle,
++    };
++  }
+   void RemoveImplicitTabContext();
+   // Clears any pending microphone grant or audio capture submit authorization.
+   void ResetAudioCapture();
+@@ -402,9 +408,10 @@ class ContextualTasksWebContentsUserData
+   std::optional<int32_t> GetTabHandleForSessionTabId(
+       int32_t session_tab_id) const;
+   // Resolves `session_tab_id` to its `TabHandle` ID by checking existing tab ID
+-  // mappings and scanning open tabs in the browser window (recording the
+-  // mapping if a matching open tab is found). Returns `std::nullopt` if no
+-  // matching tab handle exists.
++  // mappings, scanning open tabs in the browser window, and falling back to
++  // `SessionMappedTabHandleFactory` for live tabs in the same `Profile`
++  // (recording the mapping when found). Returns `std::nullopt` if no matching
++  // tab handle exists.
+   std::optional<int32_t> ResolveAndRecordTabHandleForSessionTabId(
+       int32_t session_tab_id);
+   const base::flat_map<int32_t, int32_t>& tab_handle_to_session_id() const {
+diff --git a/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data_unittest.cc b/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data_unittest.cc
+index 33c08418b8b03c051f12464558017f75149deb90..e79ec993d4a6f85fe428789884c9376325300e58 100644
+--- a/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data_unittest.cc
++++ b/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data_unittest.cc
+@@ -57,6 +57,7 @@
+ #include "components/lens/lens_features.h"
+ #include "components/lens/lens_overlay_mime_type.h"
+ #include "components/omnibox/browser/mock_aim_eligibility_service.h"
++#include "components/omnibox/common/composebox_features.h"
+ #include "components/omnibox/common/omnibox_features.h"
+ #include "components/permissions/permission_request_manager.h"
+ #include "components/permissions/request_type.h"
+@@ -3526,11 +3527,11 @@ TEST_F(ContextualTasksWebContentsUserDataTest,
+         }
+       }));
+ 
+-  // 1. Synchronous null `GetPageContext` result does not leave a pending upload
++  // Synchronous null `GetPageContext` result does not leave a pending upload
+   // token blocking submission.
+   auto sync_result = CaptureAndUploadTabContext(
+-      mock_tab.GetHandle().raw_value(), mock_handle, base::DoNothing(),
+-      /*browser_window_interface=*/nullptr, user_data);
++      mock_tab.GetHandle().raw_value(), profile_.get(), mock_handle,
++      base::DoNothing(), /*browser_window_interface=*/nullptr, user_data);
+   ASSERT_TRUE(sync_result.has_value());
+   user_data->RecordTabIdMapping(mock_tab.GetHandle().raw_value(),
+                                 session_id.id());
+@@ -3542,14 +3543,14 @@ TEST_F(ContextualTasksWebContentsUserDataTest,
+   user_data->HandleOnSubmitQueryRequest("sync null query");
+   ASSERT_EQ(submit_responses.size(), 1u);
+ 
+-  // 2. Asynchronous null `GetPageContext` result holds submission while in
+-  // flight and unblocks submission as soon as `GetPageContext` finishes null.
++  // Asynchronous null `GetPageContext` result holds submission while in flight
++  // and unblocks submission as soon as `GetPageContext` finishes null.
+   submit_responses.clear();
+   hold_callback = true;
+ 
+   auto async_result = CaptureAndUploadTabContext(
+-      mock_tab.GetHandle().raw_value(), mock_handle, base::DoNothing(),
+-      /*browser_window_interface=*/nullptr, user_data);
++      mock_tab.GetHandle().raw_value(), profile_.get(), mock_handle,
++      base::DoNothing(), /*browser_window_interface=*/nullptr, user_data);
+   ASSERT_TRUE(async_result.has_value());
+   ASSERT_TRUE(held_callback);
+   mock_handle->AttachTabPendingUpload(*async_result, session_id.id(), tab_url,
+@@ -3638,6 +3639,8 @@ TEST_F(ContextualTasksWebContentsUserDataTest,
+        HandleOnSubmitQueryRequest_FullTabRecordsPageContextIneligibleMetric) {
+   ui::UnownedUserDataHost unowned_user_data_host;
+   testing::NiceMock<MockBrowserWindowInterface> mock_browser_window;
++  ON_CALL(mock_browser_window, GetProfile())
++      .WillByDefault(testing::Return(profile_.get()));
+   ON_CALL(mock_browser_window, GetUnownedUserDataHost())
+       .WillByDefault(testing::ReturnRef(unowned_user_data_host));
+ 
+@@ -3960,6 +3963,8 @@ TEST_F(
+ 
+   ui::UnownedUserDataHost unowned_user_data_host;
+   testing::NiceMock<MockBrowserWindowInterface> mock_browser_window;
++  ON_CALL(mock_browser_window, GetProfile())
++      .WillByDefault(testing::Return(profile_.get()));
+   ON_CALL(mock_browser_window, GetUnownedUserDataHost())
+       .WillByDefault(testing::ReturnRef(unowned_user_data_host));
+   testing::NiceMock<MockTabListInterface> mock_tab_list;
+@@ -4154,6 +4159,8 @@ TEST_F(
+     HandleOnSubmitQueryRequest_UntaskedZeroStateOnlyUploadsAutoSuggestedTabs) {
+   ui::UnownedUserDataHost unowned_user_data_host;
+   testing::NiceMock<MockBrowserWindowInterface> mock_browser_window;
++  ON_CALL(mock_browser_window, GetProfile())
++      .WillByDefault(testing::Return(profile_.get()));
+   ON_CALL(mock_browser_window, GetUnownedUserDataHost())
+       .WillByDefault(testing::ReturnRef(unowned_user_data_host));
+   testing::NiceMock<MockTabListInterface> mock_tab_list;
+@@ -4535,6 +4542,359 @@ TEST_F(
+   user_data->SetSearchMessageDispatcherForTesting(base::NullCallback());
+   webui::SetBrowserWindowInterface(web_contents_, nullptr);
+ }
++
++TEST_F(ContextualTasksWebContentsUserDataTest,
++       CaptureAndUploadTabContext_RejectsCrossProfileAndNullProfile) {
++  base::test::ScopedFeatureList feature_list;
++  feature_list.InitAndEnableFeature(omnibox::kContextManagementInComposebox);
++
++  TestingProfile other_profile;
++  std::unique_ptr<content::WebContents> cross_contents =
++      content::WebContentsTester::CreateTestWebContents(&other_profile,
++                                                        nullptr);
++  sessions::SessionTabHelper::CreateForWebContents(cross_contents.get(),
++                                                   base::NullCallback());
++  content::WebContentsTester::For(cross_contents.get())
++      ->NavigateAndCommit(GURL("https://example.com/cross"));
++
++  ui::UnownedUserDataHost own_host;
++  testing::NiceMock<MockBrowserWindowInterface> own_window;
++  ON_CALL(own_window, GetProfile())
++      .WillByDefault(testing::Return(profile_.get()));
++  ON_CALL(own_window, GetUnownedUserDataHost())
++      .WillByDefault(testing::ReturnRef(own_host));
++  testing::NiceMock<MockActiveTaskContextProvider> own_provider;
++  ui::ScopedUnownedUserData<ActiveTaskContextProvider> own_reg(own_host,
++                                                               own_provider);
++
++  tabs::MockTabInterface same_tab;
++  content::WebContents* same_contents =
++      web_contents_factory_->CreateWebContents(profile_.get());
++  ON_CALL(same_tab, GetContents())
++      .WillByDefault(testing::Return(same_contents));
++  ON_CALL(same_tab, GetProfile())
++      .WillByDefault(testing::Return(profile_.get()));
++  ON_CALL(same_tab, GetBrowserWindowInterface())
++      .WillByDefault(testing::Return(&own_window));
++
++  tabs::MockTabInterface cross_tab;
++  ON_CALL(cross_tab, GetContents())
++      .WillByDefault(testing::Return(cross_contents.get()));
++  ON_CALL(cross_tab, GetProfile())
++      .WillByDefault(testing::Return(&other_profile));
++
++  Profile* otr_profile = profile_->GetPrimaryOTRProfile(true);
++  tabs::MockTabInterface otr_tab;
++  ON_CALL(otr_tab, GetContents()).WillByDefault(testing::Return(same_contents));
++  ON_CALL(otr_tab, GetProfile()).WillByDefault(testing::Return(otr_profile));
++
++  bool get_page_context_called = false;
++  auto fail_on_capture = base::BindLambdaForTesting(
++      [&](lens::TabContextualizationController::GetPageContextCallback cb) {
++        get_page_context_called = true;
++        std::move(cb).Run(nullptr);
++      });
++  StubTabContextualizationController same_ctrl(&same_tab, fail_on_capture);
++  StubTabContextualizationController cross_ctrl(&cross_tab, fail_on_capture);
++  StubTabContextualizationController otr_ctrl(&otr_tab, fail_on_capture);
++
++  tabs::MockTabInterface no_controller_tab;
++  ON_CALL(no_controller_tab, GetContents())
++      .WillByDefault(testing::Return(same_contents));
++  ON_CALL(no_controller_tab, GetProfile())
++      .WillByDefault(testing::Return(profile_.get()));
++  ON_CALL(no_controller_tab, GetBrowserWindowInterface())
++      .WillByDefault(testing::Return(&own_window));
++
++  testing::NiceMock<contextual_search::MockContextualSearchSessionHandle>
++      mock_handle;
++  EXPECT_CALL(mock_handle, CreateContextToken()).Times(0);
++  EXPECT_CALL(own_provider, AddLocalTabUnderline(testing::_, testing::_))
++      .Times(0);
++
++  auto* user_data =
++      ContextualTasksWebContentsUserData::GetOrCreateForWebContents(
++          web_contents_);
++  ASSERT_NE(user_data, nullptr);
++
++  // Cross-profile, OTR, missing controller, closed/invalid handle, and null
++  // expected_profile all fail closed without extracting context, creating
++  // tokens, or underlining.
++  for (const auto& [tab_id, expected_profile] :
++       {std::pair{cross_tab.GetHandle().raw_value(),
++                  static_cast<const Profile*>(profile_.get())},
++        std::pair{otr_tab.GetHandle().raw_value(),
++                  static_cast<const Profile*>(profile_.get())},
++        std::pair{same_tab.GetHandle().raw_value(),
++                  static_cast<const Profile*>(otr_profile)},
++        std::pair{no_controller_tab.GetHandle().raw_value(),
++                  static_cast<const Profile*>(profile_.get())},
++        std::pair{same_tab.GetHandle().raw_value(),
++                  static_cast<const Profile*>(nullptr)},
++        std::pair{tabs::TabHandle::NullValue,
++                  static_cast<const Profile*>(profile_.get())}}) {
++    auto res =
++        CaptureAndUploadTabContext(tab_id, expected_profile, &mock_handle,
++                                   base::DoNothing(), &own_window, user_data);
++    ASSERT_FALSE(res.has_value());
++    EXPECT_EQ(
++        res.error(),
++        contextual_search::ContextUploadErrorType::kBrowserProcessingError);
++  }
++  EXPECT_FALSE(get_page_context_called);
++}
++
++TEST_F(ContextualTasksWebContentsUserDataTest,
++       DeleteTabContext_RejectsCrossProfileAndHandlesDetachedWindowSafely) {
++  base::test::ScopedFeatureList feature_list;
++  feature_list.InitAndEnableFeature(omnibox::kContextManagementInComposebox);
++
++  ui::UnownedUserDataHost own_host;
++  testing::NiceMock<MockBrowserWindowInterface> own_window;
++  ON_CALL(own_window, GetProfile())
++      .WillByDefault(testing::Return(profile_.get()));
++  ON_CALL(own_window, GetUnownedUserDataHost())
++      .WillByDefault(testing::ReturnRef(own_host));
++  testing::NiceMock<MockTabListInterface> own_tab_list;
++  ui::ScopedUnownedUserData<TabListInterface> own_tab_list_reg(own_host,
++                                                               own_tab_list);
++  testing::NiceMock<MockActiveTaskContextProvider> own_provider;
++  ui::ScopedUnownedUserData<ActiveTaskContextProvider> own_provider_reg(
++      own_host, own_provider);
++
++  TestingProfile other_profile;
++  ui::UnownedUserDataHost other_host;
++  testing::NiceMock<MockBrowserWindowInterface> other_window;
++  ON_CALL(other_window, GetProfile())
++      .WillByDefault(testing::Return(&other_profile));
++  ON_CALL(other_window, GetUnownedUserDataHost())
++      .WillByDefault(testing::ReturnRef(other_host));
++  testing::NiceMock<MockActiveTaskContextProvider> other_provider;
++  ui::ScopedUnownedUserData<ActiveTaskContextProvider> other_provider_reg(
++      other_host, other_provider);
++
++  content::WebContents* same_contents =
++      web_contents_factory_->CreateWebContents(profile_.get());
++  sessions::SessionTabHelper::CreateForWebContents(same_contents,
++                                                   base::NullCallback());
++  const GURL same_url("https://example.com/same");
++  content::WebContentsTester::For(same_contents)->NavigateAndCommit(same_url);
++  const SessionID same_session_id =
++      sessions::SessionTabHelper::IdForTab(same_contents);
++
++  tabs::MockTabInterface same_tab;
++  ON_CALL(same_tab, GetContents())
++      .WillByDefault(testing::Return(same_contents));
++  ON_CALL(same_tab, GetProfile())
++      .WillByDefault(testing::Return(profile_.get()));
++  ON_CALL(same_tab, GetBrowserWindowInterface())
++      .WillByDefault(testing::Return(&own_window));
++  std::vector<tabs::TabInterface*> own_tabs = {&same_tab};
++  ON_CALL(own_tab_list, GetAllTabs())
++      .WillByDefault(testing::ReturnPointee(&own_tabs));
++
++  std::unique_ptr<content::WebContents> cross_contents =
++      content::WebContentsTester::CreateTestWebContents(&other_profile,
++                                                        nullptr);
++  sessions::SessionTabHelper::CreateForWebContents(cross_contents.get(),
++                                                   base::NullCallback());
++  const GURL cross_url("https://example.com/secret");
++  content::WebContentsTester::For(cross_contents.get())
++      ->NavigateAndCommit(cross_url);
++  const SessionID cross_session_id =
++      sessions::SessionTabHelper::IdForTab(cross_contents.get());
++
++  tabs::MockTabInterface cross_tab;
++  ON_CALL(cross_tab, GetContents())
++      .WillByDefault(testing::Return(cross_contents.get()));
++  ON_CALL(cross_tab, GetProfile())
++      .WillByDefault(testing::Return(&other_profile));
++  ON_CALL(cross_tab, GetBrowserWindowInterface())
++      .WillByDefault(testing::Return(&other_window));
++
++  Profile* otr_profile = profile_->GetPrimaryOTRProfile(true);
++  std::unique_ptr<content::WebContents> otr_contents =
++      content::WebContentsTester::CreateTestWebContents(otr_profile, nullptr);
++  sessions::SessionTabHelper::CreateForWebContents(otr_contents.get(),
++                                                   base::NullCallback());
++  const GURL otr_url("https://example.com/otr-secret");
++  content::WebContentsTester::For(otr_contents.get())
++      ->NavigateAndCommit(otr_url);
++  tabs::MockTabInterface otr_tab;
++  ON_CALL(otr_tab, GetContents())
++      .WillByDefault(testing::Return(otr_contents.get()));
++  ON_CALL(otr_tab, GetProfile()).WillByDefault(testing::Return(otr_profile));
++  ON_CALL(otr_tab, GetBrowserWindowInterface())
++      .WillByDefault(testing::Return(&other_window));
++
++  auto session_handle = std::make_unique<testing::NiceMock<
++      contextual_search::MockContextualSearchSessionHandle>>();
++  auto* mock_handle = session_handle.get();
++  const base::UnguessableToken attached_token =
++      base::UnguessableToken::Create();
++  mock_handle->GetUploadedContextTokensForTesting().push_back(attached_token);
++  mock_handle->AttachTabPendingUpload(attached_token, same_session_id.id(),
++                                      same_url, "Same Tab");
++
++  ContextualSearchWebContentsHelper::GetOrCreateForWebContents(web_contents_)
++      ->SetTaskSession(std::nullopt, std::move(session_handle),
++                       /*input_state_model=*/nullptr);
++  webui::SetBrowserWindowInterface(web_contents_, &own_window);
++
++  auto* user_data =
++      ContextualTasksWebContentsUserData::GetOrCreateForWebContents(
++          web_contents_);
++  ASSERT_NE(user_data, nullptr);
++
++  // Unmapped cross-profile and OTR handles leave session context and both
++  // windows' underlines untouched.
++  EXPECT_CALL(own_provider, RemoveLocalTabUnderline(testing::_, testing::_))
++      .Times(0);
++  EXPECT_CALL(other_provider, RemoveLocalTabUnderline(testing::_, testing::_))
++      .Times(0);
++  user_data->DeleteTabContext(cross_tab.GetHandle().raw_value());
++  user_data->DeleteTabContext(otr_tab.GetHandle().raw_value());
++  ASSERT_EQ(mock_handle->GetTabContextState().attached.size(), 1u);
++
++  // Keep `own_window` attached with an empty open-tab list (`same_tab` closed)
++  // and record a collided handle->SessionID entry whose handle now resolves to
++  // live `cross_tab`. Both `DeleteTabContext` (via `RemoveAttachedTabUnderline`
++  // recorded-handle fallback and `GetTabForProfile` URL lookup) and
++  // `DeleteContext(token)` must never remove underlines on either window or
++  // deselect `cross_url`.
++  own_tabs.clear();
++  user_data->RecordTabIdMapping(cross_tab.GetHandle().raw_value(),
++                                same_session_id.id());
++  EXPECT_CALL(own_provider, RemoveLocalTabUnderline(testing::_, testing::_))
++      .Times(0);
++  EXPECT_CALL(other_provider, RemoveLocalTabUnderline(testing::_, testing::_))
++      .Times(0);
++  user_data->DeleteTabContext(cross_tab.GetHandle().raw_value());
++  EXPECT_TRUE(mock_handle->GetTabContextState().attached.empty());
++  EXPECT_FALSE(mock_handle->IsTabDeselected(cross_session_id, cross_url, ""));
++
++  const base::UnguessableToken token_collided =
++      base::UnguessableToken::Create();
++  mock_handle->GetUploadedContextTokensForTesting().push_back(token_collided);
++  mock_handle->AttachTabPendingUpload(token_collided, same_session_id.id(),
++                                      same_url, "Same Tab");
++  user_data->DeleteContext(token_collided);
++  EXPECT_TRUE(mock_handle->GetTabContextState().attached.empty());
++  EXPECT_FALSE(mock_handle->IsTabDeselected(cross_session_id, cross_url, ""));
++  testing::Mock::VerifyAndClearExpectations(&own_provider);
++  testing::Mock::VerifyAndClearExpectations(&other_provider);
++
++  // Detached panel (`GetBrowserWindowInterface() == nullptr`) also stays safe.
++  webui::SetBrowserWindowInterface(web_contents_, nullptr);
++  const base::UnguessableToken token_detached =
++      base::UnguessableToken::Create();
++  mock_handle->GetUploadedContextTokensForTesting().push_back(token_detached);
++  mock_handle->AttachTabPendingUpload(token_detached, same_session_id.id(),
++                                      same_url, "Same Tab");
++  EXPECT_CALL(other_provider, RemoveLocalTabUnderline(testing::_, testing::_))
++      .Times(0);
++  user_data->DeleteTabContext(cross_tab.GetHandle().raw_value());
++  EXPECT_TRUE(mock_handle->GetTabContextState().attached.empty());
++
++  // Re-attach `same_tab` on `own_window` and verify same-profile
++  // `DeleteTabContext` clears the local underline and removes the attached tab.
++  own_tabs = {&same_tab};
++  webui::SetBrowserWindowInterface(web_contents_, &own_window);
++  user_data->RecordTabIdMapping(same_tab.GetHandle().raw_value(),
++                                same_session_id.id());
++  const base::UnguessableToken token2 = base::UnguessableToken::Create();
++  mock_handle->GetUploadedContextTokensForTesting().push_back(token2);
++  mock_handle->AttachTabPendingUpload(token2, same_session_id.id(), same_url,
++                                      "Same Tab");
++  EXPECT_CALL(other_provider, RemoveLocalTabUnderline(testing::_, testing::_))
++      .Times(0);
++  EXPECT_CALL(own_provider,
++              RemoveLocalTabUnderline(same_tab.GetHandle(), testing::_))
++      .Times(testing::AtLeast(1));
++  user_data->DeleteTabContext(same_tab.GetHandle().raw_value());
++  EXPECT_TRUE(mock_handle->GetTabContextState().attached.empty());
++
++  // Reverse direction: an OTR-hosted `ContextualTasksWebContentsUserData` must
++  // reject deleting a regular-profile tab.
++  auto otr_session = std::make_unique<testing::NiceMock<
++      contextual_search::MockContextualSearchSessionHandle>>();
++  auto* otr_mock_handle = otr_session.get();
++  const base::UnguessableToken otr_token = base::UnguessableToken::Create();
++  const SessionID otr_session_id =
++      sessions::SessionTabHelper::IdForTab(otr_contents.get());
++  otr_mock_handle->GetUploadedContextTokensForTesting().push_back(otr_token);
++  otr_mock_handle->AttachTabPendingUpload(otr_token, otr_session_id.id(),
++                                          otr_url, "OTR Tab");
++  std::unique_ptr<content::WebContents> otr_host_contents =
++      content::WebContentsTester::CreateTestWebContents(otr_profile, nullptr);
++  ContextualSearchWebContentsHelper::GetOrCreateForWebContents(
++      otr_host_contents.get())
++      ->SetTaskSession(std::nullopt, std::move(otr_session),
++                       /*input_state_model=*/nullptr);
++  auto* otr_user_data =
++      ContextualTasksWebContentsUserData::GetOrCreateForWebContents(
++          otr_host_contents.get());
++  EXPECT_CALL(own_provider, RemoveLocalTabUnderline(testing::_, testing::_))
++      .Times(0);
++  otr_user_data->DeleteTabContext(same_tab.GetHandle().raw_value());
++  EXPECT_EQ(otr_mock_handle->GetTabContextState().attached.size(), 1u);
++
++  webui::SetBrowserWindowInterface(web_contents_, nullptr);
++}
++
++TEST_F(ContextualTasksWebContentsUserDataTest,
++       ResolveAndRecordTabHandleForSessionTabId_ResolvesOnlyMatchingProfile) {
++  class SessionMappedMockTab : public tabs::MockTabInterface {
++   public:
++    using tabs::SupportsTabHandles::SetSessionId;
++  };
++
++  TestingProfile other_profile;
++  Profile* otr_profile = profile_->GetPrimaryOTRProfile(true);
++
++  SessionMappedMockTab other_window_same_profile_tab;
++  ON_CALL(other_window_same_profile_tab, GetProfile())
++      .WillByDefault(testing::Return(profile_.get()));
++  const SessionID same_session_id = SessionID::NewUnique();
++  other_window_same_profile_tab.SetSessionId(same_session_id.id());
++
++  SessionMappedMockTab cross_profile_tab;
++  ON_CALL(cross_profile_tab, GetProfile())
++      .WillByDefault(testing::Return(&other_profile));
++  const SessionID cross_session_id = SessionID::NewUnique();
++  cross_profile_tab.SetSessionId(cross_session_id.id());
++
++  SessionMappedMockTab otr_tab;
++  ON_CALL(otr_tab, GetProfile()).WillByDefault(testing::Return(otr_profile));
++  const SessionID otr_session_id = SessionID::NewUnique();
++  otr_tab.SetSessionId(otr_session_id.id());
++
++  auto* user_data =
++      ContextualTasksWebContentsUserData::GetOrCreateForWebContents(
++          web_contents_);
++  ASSERT_NE(user_data, nullptr);
++
++  // Live tab in another window of the same profile resolves and records its
++  // `TabHandle`.
++  EXPECT_EQ(
++      user_data->ResolveAndRecordTabHandleForSessionTabId(same_session_id.id()),
++      other_window_same_profile_tab.GetHandle().raw_value());
++  EXPECT_EQ(user_data->GetTabHandleForSessionTabId(same_session_id.id()),
++            other_window_same_profile_tab.GetHandle().raw_value());
++
++  // Cross-profile and OTR session IDs do not resolve or record a mapping.
++  EXPECT_EQ(user_data->ResolveAndRecordTabHandleForSessionTabId(
++                cross_session_id.id()),
++            std::nullopt);
++  EXPECT_EQ(
++      user_data->ResolveAndRecordTabHandleForSessionTabId(otr_session_id.id()),
++      std::nullopt);
++  EXPECT_EQ(user_data->GetTabHandleForSessionTabId(cross_session_id.id()),
++            std::nullopt);
++  EXPECT_EQ(user_data->GetTabHandleForSessionTabId(otr_session_id.id()),
++            std::nullopt);
++}
++
+ #endif
+ 
+ TEST_F(ContextualTasksWebContentsUserDataTest,
+@@ -6049,6 +6409,8 @@ TEST_F(ContextualTasksWebContentsUserDataMockTimeTest,
+       sessions::SessionTabHelper::IdForTab(tab_contents);
+ 
+   tabs::MockTabInterface mock_tab;
++  ON_CALL(mock_tab, GetProfile())
++      .WillByDefault(testing::Return(profile_.get()));
+   ON_CALL(mock_tab, GetContents()).WillByDefault(testing::Return(tab_contents));
+   ON_CALL(mock_tab, GetBrowserWindowInterface())
+       .WillByDefault(testing::Return(&mock_browser_window));
+@@ -6100,8 +6462,8 @@ TEST_F(ContextualTasksWebContentsUserDataMockTimeTest,
+   // transitions `ContextState` from `kUploading` -> `kReady`, and does not
+   // re-queue the hung tab into `QueryContextualizer` on a subsequent submit.
+   auto hung_result = CaptureAndUploadTabContext(
+-      mock_tab.GetHandle().raw_value(), mock_handle, base::DoNothing(),
+-      &mock_browser_window, user_data);
++      mock_tab.GetHandle().raw_value(), profile_.get(), mock_handle,
++      base::DoNothing(), &mock_browser_window, user_data);
+   ASSERT_TRUE(hung_result.has_value());
+   ASSERT_TRUE(held_callback);
+   user_data->RecordTabIdMapping(mock_tab.GetHandle().raw_value(),
+@@ -6136,8 +6498,8 @@ TEST_F(ContextualTasksWebContentsUserDataMockTimeTest,
+       ready_token_2, 778, GURL("https://example.com/ready2"), "Ready Tab 2");
+ 
+   auto hung_submit_result = CaptureAndUploadTabContext(
+-      mock_tab.GetHandle().raw_value(), mock_handle, base::DoNothing(),
+-      &mock_browser_window, user_data);
++      mock_tab.GetHandle().raw_value(), profile_.get(), mock_handle,
++      base::DoNothing(), &mock_browser_window, user_data);
+   ASSERT_TRUE(hung_submit_result.has_value());
+   ASSERT_TRUE(held_callback);
+   mock_handle->AttachTabPendingUpload(*hung_submit_result, session_id.id(),
+@@ -6166,6 +6528,8 @@ TEST_F(ContextualTasksWebContentsUserDataMockTimeTest,
+   content::WebContentsTester::For(loading_tab_contents)->TestSetIsLoading(true);
+ 
+   tabs::MockTabInterface loading_mock_tab;
++  ON_CALL(loading_mock_tab, GetProfile())
++      .WillByDefault(testing::Return(profile_.get()));
+   ON_CALL(loading_mock_tab, GetContents())
+       .WillByDefault(testing::Return(loading_tab_contents));
+   lens::TabContextualizationController real_controller(&loading_mock_tab);
+@@ -6191,8 +6555,9 @@ TEST_F(ContextualTasksWebContentsUserDataMockTimeTest,
+       ContextualTasksWebContentsUserData::GetOrCreateForWebContents(
+           panel_contents.get());
+   auto teardown_token = CaptureAndUploadTabContext(
+-      loading_mock_tab.GetHandle().raw_value(), panel_mock_handle,
+-      base::DoNothing(), /*browser_window_interface=*/nullptr, panel_user_data);
++      loading_mock_tab.GetHandle().raw_value(), profile_.get(),
++      panel_mock_handle, base::DoNothing(),
++      /*browser_window_interface=*/nullptr, panel_user_data);
+   ASSERT_TRUE(teardown_token.has_value());
+ 
+   panel_contents.reset();
+@@ -6867,4 +7232,34 @@ TEST_F(ContextualTasksWebContentsUserDataTest,
+   user_data->SetSearchMessageDispatcherForTesting(base::NullCallback());
+ }
+ 
++TEST_F(ContextualTasksWebContentsUserDataTest,
++       GetAutoSuggestedTabHandle_RejectsCrossProfileAndOtrTabs) {
++  auto* user_data =
++      ContextualTasksWebContentsUserData::GetOrCreateForWebContents(
++          web_contents_);
++
++  TestingProfile other_profile;
++  Profile* otr_profile =
++      profile_->GetPrimaryOTRProfile(/*create_if_needed=*/true);
++
++  tabs::MockTabInterface same_profile_tab;
++  ON_CALL(same_profile_tab, GetProfile())
++      .WillByDefault(testing::Return(profile_.get()));
++  tabs::MockTabInterface other_profile_tab;
++  ON_CALL(other_profile_tab, GetProfile())
++      .WillByDefault(testing::Return(&other_profile));
++  tabs::MockTabInterface otr_tab;
++  ON_CALL(otr_tab, GetProfile()).WillByDefault(testing::Return(otr_profile));
++
++  user_data->SetAutoSuggestedTabForTesting(same_profile_tab.GetHandle());
++  EXPECT_EQ(user_data->GetAutoSuggestedTabHandle(),
++            same_profile_tab.GetHandle());
++
++  user_data->SetAutoSuggestedTabForTesting(other_profile_tab.GetHandle());
++  EXPECT_EQ(user_data->GetAutoSuggestedTabHandle(), std::nullopt);
++
++  user_data->SetAutoSuggestedTabForTesting(otr_tab.GetHandle());
++  EXPECT_EQ(user_data->GetAutoSuggestedTabHandle(), std::nullopt);
++}
++
+ }  // namespace contextual_tasks
+diff --git a/chrome/browser/ui/webui/searchbox/contextual_searchbox_handler_unittest.cc b/chrome/browser/ui/webui/searchbox/contextual_searchbox_handler_unittest.cc
+index 01686a34c55e45c47846f7700e1f33d9c5f35acb..dedf37bfd05674e572b967bc984ddcf6b9203f23 100644
+--- a/chrome/browser/ui/webui/searchbox/contextual_searchbox_handler_unittest.cc
++++ b/chrome/browser/ui/webui/searchbox/contextual_searchbox_handler_unittest.cc
+@@ -4078,12 +4078,20 @@ TEST_F(ContextualSearchboxHandlerTestTabsTest,
+               profile()));
+   ASSERT_TRUE(contextual_tasks_service);
+ 
++  auto tab_contents = CreateWebContents();
++  tabs::MockTabInterface window_tab;
++  ON_CALL(window_tab, GetBrowserWindowInterface())
++      .WillByDefault(testing::Return(browser_window_interface()));
++  ON_CALL(window_tab, GetProfile()).WillByDefault(testing::Return(profile()));
++  ON_CALL(window_tab, GetContents())
++      .WillByDefault(testing::Return(tab_contents.get()));
++
+   auto active_task_context_provider =
+       std::make_unique<contextual_tasks::ActiveTaskContextProviderImpl>(
+           browser_window_interface(), contextual_tasks_service);
+ 
+   base::UnguessableToken context_token = base::UnguessableToken::Create();
+-  int32_t tab_id = 456;
++  int32_t tab_id = window_tab.GetHandle().raw_value();
+ 
+   struct TestObserver
+       : public contextual_tasks::ActiveTaskContextProvider::Observer {
+@@ -4114,6 +4122,7 @@ TEST_F(ContextualSearchboxHandlerTestTabsTest,
+               observer.context_tabs_.end());
+ 
+   active_task_context_provider->RemoveObserver(&observer);
++  active_task_context_provider.reset();
+ }
+ 
+ TEST_F(ContextualSearchboxHandlerTestTabsTest,
+@@ -4127,12 +4136,20 @@ TEST_F(ContextualSearchboxHandlerTestTabsTest,
+               profile()));
+   ASSERT_TRUE(contextual_tasks_service);
+ 
++  auto tab_contents = CreateWebContents();
++  tabs::MockTabInterface window_tab;
++  ON_CALL(window_tab, GetBrowserWindowInterface())
++      .WillByDefault(testing::Return(browser_window_interface()));
++  ON_CALL(window_tab, GetProfile()).WillByDefault(testing::Return(profile()));
++  ON_CALL(window_tab, GetContents())
++      .WillByDefault(testing::Return(tab_contents.get()));
++
+   auto active_task_context_provider =
+       std::make_unique<contextual_tasks::ActiveTaskContextProviderImpl>(
+           browser_window_interface(), contextual_tasks_service);
+ 
+   base::UnguessableToken context_token = base::UnguessableToken::Create();
+-  int32_t tab_id = 456;
++  int32_t tab_id = window_tab.GetHandle().raw_value();
+ 
+   struct TestObserver
+       : public contextual_tasks::ActiveTaskContextProvider::Observer {
+@@ -4162,6 +4179,7 @@ TEST_F(ContextualSearchboxHandlerTestTabsTest,
+                observer.context_tabs_.end());
+ 
+   active_task_context_provider->RemoveObserver(&observer);
++  active_task_context_provider.reset();
+ }
+ 
+ TEST_F(ContextualSearchboxHandlerTestTabsTest,
+@@ -4175,14 +4193,30 @@ TEST_F(ContextualSearchboxHandlerTestTabsTest,
+               profile()));
+   ASSERT_TRUE(contextual_tasks_service);
+ 
++  auto tab_contents1 = CreateWebContents();
++  tabs::MockTabInterface window_tab1;
++  ON_CALL(window_tab1, GetBrowserWindowInterface())
++      .WillByDefault(testing::Return(browser_window_interface()));
++  ON_CALL(window_tab1, GetProfile()).WillByDefault(testing::Return(profile()));
++  ON_CALL(window_tab1, GetContents())
++      .WillByDefault(testing::Return(tab_contents1.get()));
++
++  auto tab_contents2 = CreateWebContents();
++  tabs::MockTabInterface window_tab2;
++  ON_CALL(window_tab2, GetBrowserWindowInterface())
++      .WillByDefault(testing::Return(browser_window_interface()));
++  ON_CALL(window_tab2, GetProfile()).WillByDefault(testing::Return(profile()));
++  ON_CALL(window_tab2, GetContents())
++      .WillByDefault(testing::Return(tab_contents2.get()));
++
+   auto active_task_context_provider =
+       std::make_unique<contextual_tasks::ActiveTaskContextProviderImpl>(
+           browser_window_interface(), contextual_tasks_service);
+ 
+   base::UnguessableToken context_token1 = base::UnguessableToken::Create();
+   base::UnguessableToken context_token2 = base::UnguessableToken::Create();
+-  int32_t tab_id1 = 456;
+-  int32_t tab_id2 = 789;
++  int32_t tab_id1 = window_tab1.GetHandle().raw_value();
++  int32_t tab_id2 = window_tab2.GetHandle().raw_value();
+ 
+   struct TestObserver
+       : public contextual_tasks::ActiveTaskContextProvider::Observer {
+@@ -4217,6 +4251,7 @@ TEST_F(ContextualSearchboxHandlerTestTabsTest,
+                observer.context_tabs_.end());
+ 
+   active_task_context_provider->RemoveObserver(&observer);
++  active_task_context_provider.reset();
+ }
+ 
+ // Clearing the input plate via the clear button must recompute the tab strip
