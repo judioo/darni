@@ -8,6 +8,8 @@ import sys
 import tempfile
 import unittest
 
+import git_isolation  # first: no GIT_DIR or the like reaches any git these tests run
+
 RELEASE = Path(__file__).resolve().parents[1]
 SCRIPT = RELEASE / "webkit-parity-report.py"
 REPO = RELEASE.parents[2]
@@ -291,7 +293,7 @@ class ReleaseRecordTests(unittest.TestCase):
 
 
 def git(repo, *arguments):
-    return subprocess.run(["git", "-C", str(repo), *arguments], check=True, capture_output=True, text=True).stdout.strip()
+    return git_isolation.run(["git", "-C", str(repo), *arguments], check=True, capture_output=True, text=True).stdout.strip()
 
 
 class CoverageTests(unittest.TestCase):

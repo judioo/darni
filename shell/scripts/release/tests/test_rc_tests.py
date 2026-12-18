@@ -10,6 +10,8 @@ import tempfile
 import time
 import unittest
 
+import git_isolation  # first: no GIT_DIR or the like reaches any git these tests run
+
 SCRIPTS = Path(__file__).resolve().parents[2]
 
 TESTS_V1 = """final class SmokeTests: XCTestCase {
@@ -75,7 +77,7 @@ class RCTestsTests(unittest.TestCase):
         self.summary = self.repo / "docs" / "releases" / "1" / "tests" / "SUMMARY.md"
 
     def git(self, *arguments):
-        return subprocess.run(["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *arguments],
+        return git_isolation.run(["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *arguments],
                               check=True, capture_output=True, text=True).stdout
 
     def head(self):
@@ -203,7 +205,7 @@ class RCTestsTests(unittest.TestCase):
         for base in ("/tmp", "/private/tmp"):
             with tempfile.TemporaryDirectory(prefix="darni-rc-tests-", dir=base) as place:
                 copy = Path(place) / "repo"
-                subprocess.run(["git", "clone", "-q", str(self.repo), str(copy)], check=True, capture_output=True)
+                git_isolation.run(["git", "-C", place, "clone", "-q", str(self.repo), str(copy)], check=True, capture_output=True)
                 result = subprocess.run([str(copy / "shell" / "scripts" / "release" / "rc-tests.sh"), self.candidate, "1"],
                                         capture_output=True, text=True, env=self.env, timeout=60)
                 self.assertEqual(result.returncode, 64, result.stdout + result.stderr)
