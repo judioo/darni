@@ -20,23 +20,30 @@ struct LittleArcExpansion {
 /// Link in Little Darni) opens one, as before.
 extension BrowserViewModel {
     /// The live Little Darni window whose page asks through `prompts`, if any.
+    /// A private session's page is never one's.
     func littleArcWindow(prompting prompts: PagePromptCenter) -> LittleArcWindow? {
-        guard prompts.role == .littleArc else { return nil }
+        guard prompts.role == .littleArc, prompts.privateSession == nil else { return nil }
         return store.littleArcLiveWindows.first {
             engineHost.existingLittleArcEngine($0.id, profileID: $0.profileID)?.pagePrompts === prompts
         }
     }
 
-    /// The Little Darni window whose page made new contents of `profileID`.
-    /// When the engine names the opener (`namesOpener`), that page's window, if
-    /// it is a Little Darni's. A target=_blank link is noopener and names
-    /// none: the engine adopts contents only on a user gesture, and the
-    /// gesture was in the key window, so it is the key Little Darni's when that
-    /// window is of the contents' profile. Nil: not a Little Darni's page.
-    func littleArcWindowOpening(opener: AnyObject?, namesOpener: Bool, profileID: Profile.ID) -> LittleArcWindow.ID? {
-        if namesOpener { return opener.flatMap(littleArcWindow(showing:))?.id }
-        guard let id = keyLittleArcID, store.littleArcWindow(withID: id)?.profileID == profileID else { return nil }
-        return id
+    /// The Little Darni window whose page made new contents of `profileKey`
+    /// (nil: the engine has no profiles, the active profile's). When the
+    /// engine names the opener (`namesOpener`), that page's window, if it is a
+    /// Little Darni's. A target=_blank link is noopener and names none: the
+    /// engine adopts contents only on a user gesture, and the gesture was in
+    /// the key window, so it is the key Little Darni's when that window is of
+    /// the contents' profile. Contents of a private session (off the record)
+    /// are never a Little Darni's, whatever window is key: a Little Darni is
+    /// never private, and its profile's id is the private session's parent
+    /// (security, MERGE-561c4c611..4ce9bbbed). Nil: not a Little Darni's page.
+    func littleArcWindowOpening(opener: AnyObject?, namesOpener: Bool, profileKey: ChromiumProfileKey?) -> LittleArcWindow.ID? {
+        if profileKey?.isOffTheRecord == true { return nil }
+        let profileID = profileKey?.parentProfileID ?? store.activeProfileID
+        let window = namesOpener ? opener.flatMap(littleArcWindow(showing:))
+            : keyLittleArcID.flatMap(store.littleArcWindow(withID:))
+        return window.flatMap { $0.profileID == profileID ? $0.id : nil }
     }
 
     /// Little Darni window `id`'s page opened a new page. The window expands:
@@ -56,16 +63,14 @@ extension BrowserViewModel {
               let space = store.space(forNewTabIn: record.profileID, preferring: store.activeSpaceID) else { return nil }
         // The last focused browser window: Little Darni never becomes it.
         let target = store.keyWindowID
-        let engine = engineHost.existingLittleArcEngine(id, profileID: record.profileID)
-        if let engine, let url = liveLittleArcURL(id, profileID: record.profileID) {
-            store.updateLittleArcWindow(id: id, title: engine.pageTitle.flatMap { $0.isEmpty ? nil : $0 }, url: url)
+        if let url = liveLittleArcURL(id, profileID: record.profileID) {
+            let title = engineHost.existingLittleArcEngine(id, profileID: record.profileID)?.pageTitle
+            store.updateLittleArcWindow(id: id, title: title.flatMap { $0.isEmpty ? nil : $0 }, url: url)
         }
         // The tab takes the window's id, its page's shell identity, so the page moves as it is.
         guard let pageTab = store.promoteLittleArcToTab(id: id, into: space, tabID: id) else { return nil }
-        engineHost.removeLittleArc(id, profileID: record.profileID)
-        if let engine, profileID(for: pageTab) == record.profileID {
-            (engine as? EngineRoleRetagging)?.retag(as: .tab)
-            engineHost.adopt(engine, for: pageTab, profileID: record.profileID)
+        if profileID(for: pageTab) == record.profileID,
+           let engine = engineHost.promoteLittleArc(id: id, profileID: record.profileID, to: pageTab) {
             configureLinkPeek(on: engine, tab: pageTab)
             // Its commits, title and icon are the tab's from here.
             syncBoosts(for: pageTab)
@@ -76,10 +81,8 @@ extension BrowserViewModel {
             tabOpeners.record(newTab.id, openedBy: pageTab.id)
             store.selectTab(newTab.id)
         }
-        cancelLittleArcOpenIn(for: id)
-        littleDarniKeyboardAsks[id] = nil
-        littleDarniLinkArrivals[id] = nil
-        littleArcWindowHandedOver(id, profileID: record.profileID, to: target)
+        // An engine that did not move (another profile's tab, none made yet) is dropped here.
+        littleArcLeftForTab(id, profileID: record.profileID, to: target)
         if target == nil { windowPresenter?.presentBrowserWindow() }
         return LittleArcExpansion(pageTab: pageTab.id, space: space, newTab: newTab)
     }

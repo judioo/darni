@@ -1704,8 +1704,7 @@ extension BrowserViewModel {
         let openerEngine = ChromiumRuntime.shared.engine(forTab: event.openerTabID)
         // A Little Darni's page made it (target=_blank, window.open, a popup): the window
         // expands into the browser window and the new page opens there, selected (owner 12-15).
-        if let little = littleArcWindowOpening(opener: openerEngine, namesOpener: event.openerTabID != 0,
-                                               profileID: littleArcProfile(for: profileKey)),
+        if let little = littleArcWindowOpening(opener: openerEngine, namesOpener: event.openerTabID != 0, profileKey: profileKey),
            let expansion = expandLittleArc(little, forNewPage: { space, opener in
                adoptChromiumContents(event, profileKey: profileKey, url: url, in: space, opener: opener)
            }) {
