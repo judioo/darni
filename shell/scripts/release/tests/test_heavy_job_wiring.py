@@ -419,7 +419,7 @@ class ReleaseTests(Wiring):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn(self.LOOP_FLAG, self.seen_by("selftest-arguments")[0])
         self.assertNotIn("private Return loop", result.stdout)
-        self.assertIn("watchdog 480s", result.stdout)
+        self.assertIn("watchdog 660s", result.stdout)
 
     def test_the_private_return_loop_is_passed_on_and_its_count_said(self):
         result = self.release("--private-return-loop", "20", STUB_SELFTEST_SAYS="private Return loop: 20/20 passed")
@@ -428,7 +428,7 @@ class ReleaseTests(Wiring):
         self.assertIn(self.LOOP_FLAG + "20", arguments)
         self.assertIn("--rearc-selftest", arguments, "in the one start the guard checked")
         self.assertIn("==> private Return loop: 20/20 passed", result.stdout)
-        self.assertIn("watchdog 632s", result.stdout, "8 s more for each of the 19 times after the first")
+        self.assertIn("watchdog 812s", result.stdout, "8 s more for each of the 19 times after the first")
 
     def test_a_private_return_loop_that_failed_says_its_count(self):
         result = self.release("--private-return-loop", "20", STUB_SELFTEST_SAYS="private Return loop: 18/20 passed", STUB_SELFTEST_STATUS="1")
