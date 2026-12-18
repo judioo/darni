@@ -31,6 +31,7 @@ RELEASE = SCRIPTS / "release.sh"
 NO_AI = SCRIPTS / "release/check-no-ai-components.py"
 AUTOFILL = SCRIPTS / "check-autofill-server-egress.py"
 PRECONNECT = SCRIPTS / "check-search-preconnect-egress.py"
+COMPONENTS = SCRIPTS / "check-component-update-egress.py"
 SWIFT = SCRIPTS.parent / "Sources/ReArc/Engine/ChromiumLaunchArguments.swift"
 # The checks release.sh starts that make a QA copy (engine_probe.qa_copy), by the name release.sh
 # calls them with. A new one is added here once it is known to make one copy per run.
@@ -38,6 +39,7 @@ QA_COPY_CHECKS = {
     "scripts/release/check-no-ai-components.py",
     "scripts/check-autofill-server-egress.py",
     "scripts/check-search-preconnect-egress.py",
+    "scripts/check-component-update-egress.py",
     "engine/tests/run_c_abi.py",
 }
 COPY_MAKER = re.compile(r"engine_probe\.qa_copy\(|\bqa_engine\(|engine_probe(?:\.py)?\"? +copy\b|\"\$ENGINE_PROBE\" copy\b")
@@ -167,6 +169,14 @@ class OneCopyPerRunTests(unittest.TestCase):
         # each in its own folder of the scratch folder (the test above).
         self.assertIn("egress.run(name, copy, scratch, server.server_address[1], options.seconds, source, drop,", text)
         self.assertNotIn("Popen", text)
+
+    def test_the_component_update_check_makes_one_copy_for_its_one_launch(self):
+        # Security NA-02 and NA-05: one headless launch on one copy, kept in --scratch for --reuse.
+        text = COMPONENTS.read_text(encoding="utf-8")
+        tree = ast.parse(text)
+        self.assertEqual([loops for _, loops in calls(tree, "qa_copy")], [0], "one copy, made outside every loop")
+        self.assertIn("engine_probe.command(copy, profile, [", text)
+        self.assertEqual(text.count("subprocess.Popen("), 1, "one launch")
 
     def test_no_python_check_under_scripts_makes_a_copy_in_a_loop(self):
         for path in sorted(SCRIPTS.rglob("*.py")):
