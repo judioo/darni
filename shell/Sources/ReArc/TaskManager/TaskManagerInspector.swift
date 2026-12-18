@@ -21,6 +21,7 @@ struct TaskManagerInspector: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 header
+                if stack.kind == .browser, !stack.browserParts.isEmpty { browserParts }
                 if !stack.members.isEmpty { byProcess }
                 memoryHistory(track: track, timeline: timeline, growth: insights.first { $0.kind == .growth })
                 if !stack.members.isEmpty {
@@ -150,7 +151,7 @@ struct TaskManagerInspector: View {
         switch member.task.kind {
         case .tab: line = "The page's own process: its scripts, DOM, styles and decoded images"
         case .subframe: line = "A frame of another site in this page, in a process of its own"
-        case .browserExtension: line = "The extension's background page or service worker"
+        case .browserExtension: line = TaskManagerHelp.extensionProcess(pages: member.task.extensionPages)
         case .browser: line = "Darni itself: windows, tabs, the sidebar"
         case .helper: line = "Engine work shared by every tab"
         case .closedTab: line = "Left running by the closed tab: a service worker or shared worker of the site, or the page's last work"
@@ -159,6 +160,44 @@ struct TaskManagerInspector: View {
             line += ". Shared by \(member.sharedBy) tabs: this one counts 1/\(member.sharedBy) of \(TaskManagerFormat.memory(member.memoryFootprint))"
         }
         return line + " · pid \(member.pid)"
+    }
+
+    // MARK: Darni's parts
+
+    /// What Darni's own row adds up: the app, the GPU process, the engine's
+    /// services, the pages no tab holds; each with its CPU and memory, and the
+    /// window's own refresh shown inside the app's figure, not taken out of it.
+    private var browserParts: some View {
+        TaskManagerCard(title: "What this row adds up", trailing: "CPU · memory") {
+            VStack(alignment: .leading, spacing: 7) {
+                ForEach(stack.browserParts, id: \.title) { part in
+                    VStack(alignment: .leading, spacing: 1) {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text(part.title).lineLimit(1)
+                            Spacer(minLength: 6)
+                            Text(TaskManagerFormat.cpu(part.cpuPercent) + " %").monospacedDigit()
+                            Text(TaskManagerFormat.memory(part.memoryFootprint))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                                .frame(width: 64, alignment: .trailing)
+                        }
+                        .font(.callout)
+                        Text(part.kind.explanation)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if part.kind == .app, let line = TaskManagerHelp.ownCost(controller.ownCostPercent) {
+                            Text(line)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .help(part.processes.joined(separator: ", "))
+                    .accessibilityElement(children: .combine)
+                }
+            }
+        }
     }
 
     // MARK: Memory history

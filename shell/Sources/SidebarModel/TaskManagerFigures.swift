@@ -48,6 +48,16 @@ public enum TaskManagerFigures {
                 if member.sharedBy > 1 { line += " (shared by \(member.sharedBy), counted \(TaskManagerFormat.memory(UInt64(Double(member.memoryFootprint) * member.share))))" }
                 lines.append(line)
             }
+            let parts = stack.browserParts
+            if !parts.isEmpty {
+                lines.append("Adds up:")
+                for part in parts {
+                    lines.append("  \(part.title) · \(TaskManagerFormat.cpu(part.cpuPercent)) % · \(TaskManagerFormat.memory(part.memoryFootprint))")
+                    if part.kind == .app, let ownCost {
+                        lines.append("    this window's own refresh · ≈ \(TaskManagerFormat.cpu(ownCost)) %")
+                    }
+                }
+            }
         } else {
             lines.append("No process: nothing of the page is in memory.")
         }

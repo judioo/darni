@@ -69,7 +69,38 @@ public struct TaskManagerBrowserPart: Equatable, Sendable {
 extension TaskManagerStack {
     /// Darni's own stack in parts, in `Kind`'s order, each part with a process; empty for any other stack.
     public var browserParts: [TaskManagerBrowserPart] {
-        []
+        guard kind == .browser else { return [] }
+        var byKind: [TaskManagerBrowserPart.Kind: [Member]] = [:]
+        for member in members { byKind[TaskManagerBrowserPart.Kind.of(member), default: []].append(member) }
+        return TaskManagerBrowserPart.Kind.allCases.compactMap { kind -> TaskManagerBrowserPart? in
+            guard let members = byKind[kind] else { return nil }
+            // Darni's own processes are its alone: each counts whole (its share is 1).
+            let cpu = members.compactMap { member in member.usage.cpuPercent.map { $0 * member.share } }
+            return TaskManagerBrowserPart(
+                kind: kind, processes: members.map(\.task.title), pids: members.map(\.pid),
+                memoryFootprint: UInt64(members.reduce(0.0) { $0 + Double($1.memoryFootprint) * $1.share }.rounded()),
+                cpuPercent: cpu.isEmpty ? nil : cpu.reduce(0, +)
+            )
+        }
+    }
+}
+
+extension TaskManagerBrowserPart.Kind {
+    /// Which part a process of Darni's own stack is. A utility by its row's
+    /// name (`TaskManagerRows.utilityName`, or the engine's title for it).
+    static func of(_ member: TaskManagerStack.Member) -> Self {
+        switch member.processKind {
+        case .browser: return .app
+        case .gpu: return .gpu
+        case .renderer: return .pages
+        case .other: return .services
+        case .utility:
+            let name = member.task.title.lowercased()
+            if name.contains("network") { return .network }
+            if name.contains("storage") { return .storage }
+            if ["audio", "video", "media", "capture", "cdm"].contains(where: name.contains) { return .media }
+            return .services
+        }
     }
 }
 
@@ -81,38 +112,76 @@ public struct TaskManagerOwnCost: Equatable, Sendable {
     /// The span the percent is over.
     public static let window: TimeInterval = 10
 
+    /// Each reading's work, oldest first.
+    private var entries: [(time: TimeInterval, cpuSeconds: Double)] = []
+
     public init() {}
+
+    public static func == (a: Self, b: Self) -> Bool {
+        a.entries.map(\.time) == b.entries.map(\.time) && a.entries.map(\.cpuSeconds) == b.entries.map(\.cpuSeconds)
+    }
 
     /// `cpuSeconds` of work for the reading taken at `time`; a second call for
     /// the same reading (its drawing, measured later) adds to it.
-    public mutating func add(cpuSeconds: Double, at time: TimeInterval) {}
+    public mutating func add(cpuSeconds: Double, at time: TimeInterval) {
+        if let index = entries.lastIndex(where: { $0.time == time }) {
+            entries[index].cpuSeconds += max(0, cpuSeconds)
+        } else {
+            entries.append((time, max(0, cpuSeconds)))
+            entries.sort { $0.time < $1.time }
+        }
+        if let newest = entries.last?.time { entries.removeAll { $0.time < newest - Self.window } }
+    }
 
-    /// Percent of one core; nil until two readings are in.
-    public var percent: Double? { nil }
+    /// Percent of one core; nil until two readings are in. The work of every
+    /// reading but the newest, over the time from the oldest to the newest:
+    /// the newest one's drawing is not measured yet.
+    public var percent: Double? {
+        guard entries.count >= 2, let first = entries.first?.time, let last = entries.last?.time, last > first else { return nil }
+        return entries.dropLast().reduce(0) { $0 + $1.cpuSeconds } / (last - first) * 100
+    }
 
-    public mutating func reset() {}
+    public mutating func reset() { entries = [] }
 }
 
 extension TaskManagerHelp {
     /// The CPU column's header tooltip.
-    public static let cpuHeader = estimate
+    public static let cpuHeader = "Percent of one core: a process busy on several cores passes 100. "
+        + estimate + " \(Brand.name)'s row adds up the app, the GPU process, the engine's services and pages no tab holds."
 
     /// The grey words after Darni's row.
     public static let browserNote = "app, GPU and engine services"
 
     /// An extension's process, as the inspector says it. `pages`: what the
     /// shell has open there (`TaskManagerTask.extensionPages`).
+    /// The engine reports only that a process is an extension's, and which
+    /// one (`task_manager`, tab/094): not whether its service worker or an
+    /// offscreen document runs in it. Chromium keeps all of one extension's
+    /// work in a profile in one process, and this engine runs no Manifest V2
+    /// background page. The pages are what the shell itself has open there.
     public static func extensionProcess(pages: [String]) -> String {
-        "The extension's background page or service worker"
+        guard !pages.isEmpty else {
+            return "The extension's own process: its service worker or an offscreen document. "
+                + "The engine doesn't report which of them is running now"
+        }
+        let listed = pages.count == 1 ? pages[0] : pages.dropLast().joined(separator: ", ") + " and " + pages[pages.count - 1]
+        return "The extension's own process: its open \(listed), and its service worker or an offscreen document "
+            + "if one is running (the engine doesn't report which)"
     }
 
     /// The tooltip of Darni's figure cells; nil for another stack.
     public static func browserCell(_ stack: TaskManagerStack) -> String? {
-        nil
+        guard stack.kind == .browser else { return nil }
+        let adds = "\(Brand.name)'s row adds up the app, the GPU process, the engine's services and pages no tab holds: open it to see each."
+        let busiest = stack.browserParts.filter { ($0.cpuPercent ?? 0) > 0 }.max { ($0.cpuPercent ?? 0) < ($1.cpuPercent ?? 0) }
+        guard let busiest, let cpu = busiest.cpuPercent else { return adds }
+        return adds + " Busiest now: \(busiest.title), \(TaskManagerFormat.cpu(cpu)) % of one core."
     }
 
     /// The inspector's line for the window's own cost; nil before it is known.
     public static func ownCost(_ percent: Double?) -> String? {
-        nil
+        guard let percent else { return nil }
+        return "Of which this window's own refresh: ≈ \(TaskManagerFormat.cpu(percent)) % of one core (reading, building the rows, drawing). "
+            + "It stops when the window closes."
     }
 }

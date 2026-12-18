@@ -185,7 +185,8 @@ final class TaskManagerTableController: NSObject, NSTableViewDataSource, NSTable
         switch column {
         case .state: return TaskManagerHelp.state(controller.sleepSettings)
         case .idle: return TaskManagerHelp.idle
-        case .memoryFootprint, .cpu, .network: return TaskManagerHelp.estimate
+        case .cpu: return TaskManagerHelp.cpuHeader
+        case .memoryFootprint, .network: return TaskManagerHelp.estimate
         case .memoryHistory, .cpuHistory: return TaskManagerTableController.sparklineHelp
         case .task, .profile, .processID: return nil
         }
@@ -331,7 +332,7 @@ final class TaskManagerTableController: NSObject, NSTableViewDataSource, NSTable
         switch column {
         case .state: tip = item.sleep?.explanation
         case .idle: tip = item.text(for: .idle) == TaskManagerHelp.notOpened ? TaskManagerHelp.notOpenedTip : nil
-        case .memoryFootprint, .cpu, .network: tip = item.isEstimate ? TaskManagerHelp.estimateCell : nil
+        case .memoryFootprint, .cpu, .network: tip = item.figureHelp ?? (item.isEstimate ? TaskManagerHelp.estimateCell : nil)
         default: tip = nil
         }
         cell.configure(text: item.text(for: column), alignment: Self.alignment(of: column), toolTip: tip)
