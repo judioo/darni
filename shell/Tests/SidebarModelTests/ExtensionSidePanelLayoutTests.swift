@@ -34,7 +34,7 @@ final class ExtensionSidePanelLayoutTests: XCTestCase {
     func testPositionPersists() throws {
         let suite = "ExtensionSidePanelLayoutTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { ScratchDefaults.remove(named: suite, from: defaults) }
         XCTAssertEqual(SidePanelPosition.load(from: defaults), .oppositeSidebar)
         SidePanelPosition.left.save(to: defaults)
         XCTAssertEqual(defaults.string(forKey: "rearc.sidePanelPosition"), "left")
@@ -82,7 +82,7 @@ final class ExtensionSidePanelLayoutTests: XCTestCase {
     func testWidthPersists() throws {
         let suite = "ExtensionSidePanelLayoutTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { ScratchDefaults.remove(named: suite, from: defaults) }
         XCTAssertEqual(SidePanelWidth.load(from: defaults), SidePanelWidth.standard)
         SidePanelWidth.save(450, to: defaults)
         XCTAssertEqual(SidePanelWidth.load(from: defaults), 450)

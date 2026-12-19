@@ -594,7 +594,7 @@ final class TaskManagerTests: XCTestCase {
     func testColumnsAreKeptAcrossLaunches() throws {
         let suite = "rearc-task-manager-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { ScratchDefaults.remove(named: suite, from: defaults) }
         XCTAssertEqual(TaskManagerColumns.load(from: defaults), TaskManagerColumns(), "nothing saved: every column")
         var columns = TaskManagerColumns()
         columns.toggle(.profile)
@@ -613,7 +613,7 @@ final class TaskManagerTests: XCTestCase {
     func testAChoiceSavedBeforeStateAndIdleShowsThem() throws {
         let suite = "rearc-task-manager-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { ScratchDefaults.remove(named: suite, from: defaults) }
         // As the first Task Manager saved it: the visible columns, nothing about the ones it knew.
         defaults.set(["task", "memoryFootprint", "cpu"], forKey: TaskManagerColumns.defaultsKey)
         XCTAssertEqual(TaskManagerColumns.load(from: defaults).ordered,

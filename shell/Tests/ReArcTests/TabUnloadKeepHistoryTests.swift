@@ -16,7 +16,7 @@ final class TabUnloadKeepHistoryTests: XCTestCase {
     private static let domain = "darni-unload-keep-history-tests"
 
     private static func clearDefaults() {
-        UserDefaults.standard.removePersistentDomain(forName: domain)
+        ScratchDefaults.remove(named: domain)
         CFPreferencesAppSynchronize(domain as CFString)
     }
 

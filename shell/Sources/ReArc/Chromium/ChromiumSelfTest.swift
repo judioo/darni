@@ -1996,7 +1996,7 @@ final class ChromiumSelfTest {
             model.tabUnloadDefaults = sleepDefaults
             model.tabFreezeThreshold = .never
         }
-        defer { sleepDefaults?.removePersistentDomain(forName: sleepDomain) }
+        defer { ScratchDefaults.remove(named: sleepDomain, from: sleepDefaults) }
         // Every other setting the model saves (picture in picture, video in the sidebar, Peek,
         // shortcuts, Warn Before Quitting, ...) goes to a scratch domain for the whole run: a step
         // that changes one and puts it back never touches the person's store (SelfTestDefaultsWatch).
@@ -2016,7 +2016,7 @@ final class ChromiumSelfTest {
             // and put this back. Written to the scratch domain only.
             model.newTabPosition = .top
         }
-        defer { UserDefaults(suiteName: settingsDomain)?.removePersistentDomain(forName: settingsDomain) }
+        defer { ScratchDefaults.remove(named: settingsDomain) }
         // A temp session file: the user's window-session.json is never read or written.
         let sessionFile = shellData.appendingPathComponent("window-session.json")
         let shell = ChromiumShell(runtime: runtime, autosavesFrames: false, sessionFile: sessionFile)
@@ -2887,7 +2887,7 @@ final class ChromiumSelfTest {
         defer {
             model.tabFreezeThreshold = savedThreshold
             model.tabUnloadDefaults = savedDefaults
-            scratch.removePersistentDomain(forName: scratchName)
+            ScratchDefaults.remove(named: scratchName, from: scratch)
         }
 
         let sleepURL = URL(string: "\(base)/sleep")!
@@ -3033,7 +3033,7 @@ final class ChromiumSelfTest {
         defer {
             model.tabFreezeThreshold = savedThreshold
             model.tabUnloadDefaults = savedDefaults
-            scratch.removePersistentDomain(forName: scratchName)
+            ScratchDefaults.remove(named: scratchName, from: scratch)
         }
         let protection = ChromiumLaunchArguments.selfTestVisibleProtectionSeconds
         let within: TimeInterval = 5
@@ -3283,7 +3283,7 @@ final class ChromiumSelfTest {
             model.setWebsiteDarkMode(nil, forSiteOf: engine, site: site)
             model.websiteDarkModeSetting = savedSetting
             model.externalLinkDefaults = realDefaults
-            defaults.removePersistentDomain(forName: suite)
+            ScratchDefaults.remove(named: suite, from: defaults)
         }
         model.websiteDarkModeSetting = .off
         model.selectTab(tab.id)
@@ -4335,7 +4335,7 @@ final class ChromiumSelfTest {
             model.linkRouting = savedRouting
             model.externalLinkDestination = savedDestination
             model.externalLinkDefaults = savedLinkDefaults
-            linkScratch.removePersistentDomain(forName: linkScratchName)
+            ScratchDefaults.remove(named: linkScratchName, from: linkScratch)
         }
         model.externalLinkDestination = .activeSpace
         model.linkRouting = LinkRoutingState(rules: [
@@ -7791,7 +7791,7 @@ extension ChromiumSelfTest {
             // New tabs at the top of Today for this run, whatever the person chose (scratch only).
             model.newTabPosition = .top
         }
-        defer { UserDefaults(suiteName: coldSettingsDomain)?.removePersistentDomain(forName: coldSettingsDomain) }
+        defer { ScratchDefaults.remove(named: coldSettingsDomain) }
         let shell = ChromiumShell(runtime: runtime, autosavesFrames: false, sessionFile: scratch.appendingPathComponent("window-session.json"))
         let shellStarted = Date()
         shell.start(model: model)
@@ -8358,7 +8358,7 @@ extension ChromiumSelfTest {
         defer {
             model.tabUnloadThreshold = savedThreshold
             model.tabUnloadDefaults = savedDefaults
-            scratch.removePersistentDomain(forName: scratchName)
+            ScratchDefaults.remove(named: scratchName, from: scratch)
             model.taskManagerWindow?.close()
             manager.filter = saved.filter
             manager.search = saved.search
@@ -12774,7 +12774,7 @@ extension ChromiumSelfTest {
             model.warnBeforeQuitting = saved.warn
             model.settingsPane = saved.pane
             model.externalLinkDefaults = realDefaults
-            defaults.removePersistentDomain(forName: suite)
+            ScratchDefaults.remove(named: suite, from: defaults)
         }
         let tabsBefore = model.store.displayTabs().count
         guard let comma = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,

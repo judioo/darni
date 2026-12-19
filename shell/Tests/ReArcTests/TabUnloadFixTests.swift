@@ -29,7 +29,7 @@ final class TabUnloadFixTests: XCTestCase {
     private static let domain = "darni-unload-fix-tests"
 
     private static func clearDefaults() {
-        UserDefaults.standard.removePersistentDomain(forName: domain)
+        ScratchDefaults.remove(named: domain)
         CFPreferencesAppSynchronize(domain as CFString)
     }
 

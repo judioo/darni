@@ -33,7 +33,7 @@ final class LaunchArgumentDefaultsTests: XCTestCase {
     func testReleaseBuildsDropTheArgumentDomain() throws {
         let suite = "rearc.n05.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { ScratchDefaults.remove(named: suite, from: defaults) }
         defaults.setVolatileDomain(["ReArcPasswordLeakDetection": false], forName: UserDefaults.argumentDomain)
         LaunchArgumentDefaults.drop(isRelease: false, defaults: defaults)
         XCTAssertEqual(defaults.object(forKey: "ReArcPasswordLeakDetection") as? Bool, false, "development builds keep it")

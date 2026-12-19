@@ -16,7 +16,7 @@ final class TaskManagerReadingTimeTests: XCTestCase {
     }
 
     override func tearDown() async throws {
-        defaults.removePersistentDomain(forName: suite)
+        ScratchDefaults.remove(named: suite, from: defaults)
     }
 
     private func makeSource() -> FakeTaskManagerSource {

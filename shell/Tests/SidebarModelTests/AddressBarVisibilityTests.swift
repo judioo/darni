@@ -87,7 +87,7 @@ final class AddressBarVisibilityTests: XCTestCase {
     func testPreferenceDefaultsAndPersists() {
         let suite = "AddressBarVisibilityTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { ScratchDefaults.remove(named: suite, from: defaults) }
         XCTAssertFalse(AutoHideAddressBarPreference.isEnabled(in: defaults))
         defaults.set(true, forKey: AutoHideAddressBarPreference.key)
         XCTAssertTrue(AutoHideAddressBarPreference.isEnabled(in: UserDefaults(suiteName: suite)!))

@@ -314,7 +314,8 @@ final class ChromiumShell: NSObject, BrowserWindowPresenting, NSWindowDelegate {
         self.runtime = runtime
         self.autosavesFrames = autosavesFrames
         self.sessionFileURL = sessionFile ?? (autosavesFrames ? WindowSessionFile.defaultFileURL : nil)
-        self.littleArcFrames = LittleArcFrameMemory(defaults: autosavesFrames ? .standard : nil)
+        // A launch that isn't the person's keeps it in the scratch domain (QD-06).
+        self.littleArcFrames = LittleArcFrameMemory(defaults: autosavesFrames ? WindowFrameIsolation.frameDefaults : nil)
     }
 
     /// Loads the sidebar and names its first profile the owner of the startup
@@ -1092,7 +1093,7 @@ final class ChromiumShell: NSObject, BrowserWindowPresenting, NSWindowDelegate {
         if let saved = WindowSessionFile.load(from: sessionFileURL) {
             launchSession = saved
         } else if sessionFileURL == WindowSessionFile.defaultFileURL,
-                  let string = UserDefaults.standard.string(forKey: "NSWindow Frame \(Self.mainWindowFrameName)"),
+                  let string = WindowFrameIsolation.frameDefaults.string(forKey: WindowFrameIsolation.frameKey(Self.mainWindowFrameName)),
                   let legacy = SavedBrowserWindow(appKitFrameString: string) {
             launchSession = WindowSessionSnapshot(windows: [legacy])
         }

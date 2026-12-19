@@ -193,7 +193,7 @@ final class ReaderModelTests: XCTestCase {
     private func scratchDefaults() -> UserDefaults {
         let name = "darni-reader-tests-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: name)!
-        addTeardownBlock { defaults.removePersistentDomain(forName: name) }
+        addTeardownBlock { ScratchDefaults.remove(named: name, from: defaults) }
         return defaults
     }
 

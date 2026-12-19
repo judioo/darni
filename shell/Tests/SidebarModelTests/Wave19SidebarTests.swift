@@ -549,7 +549,7 @@ final class SidebarWidthTests: XCTestCase {
         XCTAssertEqual(SidebarWidth.clamped(300), 300)
         let suite = "rearc-width-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { ScratchDefaults.remove(named: suite, from: defaults) }
         XCTAssertEqual(SidebarWidth.load(from: defaults), SidebarWidth.standard)
         SidebarWidth.save(310, to: defaults)
         XCTAssertEqual(SidebarWidth.load(from: defaults), 310)

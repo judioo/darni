@@ -17,7 +17,7 @@ final class TabSleepPolicyTests: XCTestCase {
     }
 
     private static func clearDefaults() {
-        UserDefaults.standard.removePersistentDomain(forName: domain)
+        ScratchDefaults.remove(named: domain)
         CFPreferencesAppSynchronize(domain as CFString)
     }
 

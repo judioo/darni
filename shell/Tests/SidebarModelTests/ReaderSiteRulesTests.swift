@@ -7,7 +7,7 @@ import XCTest
 final class ReaderSiteRulesTests: XCTestCase {
     private func scratchDefaults() -> UserDefaults {
         let name = "darni-reader-rules-\(UUID().uuidString)"
-        addTeardownBlock { UserDefaults().removePersistentDomain(forName: name) }
+        addTeardownBlock { ScratchDefaults.remove(named: name) }
         return UserDefaults(suiteName: name)!
     }
 

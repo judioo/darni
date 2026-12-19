@@ -33,7 +33,7 @@ final class WebsiteDarkModeShellTests: XCTestCase {
     }
 
     override func tearDownWithError() throws {
-        defaults.removePersistentDomain(forName: defaultsName)
+        ScratchDefaults.remove(named: defaultsName, from: defaults)
         try? FileManager.default.removeItem(at: directory)
     }
 

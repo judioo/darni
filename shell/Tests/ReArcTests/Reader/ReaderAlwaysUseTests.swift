@@ -84,7 +84,7 @@ final class ReaderAlwaysUseTests: XCTestCase {
                                      syncEngine: LocalSyncEngine(), faviconStore: FaviconStore(directory: nil))
         let domain = "darni-reader-always-\(UUID().uuidString)"
         model.reader = ReaderCenter(defaults: UserDefaults(suiteName: domain)!)
-        addTeardownBlock { UserDefaults().removePersistentDomain(forName: domain) }
+        addTeardownBlock { ScratchDefaults.remove(named: domain) }
         return model
     }
 
@@ -241,7 +241,7 @@ final class ReaderAlwaysUseTests: XCTestCase {
 
     func testTheRulesAreKeptPerMacAndReadAgainAtTheNextStart() {
         let domain = "darni-reader-always-keep-\(UUID().uuidString)"
-        addTeardownBlock { UserDefaults().removePersistentDomain(forName: domain) }
+        addTeardownBlock { ScratchDefaults.remove(named: domain) }
         let first = ReaderCenter(defaults: UserDefaults(suiteName: domain)!)
         let tab = UUID()
         first.show(article(at: "https://www.news.example/one"), tabID: tab) { _, _ in }

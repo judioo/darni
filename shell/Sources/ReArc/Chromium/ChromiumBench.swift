@@ -363,7 +363,7 @@ final class ChromiumBench {
                 model.externalLinkDefaults = scratch
                 model.setAsksForSearchSuggestions(true, in: model.store.activeProfileID)
                 model.externalLinkDefaults = appDefaults
-                scratch.removePersistentDomain(forName: scratchName)
+                ScratchDefaults.remove(named: scratchName, from: scratch)
             }
         }
         try await settle("first tab loaded", timeout: 30) { [self] in

@@ -174,7 +174,7 @@ final class Wave21ShellTests: XCTestCase {
         let model = makeModel()
         let suite = "rearc-container-policy-\(UUID())"
         let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { ScratchDefaults.remove(named: suite, from: defaults) }
         model.externalLinkDefaults = defaults
         model.newSpaceContainerPolicy = .ownContainer
         XCTAssertEqual(NewSpaceContainerPolicy.load(from: defaults), .ownContainer)
@@ -227,7 +227,7 @@ final class Wave21ShellTests: XCTestCase {
         let store = model.store
         let suite = "rearc-container-links-\(UUID())"
         model.externalLinkDefaults = UserDefaults(suiteName: suite)!
-        defer { model.externalLinkDefaults.removePersistentDomain(forName: suite) }
+        defer { ScratchDefaults.remove(named: suite, from: model.externalLinkDefaults) }
         model.littleArcOnModifiedClick = true
         let originSpace = store.activeSpaceID
         model.createContainerForSpace(originSpace)
