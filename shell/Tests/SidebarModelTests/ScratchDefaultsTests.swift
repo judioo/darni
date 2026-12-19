@@ -24,6 +24,27 @@ final class ScratchDefaultsTests: XCTestCase {
         }
     }
 
+    /// Consistency Should 1: one table of names for every side of the rule; Swift answers as its
+    /// `swift` column says (shell/scripts/release/tests/fixtures/defaults-domains.tsv).
+    func testSwiftAnswersAsTheSharedTableSays() throws {
+        let shell = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let table = try String(contentsOf: shell.appendingPathComponent("scripts/release/tests/fixtures/defaults-domains.tsv"), encoding: .utf8)
+        var rows = 0
+        for line in table.components(separatedBy: "\n") where !line.isEmpty && !line.hasPrefix("#") {
+            let columns = line.components(separatedBy: "\t")
+            XCTAssertEqual(columns.count, 4, line)
+            let name = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(columns[0].utf8), options: .fragmentsAllowed) as? String, line)
+            let allowed = columns[2] == "allow"
+            XCTAssertTrue(["allow", "refuse"].contains(columns[2]), line)
+            XCTAssertEqual(ScratchDefaults.refusal(name, bundleID: nil) == nil, allowed,
+                           "\(name): \(ScratchDefaults.refusal(name, bundleID: nil) ?? "allowed")")
+            rows += 1
+        }
+        XCTAssertGreaterThan(rows, 20)
+        let source = try String(contentsOf: shell.appendingPathComponent("Sources/SidebarModel/ScratchDefaults.swift"), encoding: .utf8)
+        XCTAssertTrue(source.contains("defaults-domains.tsv"), "the doc names the table")
+    }
+
     func testRemovingAScratchDomainEmptiesItAndNotesIt() throws {
         let name = "darni-scratch-defaults-tests-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
@@ -81,6 +102,16 @@ final class ScratchDefaultsTests: XCTestCase {
         XCTAssertEqual(leftovers.sweep(), [])
         XCTAssertTrue(exists("com.rearc.browser"))
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: leftovers.ledger.path), [], "the stray note is dropped")
+    }
+
+    /// Security QD-06 should 2: the name is checked again at the moment a file is deleted, not
+    /// only when the note is read.
+    func testNoFileOfARefusedNameIsDeletedEvenWhenAskedDirectly() throws {
+        for name in ["com.rearc.browser", "com.rearc.browser.preview", "Work"] {
+            try plist(name, [:])
+            XCTAssertFalse(leftovers.removeIfEmpty(name), name)
+            XCTAssertTrue(exists(name), name)
+        }
     }
 
     func testAYoungFileWaitsForALaterSweep() throws {

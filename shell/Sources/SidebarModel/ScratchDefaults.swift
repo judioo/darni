@@ -11,7 +11,14 @@ import Foundation
 /// after a 3 s wait), so a file can't be removed right away for good. Each removed name is noted
 /// in a ledger instead (one empty file per name in Caches/darni-scratch-defaults), and the first
 /// removal in a later process removes the files that are still empty and the notes. Only names
-/// this helper removed are ever swept; other files in the folder are not touched.
+/// this helper removed are ever swept, each checked again against these rules at the moment its
+/// file is deleted (security should 2); other files in the folder are not touched.
+///
+/// The same rule exists for scripts (shell/scripts/release/defaults_guard.py and .sh). Every name
+/// and each side's expected answer is in shell/scripts/release/tests/fixtures/defaults-domains.tsv,
+/// which `ScratchDefaultsTests` and the scripts' tests both check. The lists differ on purpose:
+/// scripts also clean up QA and verify copies (`com.rearc.qa.*`, `com.rearc.browser.verify`), which
+/// no code here ever removes, and only Swift tests name a scratch domain after a test class.
 public enum ScratchDefaults {
     /// The person's own Darni settings.
     public static let personsDomain = "com.rearc.browser"
@@ -109,9 +116,11 @@ public enum ScratchDefaults {
             preferences.appendingPathComponent(name + ".plist")
         }
 
-        /// Removes the domain's file when it holds an empty dictionary; true when it did.
+        /// Removes the domain's file when it holds an empty dictionary; true when it did. A name the
+        /// rules refuse is never deleted, whoever asks.
         @discardableResult
         func removeIfEmpty(_ name: String) -> Bool {
+            guard ScratchDefaults.refusal(name) == nil else { return false }
             let file = preferencesFile(name)
             guard let data = try? Data(contentsOf: file),
                   let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],

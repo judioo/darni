@@ -5,12 +5,16 @@ empties it. Aimed at the person's `com.rearc.browser`, either loses every settin
 holds (QD-06: 28 keys gone and a new sync device ID). So every script goes through here:
 
 - `delete_domain(domain)` and `import_domain(domain, file)` run only for a domain on the
-  allowlist: the verify and Preview copies' own IDs, a QA copy's `com.rearc.qa.*` ID, or a test's
-  scratch name (`darni-…`, `rearc-…`). They refuse `com.rearc.browser`, any other name that starts
-  with it, an empty name, and anything with a slash, a space or a leading dash.
-- A script that must change the person's domain changes ONE key: `write_key`, `delete_key`, and
-  `restore_key` (puts back the value an export held, or removes the key when it had none).
-  Nothing here takes a whole domain of the person's.
+  allowlist: the verify copy's own ID, a QA copy's `com.rearc.qa.*` ID, or a scratch name
+  (`darni-…`, `rearc-…`, `darni.…`, `rearc.…`). They refuse `com.rearc.browser`, any other name
+  that starts with it (Darni Preview's `com.rearc.browser.preview` too: it holds the owner's own
+  settings, security's QD-06 must), an empty name, and anything with a slash, `..`, a space or a
+  leading dash.
+- A script that must change the person's domain changes ONE listed key (`PERSONS_KEYS`):
+  `write_key`, `delete_key`, and `restore_key` (puts back the value an export held, or removes the
+  key when it had none). Nothing here takes a whole domain of the person's, nor any other key of it.
+- Every name and the answer expected from each side of the rule (these scripts, and Swift's
+  `ScratchDefaults` with its own reasons to differ) is in tests/fixtures/defaults-domains.tsv.
 
 `defaults_guard.sh` is the same guard for bash; `test_defaults_guard.py` holds the two to the same
 answers and fails on any raw `defaults delete` or `defaults import` outside these two files.
@@ -27,12 +31,19 @@ import subprocess
 import sys
 
 PERSONS_DOMAIN = "com.rearc.browser"
-# Exact IDs of copies that are never the person's (memory verify-copies, darni-preview).
-ALLOWED_DOMAINS = ("com.rearc.browser.verify", "com.rearc.browser.preview")
+# Exact IDs of copies that are never the person's (memory verify-copies). Not Darni Preview's
+# com.rearc.browser.preview: it holds the owner's own settings (security QD-06 must).
+ALLOWED_DOMAINS = ("com.rearc.browser.verify",)
 # A QA copy's own ID (engine_probe.QA_ID and its sub-IDs; PersonalResource.qaBundleIDPrefix).
 QA_PREFIX = "com.rearc.qa."
 # Test and self-test scratch domains.
-SCRATCH_PREFIXES = ("darni-", "rearc-")
+SCRATCH_PREFIXES = ("darni-", "rearc-", "darni.", "rearc.")
+# The only keys of the person's domain a script may change, each with its script (security QD-06
+# should 1): perf's link destination for a measuring session, onscreen-check's consent switch.
+PERSONS_KEYS = {
+    "ReArcExternalLinkDestination": "perf/darni_perf/session.py darni_defaults",
+    "ReArcAllowOtherAppsControl": "shell/scripts/applescript/onscreen-check.sh",
+}
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 KEY = re.compile(r"[^\s-][^\n]*")
 
@@ -68,11 +79,13 @@ def check_domain(domain):
 
 
 def _check_key_target(domain, key):
-    """A one-key change: the person's domain or an allowed one, and a plain key name."""
+    """A one-key change: a listed key of the person's domain, or a plain key of an allowed one."""
     if domain != PERSONS_DOMAIN:
         check_domain(domain)
     if not isinstance(key, str) or not KEY.fullmatch(key):
         raise Refused(f"defaults guard: refused: {key!r} is not a key name")
+    if domain == PERSONS_DOMAIN and key not in PERSONS_KEYS:
+        raise Refused(f"defaults guard: refused: {key!r} is not a key scripts may change in the person's {PERSONS_DOMAIN}")
 
 
 def delete_domain(domain, run=subprocess.run, preferences=None):

@@ -7,13 +7,16 @@
 #   defaults_guard_import_domain <domain> <file>
 #   defaults_guard_write_key <domain> <key> <defaults write type flag> <value>
 #   defaults_guard_delete_key <domain> <key>
-# Whole domains: only com.rearc.browser.verify, com.rearc.browser.preview, com.rearc.qa.* and the
-# test scratch names darni-* and rearc-*. Never com.rearc.browser or another name starting with
-# it, an empty name, or one with a slash, a space or a leading dash. The person's own domain is
-# changed one key at a time only.
+# Whole domains: only com.rearc.browser.verify, com.rearc.qa.* and the scratch names darni-*,
+# rearc-*, darni.* and rearc.*. Never com.rearc.browser or another name starting with it (Darni
+# Preview's com.rearc.browser.preview too: it holds the owner's own settings), an empty name, or
+# one with a slash, "..", a space or a leading dash. The person's own domain is changed one listed
+# key at a time only (DEFAULTS_GUARD_PERSONS_KEYS, the same list as PERSONS_KEYS in the .py).
+# Every name and each side's expected answer: tests/fixtures/defaults-domains.tsv.
 # shellcheck shell=bash
 
 DEFAULTS_GUARD_PERSONS_DOMAIN=com.rearc.browser
+DEFAULTS_GUARD_PERSONS_KEYS="ReArcExternalLinkDestination ReArcAllowOtherAppsControl"
 : "${DEFAULTS_GUARD_DEFAULTS:=defaults}"
 
 defaults_guard_refusal() {
@@ -26,9 +29,9 @@ defaults_guard_refusal() {
     echo "$domain is the person's own Darni settings"; return 1
   fi
   case "$domain" in
-    com.rearc.browser.verify|com.rearc.browser.preview) return 0 ;;
+    com.rearc.browser.verify) return 0 ;;
     com.rearc.browser*) echo "$domain starts with the person's $DEFAULTS_GUARD_PERSONS_DOMAIN and is not on the allowlist"; return 1 ;;
-    com.rearc.qa.?*|darni-*|rearc-*) return 0 ;;
+    com.rearc.qa.?*|darni-*|rearc-*|darni.*|rearc.*) return 0 ;;
   esac
   echo "$domain is not on the allowlist of scratch, QA and test domains"
   return 1
@@ -47,6 +50,14 @@ _defaults_guard_check_key() {
   if [ "$domain" != "$DEFAULTS_GUARD_PERSONS_DOMAIN" ]; then _defaults_guard_check_domain "$domain" || return 3; fi
   if [ -z "$key" ] || [[ "$key" == -* ]] || [[ "$key" =~ ^[[:space:]] ]]; then
     echo "defaults guard: refused: '$key' is not a key name" >&2
+    return 3
+  fi
+  if [ "$domain" = "$DEFAULTS_GUARD_PERSONS_DOMAIN" ]; then
+    local listed
+    for listed in $DEFAULTS_GUARD_PERSONS_KEYS; do
+      if [ "$key" = "$listed" ]; then return 0; fi
+    done
+    echo "defaults guard: refused: '$key' is not a key scripts may change in the person's $domain" >&2
     return 3
   fi
 }
