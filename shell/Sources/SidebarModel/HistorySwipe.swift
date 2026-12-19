@@ -3,7 +3,7 @@ import Foundation
 
 /// History navigation only claims gestures that began at an unconsumed edge.
 public struct HistorySwipe {
-    public enum Direction: Equatable { case back, forward }
+    public enum Direction: Equatable, Sendable { case back, forward }
     public enum Phase { case began, changed, ended, cancelled, momentum, unphased }
     public struct Edges: Equatable {
         public var back: Bool
@@ -146,6 +146,20 @@ public extension HistorySwipe {
 }
 
 public extension HistorySwipe {
-    /// The arrow on the disc, for the Mac and iOS alike.
-    static func arrowPath(pointing direction: Direction, at centre: CGPoint) -> CGPath { CGMutablePath() }
+    /// The white arrow on the disc, for the Mac and iOS alike: a line with its head, centred on
+    /// `centre`, `arrowWidth` by `arrowHeight` overall once stroked `arrowStroke` wide with round
+    /// caps, its tip on the side it points to.
+    static func arrowPath(pointing direction: Direction, at centre: CGPoint) -> CGPath {
+        let sign: CGFloat = direction == .back ? -1 : 1
+        let half = (arrowWidth - arrowStroke) / 2
+        let head = (arrowHeight - arrowStroke) / 2
+        let tip = CGPoint(x: centre.x + sign * half, y: centre.y)
+        let path = CGMutablePath()
+        path.move(to: CGPoint(x: centre.x - sign * half, y: centre.y))
+        path.addLine(to: tip)
+        path.move(to: CGPoint(x: tip.x - sign * head, y: centre.y - head))
+        path.addLine(to: tip)
+        path.addLine(to: CGPoint(x: tip.x - sign * head, y: centre.y + head))
+        return path
+    }
 }
