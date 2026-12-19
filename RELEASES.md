@@ -24,6 +24,19 @@ that adds the entry, so write it as the last commit before the release, with
 Merged since the last release and not yet in a build. The next release's entry takes these
 lines and this section starts empty again.
 
+## Darni 2026.1220.2819 — 2026-12-20
+
+This build has no new feature and nothing you should see change. It is reliability and safety
+work behind the scenes.
+
+**Changed**
+- Darni's own test runs keep further away from your settings. A test copy of Darni keeps its
+  window positions in a separate scratch store instead of your settings, and the tools around the
+  tests refuse to remove or replace your settings as a whole.
+- The arrow that follows a two-finger back or forward swipe is now drawn by code shared with
+  Darni for iPhone. It looks and works the same.
+- Darni's engine is Chromium 160 (160.0.8195.45), as in the last release.
+
 ## Darni 2026.1219.2768 — 2026-12-19
 
 **Changed**
