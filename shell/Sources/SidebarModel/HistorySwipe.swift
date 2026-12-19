@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 /// History navigation only claims gestures that began at an unconsumed edge.
@@ -142,4 +143,9 @@ public extension HistorySwipe {
         return Indicator(radius: radius, centre: bulge - radius, arrowCentre: bulge - reach / 2,
                          opacity: armed ? armedOpacity : min(0.2 + 0.6 * p, 0.7), armed: armed)
     }
+}
+
+public extension HistorySwipe {
+    /// The arrow on the disc, for the Mac and iOS alike.
+    static func arrowPath(pointing direction: Direction, at centre: CGPoint) -> CGPath { CGMutablePath() }
 }
