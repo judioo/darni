@@ -510,7 +510,10 @@ class GuardTests(unittest.TestCase):
 
     def test_no_script_names_a_bundle_identifier_of_its_own(self):
         # The launcher's QA_ID is the only one; a script with its own would make macOS ask again.
-        own = {name for name, text in scanned_files() if re.search(r"com\.rearc\.qa\.", text)}
+        # The defaults guard (QD-06) names the QA prefix as a class of domains it may delete, not
+        # as an identifier for a copy.
+        guard = {"shell/scripts/release/defaults_guard.py", "shell/scripts/release/defaults_guard.sh"}
+        own = {name for name, text in scanned_files() if re.search(r"com\.rearc\.qa\.", text) and name not in guard}
         self.assertEqual(own, set(), "QA copies get engine_probe.QA_ID only")
 
     def test_every_network_opt_out_is_listed_with_its_reason(self):

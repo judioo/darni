@@ -38,6 +38,9 @@ done
 [ "$DATA" != "$HOME/Library/Application Support/ReArc" ] || { echo "refusing: that is the owner's data folder" >&2; exit 2; }
 LOG="$DATA/scripting.log"
 DOMAIN=com.rearc.browser KEY=ReArcAllowOtherAppsControl
+# One key of the person's domain, never the whole domain: through the defaults guard (QD-06).
+# shellcheck source=../release/defaults_guard.sh
+source "$(dirname "$0")/../release/defaults_guard.sh"
 
 # Only the QA build may be running.
 running="$(pgrep -f "/Contents/MacOS/ReArc( |$)" || true)"
@@ -49,8 +52,8 @@ done
 
 saved="$(defaults read "$DOMAIN" "$KEY" 2>/dev/null || echo absent)"
 restore() {
-  if [ "$saved" = absent ]; then defaults delete "$DOMAIN" "$KEY" 2>/dev/null || true
-  else defaults write "$DOMAIN" "$KEY" -bool "$([ "$saved" = 1 ] && echo YES || echo NO)"; fi
+  if [ "$saved" = absent ]; then defaults_guard_delete_key "$DOMAIN" "$KEY"
+  else defaults_guard_write_key "$DOMAIN" "$KEY" -bool "$([ "$saved" = 1 ] && echo YES || echo NO)"; fi
 }
 trap restore EXIT
 
@@ -65,12 +68,12 @@ fail() { echo "FAIL $*"; exit 1; }
 last_log() { tail -n 1 "$LOG" 2>/dev/null || true; }
 
 echo "1. The switch off: every command fails."
-defaults write "$DOMAIN" "$KEY" -bool NO
+defaults_guard_write_key "$DOMAIN" "$KEY" -bool NO
 out="$(as 'list spaces')" || true
 case "$out" in *"does not allow other apps"*) echo "PASS switch off: $out" ;; *) fail "switch off answered: $out" ;; esac
 
 echo "2. The switch on: list spaces."
-defaults write "$DOMAIN" "$KEY" -bool YES
+defaults_guard_write_key "$DOMAIN" "$KEY" -bool YES
 sleep 1
 out="$(as 'list spaces' )" || fail "list spaces: $out"
 echo "   $out"
