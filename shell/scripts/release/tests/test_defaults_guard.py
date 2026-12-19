@@ -4,6 +4,7 @@ a defaults domain without it.
 
 No real `defaults` command runs here: the Python guard gets a recording `run`, the bash guard a
 stand-in tool through DEFAULTS_GUARD_DEFAULTS, and both a made-up Preferences folder."""
+import git_isolation  # first: no GIT_DIR or the like reaches any git these tests run
 import importlib.util
 import os
 from pathlib import Path
@@ -156,7 +157,7 @@ EXEMPT = {
 
 
 def tracked_scripts():
-    names = subprocess.run(["git", "-C", str(REPO), "ls-files", "-z"], capture_output=True, text=True, check=True).stdout
+    names = git_isolation.run(["git", "-C", str(REPO), "ls-files", "-z"], capture_output=True, text=True, check=True).stdout
     for name in filter(None, names.split("\0")):
         if name.startswith(SKIPPED_TREES):
             continue
