@@ -677,6 +677,60 @@ final class OwnerJournalSaveTests: XCTestCase {
         }
     }
 
+    /// Real files and a real process: an app whose program is a signed copy of /bin/sleep, run
+    /// under a second name that is a hard link of it (as Chromium's code-sign clone is), is that
+    /// app; a copy of the same bytes (the same CDHash, another file) run the same way is not.
+    func testARealHardLinkOfTheAppsProgramIsTheAppAndACopyIsNot() throws {
+        let folder = try folder()
+        let app = folder.appendingPathComponent("Fake.app")
+        try FileManager.default.createDirectory(at: app.appendingPathComponent("Contents/MacOS"), withIntermediateDirectories: true)
+        try PropertyListSerialization.data(fromPropertyList: ["CFBundleExecutable": "sleep", "CFBundleIdentifier": "com.example.fake"],
+                                           format: .xml, options: 0).write(to: app.appendingPathComponent("Contents/Info.plist"))
+        let program = app.appendingPathComponent("Contents/MacOS/sleep").path
+        try FileManager.default.copyItem(atPath: "/bin/sleep", toPath: program)
+        let cloneFolder = folder.appendingPathComponent("X/code_sign_clone.abc/Fake.app.bundle/Contents/MacOS")
+        try FileManager.default.createDirectory(at: cloneFolder, withIntermediateDirectories: true)
+        let clone = cloneFolder.appendingPathComponent("sleep").path
+        try FileManager.default.linkItem(atPath: program, toPath: clone)
+        let copy = folder.appendingPathComponent("copy-of-sleep").path
+        try FileManager.default.copyItem(atPath: program, toPath: copy)
+
+        func running(_ path: String) throws -> (Process, Watch.OwnerProcess) {
+            let child = Process()
+            child.executableURL = URL(fileURLWithPath: path)
+            child.arguments = ["30"]
+            try child.run()
+            let pid = child.processIdentifier
+            return (child, Watch.OwnerProcess(pid: pid, started: try XCTUnwrap(Watch.startTime(of: pid)),
+                                              executable: Watch.executable(of: pid), cdhash: Watch.runningCDHash(of: pid)))
+        }
+        func check(_ process: Watch.OwnerProcess) -> (why: String?, note: String?) {
+            Watch.personsAppCheck(process, app: app.path, identifier: "com.example.fake", ownBundle: "/tmp/qa/Darni.app")
+        }
+
+        let (fromClone, onClone) = try running(clone)
+        defer { fromClone.terminate(); fromClone.waitUntilExit() }
+        let (fromCopy, onCopy) = try running(copy)
+        defer { fromCopy.terminate(); fromCopy.waitUntilExit() }
+        XCTAssertNotNil(onClone.cdhash)
+        XCTAssertEqual(onClone.cdhash, onCopy.cdhash, "the same code")
+        XCTAssertEqual(Watch.fileIdentity(of: clone), Watch.fileIdentity(of: program))
+        XCTAssertNotEqual(Watch.fileIdentity(of: copy), Watch.fileIdentity(of: program))
+
+        let accepted = check(onClone)
+        XCTAssertNil(accepted.why)
+        XCTAssertTrue(check(onCopy).why?.contains("does not run from \(app.path)") == true, check(onCopy).why ?? "accepted")
+        // The system names the program by either name; under the clone's, the CDHash decides.
+        let resolved = { (path: String?) in path.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path } }
+        XCTAssertTrue([clone, program].map(resolved).contains(resolved(onClone.executable)), onClone.executable ?? "no path")
+        let onTheCloneName = Watch.OwnerProcess(pid: onClone.pid, started: onClone.started, executable: clone, cdhash: onClone.cdhash)
+        XCTAssertNil(check(onTheCloneName).why)
+        XCTAssertTrue(check(onTheCloneName).note?.contains("under another name (\(clone): the same file") == true, check(onTheCloneName).note ?? "no note")
+        var otherCode = onTheCloneName
+        otherCode.cdhash = SelfTestOwnerDataWatchTests.otherCDHash
+        XCTAssertTrue(check(otherCode).why?.contains("does not run from \(app.path)") == true, check(otherCode).why ?? "accepted")
+    }
+
     /// A save between the watch's read of the file and this rule's read of the same look.
     func testAFileThatChangedWhileALookReadItFails() throws {
         let folder = try folder()
