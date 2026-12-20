@@ -183,7 +183,7 @@ class ReleaseTests(Wiring):
         # The start guard and the watch of the person's data folder (security QD-01), and the watch
         # of this Mac's windows (security PT-01), as they are. The window list is made up: the
         # person's Local Network prompt from before the run, and nothing else asking.
-        for name in ["qa-start-guard.sh", "owner-data-watch.py", "prompt-window-watch.py", "private_file.py"]:
+        for name in ["qa-start-guard.sh", "owner-data-watch.py", "prompt-window-watch.py", "private_file.py", "running_program.py"]:
             shutil.copy(SCRIPTS / "release" / name, self.scripts / "release" / name)
         self.windows = window_fakes.write_list(self.root / "windows.json", window_fakes.desktop() + [window_fakes.local_network_prompt()])
         self.env[window_fakes.ENVIRONMENT_LIST] = str(self.windows)

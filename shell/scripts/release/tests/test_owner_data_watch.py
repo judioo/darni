@@ -202,8 +202,10 @@ class NothingUnderTheEngineProfileIsOpenedTests(Folder):
         with mock.patch.object(watch.os, "open", side_effect=AssertionError("opened a file")), \
                 mock.patch("builtins.open", side_effect=AssertionError("opened a file")):
             self.assertEqual(watch.owner_process(str(self.folder), started=lambda pid: "Fri Dec  4 04:15:29 2026",
-                                                 executable=lambda pid: "/Applications/ReArc.app/Contents/MacOS/ReArc"),
-                             {"pid": 4242, "started": "Fri Dec  4 04:15:29 2026", "executable": "/Applications/ReArc.app/Contents/MacOS/ReArc"})
+                                                 executable=lambda pid: "/Applications/ReArc.app/Contents/MacOS/ReArc",
+                                                 cdhash=lambda pid: "12021a672434141206c0a393082460c0767d25c4"),
+                             {"pid": 4242, "started": "Fri Dec  4 04:15:29 2026", "executable": "/Applications/ReArc.app/Contents/MacOS/ReArc",
+                              "cdhash": "12021a672434141206c0a393082460c0767d25c4"})
             self.assertIsNone(watch.owner_process(str(self.folder), started=lambda pid: None), "no such process")
         self.held_by(None)
         self.assertIsNone(watch.owner_process(str(self.folder)))
@@ -567,6 +569,34 @@ class JournalSaveTests(Folder):
         self.assertEqual(result.returncode, 1)
         self.assertIn("no Darni of the person's ran from before the run to after it", result.stdout)
 
+    def test_the_run_beside_the_persons_darni_on_its_clone(self):
+        """The journal save while the person's Darni is named by its code-sign clone (2819: from
+        the 12-19 Sparkle relaunch to 12-20 03:09): allowed with the file's own CDHash, and the
+        NOTE says so; refused with another."""
+        clone = {"pid": 5374, "started": "Mon Dec  7 15:36:33 2026", "cdhash": "12021a672434141206c0a393082460c0767d25c4",
+                 "executable": ("/private/var/folders/77/gm57ynl17sjf45q91d238kk40000gn/X/com.rearc.browser.code_sign_clone/"
+                                "code_sign_clone.dSYpdM/ReArc.app.bundle/Contents/MacOS/ReArc")}
+        for on_disk, passes in (("12021a672434141206c0a393082460c0767d25c4", True), ("9f0c1b2a3d4e5f60718293a4b5c6d7e8f9001122", False)):
+            with self.subTest(on_disk=on_disk), mock.patch.object(watch, "owner_process", return_value=clone), \
+                    mock.patch.object(watch, "bundle_identifier", return_value="com.rearc.browser"), \
+                    mock.patch.object(watch, "main_executable", return_value=PERSONS_EXECUTABLE), \
+                    mock.patch.object(watch, "file_identity", return_value=(16777234, 4242)), \
+                    mock.patch.object(watch, "cdhashes_on_disk", return_value=frozenset({on_disk})):
+                self.rewrite("sidebar.json", case_file(SAVE, "before"))
+                self.in_process("snapshot", "--out", str(self.before), "--folder", str(self.folder), at=BEGAN)
+                self.rewrite("sidebar.json", case_file(SAVE, "after"))
+                status, said = self.in_process("compare", "--before", str(self.before), at=ENDED)
+                if passes:
+                    self.assertEqual(status, 0, said)
+                    self.assertIn("in its journal's numbers only", said)
+                    self.assertIn("ran from before the run to after it, running /Applications/ReArc.app's program under another "
+                                  f"name ({clone['executable']}: the same file, and the CDHash 12021a67… of that file on disk)", said)
+                else:
+                    self.assertEqual(status, 1, said)
+                    self.assertIn("not the journal save of the person's Darni: the process that holds the person's engine profile "
+                                  "(pid 5374) does not run from /Applications/ReArc.app", said)
+                self.assertNoContents(said)
+
     def test_a_first_look_of_another_version_cannot_be_compared(self):
         self.snapshot()
         look = json.loads(self.before.read_text())
@@ -680,9 +710,15 @@ class SameProcessTests(Folder):
         self.addCleanup(child.kill)
         running = watch.cdhash(child.pid)
         self.assertRegex(running or "", r"\A[0-9a-f]{40}\Z")
-        self.assertEqual(running, watch.cdhash_on_disk("/bin/sleep"), "the running code is the file's (codesign's CDHash=)")
+        on_disk = watch.cdhashes_on_disk("/bin/sleep")
+        self.assertIn(running, on_disk, "the running code is one of the file's code directories")
+        shown = subprocess.run(["/usr/bin/codesign", "-dvvv", "/bin/sleep"], capture_output=True, text=True).stderr
+        self.assertIn(next(line[7:] for line in shown.splitlines() if line.startswith("CDHash=")), on_disk,
+                      "codesign's CDHash= (of the slice it picks) is one of them")
+        self.assertGreater(len(on_disk), 1, "every slice of a universal file")
         self.assertIsNone(watch.cdhash(0x3FFFFFF0), "no such process")
-        self.assertIsNone(watch.cdhash_on_disk(str(self.folder / "sidebar.json")), "no signature")
+        self.assertEqual(watch.cdhashes_on_disk(str(self.folder / "sidebar.json")), frozenset(), "no signature")
+        self.assertEqual(watch.cdhashes_on_disk(str(self.folder / "none")), frozenset())
 
     # The whole of it, as release.sh runs it: the 2819 nightly's case.
 
@@ -700,7 +736,8 @@ class SameProcessTests(Folder):
 
         with mock.patch.object(watch, "owner_process", return_value=before):
             self.in_process("snapshot", "--out", str(self.before), "--folder", str(self.folder))
-        (self.folder / "window-session.json").write_text('{"windows":[2]}')
+        self.saves = getattr(self, "saves", 0) + 1
+        (self.folder / "window-session.json").write_text('{"windows":[%d]}' % (100 + self.saves))
         with mock.patch.object(watch, "owner_process", return_value=after), mock.patch.object(watch, "executable", executable), \
                 mock.patch.object(watch, "cdhash", return_value=running), \
                 mock.patch.object(watch, "started", started or (lambda pid: before["started"])), \
@@ -749,7 +786,7 @@ class PersonsAppOnAClone(unittest.TestCase):
 
     def verdict(self, owner, on_disk=CDHASH, files=None, identifier="com.rearc.browser", **more):
         files = files if files is not None else {PERSONS_EXECUTABLE: self.APP_FILE, CLONE_EXECUTABLE: self.APP_FILE}
-        return watch.persons_app(owner, bundle_identifier=lambda app: identifier, cdhash_on_disk=lambda path: on_disk,
+        return watch.persons_app(owner, bundle_identifier=lambda app: identifier, cdhashes_on_disk=lambda path: {on_disk} if on_disk else set(),
                                  file_identity=lambda path: files.get(path),
                                  main_executable=lambda app: app + "/Contents/MacOS/ReArc", **more)
 
@@ -785,17 +822,17 @@ class PersonsAppOnAClone(unittest.TestCase):
         self.assertIn("is one of the copy's", self.verdict(clone, copy=copy)[0])
         self.assertIn("is one of the copy's", self.verdict(SIGNED, copy="/Applications/ReArc.app")[0])
         self.assertEqual(watch.why_not_the_persons_app(clone, bundle_identifier=lambda app: "com.rearc.browser",
-                                                       cdhash_on_disk=lambda path: CDHASH,
+                                                       cdhashes_on_disk=lambda path: {CDHASH},
                                                        file_identity=lambda path: self.APP_FILE,
                                                        main_executable=lambda app: app + "/Contents/MacOS/ReArc"), None)
 
     def test_the_journal_rule_beside_the_persons_darni_on_a_clone(self):
         clone = dict(SIGNED, executable=CLONE_EXECUTABLE)
         allowed = watch.why_not_the_persons_app(clone, bundle_identifier=lambda app: "com.rearc.browser",
-                                                cdhash_on_disk=lambda path: CDHASH, file_identity=lambda path: self.APP_FILE,
+                                                cdhashes_on_disk=lambda path: {CDHASH}, file_identity=lambda path: self.APP_FILE,
                                                 main_executable=lambda app: app + "/Contents/MacOS/ReArc")
         refused = watch.why_not_the_persons_app(dict(clone, cdhash=OTHER_CDHASH), bundle_identifier=lambda app: "com.rearc.browser",
-                                                cdhash_on_disk=lambda path: CDHASH, file_identity=lambda path: self.APP_FILE,
+                                                cdhashes_on_disk=lambda path: {CDHASH}, file_identity=lambda path: self.APP_FILE,
                                                 main_executable=lambda app: app + "/Contents/MacOS/ReArc")
         self.assertIsNone(allowed)
         self.assertIn("does not run from /Applications/ReArc.app", refused)
