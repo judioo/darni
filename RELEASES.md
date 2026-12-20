@@ -24,6 +24,17 @@ that adds the entry, so write it as the last commit before the release, with
 Merged since the last release and not yet in a build. The next release's entry takes these
 lines and this section starts empty again.
 
+## Darni 2026.1221.2855 — 2026-12-21
+
+This build has no new feature and nothing you should see change. It is reliability work behind
+the scenes.
+
+**Changed**
+- Darni's own test runs tell your running Darni apart from a test copy more reliably, also when
+  macOS runs your Darni from a temporary copy after an update. A test run no longer stops early
+  on this by mistake.
+- Darni's engine is Chromium 160 (160.0.8195.45), as in the last release.
+
 ## Darni 2026.1220.2819 — 2026-12-20
 
 This build has no new feature and nothing you should see change. It is reliability and safety
