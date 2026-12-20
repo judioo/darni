@@ -12,7 +12,7 @@
   outside the bundle the process was started from (seen in the 2819 nightly,
   docs/releases/2819/rc/GATE-FIX-BRIEF.md).
 - `program_path_read_again(pid)`: the same, read up to RE_READS more times, RE_READ_PAUSE
-  apart, while it gives nothing.
+  apart, while it gives nothing (`read_again`, the one loop that reads again).
 - `running_cdhash(pid)`: csops(CS_OPS_CDHASH), the hash of the code directory that the kernel
   checks the process's pages against. Given only for a process whose signature is valid
   (CS_VALID).
@@ -71,15 +71,20 @@ def program_path(pid):
         return None
 
 
+def read_again(read, done, sleep=time.sleep):
+    """read() again up to RE_READS times, RE_READ_PAUSE before each, until done(value): that value,
+    or None when no read would do. The one read-again loop of the release watches."""
+    for _ in range(RE_READS):
+        sleep(RE_READ_PAUSE)
+        value = read()
+        if done(value):
+            return value
+    return None
+
+
 def program_path_read_again(pid, read=program_path, sleep=time.sleep):
     """program_path, read again up to RE_READS times, RE_READ_PAUSE apart, while it is empty."""
-    path = read(pid)
-    for _ in range(RE_READS):
-        if path:
-            break
-        sleep(RE_READ_PAUSE)
-        path = read(pid)
-    return path or None
+    return read(pid) or read_again(lambda: read(pid), bool, sleep=sleep)
 
 
 def running_cdhash(pid):
