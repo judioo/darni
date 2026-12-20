@@ -294,6 +294,56 @@ class ScreenRunGuardTests(unittest.TestCase):
         self.assertNotIn("FAIL new window: Darni (program ReArc) \"ReArc Chromium selftest\"", log)
         self.assert_tree_gone(1)
 
+    def test_the_runs_own_copies_named_by_their_code_sign_clones_are_no_prompt_and_the_persons_is(self):
+        """The 2819 nightly's false alarm 2, GATE-FIX-BRIEF.md: Chromium's code-sign clone gives a
+        running copy's program a second name outside the attempt folder (a hard link in
+        .../X/com.rearc.browser.code_sign_clone/), and the system may give that name. The copy in
+        the attempt folder (--own-app "$dir") and a named copy of the previous release (OWN_APPS)
+        are known by that name being the same file with the file's CDHash. The person's Darni of
+        the same build, on its own clone, has the same CDHash and another file: it stops the run,
+        though its argv[0] names the attempt's program."""
+        self.added = []
+        self.reach_build(1)
+        self.reach_selftest(1)
+        self.watching()
+        plist = (b'<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict>'
+                 b"<key>CFBundleExecutable</key><string>ReArc</string></dict></plist>\n")
+        program = (self.work / "attempt-1" / "Darni.app" / "Contents" / "MacOS" / "ReArc").resolve()
+        (program.parents[1] / "Info.plist").write_bytes(plist)
+        copy = self.previous_copy("rearc-upgrade.Ab12Cd", "2565")
+        (copy / "Contents" / "Info.plist").write_bytes(plist)
+        shutil.copyfile(self.dir / "sleeper", copy / "Contents" / "MacOS" / "ReArc")
+        persons = self.dir / "Applications" / "ReArc.app" / "Contents" / "MacOS" / "ReArc"
+        persons.parent.mkdir(parents=True)
+        (persons.parents[1] / "Info.plist").write_bytes(plist)
+        shutil.copyfile(self.dir / "sleeper", persons)
+        clones = (self.dir / "X" / "com.rearc.browser.code_sign_clone").resolve()
+
+        def clone(of, suffix, name):
+            link = clones / f"code_sign_clone.{suffix}" / f"{name}.bundle" / "Contents" / "MacOS" / "ReArc"
+            link.parent.mkdir(parents=True)
+            os.link(of, link)
+            return str(link)
+
+        shown = subprocess.run(["/usr/bin/codesign", "-dvvv", str(program)], capture_output=True, text=True).stderr
+        cdhash = next(line[7:] for line in shown.splitlines() if line.startswith("CDHash="))
+        self.name_copies(copy)
+        self.add_window({**window_fakes.window(840, "Darni", "Little Darni", exe=clone(program, "Ab12Cd", "Darni.app")),
+                         "ps_name": "(ReArc)", "cdhash": cdhash})
+        self.add_window({**window_fakes.window(841, "Darni", "Darni", exe=clone(copy / "Contents" / "MacOS" / "ReArc", "Cd34Ef", "ReArc.app")),
+                         "ps_name": "(ReArc)", "cdhash": cdhash})
+        self.looks()
+        self.assertNotIn("PROMPT attempt", self.log_text())
+        self.add_window({**window_fakes.window(842, "Darni", "Darni", exe=clone(persons, "Zz98Yy", "ReArc.app")),
+                         "ps_name": str(program), "cdhash": cdhash})
+        self.assertEqual(self.guard.wait(timeout=20), 77, self.log_text())
+        log = self.log_text()
+        self.assertIn("id 842", log)
+        self.assertIn("its title names Darni", log)
+        self.assertNotIn("id 840", log)
+        self.assertNotIn("id 841", log)
+        self.assert_tree_gone(1)
+
     def upgrade_tmp(self, attempt=1):
         """The folder the guard made for this attempt's upgrade checks, as the step was told."""
         return Path((self.dir / f"upgrade-tmp-attempt-{attempt}").read_text().strip())
