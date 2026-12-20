@@ -13,6 +13,8 @@ import tempfile
 import time
 import unittest
 
+import git_isolation  # first: no GIT_DIR or the like reaches the git this test runs
+
 SCRIPT = Path(__file__).resolve().parents[1] / "running_program.py"
 spec = importlib.util.spec_from_file_location("darni_running_program", SCRIPT)
 program = importlib.util.module_from_spec(spec)
@@ -197,6 +199,33 @@ class CommandLine(unittest.TestCase):
                 self.assertFalse(program.runs_own(7, path, apps, running_cdhash=never, cdhashes_on_disk=never, file_identity=never))
         self.assertTrue(program.runs_own(7, str(Path(__file__).resolve()), apps), "a path inside an own folder")
         self.assertFalse(program.runs_own(7, str(Path(__file__).resolve()), []), "no own app, nothing own")
+
+
+class OneReader(unittest.TestCase):
+    """Consistency REVIEW-f338f3b81-e0517acaa should 2: one reader of a process's program for every
+    script. Only running_program.py calls proc_pidpath; the shell scripts run its command line."""
+
+    SCRIPTS = SCRIPT.parents[1]
+
+    def code(self, path):
+        return [line for line in (self.SCRIPTS / path).read_text(encoding="utf-8").splitlines() if not line.lstrip().startswith("#")]
+
+    def test_only_running_program_reads_proc_pidpath(self):
+        listed = git_isolation.run(["git", "-C", str(self.SCRIPTS), "ls-files", "-z", "--", "*.sh", "*.py", "*.zsh"],
+                                   capture_output=True, text=True, check=True).stdout
+        paths = sorted(path for path in listed.split("\0") if path and "/tests/" not in f"/{path}")
+        self.assertIn("release/running_program.py", paths)
+        readers = sorted(path for path in paths if any("proc_pidpath(" in line for line in self.code(path)))
+        self.assertEqual(readers, ["release/running_program.py"])
+
+    def test_the_shell_scripts_run_its_command_line(self):
+        for path, uses in (("release/screen-run-guard.sh", ('"$RUNNING_PROGRAM" program', '"$RUNNING_PROGRAM" runs-own')),
+                           ("release/qa-send-link.sh", ('"$RUNNING_PROGRAM" program',))):
+            code = "\n".join(self.code(path))
+            for use in uses:
+                with self.subTest(script=path, use=use):
+                    self.assertIn(use, code)
+            self.assertIn('RUNNING_PROGRAM="$(', code, path)
 
 
 class Reads(unittest.TestCase):
