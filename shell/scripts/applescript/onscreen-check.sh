@@ -42,12 +42,17 @@ DOMAIN=com.rearc.browser KEY=ReArcAllowOtherAppsControl
 # shellcheck source=../release/defaults_guard.sh
 source "$(dirname "$0")/../release/defaults_guard.sh"
 
-# Only the QA build may be running.
+# Only the QA build may be running. Each Darni is the QA build only by the program the system says
+# it runs (release/running_program.py runs-own: inside the QA app, or the same file as its main
+# program with that file's CDHash, as its code-sign clone is), never by `ps`'s name, argv[0].
+RUNNING_PROGRAM="$(cd "$(dirname "$0")/../release" && pwd)/running_program.py"
+APP_PATH="$(cd "$APP" && pwd)"
 running="$(pgrep -f "/Contents/MacOS/ReArc( |$)" || true)"
 [ -n "$running" ] || { echo "no Darni running" >&2; exit 2; }
 for pid in $running; do
-  path="$(ps -o comm= -p "$pid")"
-  case "$path" in "$APP"/Contents/MacOS/*) ;; *) echo "refusing: another Darni is running ($path)" >&2; exit 2 ;; esac
+  python3 -I "$RUNNING_PROGRAM" runs-own "$pid" "$APP_PATH" && continue
+  path="$(python3 -I "$RUNNING_PROGRAM" program "$pid" 2>/dev/null || echo "process $pid, its program unread")"
+  echo "refusing: another Darni is running ($path)" >&2; exit 2
 done
 
 saved="$(defaults read "$DOMAIN" "$KEY" 2>/dev/null || echo absent)"
