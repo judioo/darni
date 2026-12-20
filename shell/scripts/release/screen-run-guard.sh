@@ -43,7 +43,10 @@
 #   were already there, and the hours of a build, with no copy running, are not watched. The
 #   windows of the run's own copies are no prompt, for the title rule only: a program inside the
 #   attempt's folder, and a program inside one of the copies of the previous release that the
-#   upgrade checks make. Those copies are named one by one, never by the folder they are in
+#   upgrade checks make. The program is the one the system says the process runs, never the
+#   name `ps` prints; a copy's main program named by its code-sign clone counts when it is the
+#   same file with that file's CDHash (the watch's rule, GATE-FIX-BRIEF.md of the 2819 nightly).
+#   Those copies are named one by one, never by the folder they are in
 #   (security MERGE-eae75a852..4dbef5db2-pt-01-prompt-window-guard.md, addendum 2 (a)): attempt
 #   N runs with SCREEN_RUN_PROMPT_OWN_APPS=DIR/attempt-N.prompt-own-apps, release.sh hands that
 #   file to its upgrade checks, and upgrade-bundles.sh writes the path of each copy it makes

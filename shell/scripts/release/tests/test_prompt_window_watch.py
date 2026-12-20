@@ -766,5 +766,177 @@ class Rules(unittest.TestCase):
         self.assertIn("…", line)
 
 
+class VerifiedProgram(unittest.TestCase):
+    """The run's own copy is known by the program the system says it runs (proc_pidpath), never
+    by `ps`'s name, which is the name the process was started under (argv[0]) and reads "(ReArc)"
+    when its arguments cannot be read (the 2819 nightly's false alarm 2, GATE-FIX-BRIEF.md).
+    The copy's main program also has a second name, a hard link in Chromium's code-sign clone
+    folder, and the system may give that one. Then the copy is known only when that path is the
+    same file as an own app's main program and the kernel's CDHash is that file's (security b)."""
+
+    CDHASH = "12021a672434141206c0a393082460c0767d25c4"
+    OTHER_CDHASH = "9f0c1b2a3d4e5f60718293a4b5c6d7e8f9001122"
+    PID = 70356
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="darni-prompt-program-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name).resolve()
+        self.attempt = self.root / "attempt-1"
+        self.app = self.bundle(self.attempt / "Darni.app")
+        self.program = self.app / "Contents" / "MacOS" / "ReArc"
+        self.clone = self.root / "X" / "com.rearc.browser.code_sign_clone" / "code_sign_clone.Ab12Cd" / "Darni.app.bundle" / "Contents" / "MacOS" / "ReArc"
+        self.clone.parent.mkdir(parents=True)
+        os.link(self.program, self.clone)
+        # The person's own Darni, of the same build: the same code in another file, and its clone.
+        self.persons = self.bundle(self.root / "Applications" / "ReArc.app") / "Contents" / "MacOS" / "ReArc"
+        self.persons_clone = self.root / "X" / "com.rearc.browser.code_sign_clone" / "code_sign_clone.Zz98Yy" / "ReArc.app.bundle" / "Contents" / "MacOS" / "ReArc"
+        self.persons_clone.parent.mkdir(parents=True)
+        os.link(self.persons, self.persons_clone)
+        self.sleeps = []
+
+    def bundle(self, app):
+        (app / "Contents" / "MacOS").mkdir(parents=True)
+        (app / "Contents" / "Info.plist").write_bytes(
+            b'<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict>'
+            b"<key>CFBundleExecutable</key><string>ReArc</string></dict></plist>\n")
+        (app / "Contents" / "MacOS" / "ReArc").write_bytes(b"program")
+        return app
+
+    def look(self, paths, ps, title="Little Darni", owner="Darni", running=None, on_disk=None):
+        """watch.look() at the window server, with the server, ps, proc_pidpath and the CDHashes faked."""
+        server = [{"id": 900, "pid": self.PID, "owner": owner, "title": title, "layer": 0, "bounds": [0, 0, 400, 300], "onscreen": True}]
+        environment = {key: value for key, value in os.environ.items() if key != fakes.ENVIRONMENT_LIST}
+        patches = [mock.patch.dict(os.environ, environment, clear=True),
+                   mock.patch.object(watch, "read_window_server", return_value=(server, True)),
+                   mock.patch.object(watch, "programs", return_value={self.PID: ps} if ps is not None else {}),
+                   mock.patch.object(watch, "program_path", side_effect=lambda pid: paths.pop(0) if len(paths) > 1 else paths[0]),
+                   mock.patch.object(watch.time, "sleep", side_effect=self.sleeps.append),
+                   mock.patch.object(watch, "running_cdhash", side_effect=lambda pid: running),
+                   mock.patch.object(watch, "cdhashes_on_disk", side_effect=lambda path: frozenset(on_disk or ()))]
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        return watch.look()["windows"][0]
+
+    def own(self, *apps):
+        return [os.path.realpath(app) for app in apps]
+
+    def test_the_copys_window_named_ReArc_in_parentheses_by_ps_is_known_by_its_path(self):
+        window = self.look([str(self.program)], "(ReArc)")
+        self.assertEqual(window["exe"], str(self.program), "the program, as the system says it")
+        self.assertEqual(window["ps_name"], "(ReArc)", "ps's name is kept apart")
+        self.assertIsNone(watch.why(window, self.own(self.app)))
+        self.assertIsNone(watch.why(window, self.own(self.attempt)), "the guard names the attempt folder")
+
+    def test_the_copys_window_on_its_clone_path_with_its_cdhash_is_known(self):
+        window = self.look([str(self.clone)], "(ReArc)", running=self.CDHASH, on_disk=[self.CDHASH])
+        self.assertEqual(window["exe"], str(self.clone))
+        self.assertIsNone(watch.why(window, self.own(self.app)), "the bundle (release.sh's --own-app $APP)")
+        self.assertIsNone(watch.why(window, self.own(self.attempt)), "the attempt folder (the guard's --own-app $dir)")
+        previous = self.bundle(self.root / "upgrade" / "w" / "previous-app-2768" / "Darni.app")
+        self.assertIsNone(watch.why(window, self.own(previous, self.app)), "one own app among others")
+
+    def test_the_clone_path_with_another_cdhash_or_none_is_not_known(self):
+        for running, on_disk in ((self.OTHER_CDHASH, [self.CDHASH]), (None, [self.CDHASH]), (self.CDHASH, []), (None, [])):
+            with self.subTest(running=running, on_disk=on_disk):
+                window = self.look([str(self.clone)], "(ReArc)", running=running, on_disk=on_disk)
+                self.assertEqual(watch.why(window, self.own(self.app)), "its title names Darni")
+
+    def test_a_program_path_that_cannot_be_read_is_never_known(self):
+        for read in (None, ""):
+            for ps in ("(ReArc)", str(self.program), "", None):
+                with self.subTest(read=read, ps=ps):
+                    self.sleeps.clear()
+                    window = self.look([read], ps, running=self.CDHASH, on_disk=[self.CDHASH])
+                    self.assertEqual(window["exe"], "")
+                    self.assertEqual(self.sleeps, [0.05, 0.05, 0.05], "read again 3 times, 50 ms apart")
+                    self.assertEqual(watch.why(window, self.own(self.app)), "its title names Darni")
+                    self.assertEqual(watch.why(window, self.own(self.attempt)), "its title names Darni")
+        # Read again: empty, then the copy's path.
+        self.sleeps.clear()
+        window = self.look([None, None, str(self.program)], "(ReArc)")
+        self.assertEqual(window["exe"], str(self.program))
+        self.assertEqual(self.sleeps, [0.05, 0.05])
+        self.assertIsNone(watch.why(window, self.own(self.app)))
+
+    def test_a_foreign_darni_started_under_a_name_inside_the_attempt_folder_is_not_known(self):
+        """Security b: argv[0] is the process's own choice."""
+        for path, running in ((str(self.persons), self.OTHER_CDHASH),          # another build
+                              (str(self.persons), self.CDHASH),                # the same build (the person updated to the RC)
+                              (str(self.persons_clone), self.CDHASH),          # the same build, named by its own clone
+                              ("/usr/local/bin/other", self.CDHASH)):
+            with self.subTest(path=path, running=running):
+                window = self.look([path], str(self.program), running=running, on_disk=[self.CDHASH])
+                self.assertEqual(window["exe"], path)
+                self.assertEqual(window["ps_name"], str(self.program))
+                self.assertEqual(watch.why(window, self.own(self.app)), "its title names Darni")
+                self.assertEqual(watch.why(window, self.own(self.attempt)), "its title names Darni")
+
+    def test_a_link_in_the_attempt_folder_names_no_own_app(self):
+        (self.root / "elsewhere").mkdir()
+        os.rename(self.app, self.root / "elsewhere" / "Darni.app")
+        (self.attempt / "Darni.app").symlink_to(self.root / "elsewhere" / "Darni.app")
+        window = self.look([str(self.clone)], "(ReArc)", running=self.CDHASH, on_disk=[self.CDHASH])
+        self.assertEqual(watch.why(window, self.own(self.attempt)), "its title names Darni")
+
+    def test_a_prompt_owner_named_only_by_its_ps_name_is_still_caught(self):
+        agent = "/System/Library/Frameworks/Security.framework/Versions/A/MachServices/SecurityAgent.bundle/Contents/MacOS/SecurityAgent"
+        for path, ps in ((None, agent), (None, "(SecurityAgent)"), ("/private/var/tmp/x/Helper", agent), (str(self.program), "(SecurityAgent)")):
+            with self.subTest(path=path, ps=ps):
+                window = self.look([path], ps, title="", owner="Sicherheitsagent", running=self.CDHASH, on_disk=[self.CDHASH])
+                self.assertEqual(watch.why(window, self.own(self.app)), "owned by SecurityAgent", "a name may name an owner")
+                self.assertIn("pid 70356", watch.describe(window))
+
+    def test_an_unread_program_is_described_as_unread(self):
+        window = self.look([None], "(ReArc)")
+        line = watch.describe(window)
+        self.assertIn("program unread", line)
+        self.assertIn("(ReArc)", line)
+
+
+class VerifiedProgramFromAList(Lists):
+    """The same through the command, on a made-up list: "exe" stands for proc_pidpath, "ps_name"
+    for ps's name, and "cdhash" for the kernel's CDHash (no process of this Mac is read)."""
+
+    def setUp(self):
+        super().setUp()
+        self.attempt = self.root / "attempt-1"
+        self.app = self.attempt / "Darni.app"
+        (self.app / "Contents" / "MacOS").mkdir(parents=True)
+        (self.app / "Contents" / "Info.plist").write_bytes(
+            b'<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict>'
+            b"<key>CFBundleExecutable</key><string>ReArc</string></dict></plist>\n")
+        # A signed program to read the CDHashes of: a copy of /bin/sleep, never started.
+        self.program = self.app / "Contents" / "MacOS" / "ReArc"
+        self.program.write_bytes(Path("/bin/sleep").read_bytes())
+        self.clone = self.root / "X" / "com.rearc.browser.code_sign_clone" / "code_sign_clone.Ab12Cd" / "Darni.app.bundle" / "Contents" / "MacOS" / "ReArc"
+        self.clone.parent.mkdir(parents=True)
+        os.link(self.program, self.clone)
+        sleep = subprocess.run(["/usr/bin/codesign", "-dvvv", "/bin/sleep"], capture_output=True, text=True).stderr
+        self.cdhash = next(line[7:] for line in sleep.splitlines() if line.startswith("CDHash="))
+        self.windows(fakes.desktop())
+        self.snapshot()
+
+    def titled(self, number, exe, **more):
+        return {**fakes.window(number, "Darni", "Little Darni", pid=70356, exe=exe), **more}
+
+    def test_the_copy_named_by_ps_alone_fails(self):
+        self.windows(fakes.desktop() + [self.titled(970, "", ps_name=str(self.program), cdhash=self.cdhash)])
+        self.fails(self.compare("--own-app", str(self.app)), "its title names Darni", "program unread")
+
+    def test_the_copy_on_its_clone_with_its_cdhash_passes(self):
+        self.windows(fakes.desktop() + [self.titled(971, str(self.clone), ps_name="(ReArc)", cdhash=self.cdhash)])
+        self.passes(self.compare("--keep", "--own-app", str(self.app)))
+        self.passes(self.compare("--keep", "--own-app", str(self.attempt)))
+        self.windows(fakes.desktop() + [self.titled(971, str(self.clone), ps_name="(ReArc)", cdhash="0" * 39 + "1")])
+        self.fails(self.compare("--own-app", str(self.app)), "its title names Darni")
+
+    def test_a_list_window_without_a_cdhash_reads_no_process_of_this_mac(self):
+        self.windows(fakes.desktop() + [self.titled(972, str(self.clone), ps_name="(ReArc)")])
+        with mock.patch.object(watch, "running_cdhash", side_effect=AssertionError("read a real process")):
+            self.fails(self.compare("--own-app", str(self.app)), "its title names Darni")
+
+
 if __name__ == "__main__":
     unittest.main()

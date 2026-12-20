@@ -27,6 +27,24 @@ look: it FAILS (status 77) and names each window that is new since the first loo
   run's own copy (`--own-app APP`: a program inside that bundle). The copy's own windows are
   no prompt; a prompt owner's window is never excused.
 
+A window's program is the file its process runs as the system says it (proc_pidpath, through
+running_program.py), read again up to 3 times 50 ms apart while it is empty. `ps`'s name for the
+process (argv[0], the process's own choice, "(name)" when its arguments cannot be read) is kept
+apart. It can name a prompt owner (that is stricter) and never excuses a window (security,
+GATE-FIX-BRIEF.md of the 2819 nightly). The copy's process is excused when:
+
+- its program's path, every link in it followed, is inside an own app; or
+- its program's path is another name of an own app's main program file, with the CDHash the
+  kernel holds for the process being that file's. Chromium's code-sign clone gives the main
+  program of every running Darni a second name, a hard link in
+  .../X/com.rearc.browser.code_sign_clone/, and the system may give that name.
+
+An own app is a bundle (its Contents/MacOS/<CFBundleExecutable>), or a folder such as the
+guard's attempt folder. In a folder, the bundles found in it count (FOLDER_DEPTH folders down,
+no link followed, at most FOLDER_LIMIT folders). The same build anywhere else, the person's
+Darni in /Applications or on its own clone included, has the same CDHash and another file, and
+is not excused. A program that cannot be read is never excused.
+
 A prompt window that was there at the first look (the person's, or an earlier run's left for
 them) is "known": listed at every look and not failed. A known prompt owner's window that was
 off screen and is now on screen, or has another size, fails too: it is not the window that
@@ -66,7 +84,9 @@ without `--twice` (release.sh's after every step, every launcher's) fails at the
 as before (security MERGE-eae75a852..4dbef5db2-pt-01-prompt-window-guard.md, addendum 2 (c)).
 
 `DARNI_WINDOW_LIST_FILE` names a JSON file read in place of the window server (tests); every
-look then says FAKE, so its lines cannot pass for a check.
+look then says FAKE, so its lines cannot pass for a check. A window there gives "exe" for the
+program's path, "ps_name" for `ps`'s name and "cdhash" for the kernel's CDHash: no process of
+this Mac is read for it.
 
 Two questions other scripts ask, so each rule is written once, here. Neither reads a window.
 `check-look FILE`: is FILE a first look of this check (status 0) or not (2)?
@@ -99,6 +119,10 @@ import time
 _spec = importlib.util.spec_from_file_location("darni_private_file", Path(__file__).resolve().with_name("private_file.py"))
 private_file = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(private_file)
+# What a process runs, as the kernel says it: shared with owner-data-watch.py.
+_spec = importlib.util.spec_from_file_location("darni_running_program", Path(__file__).resolve().with_name("running_program.py"))
+running_program = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(running_program)
 
 PREFIX = "prompt windows:"
 MARK = "darni prompt window look"
@@ -116,6 +140,15 @@ STATUS_UNREAD = 2
 STATUS_TITLES = 3
 ENVIRONMENT_LOOK = "DARNI_PROMPT_WATCH"
 ENVIRONMENT_FAKE = "DARNI_WINDOW_LIST_FILE"
+# How far into a folder given as an own app its bundles are looked for.
+FOLDER_DEPTH = 6
+FOLDER_LIMIT = 5000
+
+program_path = running_program.program_path
+running_cdhash = running_program.running_cdhash
+cdhashes_on_disk = running_program.cdhashes_on_disk
+file_identity = running_program.file_identity
+main_executable = running_program.main_executable
 
 
 class Unreadable(Exception):
@@ -231,7 +264,8 @@ def read_window_server():
 
 
 def programs():
-    """{process number: its program's path}, from one `ps`."""
+    """{process number: `ps`'s name for it}, from one `ps`: the name it was started under
+    (argv[0]), or "(name)" when its arguments cannot be read. A name, not a verified program."""
     listing = subprocess.run(["/bin/ps", "-axo", "pid=,comm="], capture_output=True, text=True, timeout=30)
     if listing.returncode != 0:
         raise Unreadable("the process list could not be read")
@@ -245,14 +279,18 @@ def programs():
 
 def look():
     """One look: {"fake": path or None, "titles_readable": bool, "windows": [window…]}, each window
-    with "id", "pid", "owner", "exe", "title", "layer", "bounds" [x, y, width, height], "onscreen"."""
+    with "id", "pid", "owner", "exe" (its program as the system says it, "" when it cannot be
+    read), "ps_name" (`ps`'s name for its process), "title", "layer", "bounds" [x, y, width,
+    height], "onscreen". A window of a made-up list also has "cdhash"."""
     fake = os.environ.get(ENVIRONMENT_FAKE)
     if fake:
         try:
             with open(fake, encoding="utf-8") as handle:
                 data = json.load(handle)
             windows = [{"id": int(w["id"]), "pid": int(w.get("pid", 0)), "owner": str(w.get("owner", "")),
-                        "exe": str(w.get("exe", "")), "title": str(w.get("title", "")), "layer": int(w.get("layer", 0)),
+                        "exe": str(w.get("exe", "")), "ps_name": str(w.get("ps_name", "")),
+                        "cdhash": str(w["cdhash"]) if w.get("cdhash") else None,
+                        "title": str(w.get("title", "")), "layer": int(w.get("layer", 0)),
                         "bounds": [int(n) for n in w.get("bounds", [0, 0, 0, 0])], "onscreen": bool(w.get("onscreen", True))}
                        for w in data["windows"]]
             readable = bool(data.get("titles_readable", True))
@@ -260,9 +298,14 @@ def look():
             raise Unreadable(f"the window list file {fake} could not be read: {error}") from None
     else:
         windows, readable = read_window_server()
-        by_pid = programs()
+        names = programs()
+        paths = {}
         for window in windows:
-            window["exe"] = by_pid.get(window["pid"], "")
+            pid = window["pid"]
+            if pid not in paths:
+                paths[pid] = running_program.program_path_read_again(pid, read=program_path, sleep=time.sleep) or ""
+            window["exe"] = paths[pid]
+            window["ps_name"] = names.get(pid, "")
     if not windows:
         # A session with a screen always has windows (the Dock's, the menu bar's): none is no look.
         raise Unreadable("the window list is empty: nothing was looked at")
@@ -285,9 +328,17 @@ def prompt_owner_named(names):
     return None
 
 
+def ps_program(name):
+    """The program's file name in `ps`'s name for a process: "(SecurityAgent)" or a path."""
+    if name.startswith("(") and name.endswith(")"):
+        return name[1:-1]
+    return os.path.basename(name)
+
+
 def prompt_owner(window):
-    """The prompt owner this window belongs to (as the rule names it), or None."""
-    return prompt_owner_named([window["owner"], os.path.basename(window["exe"])])
+    """The prompt owner this window belongs to (as the rule names it), or None. By the owner's
+    name, its program's name, or `ps`'s name: any of them names it."""
+    return prompt_owner_named([window["owner"], os.path.basename(window["exe"]), ps_program(window.get("ps_name", ""))])
 
 
 def inside(program, apps):
@@ -297,15 +348,62 @@ def inside(program, apps):
     return any(real.startswith(app + os.sep) for app in apps)
 
 
+def bundles_in(folder):
+    """The main programs of the bundles in `folder` (a .app folder, FOLDER_DEPTH folders down at
+    most, no link followed, no bundle looked into, at most FOLDER_LIMIT folders seen)."""
+    found, seen, waiting = [], 0, [(folder, 0)]
+    while waiting:
+        path, depth = waiting.pop()
+        try:
+            with os.scandir(path) as listing:
+                folders = [entry for entry in listing if entry.is_dir(follow_symlinks=False)]
+        except OSError:
+            continue
+        for entry in sorted(folders, key=lambda entry: entry.name):
+            seen += 1
+            if seen > FOLDER_LIMIT:
+                return found
+            if entry.name.endswith(".app"):
+                program = main_executable(entry.path)
+                if program:
+                    found.append(program)
+            elif depth < FOLDER_DEPTH:
+                waiting.append((entry.path, depth + 1))
+    return found
+
+
+def own_programs(apps):
+    """The main program of each own app: of the bundle, or of each bundle in a folder."""
+    found = []
+    for app in apps:
+        program = main_executable(app)
+        found.extend([program] if program else bundles_in(app))
+    return found
+
+
+def runs_an_own_program(window, apps):
+    """The window's process runs an own app's main program under another name (the code-sign
+    clone's hard link): the same file, with the kernel's CDHash being that file's. A made-up
+    list gives the CDHash, and then no process of this Mac is read."""
+    path = window["exe"]
+    if not path or not apps:
+        return False
+    cdhash = (lambda pid: window["cdhash"]) if "cdhash" in window else running_cdhash
+    return any(running_program.runs_the_file(window["pid"], path, program, running_cdhash=cdhash, cdhashes_on_disk=cdhashes_on_disk,
+                                             file_identity=file_identity)
+               for program in own_programs(apps))
+
+
 def why(window, own_apps=()):
-    """Why this window is one the rules name, or None. `own_apps`: real paths of the run's own bundles."""
+    """Why this window is one the rules name, or None. `own_apps`: real paths of the run's own
+    bundles (or folders of them). Only the program the system names excuses, never `ps`'s name."""
     owner = prompt_owner(window)
     if owner:
         return f"owned by {owner}"
     folded = window["title"].casefold()
     for word in TITLE_WORDS:
         if word.casefold() in folded:
-            if inside(window["exe"], own_apps):
+            if inside(window["exe"], own_apps) or runs_an_own_program(window, own_apps):
                 return None
             return f"its title names {word}"
     return None
@@ -324,12 +422,16 @@ def describe(window):
     owner = window["owner"] or "?"
     if program and program != owner:
         owner += f" (program {program})"
+    elif not program:
+        named = window.get("ps_name", "")
+        owner += f" (program unread{f', ps says {json.dumps(named, ensure_ascii=False)}' if named else ''})"
     return (f"{owner} {json.dumps(title, ensure_ascii=False)} layer {window['layer']} at {x},{y} {width}x{height} "
             f"id {window['id']} pid {window['pid']} ({'on screen' if window['onscreen'] else 'off screen'})")
 
 
 def record(window, reason):
-    return {**{name: window[name] for name in ("id", "pid", "owner", "exe", "title", "layer", "bounds", "onscreen")}, "why": reason}
+    return {**{name: window[name] for name in ("id", "pid", "owner", "exe", "title", "layer", "bounds", "onscreen")},
+            "ps_name": window.get("ps_name", ""), "why": reason}
 
 
 def first_look(seen):
