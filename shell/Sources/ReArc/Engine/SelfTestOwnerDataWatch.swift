@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import Security
 import SidebarModel
 
 /// Security QD-01: a self-test never reads or writes the person's data folder
@@ -70,6 +71,38 @@ final class SelfTestOwnerDataWatch {
         var started: Int64
         /// The path of the file it runs; nil when the system does not say.
         var executable: String?
+        /// The CDHash of the code it runs, as hex; nil when the system does not say.
+        var cdhash: String?
+
+        init(pid: pid_t, started: Int64, executable: String? = nil, cdhash: String? = nil) {
+            self.pid = pid
+            self.started = started
+            self.executable = executable
+            self.cdhash = cdhash
+        }
+
+        static func == (one: OwnerProcess, other: OwnerProcess) -> Bool {
+            one.pid == other.pid && one.started == other.started && one.executable == other.executable
+        }
+    }
+
+    /// What is read of a running process when the two looks differ in its path.
+    struct ProcessReads {
+        var started: (pid_t) -> Int64?
+        var executable: (pid_t) -> String?
+        var cdhash: (pid_t) -> String?
+        var pause: (TimeInterval) -> Void
+
+        static var system: ProcessReads {
+            ProcessReads(started: SelfTestOwnerDataWatch.startTime(of:), executable: SelfTestOwnerDataWatch.executable(of:),
+                         cdhash: SelfTestOwnerDataWatch.runningCDHash(of:), pause: { Thread.sleep(forTimeInterval: $0) })
+        }
+    }
+
+    /// (device, file number) of a plain file.
+    struct FileIdentity: Equatable {
+        var device: UInt64
+        var number: UInt64
     }
 
     /// One difference between two looks. `name` is nil for the folder itself.
@@ -121,12 +154,15 @@ final class SelfTestOwnerDataWatch {
     /// first name and identifier through the rename).
     static let personsApp = "/Applications/ReArc.app"
     static let personsBundleIdentifier = "com.rearc.browser"
+    static let reReads = 3
+    static let reReadPause: TimeInterval = 0.05
 
     let folder: URL
     private let before: Snapshot
     private let ownerBefore: OwnerProcess?
     private let owner: (URL) -> OwnerProcess?
-    private let personsAppProblem: (OwnerProcess?) -> String?
+    private let personsAppProblem: (OwnerProcess?) -> (why: String?, note: String?)
+    private let reads: ProcessReads
     private let clock: () -> Date
     /// Just before the first look.
     private let began: Date
@@ -138,11 +174,12 @@ final class SelfTestOwnerDataWatch {
     /// (`owner`), whether that is the person's own app (`personsApp`: why not, or nil) and the
     /// time (`clock`); tests give their own.
     init(folder: URL = ShellDataLocation.defaultRoot, owner: @escaping (URL) -> OwnerProcess? = { SelfTestOwnerDataWatch.ownerProcess(of: $0) },
-         personsApp: @escaping (OwnerProcess?) -> String? = { SelfTestOwnerDataWatch.whyNotThePersonsApp($0) },
-         clock: @escaping () -> Date = { Date() }) {
+         personsApp: @escaping (OwnerProcess?) -> (why: String?, note: String?) = { SelfTestOwnerDataWatch.personsAppCheck($0) },
+         reads: ProcessReads = .system, clock: @escaping () -> Date = { Date() }) {
         self.folder = folder
         self.owner = owner
         personsAppProblem = personsApp
+        self.reads = reads
         self.clock = clock
         began = clock()
         before = Self.snapshot(of: folder)
@@ -252,7 +289,7 @@ final class SelfTestOwnerDataWatch {
 
     /// Whether the process that held the person's engine profile before the run still holds it:
     /// the same process number, started at the same moment.
-    static func ranThroughout(_ before: OwnerProcess?, _ after: OwnerProcess?) -> Bool {
+    static func ranThroughout(_ before: OwnerProcess?, _ after: OwnerProcess?, reads: ProcessReads = .system) -> Bool {
         before != nil && before == after
     }
 
@@ -261,7 +298,7 @@ final class SelfTestOwnerDataWatch {
     /// `journal` and the person's own app, `sidebar.json` changed in its journal's three numbers
     /// alone and `History.json` written again with the same bytes. All else fails.
     static func judge(before: Snapshot, after: Snapshot, ownerBefore: OwnerProcess?, ownerAfter: OwnerProcess?,
-                      journal: JournalLooks? = nil) -> Verdict {
+                      journal: JournalLooks? = nil, darniRan: Bool? = nil) -> Verdict {
         var verdict = Verdict()
         let darniRan = ranThroughout(ownerBefore, ownerAfter)
         for change in changes(before: before, after: after) {
@@ -316,7 +353,7 @@ final class SelfTestOwnerDataWatch {
     }
 
     /// What is known of the person's own Darni over the run, for the log and for a failure.
-    static func ownerLine(_ before: OwnerProcess?, _ after: OwnerProcess?) -> String {
+    static func ownerLine(_ before: OwnerProcess?, _ after: OwnerProcess?, same: Bool? = nil) -> String {
         switch (before, after) {
         case (nil, nil):
             return "no Darni of the person's was running, before or after"
@@ -351,7 +388,7 @@ final class SelfTestOwnerDataWatch {
         let ended = clock()
         let journal = JournalLooks(before: sidebarBefore, after: sidebarAfter,
                                    window: began.timeIntervalSince1970...max(began.timeIntervalSince1970, ended.timeIntervalSince1970),
-                                   notThePersonsApp: personsAppProblem(ownerAfter))
+                                   notThePersonsApp: personsAppProblem(ownerAfter).why)
         verdict = Self.judge(before: before, after: after, ownerBefore: ownerBefore, ownerAfter: ownerAfter, journal: journal)
         return Self.problem(verdict, folder: folder, ownerBefore: ownerBefore, ownerAfter: ownerAfter)
     }
@@ -377,7 +414,8 @@ final class SelfTestOwnerDataWatch {
     /// is this one. The link is read, never followed, and no file is opened.
     static func ownerProcess(of folder: URL, own: pid_t = ProcessInfo.processInfo.processIdentifier,
                              started: (pid_t) -> Int64? = SelfTestOwnerDataWatch.startTime(of:),
-                             executable: (pid_t) -> String? = SelfTestOwnerDataWatch.executable(of:)) -> OwnerProcess? {
+                             executable: (pid_t) -> String? = SelfTestOwnerDataWatch.executable(of:),
+                             cdhash: (pid_t) -> String? = SelfTestOwnerDataWatch.runningCDHash(of:)) -> OwnerProcess? {
         let link = folder.appendingPathComponent(engineFolderName).appendingPathComponent(profileLockName).path
         guard let target = try? FileManager.default.destinationOfSymbolicLink(atPath: link), let pid = lockHolder(target),
               pid != own, let began = started(pid) else { return nil }
@@ -392,12 +430,38 @@ final class SelfTestOwnerDataWatch {
         return String(cString: buffer)
     }
 
+    /// The CDHash of the code a running process runs; nil when the system does not say.
+    static func runningCDHash(of pid: pid_t) -> String? { nil }
+
+    /// The CDHashes signed into the file at `path`.
+    static func cdhashesOnDisk(of path: String) -> Set<String> { [] }
+
+    /// (device, file number) of the plain file at `path`.
+    static func fileIdentity(of path: String) -> FileIdentity? { nil }
+
+    /// The bundle's main program.
+    static func mainExecutable(ofAppAt bundle: String) -> String? { nil }
+
+    /// Why `process` is not the person's own Darni (nil when it is), and a note.
+    static func personsAppCheck(_ process: OwnerProcess?, app: String = SelfTestOwnerDataWatch.personsApp,
+                                identifier: String = SelfTestOwnerDataWatch.personsBundleIdentifier,
+                                ownBundle: String = Bundle.main.bundlePath,
+                                bundleIdentifier: (String) -> String? = SelfTestOwnerDataWatch.bundleIdentifier(ofAppAt:),
+                                mainExecutable: (String) -> String? = SelfTestOwnerDataWatch.mainExecutable(ofAppAt:),
+                                fileIdentity: (String) -> FileIdentity? = SelfTestOwnerDataWatch.fileIdentity(of:),
+                                cdhashesOnDisk: (String) -> Set<String> = SelfTestOwnerDataWatch.cdhashesOnDisk(of:)) -> (why: String?, note: String?) {
+        (whyNotThePersonsApp(process, app: app, identifier: identifier, ownBundle: ownBundle, bundleIdentifier: bundleIdentifier), nil)
+    }
+
     /// Why `process` is not the person's own Darni; nil when it is: it runs from `app`, that
     /// bundle calls itself `identifier`, and it is not a process of this copy (`ownBundle`).
     static func whyNotThePersonsApp(_ process: OwnerProcess?, app: String = SelfTestOwnerDataWatch.personsApp,
                                     identifier: String = SelfTestOwnerDataWatch.personsBundleIdentifier,
                                     ownBundle: String = Bundle.main.bundlePath,
-                                    bundleIdentifier: (String) -> String? = SelfTestOwnerDataWatch.bundleIdentifier(ofAppAt:)) -> String? {
+                                    bundleIdentifier: (String) -> String? = SelfTestOwnerDataWatch.bundleIdentifier(ofAppAt:),
+                                    mainExecutable: (String) -> String? = SelfTestOwnerDataWatch.mainExecutable(ofAppAt:),
+                                    fileIdentity: (String) -> FileIdentity? = SelfTestOwnerDataWatch.fileIdentity(of:),
+                                    cdhashesOnDisk: (String) -> Set<String> = SelfTestOwnerDataWatch.cdhashesOnDisk(of:)) -> String? {
         guard let process else { return "no process holds the person's engine profile" }
         guard let executable = process.executable else { return "the process that holds the person's engine profile (pid \(process.pid)) does not say what it runs" }
         guard executable.hasPrefix(app + "/Contents/MacOS/") else {

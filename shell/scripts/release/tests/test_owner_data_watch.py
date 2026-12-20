@@ -840,5 +840,42 @@ class PersonsAppOnAClone(unittest.TestCase):
                                                          "began": 0, "ended": 0}), (None, refused))
 
 
+RAN_THROUGHOUT = Path(__file__).resolve().parent / "fixtures" / "ran-throughout.json"
+
+
+class SharedSameProcessCases(unittest.TestCase):
+    """fixtures/ran-throughout.json through ran_throughout. The Swift watch
+    (SelfTestOwnerDataWatch.ranThroughout) reads the same cases and must give the same verdicts."""
+
+    def test_there_are_cases_of_both_kinds(self):
+        cases = json.loads(RAN_THROUGHOUT.read_text(encoding="utf-8"))["cases"]
+        self.assertGreater(len(cases), 20)
+        self.assertEqual({case["same"] for case in cases}, {True, False})
+        self.assertEqual(len({case["what"] for case in cases}), len(cases), "each case says what it is, once")
+
+    def test_every_case(self):
+        for case in json.loads(RAN_THROUGHOUT.read_text(encoding="utf-8"))["cases"]:
+            with self.subTest(case["what"]):
+                before, after = case["before"], case["after"]
+                pid = before["pid"] if before else None
+                reads, pauses = list(case["reads"]), []
+
+                def executable(asked):
+                    self.assertEqual(asked, pid)
+                    return reads.pop(0) if len(reads) > 1 else (reads[0] if reads else None)
+
+                def cdhash(asked):
+                    self.assertEqual(asked, pid)
+                    return case["running"]
+
+                def started(asked):
+                    self.assertEqual(asked, pid)
+                    return case["startedNow"] if "startedNow" in case else before["started"]
+
+                same = watch.ran_throughout(before, after, started=started, executable=executable, cdhash=cdhash, sleep=pauses.append)
+                self.assertEqual(same, case["same"])
+                self.assertEqual(pauses, [0.05] * case["pauses"])
+
+
 if __name__ == "__main__":
     unittest.main()

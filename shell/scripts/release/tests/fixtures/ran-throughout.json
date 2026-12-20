@@ -1,0 +1,179 @@
+{
+  "about": [
+    "Whether the owner-data watch's two looks saw one process (security, GATE-FIX-BRIEF.md of the 2819 nightly).",
+    "One table for both implementations of the rule (consistency REVIEW-f338f3b81-e0517acaa could 3, should 3):",
+    "  scripts  owner-data-watch.py ran_throughout, tests/test_owner_data_watch.py SharedSameProcessCases",
+    "  swift    SelfTestOwnerDataWatch.ranThroughout, SelfTestOwnerDataWatchTests.testTheSharedSameProcessCases",
+    "A look is the process that holds the profile: pid, started (a start time: ps lstart in the script, microseconds",
+    "in Swift; only equality counts), executable (proc_pidpath) and cdhash; null is no process. A look with started",
+    "null is one whose start time could not be read; Swift has no such look (ownerProcess gives none), so it reads",
+    "it as no process, which fails the same way.",
+    "reads: what the program path gives at each read again, in order, then the last of them again. running: the",
+    "CDHash the process has when read again. startedNow: its start time when read again (absent: the first look's;",
+    "null: the process is gone). same: the verdict. pauses: how many 50 ms pauses the rule takes."
+  ],
+  "cases": [
+    {
+      "what": "the same path at both looks",
+      "before": {"pid": 5374, "started": 1796643393000000, "executable": "/Applications/ReArc.app/Contents/MacOS/ReArc", "cdhash": "12021a672434141206c0a393082460c0767d25c4"},
+      "after": {"pid": 5374, "started": 1796643393000000, "executable": "/Applications/ReArc.app/Contents/MacOS/ReArc", "cdhash": "12021a672434141206c0a393082460c0767d25c4"},
+      "reads": [], "running": null, "same": true, "pauses": 0
+    },
+    {
+      "what": "the same path at both looks, neither with a CDHash",
+      "before": {"pid": 5374, "started": 1796643393000000, "executable": "/Applications/ReArc.app/Contents/MacOS/ReArc", "cdhash": null},
+      "after": {"pid": 5374, "started": 1796643393000000, "executable": "/Applications/ReArc.app/Contents/MacOS/ReArc", "cdhash": null},
+      "reads": [], "running": null, "same": true, "pauses": 0
+    },
+    {
+      "what": "a path that reads otherwise once and then back",
+      "before": {"pid": 5374, "started": 1796643393000000, "executable": "/Applications/ReArc.app/Contents/MacOS/ReArc", "cdhash": "12021a672434141206c0a393082460c0767d25c4"},
+      "after": {"pid": 5374, "started": 1796643393000000, "executable": "/private/var/folders/77/gm57ynl17sjf45q91d238kk40000gn/X/com.rearc.browser.code_sign_clone/code_sign_clone.dSYpdM/ReArc.app.bundle/Contents/MacOS/ReArc", "cdhash": "12021a672434141206c0a393082460c0767d25c4"},
+      "reads": ["/private/var/folders/77/gm57ynl17sjf45q91d238kk40000gn/X/com.rearc.browser.code_sign_clone/code_sign_clone.dSYpdM/ReArc.app.bundle/Contents/MacOS/ReArc", "/Applications/ReArc.app/Contents/MacOS/ReArc"],
+      "running": "9f0c1b2a3d4e5f60718293a4b5c6d7e8f9001122", "same": true, "pauses": 2
+    },
+    {
+      "what": "a clone path with the same CDHash",
+      "before": {"pid": 5374, "started": 1796643393000000, "executable": "/Applications/ReArc.app/Contents/MacOS/ReArc", "cdhash": "12021a672434141206c0a393082460c0767d25c4"},
+      "after": {"pid": 5374, "started": 1796643393000000, "executable": "/private/var/folders/77/gm57ynl17sjf45q91d238kk40000gn/X/com.rearc.browser.code_sign_clone/code_sign_clone.dSYpdM/ReArc.app.bundle/Contents/MacOS/ReArc", "cdhash": "12021a672434141206c0a393082460c0767d25c4"},
+      "reads": ["/private/var/folders/77/gm57ynl17sjf45q91d238kk40000gn/X/com.rearc.browser.code_sign_clone/code_sign_clone.dSYpdM/ReArc.app.bundle/Contents/MacOS/ReArc"],
+      "running": "12021a672434141206c0a393082460c0767d25c4", "same": true, "pauses": 3
+    },
+    {
+      "what": "a clone path at the first look, the app's own at the last, the same CDHash",
+      "before": {"pid": 5374, "started": 1796643393000000, "executable": "/private/var/folders/77/gm57ynl17sjf45q91d238kk40000gn/X/com.rearc.browser.code_sign_clone/code_sign_clone.dSYpdM/ReArc.app.bundle/Contents/MacOS/ReArc", "cdhash": "12021a672434141206c0a393082460c0767d25c4"},
+      "after": {"pid": 5374, "started": 1796643393000000, "executable": "/Applications/ReArc.app/Contents/MacOS/ReArc", "cdhash": "12021a672434141206c0a393082460c0767d25c4"},
+      "reads": ["/Applications/ReArc.app/Contents/MacOS/ReArc"],
+      "running": "12021a672434141206c0a393082460c0767d25c4", "same": true, "pauses": 3
+    },
+    {
+      "what": "the same pid with another start time: started again",
+      "before": {"pid": 5374, "started": 1796643393000000, "executable": "/Applications/ReArc.app/Contents/MacOS/ReArc", "cdhash": "12021a672434141206c0a393082460c0767d25c4"},
+      "after": {"pid": 5374, "started": 1796643453000000, "executable": "/Applications/ReArc.app/Contents/MacOS/ReArc", "cdhash": "12021a672434141206c0a393082460c0767d25c4"},
+      "reads": ["/Applications/ReArc.app/Contents/MacOS/ReArc"],
+      "running": "12021a672434141206c0a393082460c0767d25c4", "same": false, "pauses": 0
+    },
+    {
+      "what": "another pid",
+      "before": {"pid": 5374, "started": 1796643393000000, "executable": "/Applications/ReArc.app/Contents/MacOS/ReArc", "cdhash": "12021a672434141206c0a393082460c0767d25c4"},
+      "after": {"pid": 4711, "started": 1796643393000000, "executable": "/Applications/ReArc.app/Contents/MacOS/ReArc", "cdhash": "12021a672434141206c0a393082460c0767d25c4"},
+      "reads": ["/Applications/ReArc.app/Contents/MacOS/ReArc"],
+      "running": "12021a672434141206c0a393082460c0767d25c4", "same": false, "pauses": 0
+    },
+    {
+      "what": "the same pid, start time and path with another CDHash: an exec of another program",
+      "before": {"pid": 5374, "started": 1796643393000000, "executable": "/Applications/ReArc.app/Contents/MacOS/ReArc", "cdhash": "12021a672434141206c0a393082460c0767d25c4"},
+      "after": {"pid": 5374, "started": 1796643393000000, "executable": "/Applications/ReArc.app/Contents/MacOS/ReArc", "cdhash": "9f0c1b2a3d4e5f60718293a4b5c6d7e8f9001122"},
+      "reads": ["/Applications/ReArc.app/Contents/MacOS/ReArc"],
+      "running": "9f0c1b2a3d4e5f60718293a4b5c6d7e8f9001122", "same": false, "pauses": 0
+    },
+    {
+      "what": "another path and another CDHash",
+      "before": {"pid": 5374, "started": 1796643393000000, "executable": "/Applications/ReArc.app/Contents/MacOS/ReArc", "cdhash": "12021a672434141206c0a393082460c0767d25c4"},
+      "after": {"pid": 5374, "started": 1796643393000000, "executable": "/tmp/other/Darni.app/Contents/MacOS/ReArc", "cdhash": "9f0c1b2a3d4e5f60718293a4b5c6d7e8f9001122"},
+      "reads": ["/tmp/other/Darni.app/Contents/MacOS/ReArc"],
+      "running": "9f0c1b2a3d4e5f60718293a4b5c6d7e8f9001122", "same": false, "pauses": 0
+    },
+    {
+      "what": "a CDHash at the first look only",
+      "before": {"pid": 5374, "started": 1796643393000000, "executable": "/Applications/ReArc.app/Contents/MacOS/ReArc", "cdhash": "12021a672434141206c0a393082460c0767d25c4"},
+      "after": {"pid": 5374, "started": 1796643393000000, "executable": "/Applications/ReArc.app/Contents/MacOS/ReArc", "cdhash": null},
+      "reads": ["/Applications/ReArc.app/Contents/MacOS/ReArc"],
+      "running": null, "same": false, "pauses": 0
+    },
+    {
+      "what": "a CDHash at the last look only, on a clone path",
+      "before": {"pid": 5374, "started": 1796643393000000, "executable": "/Applications/ReArc.app/Contents/MacOS/ReArc", "cdhash": null},
+      "after": {"pid": 5374, "started": 1796643393000000, "executable": "/private/var/folders/77/gm57ynl17sjf45q91d238kk40000gn/X/com.rearc.browser.code_sign_clone/code_sign_clone.dSYpdM/ReArc.app.bundle/Contents/MacOS/ReArc", "cdhash": "12021a672434141206c0a393082460c0767d25c4"},
+      "reads": ["/private/var/folders/77/gm57ynl17sjf45q91d238kk40000gn/X/com.rearc.browser.code_sign_clone/code_sign_clone.dSYpdM/ReArc.app.bundle/Contents/MacOS/ReArc"],
+      "running": "12021a672434141206c0a393082460c0767d25c4", "same": false, "pauses": 0
+    },
+    {
+      "what": "a clone path, no CDHash at either look: nothing excuses another path",
+      "before": {"pid": 5374, "started": 1796643393000000, "executable": "/Applications/ReArc.app/Contents/MacOS/ReArc", "cdhash": null},
+      "after": {"pid": 5374, "started": 1796643393000000, "executable": "/private/var/folders/77/gm57ynl17sjf45q91d238kk40000gn/X/com.rearc.browser.code_sign_clone/code_sign_clone.dSYpdM/ReArc.app.bundle/Contents/MacOS/ReArc", "cdhash": null},
+      "reads": ["/private/var/folders/77/gm57ynl17sjf45q91d238kk40000gn/X/com.rearc.browser.code_sign_clone/code_sign_clone.dSYpdM/ReArc.app.bundle/Contents/MacOS/ReArc"],
+      "running": "12021a672434141206c0a393082460c0767d25c4", "same": false, "pauses": 3
+    },
+    {
+      "what": "a clone path whose CDHash cannot be read when read again",
+      "before": {"pid": 5374, "started": 1796643393000000, "executable": "/Applications/ReArc.app/Contents/MacOS/ReArc", "cdhash": "12021a672434141206c0a393082460c0767d25c4"},
+      "after": {"pid": 5374, "started": 1796643393000000, "executable": "/private/var/folders/77/gm57ynl17sjf45q91d238kk40000gn/X/com.rearc.browser.code_sign_clone/code_sign_clone.dSYpdM/ReArc.app.bundle/Contents/MacOS/ReArc", "cdhash": "12021a672434141206c0a393082460c0767d25c4"},
+      "reads": ["/private/var/folders/77/gm57ynl17sjf45q91d238kk40000gn/X/com.rearc.browser.code_sign_clone/code_sign_clone.dSYpdM/ReArc.app.bundle/Contents/MacOS/ReArc"],
+      "running": null, "same": false, "pauses": 3
+    },
+    {
+      "what": "a clone path whose CDHash is another when read again",
+      "before": {"pid": 5374, "started": 1796643393000000, "executable": "/Applications/ReArc.app/Contents/MacOS/ReArc", "cdhash": "12021a672434141206c0a393082460c0767d25c4"},
+      "after": {"pid": 5374, "started": 1796643393000000, "executable": "/private/var/folders/77/gm57ynl17sjf45q91d238kk40000gn/X/com.rearc.browser.code_sign_clone/code_sign_clone.dSYpdM/ReArc.app.bundle/Contents/MacOS/ReArc", "cdhash": "12021a672434141206c0a393082460c0767d25c4"},
+      "reads": ["/private/var/folders/77/gm57ynl17sjf45q91d238kk40000gn/X/com.rearc.browser.code_sign_clone/code_sign_clone.dSYpdM/ReArc.app.bundle/Contents/MacOS/ReArc"],
+      "running": "9f0c1b2a3d4e5f60718293a4b5c6d7e8f9001122", "same": false, "pauses": 3
+    },
+    {
+      "what": "the path reads back, but the pid was taken by another process meanwhile",
+      "before": {"pid": 5374, "started": 1796643393000000, "executable": "/Applications/ReArc.app/Contents/MacOS/ReArc", "cdhash": "12021a672434141206c0a393082460c0767d25c4"},
+      "after": {"pid": 5374, "started": 1796643393000000, "executable": "/private/var/folders/77/gm57ynl17sjf45q91d238kk40000gn/X/com.rearc.browser.code_sign_clone/code_sign_clone.dSYpdM/ReArc.app.bundle/Contents/MacOS/ReArc", "cdhash": "12021a672434141206c0a393082460c0767d25c4"},
+      "reads": ["/Applications/ReArc.app/Contents/MacOS/ReArc"],
+      "running": "12021a672434141206c0a393082460c0767d25c4", "startedNow": 1796643453000000, "same": false, "pauses": 1
+    },
+    {
+      "what": "the same CDHash when read again, but the process is gone",
+      "before": {"pid": 5374, "started": 1796643393000000, "executable": "/Applications/ReArc.app/Contents/MacOS/ReArc", "cdhash": "12021a672434141206c0a393082460c0767d25c4"},
+      "after": {"pid": 5374, "started": 1796643393000000, "executable": "/private/var/folders/77/gm57ynl17sjf45q91d238kk40000gn/X/com.rearc.browser.code_sign_clone/code_sign_clone.dSYpdM/ReArc.app.bundle/Contents/MacOS/ReArc", "cdhash": "12021a672434141206c0a393082460c0767d25c4"},
+      "reads": [null],
+      "running": "12021a672434141206c0a393082460c0767d25c4", "startedNow": null, "same": false, "pauses": 3
+    },
+    {
+      "what": "no path at either look, the same CDHash",
+      "before": {"pid": 5374, "started": 1796643393000000, "executable": null, "cdhash": "12021a672434141206c0a393082460c0767d25c4"},
+      "after": {"pid": 5374, "started": 1796643393000000, "executable": null, "cdhash": "12021a672434141206c0a393082460c0767d25c4"},
+      "reads": [null],
+      "running": "12021a672434141206c0a393082460c0767d25c4", "same": true, "pauses": 3
+    },
+    {
+      "what": "no path and no CDHash at either look",
+      "before": {"pid": 5374, "started": 1796643393000000, "executable": null, "cdhash": null},
+      "after": {"pid": 5374, "started": 1796643393000000, "executable": null, "cdhash": null},
+      "reads": [null],
+      "running": null, "same": false, "pauses": 3
+    },
+    {
+      "what": "a start time missing at the first look",
+      "before": {"pid": 5374, "started": null, "executable": "/Applications/ReArc.app/Contents/MacOS/ReArc", "cdhash": "12021a672434141206c0a393082460c0767d25c4"},
+      "after": {"pid": 5374, "started": 1796643393000000, "executable": "/Applications/ReArc.app/Contents/MacOS/ReArc", "cdhash": "12021a672434141206c0a393082460c0767d25c4"},
+      "reads": ["/Applications/ReArc.app/Contents/MacOS/ReArc"],
+      "running": "12021a672434141206c0a393082460c0767d25c4", "same": false, "pauses": 0
+    },
+    {
+      "what": "a start time missing at the last look",
+      "before": {"pid": 5374, "started": 1796643393000000, "executable": "/Applications/ReArc.app/Contents/MacOS/ReArc", "cdhash": "12021a672434141206c0a393082460c0767d25c4"},
+      "after": {"pid": 5374, "started": null, "executable": "/Applications/ReArc.app/Contents/MacOS/ReArc", "cdhash": "12021a672434141206c0a393082460c0767d25c4"},
+      "reads": ["/Applications/ReArc.app/Contents/MacOS/ReArc"],
+      "running": "12021a672434141206c0a393082460c0767d25c4", "same": false, "pauses": 0
+    },
+    {
+      "what": "a start time missing at both looks",
+      "before": {"pid": 5374, "started": null, "executable": "/Applications/ReArc.app/Contents/MacOS/ReArc", "cdhash": "12021a672434141206c0a393082460c0767d25c4"},
+      "after": {"pid": 5374, "started": null, "executable": "/Applications/ReArc.app/Contents/MacOS/ReArc", "cdhash": "12021a672434141206c0a393082460c0767d25c4"},
+      "reads": ["/Applications/ReArc.app/Contents/MacOS/ReArc"],
+      "running": "12021a672434141206c0a393082460c0767d25c4", "same": false, "pauses": 0
+    },
+    {
+      "what": "no process at the first look",
+      "before": null,
+      "after": {"pid": 5374, "started": 1796643393000000, "executable": "/Applications/ReArc.app/Contents/MacOS/ReArc", "cdhash": "12021a672434141206c0a393082460c0767d25c4"},
+      "reads": [], "running": null, "same": false, "pauses": 0
+    },
+    {
+      "what": "no process at the last look",
+      "before": {"pid": 5374, "started": 1796643393000000, "executable": "/Applications/ReArc.app/Contents/MacOS/ReArc", "cdhash": "12021a672434141206c0a393082460c0767d25c4"},
+      "after": null,
+      "reads": [], "running": null, "same": false, "pauses": 0
+    },
+    {
+      "what": "no process at either look",
+      "before": null, "after": null,
+      "reads": [], "running": null, "same": false, "pauses": 0
+    }
+  ]
+}
