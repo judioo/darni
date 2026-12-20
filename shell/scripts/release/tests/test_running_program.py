@@ -110,6 +110,95 @@ class AProgramWithTwoNames(unittest.TestCase):
         self.assertFalse(program.runs_the_file(child.pid, str(self.clone), str(self.exe), cdhashes_on_disk=lambda path: frozenset()))
 
 
+    # The command line (consistency REVIEW-f338f3b81-e0517acaa, should 1): the one reader of a
+    # process's program for the shell scripts (screen-run-guard.sh, qa-send-link.sh).
+
+    def program_read(self, child, name):
+        """`program PID` until it prints `name`: a second reader can see the other name of a hard
+        link for a moment after a lookup (seen here: up to about 0.3 s)."""
+        printed = set()
+        for attempt in range(20):
+            os.stat(name)
+            time.sleep(0.05 * attempt)
+            ran = command("program", child.pid)
+            self.assertEqual(ran.returncode, 0, ran.stderr)
+            printed.add(ran.stdout)
+            if ran.stdout == f"{name}\n":
+                return printed
+        self.fail(f"program never printed {name}: {printed}")
+
+    def test_the_command_line_prints_the_program_the_system_names(self):
+        child = self.start(self.exe, argv0="ReArc")
+        os.link(self.exe, self.clone)
+        printed = self.program_read(child, self.clone) | self.program_read(child, self.exe)
+        self.assertLessEqual(printed, {f"{self.clone}\n", f"{self.exe}\n"}, "one of its names, never argv[0]")
+
+    def test_the_runs_own_copy_on_its_clone_is_its_own(self):
+        # Started from the attempt folder, named by its clone, argv[0] no path: as in the 2819 stop.
+        child = self.start(self.exe, argv0="ReArc")
+        os.link(self.exe, self.clone)
+        attempt = str(self.app.parent)
+        # By the clone's name: not inside the attempt folder, the same file with its CDHash.
+        self.assertFalse(program.inside(str(self.clone), [attempt]))
+        self.assertTrue(program.runs_own(child.pid, str(self.clone), [attempt]))
+        self.assertTrue(program.runs_own(child.pid, str(self.clone), [str(self.app)]))
+        self.assertFalse(program.runs_own(child.pid, str(self.clone), [attempt], running_cdhash=lambda pid: None),
+                         "no CDHash, not own")
+        # The command line, whichever name the system gives at its read.
+        for own in (self.app, self.app.parent):
+            for name in (self.clone, self.exe):
+                with self.subTest(own=own, name=name):
+                    self.program_read(child, name)
+                    ran = command("runs-own", child.pid, own)
+                    self.assertEqual(ran.returncode, 0, ran.stderr)
+        # Not the run's own when the own app named is another.
+        self.assertEqual(command("runs-own", child.pid, self.other.parents[2]).returncode, 1)
+
+    def test_a_foreign_process_whose_argv0_is_in_the_attempt_folder_is_not_its_own(self):
+        # The same build in another file (the same CDHash), its argv[0] the attempt's program.
+        child = self.start(self.other, argv0=str(self.exe))
+        for own in (self.app, self.app.parent):
+            with self.subTest(own=own):
+                self.assertEqual(command("runs-own", child.pid, own).returncode, 1)
+        # Its own clone (a hard link of its file) is no better.
+        other_clone = self.clone.parents[4] / "code_sign_clone.Zz98Yy" / "Darni.app.bundle" / "Contents" / "MacOS" / "ReArc"
+        other_clone.parent.mkdir(parents=True)
+        os.link(self.other, other_clone)
+        self.assertFalse(program.runs_own(child.pid, str(other_clone), [str(self.app.parent)]))
+        self.program_read(child, other_clone)
+        self.assertEqual(command("runs-own", child.pid, self.app.parent).returncode, 1)
+
+def command(*arguments):
+    return subprocess.run([sys.executable, "-I", str(SCRIPT), *map(str, arguments)], capture_output=True, text=True, timeout=30)
+
+
+class CommandLine(unittest.TestCase):
+    def test_no_process_has_no_program_and_is_nothing_own(self):
+        for pid in (0x3FFFFFF0, 999999):
+            with self.subTest(pid=pid):
+                ran = command("program", pid)
+                self.assertEqual((ran.returncode, ran.stdout), (1, ""))
+                self.assertIn(f"process {pid}", ran.stderr)
+                self.assertEqual(command("runs-own", pid, "/Applications").returncode, 1)
+
+    def test_wrong_usage(self):
+        for arguments in ((), ("program",), ("program", "abc"), ("program", "0"), ("program", "-1"), ("program", "1", "2"),
+                          ("runs-own", "1"), ("runs-own", "x", "/tmp"), ("runs-own", "1", "relative/Darni.app"), ("what", "1")):
+            with self.subTest(arguments=arguments):
+                ran = command(*arguments)
+                self.assertEqual((ran.returncode, ran.stdout), (64, ""), ran.stderr)
+                self.assertIn("usage", ran.stderr)
+
+    def test_a_name_an_empty_read_or_a_parenthesised_name_is_never_own(self):
+        apps = [str(Path(__file__).resolve().parents[1])]
+        never = lambda *a: self.fail("nothing is read for a name")
+        for path in (None, "", "(ReArc)", "ReArc", "tests/test_running_program.py", "./x"):
+            with self.subTest(path=path):
+                self.assertFalse(program.runs_own(7, path, apps, running_cdhash=never, cdhashes_on_disk=never, file_identity=never))
+        self.assertTrue(program.runs_own(7, str(Path(__file__).resolve()), apps), "a path inside an own folder")
+        self.assertFalse(program.runs_own(7, str(Path(__file__).resolve()), []), "no own app, nothing own")
+
+
 class Reads(unittest.TestCase):
     def test_a_path_that_comes_back_empty_is_read_again_three_times(self):
         reads, sleeps = [None, "", None, "/x/Darni.app/Contents/MacOS/ReArc"], []
