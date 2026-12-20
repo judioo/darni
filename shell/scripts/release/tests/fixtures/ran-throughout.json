@@ -128,14 +128,14 @@
       "before": {"pid": 5374, "started": 1796643393000000, "executable": null, "cdhash": "12021a672434141206c0a393082460c0767d25c4"},
       "after": {"pid": 5374, "started": 1796643393000000, "executable": null, "cdhash": "12021a672434141206c0a393082460c0767d25c4"},
       "reads": [null],
-      "running": "12021a672434141206c0a393082460c0767d25c4", "same": true, "pauses": 3
+      "running": "12021a672434141206c0a393082460c0767d25c4", "same": true, "pauses": 0
     },
     {
       "what": "no path and no CDHash at either look",
       "before": {"pid": 5374, "started": 1796643393000000, "executable": null, "cdhash": null},
       "after": {"pid": 5374, "started": 1796643393000000, "executable": null, "cdhash": null},
       "reads": [null],
-      "running": null, "same": false, "pauses": 3
+      "running": null, "same": false, "pauses": 0
     },
     {
       "what": "a start time missing at the first look",

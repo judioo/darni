@@ -326,9 +326,13 @@ final class SelfTestOwnerDataWatch {
         if was != nil || given(after.cdhash) != nil, was != given(after.cdhash) { return false }
         let path = given(before.executable)
         if let path, path == after.executable { return true }
-        for _ in 0..<reReads {
-            reads.pause(reReadPause)
-            if let path, reads.executable(pid) == path { return reads.started(pid) == before.started }
+        if let path {
+            // No path at the first look: nothing a re-read could match, so no pauses (the
+            // script's read_again does the same).
+            for _ in 0..<reReads {
+                reads.pause(reReadPause)
+                if reads.executable(pid) == path { return reads.started(pid) == before.started }
+            }
         }
         guard let was else { return false }
         return reads.cdhash(pid) == was && reads.started(pid) == before.started
