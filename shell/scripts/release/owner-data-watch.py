@@ -533,10 +533,8 @@ def ran_throughout(owner_before, owner_after, started=started, executable=execut
     path = owner_before.get("executable")
     if path and path == owner_after.get("executable"):
         return True
-    for _ in range(running_program.RE_READS):
-        sleep(running_program.RE_READ_PAUSE)
-        if path and executable(pid) == path:
-            return started(pid) == began
+    if path and running_program.read_again(lambda: executable(pid), lambda now: now == path, sleep=sleep):
+        return started(pid) == began
     return bool(was) and cdhash(pid) == was and started(pid) == began
 
 
