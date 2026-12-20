@@ -140,15 +140,17 @@ STATUS_UNREAD = 2
 STATUS_TITLES = 3
 ENVIRONMENT_LOOK = "DARNI_PROMPT_WATCH"
 ENVIRONMENT_FAKE = "DARNI_WINDOW_LIST_FILE"
-# How far into a folder given as an own app its bundles are looked for.
-FOLDER_DEPTH = 6
-FOLDER_LIMIT = 5000
+# How far into a folder given as an own app its bundles are looked for (running_program.py's).
+FOLDER_DEPTH = running_program.FOLDER_DEPTH
+FOLDER_LIMIT = running_program.FOLDER_LIMIT
 
 program_path = running_program.program_path
 running_cdhash = running_program.running_cdhash
 cdhashes_on_disk = running_program.cdhashes_on_disk
 file_identity = running_program.file_identity
-main_executable = running_program.main_executable
+# The run's own apps: one rule, running_program.py's, for this watch and screen-run-guard.sh.
+inside = running_program.inside
+own_programs = running_program.own_programs
 
 
 class Unreadable(Exception):
@@ -341,57 +343,14 @@ def prompt_owner(window):
     return prompt_owner_named([window["owner"], os.path.basename(window["exe"]), ps_program(window.get("ps_name", ""))])
 
 
-def inside(program, apps):
-    if not program:
-        return False
-    real = os.path.realpath(program)
-    return any(real.startswith(app + os.sep) for app in apps)
-
-
-def bundles_in(folder):
-    """The main programs of the bundles in `folder` (a .app folder, FOLDER_DEPTH folders down at
-    most, no link followed, no bundle looked into, at most FOLDER_LIMIT folders seen)."""
-    found, seen, waiting = [], 0, [(folder, 0)]
-    while waiting:
-        path, depth = waiting.pop()
-        try:
-            with os.scandir(path) as listing:
-                folders = [entry for entry in listing if entry.is_dir(follow_symlinks=False)]
-        except OSError:
-            continue
-        for entry in sorted(folders, key=lambda entry: entry.name):
-            seen += 1
-            if seen > FOLDER_LIMIT:
-                return found
-            if entry.name.endswith(".app"):
-                program = main_executable(entry.path)
-                if program:
-                    found.append(program)
-            elif depth < FOLDER_DEPTH:
-                waiting.append((entry.path, depth + 1))
-    return found
-
-
-def own_programs(apps):
-    """The main program of each own app: of the bundle, or of each bundle in a folder."""
-    found = []
-    for app in apps:
-        program = main_executable(app)
-        found.extend([program] if program else bundles_in(app))
-    return found
-
-
 def runs_an_own_program(window, apps):
-    """The window's process runs an own app's main program under another name (the code-sign
-    clone's hard link): the same file, with the kernel's CDHash being that file's. A made-up
-    list gives the CDHash, and then no process of this Mac is read."""
-    path = window["exe"]
-    if not path or not apps:
-        return False
+    """The window's process runs one of the run's own apps (running_program.runs_own): its
+    program, as the system names it, is inside one, or is another name of an own app's main
+    program file (the code-sign clone's hard link) with the kernel's CDHash being that file's. A
+    made-up list gives the CDHash, and then no process of this Mac is read."""
     cdhash = (lambda pid: window["cdhash"]) if "cdhash" in window else running_cdhash
-    return any(running_program.runs_the_file(window["pid"], path, program, running_cdhash=cdhash, cdhashes_on_disk=cdhashes_on_disk,
-                                             file_identity=file_identity)
-               for program in own_programs(apps))
+    return running_program.runs_own(window["pid"], window["exe"], apps, running_cdhash=cdhash, cdhashes_on_disk=cdhashes_on_disk,
+                                    file_identity=file_identity)
 
 
 def why(window, own_apps=()):
@@ -403,7 +362,7 @@ def why(window, own_apps=()):
     folded = window["title"].casefold()
     for word in TITLE_WORDS:
         if word.casefold() in folded:
-            if inside(window["exe"], own_apps) or runs_an_own_program(window, own_apps):
+            if runs_an_own_program(window, own_apps):
                 return None
             return f"its title names {word}"
     return None

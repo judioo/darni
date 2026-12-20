@@ -25,6 +25,18 @@
 - `runs_the_file(pid, path, executable)`: the process's path is another name of that very file
   (the same device and file number), and the process runs that file's code (the same CDHash).
   Both are facts of the process and the file, never a name the process chose.
+- `runs_own(pid, path, apps)`: the rule for "the run's own app" (the prompt watch's excuse, the
+  screen guard's): `path`, the system's, is inside one of `apps` with every link followed, or it
+  runs_the_file of an own app's main program. An own app is a bundle, or a folder of bundles
+  (FOLDER_DEPTH folders down, no link followed, at most FOLDER_LIMIT folders). A path that is
+  not absolute ("(ReArc)", a bare name, nothing) is never own.
+
+Command line, for the shell scripts (one reader of a process's program):
+  running_program.py program PID         prints program_path_read_again(PID); status 1, nothing
+                                         printed, when it cannot be read
+  running_program.py runs-own PID APP…   status 0 only when runs_own(PID, the program read
+                                         again, the APPs' real paths); 1 otherwise
+  Wrong usage: status 64. A name `ps` prints is never asked for, and never passes.
 
 Read-only: no process is signalled, and no file is written or opened for writing.
 """
@@ -32,11 +44,16 @@ import ctypes
 import hashlib
 import os
 import plistlib
+import re
 import struct
+import sys
 import time
 
 RE_READS = 3
 RE_READ_PAUSE = 0.05
+FOLDER_DEPTH = 6
+FOLDER_LIMIT = 5000
+STATUS_USAGE = 64
 CS_OPS_STATUS = 0
 CS_OPS_CDHASH = 5
 CS_VALID = 0x1
@@ -238,5 +255,87 @@ def runs_the_file(pid, path, executable, running_cdhash=running_cdhash, cdhashes
     return bool(running) and running in cdhashes_on_disk(executable)
 
 
+def inside(program, apps):
+    """`program`, every link in it followed, is inside one of `apps` (real paths)."""
+    if not program:
+        return False
+    real = os.path.realpath(program)
+    return any(real.startswith(app + os.sep) for app in apps)
+
+
+def bundles_in(folder):
+    """The main programs of the bundles in `folder` (a .app folder, FOLDER_DEPTH folders down at
+    most, no link followed, no bundle looked into, at most FOLDER_LIMIT folders seen)."""
+    found, seen, waiting = [], 0, [(folder, 0)]
+    while waiting:
+        path, depth = waiting.pop()
+        try:
+            with os.scandir(path) as listing:
+                folders = [entry for entry in listing if entry.is_dir(follow_symlinks=False)]
+        except OSError:
+            continue
+        for entry in sorted(folders, key=lambda entry: entry.name):
+            seen += 1
+            if seen > FOLDER_LIMIT:
+                return found
+            if entry.name.endswith(".app"):
+                program = main_executable(entry.path)
+                if program:
+                    found.append(program)
+            elif depth < FOLDER_DEPTH:
+                waiting.append((entry.path, depth + 1))
+    return found
+
+
+def own_programs(apps):
+    """The main program of each own app: of the bundle, or of each bundle in a folder."""
+    found = []
+    for app in apps:
+        program = main_executable(app)
+        found.extend([program] if program else bundles_in(app))
+    return found
+
+
+def runs_own(pid, path, apps, running_cdhash=running_cdhash, cdhashes_on_disk=cdhashes_on_disk, file_identity=file_identity):
+    """Whether process `pid`, whose program the system names `path` (program_path, never a name
+    `ps` prints), runs one of the run's own apps (`apps`: real paths of bundles or folders of
+    them): `path` inside one, or another name of an own main program's file with its code."""
+    if not path or not os.path.isabs(path) or not apps:
+        return False
+    if inside(path, apps):
+        return True
+    return any(runs_the_file(pid, path, program, running_cdhash=running_cdhash, cdhashes_on_disk=cdhashes_on_disk,
+                             file_identity=file_identity)
+               for program in own_programs(apps))
+
+
 def short(cdhash):
     return f"{cdhash[:8]}…" if cdhash else "unread"
+
+
+USAGE = "usage: running_program.py program PID | running_program.py runs-own PID APP…"
+
+
+def _pid(text):
+    return int(text) if re.fullmatch(r"[1-9][0-9]{0,9}", text) else None
+
+
+def main(arguments):
+    mode, rest = (arguments[0], arguments[1:]) if arguments else (None, [])
+    pid = _pid(rest[0]) if rest else None
+    if mode == "program" and len(rest) == 1 and pid:
+        path = program_path_read_again(pid)
+        if not path:
+            print(f"running_program: the program of process {pid} could not be read", file=sys.stderr)
+            return 1
+        print(path)
+        return 0
+    if mode == "runs-own" and len(rest) >= 2 and pid and all(os.path.isabs(app) for app in rest[1:]):
+        apps = [os.path.realpath(app) for app in rest[1:]]
+        return 0 if runs_own(pid, program_path_read_again(pid), apps) else 1
+    print(USAGE, file=sys.stderr)
+    return STATUS_USAGE
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
