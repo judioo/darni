@@ -218,6 +218,13 @@ class OneReader(unittest.TestCase):
         readers = sorted(path for path in paths if any("proc_pidpath(" in line for line in self.code(path)))
         self.assertEqual(readers, ["release/running_program.py"])
 
+    def test_the_onscreen_check_allows_a_darni_only_by_its_verified_program(self):
+        # Could 2: applescript/onscreen-check.sh allowed a run when `ps -o comm=` (argv[0]) of
+        # every Darni was under the QA app.
+        code = "\n".join(self.code("applescript/onscreen-check.sh"))
+        self.assertNotIn("comm=", code)
+        self.assertIn('"$RUNNING_PROGRAM" runs-own', code)
+
     def test_the_shell_scripts_run_its_command_line(self):
         for path, uses in (("release/screen-run-guard.sh", ('"$RUNNING_PROGRAM" program', '"$RUNNING_PROGRAM" runs-own')),
                            ("release/qa-send-link.sh", ('"$RUNNING_PROGRAM" program',))):
@@ -240,6 +247,16 @@ class Reads(unittest.TestCase):
         sleeps.clear()
         self.assertEqual(program.program_path_read_again(7, read=lambda pid: "/bin/sleep", sleep=sleeps.append), "/bin/sleep")
         self.assertEqual(sleeps, [])
+
+    def test_one_loop_reads_again_until_a_value_will_do(self):
+        # Consistency REVIEW-f338f3b81-e0517acaa could 1: program_path_read_again (until not empty)
+        # and owner-data-watch.py's ran_throughout (until it equals the first look's) share it.
+        reads, sleeps = ["/a", "/b", "/c"], []
+        self.assertEqual(program.read_again(lambda: reads.pop(0), lambda value: value == "/b", sleep=sleeps.append), "/b")
+        self.assertEqual(sleeps, [0.05, 0.05], "the pause before each read")
+        sleeps.clear()
+        self.assertIsNone(program.read_again(lambda: "/a", lambda value: value == "/b", sleep=sleeps.append))
+        self.assertEqual(sleeps, [0.05, 0.05, 0.05], "3 times and no more")
 
     def test_what_is_not_a_process_or_a_signed_file(self):
         self.assertIsNone(program.program_path(0x3FFFFFF0))
