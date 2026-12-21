@@ -420,6 +420,33 @@ final class Wave21ShellTests: XCTestCase {
         XCTAssertFalse(SystemDefaultBrowser().isDefault)
     }
 
+    /// security/PRE-verify-bundle-identifier.md, 6: macOS keeps the default browser by bundle
+    /// identifier, so a verify copy never offers itself, never counts as the default and
+    /// refuses a request before LaunchServices hears of it.
+    func testAVerifyCopyNeverBecomesTheDefaultBrowser() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("rearc-default-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        func bundle(_ identifier: String) throws -> Bundle {
+            let app = root.appendingPathComponent(identifier).appendingPathComponent("Darni.app")
+            try FileManager.default.createDirectory(at: app.appendingPathComponent("Contents"), withIntermediateDirectories: true)
+            let info: [String: Any] = ["CFBundleIdentifier": identifier, "CFBundleName": "Darni"]
+            try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+                .write(to: app.appendingPathComponent("Contents/Info.plist"))
+            return try XCTUnwrap(Bundle(url: app))
+        }
+        let product = SystemDefaultBrowser(bundle: try bundle(BundleIdentity.productIdentifier))
+        XCTAssertTrue(product.canBecomeDefault, "the product's identifier may")
+        let verify = SystemDefaultBrowser(bundle: try bundle(BundleIdentity.verifyIdentifier))
+        XCTAssertFalse(verify.canBecomeDefault)
+        XCTAssertFalse(verify.isDefault)
+        let refused = expectation(description: "refused without asking LaunchServices")
+        verify.makeDefault { error in
+            XCTAssertNotNil(error)
+            refused.fulfill()
+        }
+        wait(for: [refused], timeout: 5)
+    }
+
     func testExternalLinksOpenInLittleArcOrTheCurrentSpace() throws {
         let model = makeModel()
         model.externalLinkDefaults = try XCTUnwrap(UserDefaults(suiteName: "rearc-w21-\(UUID().uuidString)"))

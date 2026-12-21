@@ -33,7 +33,7 @@ enum ChromiumNativeMessagingHosts {
 
     /// The person's own engine folder.
     static var defaultUserDataDir: URL {
-        ShellDataLocation.defaultRoot.appendingPathComponent("Chromium", isDirectory: true)
+        ShellDataLocation.personRoot.appendingPathComponent("Chromium", isDirectory: true)
     }
 
     /// Only a shipped run on the person's own data: not a verification

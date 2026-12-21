@@ -12,6 +12,8 @@
 # Without a --*-cmd hook the step says what to do and waits for Return.
 #
 # Before it runs:
+# - The QA build has the product's identifier: scripts/release.sh --qa --real-id-for onscreen-check.
+#   (A plain --qa bundle is a verify copy, com.rearc.browser.verify, and is refused here.)
 # - The QA build is running, with --data-dir as its data folder, and it is the only Darni running
 #   (the script checks: an osascript to the bundle ID must not reach the owner's Darni).
 # - The first command from this terminal shows macOS's Automation prompt ("<terminal> wants to
@@ -36,6 +38,12 @@ while [ $# -gt 0 ]; do
 done
 [ -d "$APP" ] && [ -d "$DATA" ] || { echo "usage: $0 --app <QA ReArc.app> --data-dir <its data folder>" >&2; exit 2; }
 [ "$DATA" != "$HOME/Library/Application Support/ReArc" ] || { echo "refusing: that is the owner's data folder" >&2; exit 2; }
+# This step is on the exceptions list (scripts/release/real-id-exceptions.txt, "onscreen-check"):
+# the switch it turns is in the com.rearc.browser defaults and the Automation consent is for the
+# product's identifier, so the QA build keeps com.rearc.browser. A verify copy
+# (com.rearc.browser.verify, the default for release.sh --qa) reads another domain: refused.
+"$(cd "$(dirname "$0")/../release" && pwd)/verify-bundle.sh" require-real "$APP" "onscreen-check.sh" \
+  || { echo "build the QA bundle with: scripts/release.sh --qa --real-id-for onscreen-check" >&2; exit 2; }
 LOG="$DATA/scripting.log"
 DOMAIN=com.rearc.browser KEY=ReArcAllowOtherAppsControl
 # One key of the person's domain, never the whole domain: through the defaults guard (QD-06).

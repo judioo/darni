@@ -77,7 +77,9 @@ quit() {
   fi
   pid=""
 }
-trap quit EXIT
+# A verify copy is unregistered from LaunchServices and loses its defaults domain when this
+# ends (verify-bundle.sh; it does nothing for a bundle with the product's identifier).
+trap 'quit; "$(dirname "$0")/verify-bundle.sh" cleanup "$APP" >/dev/null || true' EXIT
 
 echo "check-safe-browsing-lists: launching $APP (data $DATA, waiting up to ${TIMEOUT}s for lists)"
 open -n -g --env REARC_DATA_DIR="$DATA" --stdout "$LOG" --stderr "$LOG" -a "$APP" \

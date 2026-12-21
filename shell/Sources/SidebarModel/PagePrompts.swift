@@ -388,6 +388,29 @@ public enum PermissionDecision: UInt32, Codable, Sendable {
     case allow = 0, deny, dismiss
 }
 
+/// What reaches the engine for an answer to a permission prompt (security N1, the verify copy's
+/// on-screen run of 2026-12-21). An Allow for notifications makes the engine ask macOS for
+/// notification authorization, and macOS shows its own "“Darni” Notifications" prompt the first
+/// time for an identity. In a run that is not the person's (`PersonalResource.systemNotifications`:
+/// a verify or QA copy, the self-test, any run on another data folder) that Allow is withheld:
+/// the engine is told "dismiss", which stores nothing, so the page is not granted and macOS is
+/// never asked. Every other answer, and every answer in the person's own run, goes as it is.
+public enum EnginePermissionReply {
+    public static func reply(_ decision: PermissionDecision, persist: Bool, types: [PermissionType],
+                             systemNotifications: Bool) -> (decision: PermissionDecision, persist: Bool, withheld: Bool) {
+        if decision == .allow, !systemNotifications, types.contains(where: { $0.key == PermissionType.notifications.key }) {
+            return (.dismiss, false, true)
+        }
+        return (decision, persist, false)
+    }
+
+    /// This process's answer: `PersonalResource.systemNotifications`.
+    public static func reply(_ decision: PermissionDecision, persist: Bool, types: [PermissionType])
+        -> (decision: PermissionDecision, persist: Bool, withheld: Bool) {
+        reply(decision, persist: persist, types: types, systemNotifications: PersonalResource.systemNotifications.isPersons)
+    }
+}
+
 /// One permission prompt; a coalesced camera+microphone request is one prompt.
 public struct PermissionPromptRequest: Identifiable, Equatable, Sendable {
     public var id: UInt64

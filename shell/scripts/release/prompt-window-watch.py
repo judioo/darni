@@ -9,10 +9,12 @@
   prompt-window-watch.py check-look FILE
   prompt-window-watch.py is-prompt-owner NAME…
 
-A test copy has the bundle identifier of the person's own Darni, so a privacy prompt it raises
-(Local Network, Keychain, Touch ID, Accessibility) or a Little Snitch alert about it asks about
-their app, and an answer becomes theirs (security QD-05). No run answers one; a run that raised
-one stops and says so. The checks before this one (`wl`, `ncalerts`, the app in front) did not
+A copy with the bundle identifier of the person's own Darni (the bundle that ships, the copies
+of the upgrade checks) raises a privacy prompt (Local Network, Keychain, Touch ID, Accessibility)
+or a Little Snitch alert that asks about their app, and an answer becomes theirs (security
+QD-05). A verify copy's (an identifier of its own, verify-bundle.sh) asks about the copy, but it
+is on their screen all the same. No run answers either; a run that raised one stops and says so
+(security/RULING-verify-bundle-id-160-port.md). The checks before this one (`wl`, `ncalerts`, the app in front) did not
 see the window that holds macOS's Local Network prompt: it belongs to UserNotificationCenter,
 is not in front and is no notification. This reads the window server's own list of every
 window: all layers, on screen and off, whoever owns it (CGWindowListCopyWindowInfo).
@@ -56,10 +58,22 @@ has ended. Its status is COMMAND's, or 77 when a prompt window appeared. `compar
 leaves the first look in place, for a look before every take of a long run. `list` is a look
 now: it prints what a first look would keep, and writes nothing.
 
-Read-only. It reads the window list and the process list and nothing else: no window is
-clicked, closed, moved, answered or pictured, and no accessibility call is made. Of a window it
-keeps the number, the owner's process number and name and, only for a window one of the rules
-names, its title, layer, place and size. No other window's title is kept or printed.
+A NEW ALERT IN NOTIFICATION CENTRE fails too (status 77, at the first sight, `--twice` or not;
+security N2, the on-screen run of 2026-12-21). macOS shows a permission request such as
+"“Darni” Notifications" (Allow / Don't Allow) as a row inside Notification Centre's own window,
+which was there at the first look, so the window rules above never see it. Each look counts
+Notification Centre's alert-style rows (accessibility subrole AXNotificationCenterAlert) by
+their identifiers; a row that was there at the first look is known, one that is gone is no
+failure. They are read with the Accessibility permission of the app this runs in
+(AXIsProcessTrusted, which raises no prompt); without it a look fails (status 4) rather than
+pass unread.
+
+Read-only. It reads the window list, the process list and Notification Centre's alert rows and
+nothing else: no window or alert is clicked, closed, moved, answered or pictured. Of
+Notification Centre it reads only the elements' subroles and children and an alert's
+identifier, never its text. Of a window it keeps the number, the owner's process number and
+name and, only for a window one of the rules names, its title, layer, place and size. No other
+window's title is kept or printed.
 
 Titles of other apps' windows are readable only with the Screen Recording permission of the app
 this runs in (asked about with CGPreflightScreenCaptureAccess, which raises no prompt). Without
@@ -83,8 +97,9 @@ cannot be read is no memory: the look is then as strict as one without `--twice`
 without `--twice` (release.sh's after every step, every launcher's) fails at the first sight,
 as before (security MERGE-eae75a852..4dbef5db2-pt-01-prompt-window-guard.md, addendum 2 (c)).
 
-`DARNI_WINDOW_LIST_FILE` names a JSON file read in place of the window server (tests); every
-look then says FAKE, so its lines cannot pass for a check. A window there gives "exe" for the
+`DARNI_WINDOW_LIST_FILE` names a JSON file read in place of the window server and of Notification
+Centre (tests: "nc_alerts" [{"id": …}…] and "alerts_readable"); every look then says FAKE, so
+its lines cannot pass for a check. A window there gives "exe" for the
 program's path, "ps_name" for `ps`'s name and "cdhash" for the kernel's CDHash: no process of
 this Mac is read for it.
 
@@ -99,8 +114,8 @@ A Python check that starts a copy loads this file by path and calls `reexec_unde
 with no first look in the environment the check runs again under `run`, both under `python3 -I`.
 
 Exit status: 0 no new prompt window; 77 a new prompt window (or a known one that changed);
-2 the window list or the first look could not be read; 3 titles could not be read; 64 wrong
-usage. `run`: COMMAND's status when it is not one of those.
+2 the window list or the first look could not be read; 3 titles could not be read; 4 Notification
+Centre's alerts could not be read; 64 wrong usage. `run`: COMMAND's status when it is not one of those.
 """
 import argparse
 import ctypes
@@ -138,6 +153,14 @@ TITLE_LIMIT = 120
 STATUS_PROMPT = 77
 STATUS_UNREAD = 2
 STATUS_TITLES = 3
+STATUS_ALERTS = 4
+# Notification Centre's alert-style rows (security N1/N2, the on-screen run of 2026-12-21): a
+# permission request such as "“Darni” Notifications" (Allow / Don't Allow) is a row inside
+# Notification Centre's own window, which was there at the first look, so no window is new.
+NOTIFICATION_CENTRE = "/System/Library/CoreServices/NotificationCenter.app/Contents/MacOS/NotificationCenter"
+ALERT_SUBROLE = "AXNotificationCenterAlert"
+ALERT_DEPTH = 12
+ALERT_LIMIT = 5000
 ENVIRONMENT_LOOK = "DARNI_PROMPT_WATCH"
 ENVIRONMENT_FAKE = "DARNI_WINDOW_LIST_FILE"
 # How far into a folder given as an own app its bundles are looked for (running_program.py's).
@@ -265,6 +288,92 @@ def read_window_server():
     return windows, bool(cg.CGPreflightScreenCaptureAccess())
 
 
+def _cf_text(cf, value):
+    if not value or cf.CFGetTypeID(value) != cf.CFStringGetTypeID():
+        return ""
+    size = cf.CFStringGetMaximumSizeForEncoding(cf.CFStringGetLength(value), 0x08000100) + 1
+    buffer = ctypes.create_string_buffer(size)
+    if not cf.CFStringGetCString(value, buffer, size, 0x08000100):
+        return ""
+    return buffer.value.decode("utf-8", "replace")
+
+
+def read_notification_alerts(names):
+    """The alert-style rows Notification Centre shows now: (identities, readable). An identity is
+    the row's AXIdentifier ("" when it has none). Only two attributes are read of any element,
+    AXSubrole and AXChildren, and AXIdentifier of an alert: never its text, and nothing is
+    pressed. Not readable without the Accessibility permission of the app this runs in
+    (AXIsProcessTrusted, which raises no prompt). `names` is programs()'s list: Notification
+    Centre is the process whose program, as the system says it, is NOTIFICATION_CENTRE."""
+    cf, _ = _frameworks()
+    ax = ctypes.CDLL("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
+    pointer = ctypes.c_void_p
+    ax.AXIsProcessTrusted.restype = ctypes.c_bool
+    ax.AXIsProcessTrusted.argtypes = []
+    ax.AXUIElementCreateApplication.restype = pointer
+    ax.AXUIElementCreateApplication.argtypes = [ctypes.c_int]
+    ax.AXUIElementCopyAttributeValue.restype = ctypes.c_int32
+    ax.AXUIElementCopyAttributeValue.argtypes = [pointer, pointer, ctypes.POINTER(pointer)]
+    ax.AXUIElementSetMessagingTimeout.restype = ctypes.c_int32
+    ax.AXUIElementSetMessagingTimeout.argtypes = [pointer, ctypes.c_float]
+    cf.CFStringCreateWithCString.restype = pointer
+    cf.CFStringCreateWithCString.argtypes = [pointer, ctypes.c_char_p, ctypes.c_uint32]
+    if not ax.AXIsProcessTrusted():
+        return [], False
+    keys = {name: cf.CFStringCreateWithCString(None, name.encode(), 0x08000100) for name in ("AXSubrole", "AXChildren", "AXIdentifier")}
+    array_type = cf.CFArrayGetTypeID()
+    found, visited = [], [0]
+
+    def copy(element, name):
+        value = pointer()
+        return value.value if ax.AXUIElementCopyAttributeValue(element, keys[name], ctypes.byref(value)) == 0 else None
+
+    def walk(element, depth):
+        visited[0] += 1
+        if visited[0] > ALERT_LIMIT:
+            raise Unreadable(f"Notification Centre has more than {ALERT_LIMIT} elements: its alerts were not all read")
+        subrole = copy(element, "AXSubrole")
+        if subrole:
+            is_alert = _cf_text(cf, subrole) == ALERT_SUBROLE
+            cf.CFRelease(subrole)
+            if is_alert:
+                identifier = copy(element, "AXIdentifier")
+                found.append(_cf_text(cf, identifier))
+                if identifier:
+                    cf.CFRelease(identifier)
+                return
+        if depth >= ALERT_DEPTH:
+            return
+        children = copy(element, "AXChildren")
+        if not children:
+            return
+        try:
+            if cf.CFGetTypeID(children) == array_type:
+                for position in range(cf.CFArrayGetCount(children)):
+                    child = cf.CFArrayGetValueAtIndex(children, position)
+                    if child:
+                        walk(child, depth + 1)
+        finally:
+            cf.CFRelease(children)
+
+    try:
+        for pid in sorted(pid for pid, name in names.items() if name.endswith("NotificationCenter")):
+            if program_path(pid) != NOTIFICATION_CENTRE:
+                continue
+            application = ax.AXUIElementCreateApplication(pid)
+            if not application:
+                continue
+            try:
+                ax.AXUIElementSetMessagingTimeout(application, ctypes.c_float(2.0))
+                walk(application, 0)
+            finally:
+                cf.CFRelease(application)
+    finally:
+        for key in keys.values():
+            cf.CFRelease(key)
+    return found, True
+
+
 def programs():
     """{process number: `ps`'s name for it}, from one `ps`: the name it was started under
     (argv[0]), or "(name)" when its arguments cannot be read. A name, not a verified program."""
@@ -280,7 +389,8 @@ def programs():
 
 
 def look():
-    """One look: {"fake": path or None, "titles_readable": bool, "windows": [window…]}, each window
+    """One look: {"fake": path or None, "titles_readable": bool, "windows": [window…], "alerts":
+    [identity…] (read_notification_alerts), "alerts_readable": bool}, each window
     with "id", "pid", "owner", "exe" (its program as the system says it, "" when it cannot be
     read), "ps_name" (`ps`'s name for its process), "title", "layer", "bounds" [x, y, width,
     height], "onscreen". A window of a made-up list also has "cdhash"."""
@@ -296,7 +406,10 @@ def look():
                         "bounds": [int(n) for n in w.get("bounds", [0, 0, 0, 0])], "onscreen": bool(w.get("onscreen", True))}
                        for w in data["windows"]]
             readable = bool(data.get("titles_readable", True))
-        except (OSError, ValueError, KeyError, TypeError) as error:
+            # A made-up Notification Centre: "nc_alerts" [{"id": identifier}…], "alerts_readable".
+            alerts = [str(alert.get("id", "")) for alert in data.get("nc_alerts", [])]
+            alerts_readable = bool(data.get("alerts_readable", True))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
             raise Unreadable(f"the window list file {fake} could not be read: {error}") from None
     else:
         windows, readable = read_window_server()
@@ -308,10 +421,12 @@ def look():
                 paths[pid] = running_program.program_path_read_again(pid, read=program_path, sleep=time.sleep) or ""
             window["exe"] = paths[pid]
             window["ps_name"] = names.get(pid, "")
+        alerts, alerts_readable = read_notification_alerts(names)
     if not windows:
         # A session with a screen always has windows (the Dock's, the menu bar's): none is no look.
         raise Unreadable("the window list is empty: nothing was looked at")
-    return {"fake": fake or None, "titles_readable": readable, "windows": windows}
+    return {"fake": fake or None, "titles_readable": readable, "windows": windows,
+            "alerts": alerts, "alerts_readable": alerts_readable}
 
 
 # --- the rules ----------------------------------------------------------------------------
@@ -398,7 +513,8 @@ def first_look(seen):
     (with no bundle excused: a copy's window that is already there is no window of this run)."""
     named = [record(window, reason) for window in seen["windows"] for reason in [why(window)] if reason]
     return {"what": MARK, "version": 1, "time": time.time(), "fake": seen["fake"], "titles_readable": seen["titles_readable"],
-            "windows": [[window["id"], window["pid"], window["owner"]] for window in seen["windows"]], "named": named}
+            "windows": [[window["id"], window["pid"], window["owner"]] for window in seen["windows"]], "named": named,
+            "alerts": list(seen.get("alerts", []))}
 
 
 def judge(before, seen, own_apps=(), twice=None):
@@ -446,7 +562,26 @@ def judge(before, seen, own_apps=(), twice=None):
                 notes.append(f"a known window moved or left the screen (was at {entry['bounds'][0]},{entry['bounds'][1]}, "
                              f"{'on' if entry['onscreen'] else 'off'} screen): {describe(window)}")
         known.append(f"known: {describe(window)}: {entry['why']}")
+    failures += alert_failures(before.get("alerts", []), seen.get("alerts", []))
     return failures, notes, known
+
+
+def alert_failures(before, now):
+    """A row of Notification Centre's that was not there at the first look is a prompt: it fails
+    at the first sight, `--twice` or not (an alert stays until it is answered or closed). Rows
+    are told apart by their identifiers, counted: two rows with one identifier (or none) are
+    two. A row that is gone is no failure."""
+    left = {}
+    for identifier in before:
+        left[identifier] = left.get(identifier, 0) + 1
+    new = []
+    for identifier in now:
+        if left.get(identifier, 0) > 0:
+            left[identifier] -= 1
+        else:
+            new.append(identifier)
+    return [f"new alert in Notification Centre's window (identifier {identifier or 'none'}): a permission request "
+            "such as \u201cDarni\u201d Notifications (Allow / Don't Allow), or another app's alert" for identifier in new]
 
 
 # --- the commands -------------------------------------------------------------------------
@@ -471,7 +606,15 @@ def take(allow_unread_titles):
                 "--allow-unread-titles to check by owner alone", sys.stderr)
             sys.exit(STATUS_TITLES)
         say("NOTE: titles cannot be read: checked by OWNER ONLY, the title rule (Darni, ReArc) was NOT checked")
+    if not seen.get("alerts_readable", True):
+        say("FAIL: Notification Centre's alerts cannot be read (the app this runs in has no Accessibility permission), "
+            "so a permission request shown there would go unseen; nothing was started", sys.stderr)
+        sys.exit(STATUS_ALERTS)
     return seen
+
+
+def alerts_line(seen):
+    return f"{len(seen.get('alerts', []))} Notification Centre alert(s), none new"
 
 
 def titles(seen):
@@ -490,7 +633,8 @@ def write_first_look(seen, path):
 
 def say_first_look(kept, seen, where=None, name="first look"):
     say(f"{name}: {len(seen['windows'])} window(s), every layer, on screen and off, {titles(seen)}; "
-        f"{len(kept['named'])} known prompt or Darni-titled window(s)" + (f" (kept in {where})" if where else ""))
+        f"{len(kept['named'])} known prompt or Darni-titled window(s); {len(seen.get('alerts', []))} Notification Centre "
+        "alert(s)" + (f" (kept in {where})" if where else ""))
     for entry in kept["named"]:
         say(f"known: {describe(entry)}: {entry['why']}")
 
@@ -595,7 +739,7 @@ def compare(before, own_apps, twice_file, allow_unread_titles):
             f"{titles(seen)}; {len(known)} known since the first look")
         return 0
     say(f"PASS: no new prompt window and no new window that names Darni or ReArc among {len(seen['windows'])} window(s), "
-        f"{titles(seen)}; {len(known)} known since the first look")
+        f"{titles(seen)}; {len(known)} known since the first look; {alerts_line(seen)}")
     return 0
 
 

@@ -45,6 +45,45 @@ class Case(unittest.TestCase):
 class PrepareTests(Case):
     """icloud_prepare, sourced as the bundle scripts source it."""
 
+    def prepare_from(self, tree, bundle_id="com.rearc.browser"):
+        """icloud_prepare from a copy of icloud-signing.sh in `tree`: (status, stderr, whether an entitlements file was written)."""
+        self.copies = getattr(self, "copies", 0) + 1
+        out = self.root / f"out-copy-{self.copies}.entitlements"
+        script = f'''set -euo pipefail
+die() {{ echo "die: $*" >&2; exit 1; }}
+source "{tree}/icloud-signing.sh"
+SIGN_IDENTITY=test TEAM_ID={TEAM} REARC_ICLOUD_CONTAINER={CONTAINER}
+icloud_prepare "{self.fakes.app("copy-" + out.stem)}" {bundle_id} "{self.root / "none.provisionprofile"}" "{RELEASE_DIR}/entitlements/app.entitlements" "{out}"
+'''
+        result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=self.fakes.env())
+        return result.returncode, result.stderr, out.exists()
+
+    def test_nothing_is_signed_for_icloud_when_a_verify_copy_cannot_be_told(self):
+        # security, 2026-12-14: with release/verify-bundle.sh missing, or saying nothing, this gate
+        # stops by itself; it does not lean on sign-release.sh's check in front of it.
+        tree = self.root / "alone"
+        (tree / "release").mkdir(parents=True)
+        shutil.copy(SCRIPTS / "icloud-signing.sh", tree / "icloud-signing.sh")
+        for bundle_id in ("com.rearc.browser", "com.rearc.browser.verify"):
+            status, errors, wrote = self.prepare_from(tree, bundle_id)
+            self.assertEqual(status, 1, bundle_id)
+            self.assertIn("die: cannot tell a verify copy: release/verify-bundle.sh is missing", errors)
+            self.assertFalse(wrote)
+        silent = tree / "release" / "verify-bundle.sh"
+        silent.write_text("#!/bin/bash\nexit 0\n")
+        silent.chmod(0o755)
+        status, errors, wrote = self.prepare_from(tree)
+        self.assertEqual(status, 1)
+        self.assertIn("die: cannot tell a verify copy", errors)
+        # With the tool there, a verify copy is named and refused, and the product goes on to its
+        # own checks (here: no such profile).
+        shutil.copy(RELEASE_DIR / "verify-bundle.sh", silent)
+        status, errors, wrote = self.prepare_from(tree, "com.rearc.browser.verify")
+        self.assertEqual(status, 1)
+        self.assertIn("die: a verify copy (com.rearc.browser.verify) is never signed for iCloud", errors)
+        status, errors, wrote = self.prepare_from(tree)
+        self.assertNotIn("verify copy", errors)
+
     def prepare(self, app, profile, **env):
         out = self.root / f"out-{len(list(self.root.glob('out-*')))}.entitlements"
         script = f'''set -euo pipefail
@@ -117,7 +156,8 @@ class SignReleaseTests(Case):
         (self.scripts / "release").mkdir(parents=True)
         for name in ("sign-release.sh", "icloud-signing.sh"):
             shutil.copy(SCRIPTS / name, self.scripts / name)
-        for name in ("signing-env.sh", "check-keychain-groups.py", "shipped-keychain-groups.txt"):
+        # verify-bundle.sh: icloud-signing.sh asks it which identifier is a verify copy's.
+        for name in ("signing-env.sh", "check-keychain-groups.py", "shipped-keychain-groups.txt", "verify-bundle.sh"):
             shutil.copy(RELEASE_DIR / name, self.scripts / "release" / name)
         shutil.copytree(RELEASE_DIR / "entitlements", self.scripts / "release/entitlements")
         self.record = self.scripts / "release/shipped-keychain-groups.txt"

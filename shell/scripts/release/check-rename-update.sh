@@ -45,7 +45,9 @@
 # - It shares the bundle id, so it also shares the preferences domain com.rearc.browser
 #   (Sparkle's last check time among them) and reads the real "ReArc Safe Storage" item, as
 #   check-upgrade.sh's copies do. A separate macOS user account avoids both and is the better
-#   place for the first run; it is also the fresh-install check.
+#   place for the first run; it is also the fresh-install check. It is on the exceptions
+#   list (real-id-exceptions.txt): every other copy made to be checked is a verify copy with
+#   its own bundle id (verify-bundle.sh), which Sparkle could not update.
 # - A copy already running, and the person's own ReArc or Arc, are left alone.
 #
 # --as-shipped (since the Chromium 159 engine): the test copies are stamped with the test feed
@@ -151,6 +153,9 @@ case "$COMMAND" in
     [[ $WORK != /private/tmp/claude-* && $WORK != /tmp/claude-* ]] || die "choose a --work directory outside the agent's scratch space"
     for app in "$FROM" "$TO" ${NEXT:+"$NEXT"}; do
       [[ -x "$app/Contents/MacOS/ReArc" ]] || die "no app bundle (Contents/MacOS/ReArc) at $app"
+      # The exception "rename-update" (real-id-exceptions.txt): Sparkle finds the update inside
+      # an archive by its bundle id, so every copy here keeps the product's. Never a verify copy.
+      "$HERE/verify-bundle.sh" require-real "$app" "the update check" || exit 1
       [[ "$(key "$app" CFBundleIdentifier)" == com.rearc.browser ]] || die "$app is not com.rearc.browser"
     done
     INSTALLED_AS="${INSTALLED_AS:-$(basename "$FROM")}"

@@ -42,8 +42,11 @@ public struct OnboardingResumeTicket: Codable, Equatable, Sendable {
         self.nonce = nonce
     }
 
-    /// `~/Library/Caches/com.rearc.browser/onboarding-resume.json`; under
-    /// XCTest a private temporary folder, so tests never touch the real one.
+    /// `~/Library/Caches/<bundle identifier>/onboarding-resume.json`: for the
+    /// person's Darni `com.rearc.browser`, for a verify copy its own
+    /// identifier, so a copy made to be checked never writes the person's
+    /// cache (`cachesFolder`). Under XCTest a private temporary folder, so
+    /// tests never touch the real one.
     public static var defaultURL: URL { folder.appendingPathComponent("onboarding-resume.json") }
 
     /// Beside it, one line per launch a ticket decided, and per relaunch.
@@ -54,8 +57,16 @@ public struct OnboardingResumeTicket: Codable, Equatable, Sendable {
         if ShellFileLog.isTestProcess {
             return FileManager.default.temporaryDirectory.appendingPathComponent("ReArcResumeTests-\(ProcessInfo.processInfo.processIdentifier)")
         }
-        return FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("com.rearc.browser")
+        return cachesFolder(bundleIdentifier: Bundle.main.bundleIdentifier,
+                            caches: FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0])
     }()
+
+    /// The ticket's folder for the bundle that runs: named by its identifier,
+    /// never by a fixed one (it was `com.rearc.browser` for every copy, so a
+    /// verify copy wrote the person's cache: security/PRE-verify-bundle-identifier.md, 7).
+    static func cachesFolder(bundleIdentifier: String?, caches: URL) -> URL {
+        caches.appendingPathComponent(BundleIdentity.folderName(bundleIdentifier: bundleIdentifier))
+    }
 
     /// Appends a timestamped line to `relaunch.log` (kept under 64 KB). The
     /// log is never followed through a symlink, and the line loses its control

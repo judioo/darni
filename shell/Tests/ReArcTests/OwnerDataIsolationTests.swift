@@ -367,6 +367,7 @@ final class OwnerDataIsolationChildProcess: XCTestCase {
         case .person: place = "person"
         case .given: place = "given"
         case .throwaway: place = "throwaway"
+        case .verifyCopy: place = "verify copy"
         }
         let report = OwnerDataIsolationTests.Report(
             home: NSHomeDirectory(), personRoot: personRoot.path, root: root.path, place: place, steps: steps,

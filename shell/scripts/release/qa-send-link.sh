@@ -2,10 +2,12 @@
 # Sends links to one running test copy of Darni, checking first that the copy is the one that
 # will get them (security QD-02).
 #
-# A test copy has the bundle identifier of the person's own Darni. `open -g -a <copy> <link>`
-# reaches the copy only while LaunchServices lists it as running at that path. With no copy
-# running there, LaunchServices gives the link to the other running app with that identifier:
-# the person's Darni (2026-12-06 07:19, a link sent after a copy's refused start opened in it).
+# `open -g -a <copy> <link>` reaches the copy only while LaunchServices lists it as running at
+# that path. A copy with the bundle identifier of the person's own Darni that is not running
+# there loses the link to the other running app with that identifier: the person's Darni
+# (2026-12-06 07:19, a link sent after a copy's refused start opened in it). A verify copy
+# (com.rearc.browser.verify, what `release.sh --qa` builds) shares no identifier with it; the
+# checks below hold for it all the same, so a link never starts a copy that had quit.
 # No script and no agent runs `open -a` on a copy by hand. They run this, with the process
 # number of the copy they started.
 #
@@ -25,9 +27,10 @@
 # Exit status: 0 every link sent; 64 wrong usage; 69 refused (that link and the ones after it
 # were sent to nobody); 70 the copy ended during a send, tell the owner; 1 `open` failed.
 #
-# This narrows the gap and does not close it: between the look and the send the copy can
-# still end. The route no other Darni can answer is a test copy with a bundle identifier of
-# its own (docs/releases/next/qd-02-03.md); the self-test already sends by process number.
+# For a copy with the product's identifier this narrows the gap and does not close it: between
+# the look and the send the copy can still end. The route no other Darni can answer is a test
+# copy with a bundle identifier of its own (docs/releases/next/qd-02-03.md): a verify copy. The
+# self-test sends by process number.
 set -euo pipefail
 
 die() { echo "qa-send-link: $*" >&2; exit "${STATUS:-64}"; }
@@ -40,7 +43,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --pid) PID="${2:-}"; shift 2 || die "--pid needs a process number" ;;
     --app) APP="${2:-}"; shift 2 || die "--app needs the copy's path" ;;
-    -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,33p' "$0"; exit 0 ;;
     -*) die "unknown option $1" ;;
     *) LINKS+=("$1"); shift ;;
   esac

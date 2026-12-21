@@ -10,7 +10,10 @@
 # Usage:
 #   upgrade-bundles.sh new APP
 #     Exits 1 when APP is a shipped bundle after LAST_DATA_DIR_BUILD: the new build is never
-#     copied or signed again, so it must be the bundle release.sh is verifying.
+#     copied or signed again, so it must be the bundle release.sh is verifying. Exits 1 for
+#     a verify copy (com.rearc.browser.verify, verify-bundle.sh) too: an upgrade step is on the
+#     exceptions list (real-id-exceptions.txt, "upgrade"), because the previous release's
+#     profile is under the real Safe Storage key, which a verify copy never reads.
 #   upgrade-bundles.sh previous APP WORK_DIR
 #     Prints the bundle to launch for APP. A shipped APP after LAST_DATA_DIR_BUILD is copied
 #     into WORK_DIR/previous-app-<build>, given the verification key and signed again with the
@@ -38,6 +41,7 @@ refuses_data_dir() {
 case "${1:-}" in
   new)
     [[ $# == 2 ]] || die "usage: upgrade-bundles.sh new APP"
+    "$(dirname "$0")/verify-bundle.sh" require-real "$2" "an upgrade check" || exit 1
     if refuses_data_dir "$2"; then
       echo "$2 is a shipped release bundle, which refuses REARC_DATA_DIR; run this on the bundle release.sh is verifying" >&2
       exit 1
@@ -57,6 +61,8 @@ case "${1:-}" in
     rm -rf "$(dirname "$copy")"
     mkdir -p "$(dirname "$copy")"
     cp -Rc "$app" "$copy" 2>/dev/null || cp -R "$app" "$copy"
+    # The copy keeps the identifier it shipped with, com.rearc.browser: it makes the profile
+    # the new build must open, under the same Safe Storage key (the exception "upgrade").
     # Under scripts/release/screen-run-guard.sh, release.sh names a file for the copies this run
     # makes (REARC_UPGRADE_COPY_LIST): the guard looks at the windows while the copy runs, and a
     # window of this exact copy is the run's own, not a prompt. One path a line, written before
