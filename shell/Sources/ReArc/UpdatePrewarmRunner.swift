@@ -20,6 +20,25 @@ enum UpdatePrewarmRunner {
         case refused(OSStatus)
         case spawnFailed(Int32)
         case timedOut
+        case stopped
+        case waitFailed(Int32)
+    }
+
+    typealias Wait = (pid_t, UnsafeMutablePointer<Int32>, Int32) -> pid_t
+
+    /// Stub for the fail-first commit.
+    final class Stop: @unchecked Sendable {
+        private let lock = NSLock()
+        private var requested = false
+        func request() { lock.withLock { requested = true } }
+        var isRequested: Bool { lock.withLock { requested } }
+    }
+
+    enum Reaped: Equatable {
+        case ended(Int32)
+        case deadline
+        case stopped
+        case failed(Int32)
     }
 
     /// Empty, and only root's to write.
@@ -27,7 +46,7 @@ enum UpdatePrewarmRunner {
 
     static func run(executable: URL, arguments: [String], environment: [String: String],
                     workingDirectory: URL = defaultWorkingDirectory, requirement: SecRequirement,
-                    timeout: TimeInterval) -> Outcome {
+                    timeout: TimeInterval, stop: Stop = Stop()) -> Outcome {
         var attributes: posix_spawnattr_t?
         posix_spawnattr_init(&attributes)
         defer { posix_spawnattr_destroy(&attributes) }
@@ -60,13 +79,13 @@ enum UpdatePrewarmRunner {
         let check = checkSignature(pid: pid, requirement: requirement)
         guard check == errSecSuccess else {
             kill(pid, SIGKILL)
-            _ = reap(pid, until: .distantFuture)
+            _ = reap(pid, until: .distantFuture, stop: nil)
             return .refused(check)
         }
         kill(pid, SIGCONT)
-        guard let status = reap(pid, until: start.addingTimeInterval(timeout)) else {
+        guard case .ended(let status) = reap(pid, until: start.addingTimeInterval(timeout), stop: nil) else {
             kill(pid, SIGKILL)
-            _ = reap(pid, until: .distantFuture)
+            _ = reap(pid, until: .distantFuture, stop: nil)
             return .timedOut
         }
         let seconds = Date().timeIntervalSince(start)
@@ -82,14 +101,14 @@ enum UpdatePrewarmRunner {
         return SecCodeCheckValidity(code, [], requirement)
     }
 
-    /// The wait status once it has ended, or nil at `deadline`.
-    private static func reap(_ pid: pid_t, until deadline: Date) -> Int32? {
+    /// Stub for the fail-first commit: the old behaviour.
+    static func reap(_ pid: pid_t, until deadline: Date, stop: Stop?, wait: Wait = waitpid) -> Reaped {
         var status: Int32 = 0
         while true {
-            let reaped = waitpid(pid, &status, WNOHANG)
-            if reaped == pid { return status }
-            if reaped == -1 && errno != EINTR { return 0 }
-            if Date() >= deadline { return nil }
+            let reaped = wait(pid, &status, WNOHANG)
+            if reaped == pid { return .ended(status) }
+            if reaped == -1 && errno != EINTR { return .ended(0) }
+            if Date() >= deadline { return .deadline }
             usleep(20_000)
         }
     }
@@ -112,17 +131,18 @@ enum UpdatePrewarmRunner {
 /// prewarm still running (`whenReady`), never longer than `cap`.
 @MainActor
 final class UpdatePrewarmer {
-    static let shared = UpdatePrewarmer(cap: 15, log: { _ in }, work: { UpdatePrewarmer.prewarmStagedCopy(version: $0) })
+    static let shared = UpdatePrewarmer(cap: 15, log: { _ in }, work: { version, _ in UpdatePrewarmer.prewarmStagedCopy(version: version) })
 
     private let cap: TimeInterval
     /// Where its lines go (AppUpdater sends them to the updater's log).
     var log: @MainActor (String) -> Void
-    private let work: @Sendable (String) -> String
+    private let work: @Sendable (String, UpdatePrewarmRunner.Stop) -> String
     private var prepared: Set<String> = []
     private var waiting: [() -> Void] = []
     private(set) var isRunning = false
 
-    init(cap: TimeInterval, log: @escaping @MainActor (String) -> Void, work: @escaping @Sendable (String) -> String) {
+    init(cap: TimeInterval, grace: TimeInterval = 2, log: @escaping @MainActor (String) -> Void,
+         work: @escaping @Sendable (String, UpdatePrewarmRunner.Stop) -> String) {
         self.cap = cap
         self.log = log
         self.work = work
@@ -134,7 +154,7 @@ final class UpdatePrewarmer {
         isRunning = true
         let work = self.work
         DispatchQueue.global(qos: .utility).async {
-            let line = work(version)
+            let line = work(version, UpdatePrewarmRunner.Stop())
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { self.finished(line) }
             }
@@ -184,6 +204,8 @@ final class UpdatePrewarmer {
             return "prewarm: could not start the staged copy (errno \(error))"
         case .timedOut:
             return "prewarm: the staged copy did not exit in 30 s and was killed"
+        case .stopped, .waitFailed:
+            return "prewarm: stub"
         }
     }
 }

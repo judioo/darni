@@ -88,6 +88,39 @@ final class UpdatePrewarmRunnerTests: XCTestCase {
         XCTAssertLessThan(Date().timeIntervalSince(start), 5)
     }
 
+    /// Security U1, the runner's side: a stop request kills the program.
+    func testAStopRequestKillsTheProgram() throws {
+        let stop = UpdatePrewarmRunner.Stop()
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) { stop.request() }
+        let start = Date()
+        let outcome = UpdatePrewarmRunner.run(executable: URL(fileURLWithPath: "/bin/sleep"), arguments: ["30"], environment: [:],
+                                              workingDirectory: folder, requirement: try requirement("anchor apple"), timeout: 30, stop: stop)
+        guard case .stopped = outcome else { return XCTFail("\(outcome)") }
+        XCTAssertLessThan(Date().timeIntervalSince(start), 5)
+    }
+
+    /// Security U2: a wait that fails is its own outcome, never "exited 0".
+    func testAWaitThatFailsIsNotAnExit() {
+        let failing: UpdatePrewarmRunner.Wait = { _, _, _ in
+            errno = ECHILD
+            return -1
+        }
+        XCTAssertEqual(UpdatePrewarmRunner.reap(12345, until: .distantFuture, stop: nil, wait: failing), .failed(ECHILD))
+        var calls = 0
+        let interrupted: UpdatePrewarmRunner.Wait = { pid, status, _ in
+            calls += 1
+            if calls == 1 { errno = EINTR; return -1 }
+            status.pointee = 3 << 8
+            return pid
+        }
+        XCTAssertEqual(UpdatePrewarmRunner.reap(12345, until: .distantFuture, stop: nil, wait: interrupted), .ended(3 << 8), "EINTR is retried")
+        let never: UpdatePrewarmRunner.Wait = { _, _, _ in 0 }
+        XCTAssertEqual(UpdatePrewarmRunner.reap(12345, until: Date(), stop: nil, wait: never), .deadline)
+        let stop = UpdatePrewarmRunner.Stop()
+        stop.request()
+        XCTAssertEqual(UpdatePrewarmRunner.reap(12345, until: .distantFuture, stop: stop, wait: never), .stopped)
+    }
+
     func testThePrewarmFolderIsNotWritable() {
         // The default folder: a program that ignored both exits could not write where it starts.
         XCTAssertEqual(UpdatePrewarmRunner.defaultWorkingDirectory.path, "/var/empty")
@@ -105,16 +138,25 @@ final class UpdatePrewarmerTests: XCTestCase {
         var versions: [String] = []
         var gate = DispatchSemaphore(value: 0)
         var blocks = false
-        func run(_ version: String) -> String {
+        /// Like the runner: a stop request ends the run (the child is killed).
+        var honoursStop = true
+        var sawStop = false
+        func run(_ version: String, _ stop: UpdatePrewarmRunner.Stop) -> String {
             lock.withLock { versions.append(version) }
-            if blocks { gate.wait() }
+            while blocks {
+                if gate.wait(timeout: .now() + 0.01) == .success { break }
+                if honoursStop && stop.isRequested {
+                    lock.withLock { sawStop = true }
+                    return "stopped \(version)"
+                }
+            }
             return "ran \(version)"
         }
     }
 
-    private func prewarmer(_ work: Work, cap: TimeInterval = 10) -> (UpdatePrewarmer, () -> [String]) {
+    private func prewarmer(_ work: Work, cap: TimeInterval = 10, grace: TimeInterval = 2) -> (UpdatePrewarmer, () -> [String]) {
         var lines: [String] = []
-        let prewarmer = UpdatePrewarmer(cap: cap, log: { lines.append($0) }, work: { work.run($0) })
+        let prewarmer = UpdatePrewarmer(cap: cap, grace: grace, log: { lines.append($0) }, work: { work.run($0, $1) })
         return (prewarmer, { lines })
     }
 
@@ -162,10 +204,37 @@ final class UpdatePrewarmerTests: XCTestCase {
         XCTAssertFalse(prewarmer.isRunning)
     }
 
-    func testTheInstallWaitsNoLongerThanTheCap() {
+    /// Security U1: at the cap the prewarm is stopped (its program killed) and the install goes
+    /// once it has ended, so Sparkle never swaps a bundle whose program is still running.
+    func testAtTheCapThePrewarmIsStoppedBeforeTheInstallGoes() {
         let work = Work()
         work.blocks = true
-        let (prewarmer, _) = prewarmer(work, cap: 0.3)
+        let (prewarmer, lines) = prewarmer(work, cap: 0.3, grace: 30)
+        prewarmer.prepare(version: "2856")
+        var installed = 0
+        var runningWhenInstalled: Bool?
+        let start = Date()
+        prewarmer.whenReady {
+            installed += 1
+            runningWhenInstalled = prewarmer.isRunning
+        }
+        turn { installed == 1 }
+        XCTAssertEqual(installed, 1)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 3, "the cap, not the 30 s grace")
+        XCTAssertTrue(work.lock.withLock { work.sawStop }, "the run was asked to stop")
+        XCTAssertEqual(runningWhenInstalled, false, "the install went after the run ended")
+        XCTAssertEqual(lines(), ["prewarm: stopped at the install's 0.3 s limit", "stopped 2856"])
+        work.gate.signal()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        XCTAssertEqual(installed, 1, "the install goes once")
+    }
+
+    /// A run that does not end when asked still never holds the install past cap + grace.
+    func testAStuckRunHoldsTheInstallNoLongerThanCapAndGrace() {
+        let work = Work()
+        work.blocks = true
+        work.honoursStop = false
+        let (prewarmer, _) = prewarmer(work, cap: 0.2, grace: 0.3)
         prewarmer.prepare(version: "2856")
         var installed = 0
         let start = Date()
