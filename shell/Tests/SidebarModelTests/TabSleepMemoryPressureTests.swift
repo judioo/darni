@@ -225,6 +225,83 @@ final class TabSleepMemoryPressureTests: XCTestCase {
         XCTAssertEqual(parsed?.usesDevice, true)
     }
 
+    // MARK: A notifying site: only its tab shown last keeps the hold
+
+    private func notifying(_ site: String, shown minutes: Double) -> TabUnloadCandidate {
+        var tab = TabUnloadCandidate(tabID: UUID(), lastActive: ago(minutes))
+        tab.allowsNotifications = true
+        tab.notificationSite = site
+        return tab
+    }
+
+    private func holds(_ candidates: [TabUnloadCandidate]) -> Set<UUID> {
+        Set(TabUnloadPolicy.keepingNotificationsOnTheLastShown(candidates).filter(\.allowsNotifications).map(\.tabID))
+    }
+
+    func testOnlyTheTabShownLastOfANotifyingSiteKeepsTheHold() {
+        let mail = "profile|https://mail.test"
+        let newest = notifying(mail, shown: 250), older = notifying(mail, shown: 300), oldest = notifying(mail, shown: 400)
+        let chat = notifying("profile|https://chat.test", shown: 500)
+        let input = [older, newest, oldest, chat]
+        let resolved = TabUnloadPolicy.keepingNotificationsOnTheLastShown(input)
+        XCTAssertEqual(resolved.map(\.tabID), input.map(\.tabID), "the same tabs, in the same order")
+        XCTAssertEqual(holds(input), [newest.tabID, chat.tabID], "one tab per site: each site's shown last")
+        XCTAssertEqual(resolved.first { $0.tabID == older.tabID }?.keptAwakeReason, nil, "no special state for the others")
+        // The clock unloads the site's other tabs as usual.
+        XCTAssertEqual(Set(TabUnloadPolicy.tabsToUnload(resolved, threshold: .fourHours, now: now)), [older.tabID, oldest.tabID])
+        XCTAssertEqual(Set(TabUnloadPolicy.tabsToFreeze(resolved, threshold: .thirtyMinutes, now: now)), [older.tabID, oldest.tabID])
+        // And so does pressure, at every level: ten tabs shown more recently, then these.
+        for level in [MemoryPressureLevel.warning, .critical] {
+            let result = plan(hidden(10, newest: 10) + resolved, level)
+            XCTAssertEqual(Set(result.unload), [older.tabID, oldest.tabID], level.title)
+            XCTAssertFalse(result.freeze.contains(newest.tabID) || result.freeze.contains(chat.tabID), level.title)
+        }
+    }
+
+    func testATabOnScreenIsItsSitesTabShownLast() {
+        let mail = "profile|https://mail.test"
+        var onScreen = notifying(mail, shown: 600)
+        onScreen.isVisible = true
+        let hidden = notifying(mail, shown: 5)
+        XCTAssertEqual(holds([hidden, onScreen]), [onScreen.tabID], "on screen counts as shown now")
+    }
+
+    func testAnUnloadedOrPeekTabNeverTakesItsSitesHold() {
+        let mail = "profile|https://mail.test"
+        var unloaded = notifying(mail, shown: 1)
+        unloaded.isUnloaded = true
+        var peek = notifying(mail, shown: 2)
+        peek.isTransient = true
+        let loaded = notifying(mail, shown: 300)
+        XCTAssertEqual(holds([unloaded, peek, loaded]), [loaded.tabID], "the site's last loaded tab keeps notifying")
+    }
+
+    func testTheSameTabKeepsTheHoldWhateverTheOrderAndATie() {
+        let mail = "profile|https://mail.test"
+        let a = notifying(mail, shown: 30), b = notifying(mail, shown: 30), c = notifying(mail, shown: 30)
+        let one = holds([a, b, c])
+        XCTAssertEqual(one.count, 1)
+        XCTAssertEqual(holds([c, a, b]), one)
+        XCTAssertEqual(holds([b, c, a]), one)
+    }
+
+    func testATabWithNoSiteOrNoPermissionIsLeftAsItIs() {
+        var noSite = TabUnloadCandidate(tabID: UUID(), lastActive: ago(30))
+        noSite.allowsNotifications = true
+        let plain = TabUnloadCandidate(tabID: UUID(), lastActive: ago(10))
+        XCTAssertEqual(holds([noSite, plain]), [noSite.tabID])
+        XCTAssertEqual(TabUnloadPolicy.keepingNotificationsOnTheLastShown([plain]), [plain])
+    }
+
+    func testTheSiteIsTheProfileAndTheOriginTheSitePermissionsName() throws {
+        let profile = UUID(), other = UUID()
+        let allowed = SiteAccess(origin: "https://mail.test", permissions: [.init(type: "notifications", setting: .allow)])
+        let key = try XCTUnwrap(allowed.notificationSite(profile: profile.uuidString))
+        XCTAssertEqual(key, "\(profile.uuidString)|https://mail.test")
+        XCTAssertNotEqual(allowed.notificationSite(profile: other.uuidString), key, "a site's permission is its profile's")
+        XCTAssertNil(SiteAccess(origin: "https://mail.test").notificationSite(profile: profile.uuidString), "not allowed: no site")
+    }
+
     // MARK: What the person reads
 
     func testTheNewReasonsHaveTheirWordsEverywhereAReasonIsShown() {
@@ -233,7 +310,7 @@ final class TabSleepMemoryPressureTests: XCTestCase {
         XCTAssertEqual(TaskManagerTabState.keptAwake(.usingDevice).explanation,
                        "Doesn't sleep while it uses a USB, Bluetooth, HID or serial device.")
         XCTAssertEqual(TaskManagerTabState.keptAwake(.notifications).explanation,
-                       "Doesn't sleep: the site may send you notifications, and a sleeping page can't.")
+                       "Doesn't sleep: it's the tab you used last on a site that may send you notifications, and a sleeping page can't. The site's other tabs sleep as usual.")
         XCTAssertEqual(TabBatchSkip.inUse(.usingDevice).phrase, "using a device")
         XCTAssertEqual(TabBatchSkip.inUse(.notifications).phrase, "notifications")
         XCTAssertEqual(TaskManagerInsights.doing(.usingDevice), "using a device")

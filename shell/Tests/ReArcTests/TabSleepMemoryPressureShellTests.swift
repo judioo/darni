@@ -278,6 +278,49 @@ final class TabSleepMemoryPressureShellTests: XCTestCase {
         XCTAssertEqual(model.runAutoUnload(now: now), [tabs["notifies"]!.id])
     }
 
+    // MARK: A notifying site: only its tab shown last keeps the hold
+
+    private func allowNotifications(_ engine: SleepEngine, site: String) {
+        engine.answerSiteAccess(SiteAccess(origin: site, permissions: [.init(type: "notifications", setting: .allow)]))
+    }
+
+    func testOnlyTheMailTabShownLastStaysAndTheSitesOtherTabsUnloadOnTheClock() {
+        let (model, tabs, engines) = makeModel(old: ["mail1", "mail2", "mail3", "chat", "plain"], shown: 5 * 60, recent: 0)
+        let id = { (name: String) in tabs[name]!.id }
+        // mail1 was shown most recently of the three.
+        for name in ["mail1", "mail2", "mail3"] { allowNotifications(engines[name]!, site: "https://mail.test") }
+        allowNotifications(engines["chat"]!, site: "https://chat.test")
+
+        XCTAssertEqual(Set(model.runAutoUnload(now: now)), [id("mail2"), id("mail3"), id("plain")])
+        XCTAssertEqual(engines["mail1"]!.calls, [])
+        XCTAssertEqual(engines["chat"]!.calls, [], "its site's only tab")
+        let sleep = model.taskManagerTabSleep(now: now).byTab
+        XCTAssertEqual(sleep[id("mail1")]?.title, "Kept awake: notifications")
+        XCTAssertEqual(sleep[id("mail2")]?.title, "Unloaded", "no special state")
+        XCTAssertEqual(model.sleepTabUnavailable(id("mail1")), .inUse(.notifications))
+
+        // Shown again, mail3 becomes the site's tab shown last: the hold moves to it, and mail1 unloads.
+        model.selectTab(id("mail3"))
+        engines["mail3"]!.isDiscarded = false
+        model.selectTab(id("front"))
+        XCTAssertEqual(model.runAutoUnload(now: now), [id("mail1")])
+        XCTAssertEqual(model.taskManagerTabSleep(now: now).byTab[id("mail3")]?.state, .keptAwake(.notifications))
+        XCTAssertEqual(model.taskManagerTabSleep(now: now).byTab[id("mail1")]?.title, "Unloaded")
+        model.tabLastShown[id("mail3")] = ago(5 * 60)
+        XCTAssertEqual(model.runAutoUnload(now: now), [], "the site's last tab keeps its hold however long ago")
+    }
+
+    func testUnderPressureAtEveryLevelOnlyTheSitesTabShownLastIsKept() {
+        for level in [MemoryPressureLevel.warning, .critical] {
+            steps = []
+            let (model, tabs, engines) = makeModel(old: ["mail1", "mail2", "mail3"], shown: 300)
+            for name in ["mail1", "mail2", "mail3"] { allowNotifications(engines[name]!, site: "https://mail.test") }
+            model.memoryPressureChanged(to: level)
+            XCTAssertEqual(unloaded(model, tabs), ["mail2", "mail3"], level.title)
+            XCTAssertEqual(engines["mail1"]!.calls, [], level.title)
+        }
+    }
+
     // MARK: What slept for low memory stays asleep, and says so
 
     func testATabFrozenForLowMemoryIsNotWokenAsNoLongerDueAndWakesWhenShown() {
