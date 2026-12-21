@@ -4,7 +4,8 @@ import Foundation
 /// person's own run: ONE rule for "is this the person's own run" (consistency REVIEW-c2519635d-
 /// fb43ed80b Should 1, security MERGE-c2519635d..fb43ed80b Should 1, orchestrator 12-19).
 /// The clipboard (`AppPasteboard`), window frames in the person's defaults
-/// (`WindowFrameIsolation`) and iCloud sync (`CloudKitSyncAvailability`, QD-01) all read it.
+/// (`WindowFrameIsolation`), iCloud sync (`CloudKitSyncAvailability`, QD-01) and macOS's
+/// notification authorization (`EnginePermissionReply`, security N1) all read it.
 ///
 /// A run is the person's only when it is on the person's own data (`ShellDataLocation.place`
 /// is `.person`) AND none of these says otherwise:
@@ -21,8 +22,13 @@ public enum PersonalResource: String, CaseIterable, Sendable {
     case windowFrames
     /// iCloud sync with the person's account.
     case iCloudSync
+    /// macOS's notification authorization for this app. A site allowed to show notifications
+    /// makes the engine ask macOS ("“Darni” Notifications", Allow / Don't Allow) the first time
+    /// for an identity; a run that is not the person's never lets such a grant reach the engine
+    /// (security N1, the verify copy's on-screen run of 2026-12-21).
+    case systemNotifications
 
-    public static let verifyBundleID = "com.rearc.browser.verify"
+    public static let verifyBundleID = BundleIdentity.verifyIdentifier
     public static let qaBundleIDPrefix = "com.rearc.qa."
     public static let previewBundleID = "com.rearc.browser.preview"
     public static let qaMarker = "DARNI_QA_COPY"
@@ -49,7 +55,7 @@ public enum PersonalResource: String, CaseIterable, Sendable {
         if environment[qaMarker] == "1" { return false }
         if environment[madeUpHome] != nil { return false }
         let id = bundleID ?? ""
-        if id == verifyBundleID || id.hasPrefix(qaBundleIDPrefix) { return false }
+        if BundleIdentity.isVerifyCopy(bundleIdentifier: id) || id.hasPrefix(qaBundleIDPrefix) { return false }
         if exceptions.contains(where: { $0.resource == resource && $0.bundleID == id }) { return true }
         return place == .person
     }

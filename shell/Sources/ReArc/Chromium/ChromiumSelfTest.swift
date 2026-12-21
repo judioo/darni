@@ -61,6 +61,9 @@ final class ChromiumSelfTest {
     /// launch for blocking is a step of a run that already watches it.
     private let ownerData = SelfTestBlockingFixture.isColdLaunch(CommandLine.arguments) ? nil : SelfTestOwnerDataWatch()
 
+    /// What macOS already allows this run, read once and without asking (`SelfTestPermissions`).
+    private lazy var permissions = SelfTestPermissions.current()
+
     init(runtime: ChromiumRuntime) {
         self.runtime = runtime
     }
@@ -77,7 +80,19 @@ final class ChromiumSelfTest {
         // Every setting the run writes goes to a scratch domain; the person's own is watched.
         let defaultsWatch = SelfTestDefaultsWatch()
         Task { @MainActor in
+            // First, before any step: which copy this is, which keychain it reads, and what it
+            // will not ask macOS for (security/PRE-verify-bundle-identifier.md, "Tests and records").
+            let updaterStarted = AppUpdater.shared.updater != nil
+            for line in SelfTestIdentity.lines(bundleIdentifier: Bundle.main.bundleIdentifier, keychain: self.runtime.keychainMode,
+                                               safeStorageItem: self.runtime.capabilities.safeStorageKeychainItem,
+                                               updaterStarted: updaterStarted, permissions: self.permissions) {
+                self.log(line)
+            }
             do {
+                // A verify copy has no updater and asks no feed (security's ruling, Q4).
+                if let problem = SelfTestIdentity.updaterProblem(bundleIdentifier: Bundle.main.bundleIdentifier, started: updaterStarted) {
+                    throw Failure(description: problem)
+                }
                 // Before any step: this launch's own files are in a folder of its own (QD-01).
                 if let problem = SelfTestOwnerDataWatch.rootProblem() { throw Failure(description: problem) }
                 self.log("PASS data root: \(SelfTestOwnerDataWatch.rootSummary())")
@@ -196,14 +211,6 @@ final class ChromiumSelfTest {
         let capabilities = runtime.capabilities
         log("engine ABI \(ReArcEngineABIVersion()), bridge \(String(cString: ReArcEngineBridgeVersion())), Chromium \(String(cString: ReArcEngineVersion())), default profile \(runtime.defaultProfileID)")
         log("capabilities: \(capabilities.summary)")
-        switch runtime.keychainMode {
-        case .system:
-            log("keychain: macOS Keychain ('\(capabilities.safeStorageKeychainItem)')")
-        case .devMock:
-            log("keychain: MOCK (--use-mock-keychain, development bundle; cookies not Keychain-encrypted)")
-        case .devMockRefused:
-            log("keychain: macOS Keychain (mock keychain refused in a release build)")
-        }
         let features = ["native_view", "navigation", "navigation_extended", "media_session", "media_metadata_snapshot",
                         "favicon", "security_state", "user_scripts", "script_evaluation", "link_peek",
                         "snapshot_viewport", "snapshot_full_page", "pip_control", "pip_native",
@@ -321,7 +328,7 @@ final class ChromiumSelfTest {
             do {
                 try await wait("title event '\(Self.titleA)' after attach") { engine.pageTitle == Self.titleA }
             } catch {
-                if runtime.keychainMode != .devMock, capabilities.navigationExtended {
+                if !runtime.keychainMode.usesMockKeychain, capabilities.navigationExtended {
                     // Cookie access for http(s) waits for the Safe Storage key; data: needs no cookies.
                     log("KEYCHAIN-STALL first http load still loading (progress \(engine.loadProgress)) ~23 s after it started, "
                         + "while the cookie-free data: document committed. With the real macOS Keychain this matches the "
@@ -1727,10 +1734,29 @@ final class ChromiumSelfTest {
         let tabsBefore = store.displayTabs(in: activeSpace).map(\.id)
         let deliverable = inputDeliverable(littleWindow)
         if deliverable {
-            model.noteMouseDown(modifiers: [])
-            click(littleWindow, engine: little, at: try await cssCenter(of: "#plain", in: little))
-            try await wait("new page from Little Darni: the plain link loaded in Little Darni", timeout: 20) {
-                little.currentURL?.path == "/a" && !little.isLoading
+            // The window opens at its default size and then takes the remembered frame (the
+            // placement step's), so the page may still be laid out for the old size when the link
+            // is first read: a click there misses it (the 2026-12-21 verify-ID runs a and c, 2 of 3).
+            // The link is read again before each click, up to 3 clicks, and each miss is said.
+            var missed: [String] = []
+            var loaded = false
+            for attempt in 1...3 where !loaded {
+                let plain = try await cssCenter(of: "#plain", in: little)
+                let aim = hitReport(littleWindow, engine: little, at: plain)
+                model.noteMouseDown(modifiers: [])
+                click(littleWindow, engine: little, at: plain)
+                loaded = await eventually(timeout: 6) { little.currentURL?.path == "/a" && !little.isLoading }
+                if !loaded {
+                    missed.append("click \(attempt) at \(plain) (window \(littleWindow.frame), key \(littleWindow.isKeyWindow), "
+                                  + "active \(NSApp.isActive)): \(aim.text)")
+                    focus(littleWindow)
+                }
+            }
+            try check(loaded, "new page from Little Darni: the plain link did not load in Little Darni after 3 clicks: "
+                      + missed.joined(separator: "; "))
+            if !missed.isEmpty {
+                log("NOTE new page from Little Darni: the plain link loaded at click \(missed.count + 1); missed: "
+                    + missed.joined(separator: "; "))
             }
             try check(store.littleArcWindow(withID: record.id) != nil && shell.window(forLittleArc: record.id) === littleWindow
                       && store.displayTabs(in: activeSpace).map(\.id) == tabsBefore && otherSpacesTabs() == othersBefore
@@ -5406,26 +5432,35 @@ extension ChromiumSelfTest {
         }
         func reset() async throws { _ = try await engine.evaluate("(document.title = 'permissions', true)", in: .page) }
 
-        // This time only: the next request prompts again.
-        _ = try await engine.evaluate("notify()", in: .page)
-        let notify = try await waitRequest("notifications")
-        try check(notify.origin.hasPrefix("http://127.0.0.1") && notify.phrases == ["Show notifications"], "request \(notify)")
-        prompts.rememberPermission = false
-        prompts.answerPermission(.allow)
-        try await wait("granted this time") { engine.pageTitle == "notify:granted" }
-        try await reset()
-        _ = try await engine.evaluate("notify()", in: .page)
-        _ = try await waitRequest("notifications")
-        // Remembered: Chromium stores the block, and the next request gets no prompt.
-        prompts.rememberPermission = true
-        prompts.answerPermission(.deny)
-        try await wait("denied and remembered") { engine.pageTitle == "notify:denied" }
-        try await reset()
-        let eventsBefore = runtime.promptEvents["permission"] ?? 0
-        _ = try await engine.evaluate("notify()", in: .page)
-        try await wait("remembered block answers without a prompt") { engine.pageTitle == "notify:denied" }
-        try check(prompts.permission == nil && (runtime.promptEvents["permission"] ?? 0) == eventsBefore,
-                  "a remembered block prompted again")
+        // Security N1: notifications are granted only in the person's own run. Elsewhere (a
+        // verify copy, any run of the self-test) the page never asks, so no grant can reach the
+        // engine and macOS is never asked for notification authorization. The rule that withholds
+        // such a grant is EnginePermissionReply (EnginePermissionReplyTests).
+        let notificationsSkip = permissions.notificationsSkipReason
+        if let notificationsSkip {
+            log("SKIP permission prompts, notifications: skipped: \(notificationsSkip) (security N1: no notifications grant reaches "
+                + "the engine, so macOS is never asked for notification authorization)")
+        } else {
+            _ = try await engine.evaluate("notify()", in: .page)
+            let notify = try await waitRequest("notifications")
+            try check(notify.origin.hasPrefix("http://127.0.0.1") && notify.phrases == ["Show notifications"], "request \(notify)")
+            prompts.rememberPermission = false
+            prompts.answerPermission(.allow)
+            try await wait("granted this time") { engine.pageTitle == "notify:granted" }
+            try await reset()
+            _ = try await engine.evaluate("notify()", in: .page)
+            _ = try await waitRequest("notifications")
+            // Remembered: Chromium stores the block, and the next request gets no prompt.
+            prompts.rememberPermission = true
+            prompts.answerPermission(.deny)
+            try await wait("denied and remembered") { engine.pageTitle == "notify:denied" }
+            try await reset()
+            let eventsBefore = runtime.promptEvents["permission"] ?? 0
+            _ = try await engine.evaluate("notify()", in: .page)
+            try await wait("remembered block answers without a prompt") { engine.pageTitle == "notify:denied" }
+            try check(prompts.permission == nil && (runtime.promptEvents["permission"] ?? 0) == eventsBefore,
+                      "a remembered block prompted again")
+        }
 
         // Dismiss stores nothing; the page sees PERMISSION_DENIED.
         _ = try await engine.evaluate("geo()", in: .page)
@@ -5445,7 +5480,14 @@ extension ChromiumSelfTest {
         }
         let late = runtime.respondPermission(pending.id, .allow, persist: true)
         try check(late == ReArcStatus(REARC_NOT_FOUND), "a reply to the withdrawn request returned \(late.rearcName)")
-        let recorded = sites.entries(origin: notify.origin, scope: prompts.permissionScope)
+        let recorded = sites.entries(origin: geo.origin, scope: prompts.permissionScope)
+        if let notificationsSkip {
+            try check(recorded.isEmpty, "site record without the notifications part \(recorded.map { "\($0.type.key)=\($0.entry.decision)" })")
+            try await wait("page A after permissions") { engine.pageTitle == Self.titleA && !engine.isLoading }
+            log("PASS permission prompts (ABI 1.20): geolocation dismissed -> PERMISSION_DENIED, navigation withdrew a pending "
+                + "request (late reply -> \(late.rearcName)); no site record. Notifications: skipped: \(notificationsSkip)")
+            return
+        }
         try check(recorded.map(\.type.key) == ["notifications"] && recorded.first?.entry.decision == .deny && recorded.first?.entry.remembered == true,
                   "site record \(recorded.map { "\($0.type.key)=\($0.entry.decision)" })")
         try await wait("page A after permissions") { engine.pageTitle == Self.titleA && !engine.isLoading }
@@ -13619,7 +13661,7 @@ extension ChromiumSelfTest {
     /// started from a terminal inherits the terminal's Accessibility grant; a
     /// LaunchServices launch (`open`) is its own responsible process, and
     /// without a grant of its own macOS drops its posted clicks silently.
-    private var canPostSystemInput: Bool { CGPreflightPostEventAccess() }
+    private var canPostSystemInput: Bool { permissions.postsInput }
 
     private func systemInputNote(_ checks: String) -> String {
         "NOTE \(checks) skipped: this process may not post window-server input "

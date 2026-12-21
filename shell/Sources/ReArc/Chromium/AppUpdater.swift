@@ -29,8 +29,11 @@ final class AppUpdater: NSObject, SPUUpdaterDelegate, SPUStandardUserDriverDeleg
     private var postponedCheck: Timer?
 
     private override init() {
+        // Only a release bundle with the product's identifier: a verify copy (com.rearc.browser.verify)
+        // has no updater and asks no feed (`BundleIdentity.startsUpdater`, security's ruling Q4).
         // A preview of the notice never starts Sparkle (`UpdateNoticePreview`).
-        isEnabled = Bundle.main.object(forInfoDictionaryKey: "ReArcRelease") as? Bool == true && !UpdateNoticeCenter.shared.isPreviewing
+        isEnabled = BundleIdentity.startsUpdater(infoDictionary: Bundle.main.infoDictionary, bundleIdentifier: Bundle.main.bundleIdentifier)
+            && !UpdateNoticeCenter.shared.isPreviewing
         super.init()
         guard isEnabled else { return }
         let driver = UpdateNoticeUserDriver(center: center, standard: SPUStandardUserDriver(hostBundle: .main, delegate: self))

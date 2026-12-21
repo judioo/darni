@@ -328,6 +328,44 @@ final class SelfTestOwnerDataWatchTests: XCTestCase {
         XCTAssertNil(Watch.rootProblem())
     }
 
+    /// The folder watched is the person's, named outright: `~/Library/Application Support/ReArc`.
+    /// In a verify copy "this copy's default folder" is the copy's own, and a watch on that would
+    /// leave the person's unwatched without a word (security/PRE-verify-bundle-identifier.md, 8).
+    func testTheFolderWatchedIsThePersonsInEveryCopy() throws {
+        XCTAssertEqual(Watch.personsFolder, ShellDataLocation.personRoot)
+        XCTAssertEqual(Watch.personsFolder.lastPathComponent, "ReArc")
+        let support = URL(fileURLWithPath: "/Users/someone/Library/Application Support", isDirectory: true)
+        let verifyDefault = ShellDataLocation.defaultRoot(bundleIdentifier: BundleIdentity.verifyIdentifier, applicationSupport: support)
+        XCTAssertEqual(verifyDefault.lastPathComponent, "com.rearc.browser.verify", "a verify copy's default folder is another one")
+        XCTAssertNotEqual(verifyDefault, ShellDataLocation.defaultRoot(bundleIdentifier: BundleIdentity.productIdentifier, applicationSupport: support))
+        // Where the default folder is not the person's, the watch still looks at the person's: a watch
+        // made as the self-test makes it (no folder named), with the copy's default folder beside it.
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("darni-owner-watch-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let persons = home.appendingPathComponent("ReArc", isDirectory: true)
+        let copys = ShellDataLocation.defaultRoot(bundleIdentifier: BundleIdentity.verifyIdentifier, applicationSupport: home)
+        for folder in [persons, copys] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        try Data("{}".utf8).write(to: persons.appendingPathComponent("sidebar.json"))
+        let watch = Watch(folder: persons, owner: { _ in nil }, personsApp: { _ in (nil, nil) })
+        XCTAssertEqual(watch.folder, persons)
+        try Data("a line".utf8).write(to: copys.appendingPathComponent("debugger.log"))
+        XCTAssertNil(watch.finish(), "a write to the copy's own default folder is not a write to the person's")
+        let judged = Watch(folder: persons, owner: { _ in nil }, personsApp: { _ in (nil, nil) })
+        try Data("a line".utf8).write(to: persons.appendingPathComponent("debugger.log"))
+        XCTAssertNotNil(judged.finish(), "and the person's folder is still judged")
+        // A verify copy on its own default folder is not on the person's; a self-test still never runs there.
+        let person = support.appendingPathComponent("ReArc", isDirectory: true)
+        XCTAssertTrue(Watch.rootSummary(root: verifyDefault, place: .verifyCopy).contains("a verify copy's own default folder"))
+        XCTAssertNil(Watch.rootProblem(root: verifyDefault, place: .verifyCopy, personRoot: person))
+        XCTAssertNotNil(Watch.rootProblem(root: person, place: .verifyCopy, personRoot: person))
+        // Neither default names the copy's own default folder.
+        let source = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Sources/ReArc/Engine/SelfTestOwnerDataWatch.swift"), encoding: .utf8)
+        XCTAssertFalse(source.contains("= ShellDataLocation.defaultRoot"), "the watch must name ShellDataLocation.personRoot")
+        XCTAssertTrue(source.contains("init(folder: URL = SelfTestOwnerDataWatch.personsFolder"))
+        XCTAssertTrue(source.contains("personRoot: URL = SelfTestOwnerDataWatch.personsFolder"))
+    }
+
     // MARK: The same process at both looks (the 2819 nightly's false alarm 1)
 
     /// Chromium's code-sign clone gives the program of a running Darni a second name, a hard

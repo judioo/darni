@@ -222,6 +222,7 @@ EXEMPT = {
     "shell/scripts/release/tests/test_defaults_guard.py": "this scan, and the guard's own tests (stand-in tool only)",
     "shell/scripts/release/tests/test_engine_probe.py": "compares the commands a mocked subprocess.run recorded",
     "perf/tests/test_measure_parts.py": "a stand-in `defaults` tool and the commands it recorded",
+    "shell/scripts/release/tests/test_check_launch.py": "a stand-in `defaults` tool and the commands it recorded (verify-bundle.sh cleanup)",
 }
 
 

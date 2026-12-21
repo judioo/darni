@@ -52,6 +52,10 @@ public enum ShellDataLocation {
         case given(String)
         /// A new folder made for this launch alone.
         case throwaway(Throwaway)
+        /// A verify copy (`BundleIdentity.verifyIdentifier`) started with no mode and no
+        /// `REARC_DATA_DIR`: its own default folder, never the person's
+        /// (`defaultRoot(bundleIdentifier:)`). Not the person's own run.
+        case verifyCopy
     }
 
     /// This process's.
@@ -61,7 +65,7 @@ public enum ShellDataLocation {
     /// and removed when the process ends.
     public static let root: URL = {
         switch place {
-        case .person: return defaultRoot
+        case .person, .verifyCopy: return defaultRoot
         case .given(let dir): return URL(fileURLWithPath: dir, isDirectory: true).standardizedFileURL
         case .throwaway:
             let made = makeThrowawayRoot(sweeps: .behind)
@@ -71,13 +75,42 @@ public enum ShellDataLocation {
     }()
 
     /// Whether the root is somewhere other than the user's data: `REARC_DATA_DIR`
-    /// moved it, or the launch is not the person's own.
+    /// moved it, or the launch is not the person's own. Always so in a verify
+    /// copy, whose default folder is its own: it is never the person's own run
+    /// (no iCloud, no look at their sidebar's backups).
     public static let isOverridden: Bool = place != .person
 
-    /// The user's own data root, whatever the environment says.
-    public static var defaultRoot: URL {
+    /// The data root of this copy when the environment names none: the person's own for the
+    /// product, a folder of its own for a verify copy.
+    public static var defaultRoot: URL { defaultRoot(bundleIdentifier: Bundle.main.bundleIdentifier) }
+
+    /// The person's own data root, `~/Library/Application Support/ReArc`, whatever copy runs
+    /// and whatever the environment says.
+    public static var personRoot: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("ReArc", isDirectory: true)
+    }
+
+    /// A verify copy (`BundleIdentity.verifyIdentifier`) runs on Chromium's mock keychain, so
+    /// it must never open the person's profile: it could not read their cookies and saved
+    /// passwords, and what it wrote there the person's Darni could not read back. Started
+    /// without a data folder (a double click, a reopen from System Settings) it uses
+    /// `~/Library/Application Support/com.rearc.browser.verify`, which
+    /// `scripts/release/verify-bundle.sh cleanup` removes.
+    public static func defaultRoot(bundleIdentifier: String?, applicationSupport: URL? = nil) -> URL {
+        let support = applicationSupport ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        if BundleIdentity.isVerifyCopy(bundleIdentifier: bundleIdentifier) {
+            return support.appendingPathComponent(BundleIdentity.verifyIdentifier, isDirectory: true)
+        }
+        return support.appendingPathComponent("ReArc", isDirectory: true)
+    }
+
+    /// The same folder, or one inside the other, links followed first: a data folder that
+    /// overlaps a protected one is refused (`VerifyCopyData`, `ReleaseVerificationDataDir`).
+    public static func overlaps(_ a: URL, _ b: URL) -> Bool {
+        let x = a.standardizedFileURL.resolvingSymlinksInPath().path, y = b.standardizedFileURL.resolvingSymlinksInPath().path
+        func inside(_ inner: String, _ outer: String) -> Bool { inner == outer || inner.hasPrefix(outer.hasSuffix("/") ? outer : outer + "/") }
+        return inside(x, y) || inside(y, x)
     }
 
     /// The root `REARC_DATA_DIR` gives, else the person's. Arguments are not
@@ -92,22 +125,30 @@ public enum ShellDataLocation {
     /// a folder of its own; only what is left is the person's. A shipped
     /// bundle (`honoursOverride` false) is always the person's: it has no
     /// self-test, probe or bench, and refuses `--user-data-dir` at launch.
+    ///
+    /// A verify copy is never the person's, whatever else is said: with no
+    /// `REARC_DATA_DIR` and no mode it is `.verifyCopy`, on its own default
+    /// folder. (It refuses to start without its verification key, so
+    /// `honoursOverride` is true in every verify copy that runs.)
     public static func place(arguments: [String], environment: [String: String],
                              honoursOverride: Bool = !ShippedBuild.current,
-                             testProcess: Bool = ShellFileLog.isTestProcess) -> Place {
-        guard honoursOverride else { return .person }
+                             testProcess: Bool = ShellFileLog.isTestProcess,
+                             verifyCopy: Bool = BundleIdentity.isVerifyCopy) -> Place {
+        guard honoursOverride else { return verifyCopy ? .verifyCopy : .person }
         if let dir = override(in: environment, honoursOverride: true) { return .given(dir) }
         if let why = throwaway(arguments: arguments) { return .throwaway(why) }
+        if verifyCopy { return .verifyCopy }
         return testProcess ? .throwaway(.testProcess) : .person
     }
 
-    /// The person's own engine folder: `Chromium` in their data root.
+    /// This copy's own engine folder when nothing names another: `Chromium` in its default
+    /// data root (the person's for the product, a verify copy's own for a verify copy).
     public static var defaultEngineFolder: URL { defaultRoot.appendingPathComponent("Chromium", isDirectory: true) }
 
     /// Why a launch with these arguments is not the person's own, or nil.
     /// The program's own path (the first element) is never read as a flag.
-    /// `--user-data-dir` naming the person's own engine folder says nothing:
-    /// that is where a launch without it runs.
+    /// `--user-data-dir` naming the copy's own default engine folder says
+    /// nothing: that is where a launch without it runs.
     public static func throwaway(arguments: [String], ownEngineFolder: URL = defaultEngineFolder) -> Throwaway? {
         var found: Throwaway?
         for argument in arguments.dropFirst() {
@@ -249,6 +290,49 @@ public enum ShippedBuild {
         }
         if arguments.dropFirst().contains(where: { $0 == ShellDataLocation.userDataDirFlag || $0.hasPrefix(ShellDataLocation.userDataDirFlag + "=") }) {
             return "a shipped ReArc takes no --user-data-dir; use a bundle built with scripts/release.sh --qa for test launches"
+        }
+        return nil
+    }
+}
+
+/// What a verify copy refuses at launch (security/PRE-verify-bundle-identifier.md, 2): the
+/// person's own data folder, named through `REARC_DATA_DIR` or `--user-data-dir`. It runs on
+/// the mock keychain, and that folder's cookies and passwords are under the real key.
+///
+/// And the verify identifier itself on a bundle that is not in release verification mode
+/// (`ShippedBuild.verificationKey` in its signed Info.plist): `verify-bundle.sh` stamps only
+/// bundles that have the key, and the release gates refuse the key in what ships, so such a
+/// bundle was made some other way. It gets no mock keychain and must not ask the person for
+/// their real item, so it does not start (security/MERGE-verify-bundle-id.md, hardening).
+public enum VerifyCopyData {
+    public static let verificationModeRefusal = "a bundle with the identifier \(BundleIdentity.verifyIdentifier) starts only in release "
+        + "verification mode (\(ShippedBuild.verificationKey) in its signed Info.plist); this one has no such key and does not start"
+
+    /// The signed Info.plist carries the verification key.
+    public static func isInVerificationMode(infoDictionary: [String: Any]?) -> Bool {
+        infoDictionary?[ShippedBuild.verificationKey] as? Bool == true
+    }
+
+    public static func launchRefusal(arguments: [String], environment: [String: String],
+                                     isVerifyCopy: Bool = BundleIdentity.isVerifyCopy,
+                                     inVerificationMode: Bool = VerifyCopyData.isInVerificationMode(infoDictionary: Bundle.main.infoDictionary),
+                                     personRoot: URL = ShellDataLocation.personRoot) -> String? {
+        guard isVerifyCopy else { return nil }
+        guard inVerificationMode else { return verificationModeRefusal }
+        var named: [String] = []
+        if let dir = environment[ShellDataLocation.environmentKey], !dir.isEmpty { named.append(dir) }
+        let flag = ShellDataLocation.userDataDirFlag
+        let rest = Array(arguments.dropFirst())
+        for (index, argument) in rest.enumerated() {
+            if argument.hasPrefix(flag + "=") {
+                named.append(String(argument.dropFirst(flag.count + 1)))
+            } else if argument == flag, index + 1 < rest.count {
+                named.append(rest[index + 1])
+            }
+        }
+        for dir in named where ShellDataLocation.overlaps(URL(fileURLWithPath: (dir as NSString).expandingTildeInPath, isDirectory: true), personRoot) {
+            return "a verify copy (\(BundleIdentity.verifyIdentifier)) runs on the mock keychain and never opens the person's data folder "
+                + "\(personRoot.path); give it a throwaway folder"
         }
         return nil
     }

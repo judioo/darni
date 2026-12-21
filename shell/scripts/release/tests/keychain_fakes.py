@@ -18,9 +18,10 @@ OWN = f"{TEAM}.{BUNDLE_ID}"
 WEBAUTHN = f"{OWN}.webauthn"
 
 CODESIGN = r'''#!/usr/bin/env python3
-"""Fake codesign: `--sign` stores the entitlements file for the path; `-d --entitlements`
-prints what was stored; `-dvv` prints a team, a timestamp and the runtime flag; `--verify`
-passes unless TEST_CODESIGN_VERIFY_FAILS names the path."""
+"""Fake codesign: `--sign` stores the entitlements file for the path, and the `--identifier`
+beside it; `-d --entitlements` prints what was stored; `-dvv` prints the stored identifier,
+a team, a timestamp and the runtime flag; `--verify` passes unless
+TEST_CODESIGN_VERIFY_FAILS names the path."""
 import os, shutil, sys
 store = os.environ["TEST_SIGNED"]
 args = sys.argv[1:]
@@ -43,6 +44,11 @@ if "--sign" in args:
         shutil.copyfile(args[args.index("--entitlements") + 1], key(target))
     else:
         open(key(target), "w").close()
+    if "--identifier" in args:
+        with open(key(target) + ".identifier", "w") as stored:
+            stored.write(args[args.index("--identifier") + 1])
+    elif os.path.exists(key(target) + ".identifier"):
+        os.remove(key(target) + ".identifier")
     sys.exit(0)
 if "--entitlements" in args:  # -d --entitlements - --xml PATH
     found = lookup(target)
@@ -53,6 +59,8 @@ if "--entitlements" in args:  # -d --entitlements - --xml PATH
     sys.exit(0)
 if any(a.startswith("-d") for a in args):  # -dv, -dvv
     team = os.environ.get("TEST_TEAM_OF_" + os.path.basename(target).replace(".", "_").replace(" ", "_"), os.environ.get("TEST_TEAM", ""))
+    if os.path.exists(key(target) + ".identifier"):
+        sys.stderr.write("Identifier=" + open(key(target) + ".identifier").read() + "\n")
     sys.stderr.write("Executable=" + target + "\nTeamIdentifier=" + (team or "not set") + "\nTimestamp=now\nCodeDirectory v=20500 flags=0x10000(runtime)\n")
     sys.exit(0)
 sys.exit(0)
