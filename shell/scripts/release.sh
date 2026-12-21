@@ -464,7 +464,10 @@ verify_cleanup() {
   [[ $VERIFY_APP_IS_COPY == 0 ]] || rm -rf "$(dirname "$VERIFY_APP")"
   VERIFY_APP=""
 }
-trap 'verify_cleanup; heavy_job_end' EXIT
+# The run's own status goes into the heavy-job record (its .done file and history, which
+# `heavy-job.sh --await` reads): taken before the cleanup, whose own status is always 0
+# (security R1, MERGE-main..d8f55741b).
+trap 'rc=$?; verify_cleanup; heavy_job_end "$rc"' EXIT
 heavy_job_begin release
 START=$SECONDS
 REARC_ENGINE_BRIDGE="${REARC_ENGINE_BRIDGE:-$ENGINE_SRC/chrome/browser/rearc_bridge}" \

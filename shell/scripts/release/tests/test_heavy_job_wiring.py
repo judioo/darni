@@ -553,6 +553,24 @@ class ReleaseTests(ReleaseHarness):
         self.assertEqual(self.seen_by("selftest"), [])
         self.assertFalse(self.lock.exists())
 
+    def test_a_gate_that_stops_the_release_is_recorded_with_its_status(self):
+        # Security R1: the EXIT trap cleans up after the verify copy first; the job's record
+        # (its .done file and the history, which `heavy-job.sh --await` reads) must still hold
+        # the run's status, not the cleanup's 0.
+        result = self.release(STUB_LAUNCH_FAILS="1")
+        self.assertEqual(result.returncode, 1)
+        jobs = self.root / "heavy.jobs"
+        done = sorted(jobs.glob("release.*.done"))
+        self.assertEqual(len(done), 1, sorted(p.name for p in jobs.iterdir()))
+        self.assertEqual(done[0].read_text().strip(), "1")
+        history = (self.root / "heavy.history.tsv").read_text().splitlines()
+        self.assertEqual(history[-1].split("\t")[0], "release")
+        self.assertEqual(history[-1].split("\t")[-1], "1")
+        # And a release that passes records 0.
+        self.assertEqual(self.release().returncode, 0)
+        done = sorted(jobs.glob("release.*.done"), key=lambda p: p.stat().st_mtime)
+        self.assertEqual(done[-1].read_text().strip(), "0")
+
     def test_inside_a_heavy_job_the_release_does_not_wait_for_itself(self):
         self.assertEqual(self.heavy("--hold", "nightly", "60").returncode, 0)
         self.addCleanup(self.heavy, "--release", "nightly")
