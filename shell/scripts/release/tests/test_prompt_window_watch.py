@@ -63,6 +63,64 @@ class Lists(unittest.TestCase):
         self.assertNotIn("PASS", result.stdout)
 
 
+class NotificationCentreAlerts(Lists):
+    """Security N2: a new alert row inside Notification Centre's existing window is a prompt."""
+
+    def notification_centre(self):
+        return fakes.window(90, "Notification Center", "", pid=700, layer=23, bounds=(1368, 0, 360, 1117),
+                            exe="/System/Library/CoreServices/NotificationCenter.app/Contents/MacOS/NotificationCenter")
+
+    def test_a_new_alert_in_notification_centre_fails(self):
+        # The negative control: the window list is the same at both looks; only the row is new.
+        windows = fakes.desktop() + [self.notification_centre()]
+        fakes.write_list(self.list, windows)
+        self.snapshot()
+        fakes.add_alert(self.list, fakes.notification_alert("NCAlert-darni"))
+        self.fails(self.compare(), "prompt windows: FAIL new alert in Notification Centre's window (identifier NCAlert-darni)")
+
+    def test_it_fails_at_the_first_sight_with_twice_too(self):
+        windows = fakes.desktop() + [self.notification_centre()]
+        fakes.write_list(self.list, windows)
+        self.snapshot()
+        fakes.add_alert(self.list, fakes.notification_alert())
+        result = self.compare("--keep", "--twice", str(self.root / "once.json"))
+        self.fails(result, "FAIL new alert in Notification Centre's window")
+        self.assertNotIn("ONCE", result.stdout)
+
+    def test_an_alert_that_was_there_is_known_and_one_gone_is_no_failure(self):
+        windows = fakes.desktop() + [self.notification_centre()]
+        fakes.write_list(self.list, windows, alerts=[fakes.notification_alert("a"), fakes.notification_alert("b")])
+        first = self.snapshot()
+        self.assertIn("2 Notification Centre alert(s)", first.stdout)
+        fakes.write_list(self.list, windows, alerts=[fakes.notification_alert("a")])
+        result = self.compare("--keep")
+        self.passes(result)
+        self.assertIn("1 Notification Centre alert(s), none new", result.stdout)
+        # Two rows with one identifier are two: a second "a" is new.
+        fakes.write_list(self.list, windows, alerts=[fakes.notification_alert("a"), fakes.notification_alert("a")])
+        self.fails(self.compare("--keep"), "new alert in Notification Centre's window (identifier a)")
+        # A row with no identifier is counted too.
+        fakes.write_list(self.list, windows, alerts=[fakes.notification_alert("a"), fakes.notification_alert("b"),
+                                                     fakes.notification_alert("")])
+        self.fails(self.compare(), "new alert in Notification Centre's window (identifier none)")
+
+    def test_alerts_that_cannot_be_read_stop_the_look(self):
+        fakes.write_list(self.list, fakes.desktop(), alerts_readable=False)
+        result = self.run_watch("snapshot", "--out", str(self.before))
+        self.assertEqual(result.returncode, 4, result.stdout + result.stderr)
+        self.assertIn("Notification Centre's alerts cannot be read", result.stderr)
+        self.assertFalse(self.before.exists())
+
+    def test_the_reader_reads_no_text_and_presses_nothing(self):
+        source = fakes.WATCH.read_text()
+        body = source[source.index("def read_notification_alerts"):source.index("def programs():")]
+        for attribute in ("AXTitle", "AXDescription", "AXValue", "AXAttributedDescription", "AXUIElementPerformAction"):
+            self.assertNotIn(attribute, body)
+        self.assertIn('("AXSubrole", "AXChildren", "AXIdentifier")', body)
+        self.assertIn("AXIsProcessTrusted", body)
+        self.assertNotIn("AXIsProcessTrustedWithOptions", body, "no prompt for the permission")
+
+
 class NewWindows(Lists):
     def test_nothing_new_passes(self):
         self.windows(fakes.desktop())
