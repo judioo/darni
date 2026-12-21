@@ -1000,6 +1000,21 @@ final class BrowserViewModel {
     /// for being "no longer due"; using or showing them does.
     @ObservationIgnored var tabsSleptByHand: Set<Tab.ID> = []
     @ObservationIgnored var tabSleepLog = TabSleepLog.standard
+    /// Tabs a memory pressure pass put to sleep or unloaded
+    /// (`BrowserViewModel+MemoryPressure`): the Task Manager says "low memory"
+    /// until the tab is shown, wakes or is unloaded another way, and the rule
+    /// doesn't wake them for being "no longer due".
+    @ObservationIgnored var tabsSleptForLowMemory: Set<Tab.ID> = []
+    /// What macOS said of memory last (`TabSleepSystemWatch`).
+    @ObservationIgnored var memoryPressureLevel: MemoryPressureLevel = .normal
+    /// The memory pressure pass running now, if one is.
+    @ObservationIgnored var memoryPressurePass: MemoryPressurePass?
+    /// macOS's memory pressure source and the wake notification, from startup.
+    @ObservationIgnored var tabSleepSystemWatch: TabSleepSystemWatch?
+    /// Runs a pass's next step after the delay; tests run the steps themselves.
+    @ObservationIgnored var scheduleMemoryPressureStep: (TimeInterval, @escaping () -> Void) -> Void = { delay, work in
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
     /// Every page the engine has open now, whoever holds it, less the engine's own
     /// tools and extension pages (Chromium: `ChromiumRuntime.openPages`). nil: the
     /// leftover page check has nothing to look at (WebKit, a test, the self-test's model).
@@ -1206,6 +1221,7 @@ final class BrowserViewModel {
         wireMediaKeyHandlers()
         runAutoArchive()
         startAutoArchiveTimer()
+        startTabSleepSystemWatch()
         sweepCaptureShareFolders(waiting: false)
         // The first launch with a card sets ReArc's start date.
         membershipCard.loadInBackground()
@@ -2346,6 +2362,7 @@ final class BrowserViewModel {
 
     func prepareForQuit() {
         autoArchiveTimer?.invalidate()
+        stopTabSleepSystemWatch()
         onePasswordConnectionTimer?.invalidate()
         store.autoArchiveIdleLittleArcWindows(after: littleArcArchiveAfter, keeping: Set([keyLittleArcID].compactMap { $0 }))
         boostLiveDebounceWorkItem?.cancel()
@@ -2369,6 +2386,7 @@ final class BrowserViewModel {
     func resumeAfterCancelledQuit() {
         guard !startupDeferred else { return }
         startAutoArchiveTimer()
+        startTabSleepSystemWatch()
     }
 
     // MARK: - Command bar

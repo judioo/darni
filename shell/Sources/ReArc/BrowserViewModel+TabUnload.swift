@@ -90,7 +90,18 @@ extension BrowserViewModel {
         releaseEngine(for: id)
         unloadedTabIDs.insert(id)
         tabsSleptByHand.remove(id)
+        noteLowMemory(id, cause: cause)
         taskManager.noteTabControl(.unloaded, sidebarID: id.uuidString, cause: cause)
+    }
+
+    /// The Task Manager's "low memory" for the tab: set by a memory pressure
+    /// pass's freeze or unload, gone with any other.
+    func noteLowMemory(_ id: Tab.ID, cause: TaskManagerTabEvent.Cause) {
+        if cause == .lowMemory {
+            tabsSleptForLowMemory.insert(id)
+        } else {
+            tabsSleptForLowMemory.remove(id)
+        }
     }
 
     /// True for a tab the shell unloaded (or whose page Chromium discarded) that has not been shown since.
@@ -233,6 +244,7 @@ extension BrowserViewModel {
                 if let window { tabLastShownWindow[id] = window }
                 tabWindowClosedAt[id] = nil
                 tabsThatAskedToStay.remove(id)
+                tabsSleptForLowMemory.remove(id)
                 if isTabUnloaded(id) { backFromUnload.insert(id) }
                 unloadedTabIDs.remove(id)
                 thawTab(id, reason: .shown)
@@ -246,6 +258,7 @@ extension BrowserViewModel {
     /// Ends the tab's freeze request, if its engine holds one. A request the
     /// engine already ended (it thaws a page it shows) gets its log line too.
     func thawTab(_ id: Tab.ID, reason: TabFreezeJournal.ThawReason) {
+        tabsSleptForLowMemory.remove(id)
         guard let freezing = liveEngine(for: id) as? TabFreezing else { return }
         tabsSleptByHand.remove(id)
         // The history keeps it only if the tab was asleep.
@@ -289,14 +302,17 @@ extension BrowserViewModel {
     }
 
     /// Asks the engine to freeze the tab's page; when it takes the request,
-    /// tab sleep's file log and the Task Manager's history say so. The rule
-    /// and Sleep Tab both freeze through here: `byPerson` (Sleep Tab, the Task
-    /// Manager's Sleep) asks with `freezeNow`, the rule with `freeze`.
-    private func requestFreeze(_ id: Tab.ID, _ freezing: any TabFreezing, byPerson: Bool,
-                               cause: TaskManagerTabEvent.Cause) -> Bool {
+    /// tab sleep's file log and the Task Manager's history say so. The rule,
+    /// a memory pressure pass and Sleep Tab all freeze through here:
+    /// `byPerson` (Sleep Tab, the Task Manager's Sleep) asks with `freezeNow`,
+    /// the others with `freeze`, so Chromium keeps its wait after the tab was
+    /// shown. `lowMemory`: the pass's level, for the log and the Task Manager.
+    func requestFreeze(_ id: Tab.ID, _ freezing: any TabFreezing, byPerson: Bool,
+                       cause: TaskManagerTabEvent.Cause, lowMemory level: MemoryPressureLevel? = nil) -> Bool {
         let outcome = byPerson ? freezing.freezeNow() : freezing.freeze()
         guard outcome == .requested else { return false }
-        tabSleepLog.write(tabFreezeJournal.freezeRequested(id))
+        tabSleepLog.write(tabFreezeJournal.freezeRequested(id, lowMemory: level))
+        noteLowMemory(id, cause: cause)
         taskManager.noteTabControl(.fellAsleep, sidebarID: id.uuidString, cause: cause)
         return true
     }
@@ -313,6 +329,7 @@ extension BrowserViewModel {
                 tabSleepLog.write(tabFreezeJournal.observed(id, frozen: freezing.isPageFrozen))
             } else {
                 tabsSleptByHand.remove(id)
+                tabsSleptForLowMemory.remove(id)
                 taskManager.noteTabControl(.woke, sidebarID: id.uuidString, cause: .engine)
                 tabSleepLog.write(tabFreezeJournal.thawed(id, reason: .engine))
             }
@@ -330,6 +347,12 @@ extension BrowserViewModel {
     /// and are not tabs: they are never listed, so never frozen or unloaded.
     /// A tab seen for the first time starts its wait now, unless
     /// `recordsFirstSight` is false (the Task Manager only looks).
+    ///
+    /// A device in use and a site allowed to notify come from the engine's
+    /// site permissions (Chromium ABI 1.67, `SiteAccessProviding`), as the
+    /// engine last answered: it answers again at each new document, each
+    /// change of a setting or a device, and each change of camera or
+    /// microphone use. WebKit reports neither.
     func tabSleepCandidates(now: Date, recordsFirstSight: Bool = true) -> [TabUnloadCandidate] {
         let visible = tabIDsInWindows
         let shared = screenShares.chosenTargets.union(screenShareMarkedTabs)
@@ -339,6 +362,7 @@ extension BrowserViewModel {
             let lastShown = tabLastShown[id] ?? now
             if recordsFirstSight { tabLastShown[id] = lastShown }
             let media = mediaState(for: id)
+            let site = (engine as? SiteAccessProviding)?.siteAccess.access
             candidates.append(TabUnloadCandidate(
                 tabID: id,
                 lastActive: lastShown,
@@ -353,7 +377,9 @@ extension BrowserViewModel {
                 isFrozen: (engine as? TabFreezing)?.isFreezeRequested ?? false,
                 askedToStay: tabsThatAskedToStay.contains(id),
                 windowClosedAt: tabWindowClosedAt[id],
-                isKeptFromAutoArchive: store.isKeptFromAutoArchive(id)
+                isKeptFromAutoArchive: store.isKeptFromAutoArchive(id),
+                isUsingDevice: site?.usesDevice ?? false,
+                allowsNotifications: site?.allowsNotifications ?? false
             ))
         }
         return candidates
@@ -407,6 +433,7 @@ extension BrowserViewModel {
         guard store.tab(withID: id) == nil else { return }
         tabLastShown[id] = nil
         tabLastShownWindow[id] = nil
+        tabsSleptForLowMemory.remove(id)
     }
 
     /// A discard went through: the tab is unloaded and keeps its back and
@@ -416,6 +443,7 @@ extension BrowserViewModel {
         // The page is gone: the reader's answer for it is asked again when the tab loads.
         reader.pageReloading(tabID: tabID)
         tabsSleptByHand.remove(tabID)
+        noteLowMemory(tabID, cause: cause)
         tabWindowClosedAt[tabID] = nil
         taskManager.noteTabControl(.unloaded, sidebarID: tabID.uuidString, cause: cause)
     }
@@ -565,9 +593,12 @@ extension BrowserViewModel {
         let candidates = tabSleepCandidates(now: now)
         let inUse = Set(candidates.filter(\.isInUse).map(\.tabID))
         tabsSleptByHand = tabsSleptByHand.filter { isTabFrozen($0) }
+        tabsSleptForLowMemory = tabsSleptForLowMemory.filter { isTabFrozen($0) || isTabUnloaded($0) }
         // A tab slept by hand stays asleep until it is used or shown, whatever the wait says.
+        // So does a tab a memory pressure pass put to sleep, unless freezing is off (Never).
+        let staysAsleep = tabsSleptByHand.union(tabFreezeThreshold == .never ? [] : tabsSleptForLowMemory)
         for id in TabUnloadPolicy.tabsToThaw(candidates, threshold: tabFreezeThreshold, now: now)
-        where !tabsSleptByHand.contains(id) || inUse.contains(id) {
+        where !staysAsleep.contains(id) || inUse.contains(id) {
             thawTab(id, reason: .due)
         }
         var frozen: [Tab.ID] = []

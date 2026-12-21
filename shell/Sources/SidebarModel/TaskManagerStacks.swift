@@ -81,8 +81,10 @@ public enum TaskManagerTabState: Equatable, Sendable {
             case .playingSound: return "Kept awake: sound"
             case .capturing: return "Kept awake: camera or mic"
             case .shared: return "Kept awake: shared"
+            case .usingDevice: return "Kept awake: device"
             case .downloading: return "Kept awake: download"
             case .waitingForAnswer: return "Kept awake: waiting for you"
+            case .notifications: return "Kept awake: notifications"
             }
         case .fallingAsleep: return "Falling asleep"
         case .sleeping: return "Sleeping"
@@ -101,8 +103,10 @@ public enum TaskManagerTabState: Equatable, Sendable {
             case .playingSound: return "Doesn't sleep while it plays sound."
             case .capturing: return "Doesn't sleep while it uses the camera, the microphone or shares your screen."
             case .shared: return "Doesn't sleep while it's shared."
+            case .usingDevice: return "Doesn't sleep while it uses a USB, Bluetooth, HID or serial device."
             case .downloading: return "Doesn't sleep while its download runs."
             case .waitingForAnswer: return "Doesn't sleep while it waits for your answer."
+            case .notifications: return "Doesn't sleep: the site may send you notifications, and a sleeping page can't."
             }
         case .fallingAsleep: return TaskManagerHelp.fallingAsleep
         case .sleeping: return "Frozen: still in memory, but running nothing. Wakes at once when you show it."
@@ -154,14 +158,28 @@ public struct TaskManagerTabSleep: Equatable, Sendable {
     /// Why the automatic unload leaves the tab in memory, as the checks say
     /// it (`TabUnloadCandidate.unloadHold`); nil when it doesn't.
     public var unloadHold: TabUnloadHold?
+    /// Tab sleep put it to sleep or unloaded it early because the Mac was low
+    /// on memory (`BrowserViewModel.tabsSleptForLowMemory`).
+    public var lowMemory: Bool
 
     public init(state: TaskManagerTabState, idle: TimeInterval? = nil, isOnScreen: Bool = false, openedInDarni: Bool = true,
-                unloadHold: TabUnloadHold? = nil) {
+                lowMemory: Bool = false, unloadHold: TabUnloadHold? = nil) {
         self.state = state
         self.idle = idle
         self.isOnScreen = isOnScreen
         self.openedInDarni = openedInDarni
+        self.lowMemory = lowMemory
         self.unloadHold = unloadHold
+    }
+
+    /// Low memory as the State cell tells it: only for a hidden tab that is
+    /// falling asleep, asleep or unloaded.
+    public var shownLowMemory: Bool {
+        guard lowMemory, !isOnScreen else { return false }
+        switch state {
+        case .fallingAsleep, .sleeping, .unloaded: return true
+        case .active, .keptAwake, .notLoaded, .inUse: return false
+        }
     }
 
     /// The hold as the State cell tells it: only for a hidden tab that is
@@ -175,14 +193,22 @@ public struct TaskManagerTabSleep: Equatable, Sendable {
         }
     }
 
-    /// The State cell: "Sleeping: unsaved changes" for a tab the automatic unload leaves in memory.
+    /// The State cell: "Sleeping: unsaved changes" for a tab the automatic
+    /// unload leaves in memory, "Unloaded: low memory" for a tab unloaded
+    /// early because the Mac was low on memory, both when both hold.
     public var title: String {
-        shownUnloadHold.map { "\(state.title): \($0.title)" } ?? state.title
+        let notes = (shownLowMemory ? ["low memory"] : []) + (shownUnloadHold.map { [$0.title] } ?? [])
+        return notes.isEmpty ? state.title : "\(state.title): \(notes.joined(separator: ", "))"
     }
 
     /// The State cell's tooltip and the inspector's line under the state.
     public var explanation: String {
-        shownUnloadHold.map { "\(state.explanation) \($0.explanation)" } ?? state.explanation
+        var text = state.explanation
+        if shownLowMemory {
+            text += state == .unloaded ? " Unloaded early: your Mac was low on memory." : " Put to sleep early: your Mac was low on memory."
+        }
+        if let hold = shownUnloadHold { text += " \(hold.explanation)" }
+        return text
     }
 
     /// Unload's tooltip when it applies (`help`, the menu's or the
@@ -215,15 +241,18 @@ public struct TaskManagerUnloadedTab: Equatable, Sendable {
     public var wasUnloaded: Bool
     /// False: its only date is its import or creation time (`TaskManagerTabSleep.openedInDarni`).
     public var openedInDarni: Bool
+    /// Tab sleep unloaded it early because the Mac was low on memory (`TaskManagerTabSleep.lowMemory`).
+    public var lowMemory: Bool
 
     public init(id: String, title: String, profile: String = "", idle: TimeInterval? = nil, wasUnloaded: Bool = true,
-                openedInDarni: Bool = true) {
+                openedInDarni: Bool = true, lowMemory: Bool = false) {
         self.id = id
         self.title = title
         self.profile = profile
         self.idle = idle
         self.wasUnloaded = wasUnloaded
         self.openedInDarni = openedInDarni
+        self.lowMemory = lowMemory
     }
 
     /// Its own row: unloaded this session, or opened within the last day. The
@@ -756,7 +785,8 @@ extension TaskManagerRows {
             let stack = TaskManagerStack(
                 id: "unloaded/\(tab.id)", kind: .tab, title: "Tab: \(tab.title)", name: tab.title, icon: .sidebarTab(tab.id),
                 profile: tab.profile, members: [],
-                sleep: TaskManagerTabSleep(state: tab.wasUnloaded ? .unloaded : .notLoaded, idle: tab.idle, openedInDarni: tab.openedInDarni),
+                sleep: TaskManagerTabSleep(state: tab.wasUnloaded ? .unloaded : .notLoaded, idle: tab.idle, openedInDarni: tab.openedInDarni,
+                                           lowMemory: tab.wasUnloaded && tab.lowMemory),
                 tab: .sidebar(tab.id), historyKey: TaskManagerStack.historyKey(sidebarID: tab.id)
             )
             if tab.hasOwnRow { result.append(stack) } else { folded.append((stack, tab)) }

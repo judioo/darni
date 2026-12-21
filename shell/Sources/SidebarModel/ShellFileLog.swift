@@ -53,9 +53,11 @@ public struct TabFreezeJournal: Equatable, Sendable {
 
     public init() {}
 
-    public mutating func freezeRequested(_ id: UUID) -> String? {
+    /// `lowMemory`: a memory pressure pass asked, at that level.
+    public mutating func freezeRequested(_ id: UUID, lowMemory level: MemoryPressureLevel? = nil) -> String? {
         guard requested.insert(id).inserted else { return nil }
-        return "tab \(id.uuidString) freeze requested"
+        guard let level else { return "tab \(id.uuidString) freeze requested" }
+        return "tab \(id.uuidString) freeze requested (memory pressure: \(level.title))"
     }
 
     /// What the engine says now of the page of a tab with a request.
@@ -80,6 +82,24 @@ public struct TabFreezeJournal: Equatable, Sendable {
     /// The same, on an engine that asks the page before a discard: the tab keeps its history.
     public static func askedToDiscard(_ id: UUID) -> String { "tab \(id.uuidString) not discarded by the engine; its page asked before a discard for the unload" }
     public static func discardedAfterAsking(_ id: UUID) -> String { "tab \(id.uuidString) discarded after asking its page; unloaded, history kept" }
+
+    /// Memory pressure (`BrowserViewModel+MemoryPressure`): a pass's unload,
+    /// its start, a rise to critical, its end; and the check at wake.
+    public static func unloadedForLowMemory(_ id: UUID, level: MemoryPressureLevel) -> String {
+        "tab \(id.uuidString) unloaded (memory pressure: \(level.title))"
+    }
+    public static func memoryPressureStarted(_ level: MemoryPressureLevel) -> String {
+        "memory pressure \(level.title): tab sleep starts; the \(TabUnloadPolicy.pressureKeepRecent) tabs shown last stay loaded"
+    }
+    public static func memoryPressureRose(to level: MemoryPressureLevel) -> String {
+        "memory pressure \(level.title): tab sleep goes further"
+    }
+    public static func memoryPressureEnded(_ end: MemoryPressurePassEnd, frozen: Int, unloaded: Int) -> String {
+        "memory pressure pass ended (\(end.phrase)): \(frozen) asked to freeze, \(unloaded) unloaded"
+    }
+    public static func wokeFromSleep(frozen: Int, unloaded: Int) -> String {
+        "the Mac woke: tab sleep checked at once: \(frozen) asked to freeze, \(unloaded) unloaded"
+    }
 
     /// A closed tab: nothing more to say of it.
     public mutating func forget(_ id: UUID) {

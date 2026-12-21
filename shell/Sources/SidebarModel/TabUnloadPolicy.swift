@@ -122,11 +122,20 @@ public struct TabUnloadCandidate: Equatable, Sendable {
     /// unloaded by itself, at the threshold or for a closed window
     /// (`windowClosedAt` is not read for it). Their own Unload still applies.
     public var isKeptFromAutoArchive: Bool
+    /// The page uses a USB, HID, serial or Bluetooth device now (the engine's
+    /// site permissions, `SiteAccess.usesDevice`). Chromium never freezes such
+    /// a page, and an unload would cut the device off: it is kept awake.
+    public var isUsingDevice: Bool
+    /// The page's site may show notifications (`SiteAccess.allowsNotifications`).
+    /// Chromium never freezes such a page, and an unloaded page can't notify:
+    /// it is kept awake, by the clock and under memory pressure.
+    public var allowsNotifications: Bool
 
     public init(tabID: Tab.ID, lastActive: Date, isVisible: Bool = false, isAudible: Bool = false,
                 isUnloaded: Bool = false, hasPendingPrompt: Bool = false, isCapturing: Bool = false,
                 isShared: Bool = false, hasDownload: Bool = false, isTransient: Bool = false, isFrozen: Bool = false,
-                askedToStay: Bool = false, windowClosedAt: Date? = nil, isKeptFromAutoArchive: Bool = false) {
+                askedToStay: Bool = false, windowClosedAt: Date? = nil, isKeptFromAutoArchive: Bool = false,
+                isUsingDevice: Bool = false, allowsNotifications: Bool = false) {
         self.tabID = tabID
         self.lastActive = lastActive
         self.isVisible = isVisible
@@ -141,6 +150,8 @@ public struct TabUnloadCandidate: Equatable, Sendable {
         self.askedToStay = askedToStay
         self.windowClosedAt = windowClosedAt
         self.isKeptFromAutoArchive = isKeptFromAutoArchive
+        self.isUsingDevice = isUsingDevice
+        self.allowsNotifications = allowsNotifications
     }
 
     /// In use: neither frozen nor unloaded, however long ago it was shown.
@@ -169,13 +180,20 @@ public struct TabUnloadCandidate: Equatable, Sendable {
     }
 
     /// Why a hidden tab of the sidebar is never frozen or unloaded, as the
-    /// Task Manager's State column tells it: the first that holds.
+    /// Task Manager's State column tells it: the first that holds. A device
+    /// in use and a site allowed to notify are Chromium's own reasons not to
+    /// freeze a page (ABI 1.71's list); since 2026-12-21 the unload keeps
+    /// them too, by the clock and under memory pressure. A call with camera
+    /// and microphone off is `isCapturing` while the page reports either
+    /// (`MediaCaptureState.isInCall`).
     public var keptAwakeReason: TabKeptAwakeReason? {
         if isAudible { return .playingSound }
         if isCapturing { return .capturing }
         if isShared { return .shared }
+        if isUsingDevice { return .usingDevice }
         if hasDownload { return .downloading }
         if hasPendingPrompt { return .waitingForAnswer }
+        if allowsNotifications { return .notifications }
         return nil
     }
 }
@@ -218,7 +236,7 @@ public enum TabUnloadHold: Equatable, Sendable {
 
 /// What keeps a hidden tab awake (`TabUnloadCandidate.keptAwakeReason`).
 public enum TabKeptAwakeReason: Equatable, Sendable {
-    case playingSound, capturing, shared, downloading, waitingForAnswer
+    case playingSound, capturing, shared, usingDevice, downloading, waitingForAnswer, notifications
 }
 
 public enum TabUnloadPolicy {
