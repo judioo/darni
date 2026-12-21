@@ -10,7 +10,7 @@ private typealias Tab = SidebarModel.Tab
 /// A tab's engine as the sleep checks drive it: it records what the shell
 /// asks and answers as the test says. Its page is "loaded" at `currentURL`.
 /// `UnloadToBlankTests` drives it too.
-final class SleepEngine: WebEngine, TabDiscarding, TabDiscardAsking, TabFreezing, PageClosing {
+final class SleepEngine: WebEngine, TabDiscarding, TabDiscardAsking, TabFreezing, PageClosing, SiteAccessProviding {
     var currentURL: URL?
     var pageTitle: String?
     var isLoading = false
@@ -27,6 +27,15 @@ final class SleepEngine: WebEngine, TabDiscarding, TabDiscardAsking, TabFreezing
     var automaticPeekSourceURL: URL?
     var zoomFactor = 1.0
     let pagePrompts = PagePromptCenter()
+    /// What the engine holds for the page's site (Chromium's site permissions, ABI 1.67):
+    /// nothing until a test answers for it (`answerSiteAccess`).
+    let siteAccess = SiteAccessModel()
+
+    /// The engine's answer for the page's site, as Chromium gives it after a change.
+    func answerSiteAccess(_ access: SiteAccess?) {
+        siteAccess.fetch = { $0(access) }
+        siteAccess.refresh()
+    }
 
     /// Everything the shell did to the page, in order.
     var calls: [String] = []
