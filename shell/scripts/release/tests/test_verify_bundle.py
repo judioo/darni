@@ -80,7 +80,7 @@ class Case(unittest.TestCase):
         for name in ("sign-release.sh", "icloud-signing.sh"):
             shutil.copy(SCRIPTS / name, self.scripts / name)
         for name in ("signing-env.sh", "check-keychain-groups.py", "shipped-keychain-groups.txt", "check-verify-bundle.py",
-                     "verify-bundle.sh", "real-id-exceptions.txt"):
+                     "verify-bundle.sh", "defaults_guard.sh", "real-id-exceptions.txt"):
             shutil.copy(RELEASE_DIR / name, self.scripts / "release" / name)
         shutil.copytree(RELEASE_DIR / "entitlements", self.scripts / "release/entitlements")
 
@@ -143,7 +143,10 @@ class StampTests(Case):
         self.assertIn(f'public static let productIdentifier = "{PRODUCT}"', swift)
         # The three files that spell it themselves, so that each runs without the others: the
         # tool, the signing script (copied alone into a release tree) and the read-back check.
-        allowed = {"release/verify-bundle.sh", "sign-release.sh", "release/check-verify-bundle.py"}
+        allowed = {"release/verify-bundle.sh", "sign-release.sh", "release/check-verify-bundle.py",
+                   # The defaults guard (security QD-06) spells its own allowlist; its table,
+                   # tests/fixtures/defaults-domains.tsv, holds its two halves to the same answers.
+                   "release/defaults_guard.py", "release/defaults_guard.sh"}
         for script in ("sign-release.sh", "release/verify-bundle.sh"):
             self.assertIn(f'VERIFY_ID="{VERIFY}"\n', (SCRIPTS / script).read_text(), script)
         self.assertIn(f'VERIFY_ID = "{VERIFY}"\n', CHECK.read_text())

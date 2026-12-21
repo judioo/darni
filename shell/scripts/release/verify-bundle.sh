@@ -118,7 +118,13 @@ case "${1:-}" in
     # follows removes a defaults domain and folders by this name, so an edit of the constant
     # above (to the product's identifier, or to nothing) stops here and removes nothing.
     [[ $domain == com.rearc.browser.verify && $domain != "$PRODUCT_ID" ]] || die "refusing to remove the domain '$domain'"
-    defaults delete "$domain" >/dev/null 2>&1 || true
+    # The whole domain goes through the one defaults guard (security QD-06), which allows this
+    # copy's domain and refuses the product's and every other com.rearc.browser… name. Loaded
+    # here only, so the other subcommands still run from a tree that has this file alone.
+    [[ -f "$HERE/defaults_guard.sh" ]] || die "no defaults_guard.sh beside verify-bundle.sh: nothing is removed"
+    # shellcheck source=defaults_guard.sh
+    . "$HERE/defaults_guard.sh"
+    defaults_guard_delete_domain "$domain" || die "the defaults guard refused to remove the domain '$domain'"
     library="$HOME/Library"
     rm -f "$library/Preferences/$domain.plist" "$library/HTTPStorages/$domain.binarycookies"
     # "Application Support/$domain": the data folder of a verify copy started without one
