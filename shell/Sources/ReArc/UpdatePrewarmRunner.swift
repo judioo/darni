@@ -11,7 +11,7 @@ import SidebarModel
 /// - It gets only `environment`, standard input, output and error on /dev/null (every other
 ///   descriptor of ours is closed by POSIX_SPAWN_CLOEXEC_DEFAULT: no profile file, socket or
 ///   pipe), and `workingDirectory`.
-/// - It is killed after `timeout`.
+/// - It is killed after `timeout`, or as soon as `stop` is requested (the install's cap).
 enum UpdatePrewarmRunner {
     enum Outcome: Equatable {
         case exited(Int32, seconds: Double)
@@ -20,13 +20,15 @@ enum UpdatePrewarmRunner {
         case refused(OSStatus)
         case spawnFailed(Int32)
         case timedOut
+        /// Asked to stop (the install's cap was reached): killed.
         case stopped
+        /// `waitpid` failed (errno): its end was not seen. Killed in case it still runs.
         case waitFailed(Int32)
     }
 
     typealias Wait = (pid_t, UnsafeMutablePointer<Int32>, Int32) -> pid_t
 
-    /// Stub for the fail-first commit.
+    /// A request, from any thread, to end a run now.
     final class Stop: @unchecked Sendable {
         private let lock = NSLock()
         private var requested = false
@@ -76,38 +78,45 @@ enum UpdatePrewarmRunner {
         guard spawned == 0 else { return .spawnFailed(spawned) }
 
         // Suspended: not one instruction of it has run. A process we have not reaped keeps its pid.
-        let check = checkSignature(pid: pid, requirement: requirement)
+        let check = RunningCode.check(pid: pid, requirement: requirement)
         guard check == errSecSuccess else {
             kill(pid, SIGKILL)
             _ = reap(pid, until: .distantFuture, stop: nil)
             return .refused(check)
         }
         kill(pid, SIGCONT)
-        guard case .ended(let status) = reap(pid, until: start.addingTimeInterval(timeout), stop: nil) else {
+        switch reap(pid, until: start.addingTimeInterval(timeout), stop: stop) {
+        case .ended(let status):
+            let seconds = Date().timeIntervalSince(start)
+            let signal = status & 0x7f
+            return signal == 0 ? .exited((status >> 8) & 0xff, seconds: seconds) : .signalled(signal, seconds: seconds)
+        case .deadline:
             kill(pid, SIGKILL)
             _ = reap(pid, until: .distantFuture, stop: nil)
             return .timedOut
+        case .stopped:
+            kill(pid, SIGKILL)
+            _ = reap(pid, until: .distantFuture, stop: nil)
+            return .stopped
+        case .failed(let error):
+            kill(pid, SIGKILL)
+            return .waitFailed(error)
         }
-        let seconds = Date().timeIntervalSince(start)
-        let signal = status & 0x7f
-        return signal == 0 ? .exited((status >> 8) & 0xff, seconds: seconds) : .signalled(signal, seconds: seconds)
     }
 
-    /// The running process's code, with default flags (the only ones allowed for a guest).
-    private static func checkSignature(pid: pid_t, requirement: SecRequirement) -> OSStatus {
-        var code: SecCode?
-        let found = SecCodeCopyGuestWithAttributes(nil, [kSecGuestAttributePid: NSNumber(value: pid)] as CFDictionary, [], &code)
-        guard found == errSecSuccess, let code else { return found == errSecSuccess ? errSecCSStaticCodeNotFound : found }
-        return SecCodeCheckValidity(code, [], requirement)
-    }
-
-    /// Stub for the fail-first commit: the old behaviour.
+    /// Waits for `pid` to end: its wait status, or `deadline` passed, or `stop` requested,
+    /// or `wait` failed (errno; EINTR is retried). Polls every 20 ms.
     static func reap(_ pid: pid_t, until deadline: Date, stop: Stop?, wait: Wait = waitpid) -> Reaped {
         var status: Int32 = 0
         while true {
             let reaped = wait(pid, &status, WNOHANG)
             if reaped == pid { return .ended(status) }
-            if reaped == -1 && errno != EINTR { return .ended(0) }
+            if reaped == -1 {
+                let error = errno
+                if error != EINTR { return .failed(error) }
+                continue
+            }
+            if stop?.isRequested == true { return .stopped }
             if Date() >= deadline { return .deadline }
             usleep(20_000)
         }
@@ -128,12 +137,16 @@ enum UpdatePrewarmRunner {
 /// When the prewarm runs and what waits for it. Sparkle reports a staged and verified
 /// update (Automatic Updates' install-on-quit, or Ready to Install); `prepare` runs the
 /// staged copy once per build on a background queue. Restart and Update waits for a
-/// prewarm still running (`whenReady`), never longer than `cap`.
+/// prewarm still running (`whenReady`). At `cap` the prewarm is stopped (its program killed)
+/// and the install goes once the run has ended, so Sparkle never swaps in a bundle whose
+/// program still runs; a run that does not end then holds it no longer than `grace` more.
 @MainActor
 final class UpdatePrewarmer {
-    static let shared = UpdatePrewarmer(cap: 15, log: { _ in }, work: { version, _ in UpdatePrewarmer.prewarmStagedCopy(version: version) })
+    static let shared = UpdatePrewarmer(cap: 15, log: { _ in }, work: { UpdatePrewarmer.prewarmStagedCopy(version: $0, stop: $1) })
 
     private let cap: TimeInterval
+    private let grace: TimeInterval
+    private var stop: UpdatePrewarmRunner.Stop?
     /// Where its lines go (AppUpdater sends them to the updater's log).
     var log: @MainActor (String) -> Void
     private let work: @Sendable (String, UpdatePrewarmRunner.Stop) -> String
@@ -144,6 +157,7 @@ final class UpdatePrewarmer {
     init(cap: TimeInterval, grace: TimeInterval = 2, log: @escaping @MainActor (String) -> Void,
          work: @escaping @Sendable (String, UpdatePrewarmRunner.Stop) -> String) {
         self.cap = cap
+        self.grace = grace
         self.log = log
         self.work = work
     }
@@ -152,9 +166,11 @@ final class UpdatePrewarmer {
         guard !isRunning, !prepared.contains(version) else { return }
         prepared.insert(version)
         isRunning = true
+        let stop = UpdatePrewarmRunner.Stop()
+        self.stop = stop
         let work = self.work
         DispatchQueue.global(qos: .utility).async {
-            let line = work(version, UpdatePrewarmRunner.Stop())
+            let line = work(version, stop)
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { self.finished(line) }
             }
@@ -163,28 +179,40 @@ final class UpdatePrewarmer {
 
     func whenReady(_ body: @escaping () -> Void) {
         guard isRunning else { return body() }
-        var done = false
-        let once = {
-            guard !done else { return }
-            done = true
-            body()
-        }
-        waiting.append(once)
+        waiting.append(body)
         DispatchQueue.main.asyncAfter(deadline: .now() + cap) {
-            MainActor.assumeIsolated { once() }
+            MainActor.assumeIsolated { self.capReached() }
+        }
+    }
+
+    /// Stop the run; the install goes when it has ended (`finished`), or after `grace` at most.
+    private func capReached() {
+        guard isRunning, !waiting.isEmpty, let stop else { return }
+        if !stop.isRequested {
+            stop.request()
+            log("prewarm: stopped at the install's \(String(format: "%g", cap)) s limit")
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + grace) {
+            MainActor.assumeIsolated { self.releaseWaiting() }
         }
     }
 
     private func finished(_ line: String) {
         isRunning = false
+        stop = nil
         log(line)
+        releaseWaiting()
+    }
+
+    /// Each waiting install goes once.
+    private func releaseWaiting() {
         let waiting = self.waiting
         self.waiting = []
         waiting.forEach { $0() }
     }
 
     /// The real work: find Sparkle's staged copy of `version` and run it once.
-    nonisolated static func prewarmStagedCopy(version: String) -> String {
+    nonisolated static func prewarmStagedCopy(version: String, stop: UpdatePrewarmRunner.Stop) -> String {
         guard let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first,
               let identifier = Bundle.main.bundleIdentifier else { return "prewarm: no caches folder or bundle ID" }
         let root = UpdatePrewarm.installationRoot(cachesDirectory: caches, bundleIdentifier: identifier)
@@ -193,7 +221,7 @@ final class UpdatePrewarmer {
         }
         guard let requirement = UpdatePrewarmRunner.ownRequirement() else { return "prewarm: this app has no designated requirement" }
         switch UpdatePrewarmRunner.run(executable: staged.executable, arguments: UpdatePrewarm.arguments,
-                                       environment: UpdatePrewarm.environment, requirement: requirement, timeout: 30) {
+                                       environment: UpdatePrewarm.environment, requirement: requirement, timeout: 30, stop: stop) {
         case .exited(let status, let seconds):
             return String(format: "prewarm: the staged copy ran and exited %d in %.2f s", status, seconds)
         case .signalled(let signal, let seconds):
@@ -204,8 +232,10 @@ final class UpdatePrewarmer {
             return "prewarm: could not start the staged copy (errno \(error))"
         case .timedOut:
             return "prewarm: the staged copy did not exit in 30 s and was killed"
-        case .stopped, .waitFailed:
-            return "prewarm: stub"
+        case .stopped:
+            return "prewarm: the staged copy was killed at the install's limit"
+        case .waitFailed(let error):
+            return "prewarm: the staged copy's end was not seen (waitpid errno \(error)); killed"
         }
     }
 }
