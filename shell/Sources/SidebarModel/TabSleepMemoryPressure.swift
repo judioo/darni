@@ -119,9 +119,7 @@ extension TabUnloadPolicy {
                                     unloadsLeft: Int, keepRecent: Int = pressureKeepRecent) -> TabPressurePlan {
         guard let limits = pressureLimits(level) else { return TabPressurePlan() }
         let loaded = candidates.filter { !$0.isUnloaded && !$0.isTransient }
-        let recent = Set(loaded.sorted { a, b in
-            a.isVisible != b.isVisible ? a.isVisible : a.lastActive > b.lastActive
-        }.prefix(max(0, keepRecent)).map(\.tabID))
+        let recent = Set(loaded.sorted { $0.isShownLater(than: $1) }.prefix(max(0, keepRecent)).map(\.tabID))
         let eligible = loaded
             .filter { !recent.contains($0.tabID) && !$0.isInUse && now.timeIntervalSince($0.lastActive) >= limits.minimumUnseen }
             .sorted { $0.lastActive < $1.lastActive }
@@ -147,7 +145,7 @@ extension TabUnloadPolicy {
         var keeper: [String: TabUnloadCandidate] = [:]
         for candidate in candidates where candidate.allowsNotifications && !candidate.isUnloaded && !candidate.isTransient {
             guard let site = candidate.notificationSite else { continue }
-            if let best = keeper[site], !isShownLater(candidate, than: best) { continue }
+            if let best = keeper[site], !candidate.isShownLater(than: best) { continue }
             keeper[site] = candidate
         }
         return candidates.map { candidate in
@@ -157,11 +155,19 @@ extension TabUnloadPolicy {
             return resolved
         }
     }
+}
 
-    private static func isShownLater(_ a: TabUnloadCandidate, than b: TabUnloadCandidate) -> Bool {
-        if a.isVisible != b.isVisible { return a.isVisible }
-        if a.lastActive != b.lastActive { return a.lastActive > b.lastActive }
-        return a.tabID.uuidString < b.tabID.uuidString
+extension TabUnloadCandidate {
+    /// Tab sleep's one "shown last" order, for the ten a pressure pass keeps
+    /// (`TabUnloadPolicy.pressurePlan`) and a notifying site's kept tab
+    /// (`keepingNotificationsOnTheLastShown`): a tab on screen counts as shown
+    /// now, then the later `lastActive`, and at equal times the smaller tab
+    /// id, so the same tabs win whatever order they come in. A strict order:
+    /// of two different tabs exactly one is shown later.
+    public func isShownLater(than other: TabUnloadCandidate) -> Bool {
+        if isVisible != other.isVisible { return isVisible }
+        if lastActive != other.lastActive { return lastActive > other.lastActive }
+        return tabID.uuidString < other.tabID.uuidString
     }
 }
 
