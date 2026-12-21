@@ -352,7 +352,10 @@ extension BrowserViewModel {
     /// site permissions (Chromium ABI 1.67, `SiteAccessProviding`), as the
     /// engine last answered: it answers again at each new document, each
     /// change of a setting or a device, and each change of camera or
-    /// microphone use. WebKit reports neither.
+    /// microphone use. WebKit reports neither. Only a notifying site's tab
+    /// shown last keeps the notifications hold
+    /// (`TabUnloadPolicy.keepingNotificationsOnTheLastShown`); its other tabs
+    /// sleep as usual.
     func tabSleepCandidates(now: Date, recordsFirstSight: Bool = true) -> [TabUnloadCandidate] {
         let visible = tabIDsInWindows
         let shared = screenShares.chosenTargets.union(screenShareMarkedTabs)
@@ -379,10 +382,11 @@ extension BrowserViewModel {
                 windowClosedAt: tabWindowClosedAt[id],
                 isKeptFromAutoArchive: store.isKeptFromAutoArchive(id),
                 isUsingDevice: site?.usesDevice ?? false,
-                allowsNotifications: site?.allowsNotifications ?? false
+                allowsNotifications: site?.allowsNotifications ?? false,
+                notificationSite: site?.notificationSite(profile: profile.uuidString)
             ))
         }
-        return candidates
+        return TabUnloadPolicy.keepingNotificationsOnTheLastShown(candidates)
     }
 
     /// The automatic unload (checked with auto-archive, every five minutes,

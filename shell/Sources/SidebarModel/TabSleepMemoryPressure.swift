@@ -137,7 +137,42 @@ extension TabUnloadPolicy {
     }
 }
 
+extension TabUnloadPolicy {
+    /// The notifications hold on one tab per notifying site: the loaded tab
+    /// of the sidebar shown last (a tab on screen counts as shown now; ties
+    /// go to the same tab every time). Every other tab of the site loses it
+    /// and sleeps as usual, with no state of its own. A tab with no
+    /// `notificationSite` is left as it is. The same tabs, in the same order.
+    public static func keepingNotificationsOnTheLastShown(_ candidates: [TabUnloadCandidate]) -> [TabUnloadCandidate] {
+        var keeper: [String: TabUnloadCandidate] = [:]
+        for candidate in candidates where candidate.allowsNotifications && !candidate.isUnloaded && !candidate.isTransient {
+            guard let site = candidate.notificationSite else { continue }
+            if let best = keeper[site], !isShownLater(candidate, than: best) { continue }
+            keeper[site] = candidate
+        }
+        return candidates.map { candidate in
+            guard candidate.allowsNotifications, let site = candidate.notificationSite else { return candidate }
+            var resolved = candidate
+            resolved.allowsNotifications = keeper[site]?.tabID == candidate.tabID
+            return resolved
+        }
+    }
+
+    private static func isShownLater(_ a: TabUnloadCandidate, than b: TabUnloadCandidate) -> Bool {
+        if a.isVisible != b.isVisible { return a.isVisible }
+        if a.lastActive != b.lastActive { return a.lastActive > b.lastActive }
+        return a.tabID.uuidString < b.tabID.uuidString
+    }
+}
+
 extension SiteAccess {
+    /// The site whose notifications hold `TabUnloadPolicy.keepingNotificationsOnTheLastShown`
+    /// shares among its tabs: the profile and the origin, as Chromium keeps a
+    /// site's permission (per profile). nil when the site may not notify.
+    public func notificationSite(profile: String) -> String? {
+        allowsNotifications ? "\(profile)|\(origin)" : nil
+    }
+
     /// The `in_use` names of the devices Chromium won't freeze a page for.
     public static let deviceNames: Set<String> = ["usb", "hid", "serial", "bluetooth"]
 

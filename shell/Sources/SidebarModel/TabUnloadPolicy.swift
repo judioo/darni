@@ -126,16 +126,24 @@ public struct TabUnloadCandidate: Equatable, Sendable {
     /// site permissions, `SiteAccess.usesDevice`). Chromium never freezes such
     /// a page, and an unload would cut the device off: it is kept awake.
     public var isUsingDevice: Bool
-    /// The page's site may show notifications (`SiteAccess.allowsNotifications`).
-    /// Chromium never freezes such a page, and an unloaded page can't notify:
-    /// it is kept awake, by the clock and under memory pressure.
+    /// The page's site may show notifications (`SiteAccess.allowsNotifications`)
+    /// and this is that site's tab shown last: Chromium never freezes such a
+    /// page, and an unloaded page can't notify, so it is kept awake, by the
+    /// clock and under memory pressure. The shell sets it for every tab of
+    /// the site, and `TabUnloadPolicy.keepingNotificationsOnTheLastShown`
+    /// keeps it on one (orchestrator's decision of 2026-12-21: one tab per
+    /// site, so six Gmail tabs don't all stay in memory).
     public var allowsNotifications: Bool
+    /// The notifying site, as the site permissions key it (profile and
+    /// origin, `SiteAccess.notificationSite(profile:)`); nil when the site
+    /// may not notify or the engine doesn't say.
+    public var notificationSite: String?
 
     public init(tabID: Tab.ID, lastActive: Date, isVisible: Bool = false, isAudible: Bool = false,
                 isUnloaded: Bool = false, hasPendingPrompt: Bool = false, isCapturing: Bool = false,
                 isShared: Bool = false, hasDownload: Bool = false, isTransient: Bool = false, isFrozen: Bool = false,
                 askedToStay: Bool = false, windowClosedAt: Date? = nil, isKeptFromAutoArchive: Bool = false,
-                isUsingDevice: Bool = false, allowsNotifications: Bool = false) {
+                isUsingDevice: Bool = false, allowsNotifications: Bool = false, notificationSite: String? = nil) {
         self.tabID = tabID
         self.lastActive = lastActive
         self.isVisible = isVisible
@@ -152,6 +160,7 @@ public struct TabUnloadCandidate: Equatable, Sendable {
         self.isKeptFromAutoArchive = isKeptFromAutoArchive
         self.isUsingDevice = isUsingDevice
         self.allowsNotifications = allowsNotifications
+        self.notificationSite = notificationSite
     }
 
     /// In use: neither frozen nor unloaded, however long ago it was shown.

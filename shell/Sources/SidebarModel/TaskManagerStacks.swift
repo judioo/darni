@@ -106,7 +106,7 @@ public enum TaskManagerTabState: Equatable, Sendable {
             case .usingDevice: return "Doesn't sleep while it uses a USB, Bluetooth, HID or serial device."
             case .downloading: return "Doesn't sleep while its download runs."
             case .waitingForAnswer: return "Doesn't sleep while it waits for your answer."
-            case .notifications: return "Doesn't sleep: the site may send you notifications, and a sleeping page can't."
+            case .notifications: return "Doesn't sleep: it's the tab you used last on a site that may send you notifications, and a sleeping page can't. The site's other tabs sleep as usual."
             }
         case .fallingAsleep: return TaskManagerHelp.fallingAsleep
         case .sleeping: return "Frozen: still in memory, but running nothing. Wakes at once when you show it."
