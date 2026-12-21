@@ -46,7 +46,6 @@ final class CleanLinkCopyTests: XCTestCase {
         )
         model.tabUnloadDefaults = UserDefaults(suiteName: "rearc-clean-\(UUID().uuidString)")!
         model.externalLinkDefaults = UserDefaults(suiteName: "rearc-clean-links-\(UUID().uuidString)")!
-        model.linkPasteboard = NSPasteboard(name: NSPasteboard.Name("rearc-clean-\(UUID().uuidString)"))
         model.copiesCleanLinks = true
         return model
     }
@@ -254,6 +253,58 @@ final class CleanLinkCopyTests: XCTestCase {
         XCTAssertEqual(model.littleArcToast?.windowID, record.id)
         XCTAssertEqual(model.littleArcToast?.toast.message, cleanToast)
         XCTAssertNil(model.toast, "not on the browser window behind it")
+    }
+
+    // MARK: The Copy URL items while a Little Darni window has the keyboard (owner, 12-14)
+
+    /// A browser window's tab at A, a Little Darni window at B (with trackers).
+    private func makeMainAndLittleDarni() -> (BrowserViewModel, LittleArcWindow) {
+        let model = makeModel()
+        let tab = model.store.addTab(kind: .today, title: "Main page", url: URL(string: "https://main.test/a")!)
+        model.store.selectTab(tab.id)
+        let record = model.openLittleArc(url: tracked, title: "Little page")
+        return (model, record)
+    }
+
+    /// ⇧⌘C, ⌥⇧⌘C and ⌃⇧⌘C in a key Little Darni copied the browser window's page.
+    @MainActor func testTheCopyURLItemsCopyTheKeyLittleDarnisPage() {
+        let (model, record) = makeMainAndLittleDarni()
+        model.keyLittleArcID = record.id
+        let items = ShellMenus.copyLink(model)[0]
+        XCTAssertEqual(items.map(\.title), ["Copy URL", "Copy URL as Markdown", "Copy URL as Quote"])
+        XCTAssertTrue(items.allSatisfy(\.isEnabledNow))
+
+        items[0].action()
+        XCTAssertEqual(copied(model), clean, "⇧⌘C copies the Little Darni's page, clean, not the browser window's")
+        XCTAssertEqual(model.littleArcToast?.windowID, record.id, "the toast shows in the Little Darni")
+        XCTAssertEqual(model.littleArcToast?.toast.message, cleanToast)
+        XCTAssertNil(model.toast, "not on the browser window behind it")
+
+        items[1].action()
+        XCTAssertEqual(copied(model).map { $0.hasSuffix("](\(clean))") }, true, "⌥⇧⌘C: \(copied(model) ?? "nil")")
+        XCTAssertEqual(copied(model)?.contains("main.test"), false)
+
+        items[2].action()
+        TestWait.until("⌃⇧⌘C wrote the quote") { self.copied(model)?.hasPrefix(">") == true }
+        XCTAssertEqual(copied(model).map { $0.hasSuffix("](\(clean))") }, true, "⌃⇧⌘C: \(copied(model) ?? "nil")")
+        XCTAssertEqual(copied(model)?.contains("main.test"), false)
+        XCTAssertNil(model.toast)
+    }
+
+    /// The control: with no Little Darni key, the same items copy the browser window's page.
+    @MainActor func testTheCopyURLItemsCopyTheBrowserWindowsPageWithNoLittleDarniKey() {
+        let (model, _) = makeMainAndLittleDarni()
+        model.keyLittleArcID = nil
+        let items = ShellMenus.copyLink(model)[0]
+        items[0].action()
+        XCTAssertEqual(copied(model), "https://main.test/a")
+        XCTAssertNil(model.littleArcToast)
+        XCTAssertEqual(model.toast?.message, PageLinkCopyFormat.plain.confirmation)
+        items[1].action()
+        XCTAssertEqual(copied(model), "[Main page](https://main.test/a)")
+        items[2].action()
+        TestWait.until("⌃⇧⌘C wrote the quote") { self.copied(model)?.hasPrefix(">") == true }
+        XCTAssertEqual(copied(model), "> [Main page](https://main.test/a)")
     }
 
     // MARK: The page menu's Copy Link Address

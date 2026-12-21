@@ -33,12 +33,12 @@ final class NewTabPositionShellTests: XCTestCase {
         )
         let suite = "darni-new-tab-position-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        addTeardownBlock { UserDefaults().removePersistentDomain(forName: suite) }
+        addTeardownBlock { ScratchDefaults.remove(named: suite) }
         model.externalLinkDefaults = defaults
         model.tabUnloadDefaults = try XCTUnwrap(UserDefaults(suiteName: suite + "-sleep"))
-        addTeardownBlock { UserDefaults().removePersistentDomain(forName: suite + "-sleep") }
+        addTeardownBlock { ScratchDefaults.remove(named: suite + "-sleep") }
         model.commandBarServices = WebKitCommandBarServices(defaults: try XCTUnwrap(UserDefaults(suiteName: suite + "-bar")))
-        addTeardownBlock { UserDefaults().removePersistentDomain(forName: suite + "-bar") }
+        addTeardownBlock { ScratchDefaults.remove(named: suite + "-bar") }
         model.searchSuggestionsHeld = true
         model.commandBarCollapseHold = 0
         if let position { model.newTabPosition = position }
@@ -177,7 +177,7 @@ final class NewTabPositionShellTests: XCTestCase {
                                          syncEngine: LocalSyncEngine(), faviconStore: FaviconStore(directory: nil))
             let suite = "darni-new-tab-position-\(UUID().uuidString)"
             model.externalLinkDefaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-            addTeardownBlock { UserDefaults().removePersistentDomain(forName: suite) }
+            addTeardownBlock { ScratchDefaults.remove(named: suite) }
             model.newTabPosition = position
             // A window left blank: nothing is on show.
             _ = model.store.showBlank(in: nil)

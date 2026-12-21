@@ -29,9 +29,10 @@ final class Wave19ShellTests: XCTestCase {
         let model = makeModel { store in
             pinned = store.addTab(kind: .pinned, title: "Mail", url: URL(string: "https://mail.test/inbox")!)
             today = store.addTab(kind: .today, title: "T", url: URL(string: "https://t.test")!)
-            store.selectTab(pinned.id)
         }
-        model.loadSelectedIfNeeded()
+        // The Today tab has a live page: the pin's unload shows it, as Arc does.
+        model.selectTab(today.id)
+        model.selectTab(pinned.id)
         model.store.updateTab(pinned.id, url: URL(string: "https://mail.test/message")!)
         XCTAssertNotNil(engine(model, pinned.id))
 
@@ -44,6 +45,25 @@ final class Wave19ShellTests: XCTestCase {
 
         model.deleteTab(pinned.id)
         XCTAssertNil(model.store.tab(withID: pinned.id), "Delete Tab removes it")
+    }
+
+    /// Until 12-14 the pin's unload selected the first Today tab whether it was loaded or
+    /// not, and so loaded it. A close never loads a page (owner, 2026-12-14).
+    func testCmdWOnAPinnedTabLoadsNoTodayTabThatWasNotLoaded() throws {
+        var pinned: Tab!
+        var today: Tab!
+        let model = makeModel { store in
+            pinned = store.addTab(kind: .pinned, title: "Mail", url: URL(string: "https://mail.test/inbox")!)
+            today = store.addTab(kind: .today, title: "T", url: URL(string: "https://t.test")!)
+            store.selectTab(pinned.id)
+        }
+        model.loadSelectedIfNeeded()
+        XCTAssertNil(engine(model, today.id))
+
+        model.closeSelectedTab()
+        XCTAssertNil(engine(model, pinned.id), "engine dropped")
+        XCTAssertNil(model.store.selectedItemID, "the window is blank")
+        XCTAssertNil(engine(model, today.id), "the Today tab is not loaded")
     }
 
     /// The user's 2026-11-09 recording: "—" on the open pin of a collapsed

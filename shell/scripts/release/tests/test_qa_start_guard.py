@@ -10,6 +10,7 @@ lists are made up (window_fakes.py)."""
 import json
 import os
 from pathlib import Path
+import plistlib
 import re
 import shutil
 import subprocess
@@ -121,6 +122,104 @@ class GuardTests(unittest.TestCase):
             self.assertIn("the person's own data", result.stderr)
             self.assertEqual(result.stdout, "")
 
+    # Rule 3 (security/PRE-verify-bundle-identifier.md, QD-05): a release copy that keeps the
+    # product's identifier starts only for a step on real-id-exceptions.txt.
+
+    def bundle(self, name, identifier, release=True, verification=True):
+        app = self.root / name / "Darni.app"
+        (app / "Contents" / "MacOS").mkdir(parents=True)
+        info = {"CFBundleIdentifier": identifier} if identifier is not None else {}
+        if release:
+            info["ReArcRelease"] = True
+        if verification:
+            info["ReArcReleaseVerification"] = True
+        (app / "Contents" / "Info.plist").write_bytes(plistlib.dumps(info))
+        return app
+
+    def starts_of(self, app):
+        return [
+            ["env", "REARC_RELEASE_VERIFICATION=1", f"{app}/Contents/MacOS/ReArc", "--rearc-selftest", "--user-data-dir=/tmp/p"],
+            ["open", "-n", str(app), "--env", "CFFIXED_USER_HOME=/tmp/home", "--env", "REARC_DATA_DIR=/tmp/data"],   # a clip launcher's
+            ["open", "-n", "-W", "--env", "REARC_DATA_DIR=/tmp/x.app", "-a", f"{app}/", "--args", "--no-onboarding"],
+        ]
+
+    def guard_for(self, words, named=None, shell="bash"):
+        env = {**os.environ, window_fakes.ENVIRONMENT_LOOK: self.look}
+        env.pop("DARNI_REAL_ID_FOR", None)
+        if named is not None:
+            env["DARNI_REAL_ID_FOR"] = named
+        if shell == "zsh":
+            return subprocess.run(["zsh", "-c", 'source "$0"; qa_start_guard "$@"', str(GUARD), *words],
+                                  capture_output=True, text=True, env=env, timeout=20)
+        return subprocess.run(["bash", str(GUARD), *words], capture_output=True, text=True, env=env, timeout=20)
+
+    def test_a_verify_copy_starts_and_a_copy_with_the_products_identifier_does_not(self):
+        verify = self.bundle("verify", "com.rearc.browser.verify")
+        real = self.bundle("real", "com.rearc.browser")
+        for shell in ["bash", "zsh"]:
+            for words in self.starts_of(verify):
+                result = self.guard_for(words, shell=shell)
+                self.assertEqual((result.returncode, result.stderr), (0, ""), f"{shell}: {words}")
+            for words in self.starts_of(real):
+                result = self.guard_for(words, shell=shell)
+                self.assertEqual(result.returncode, 64, f"{shell}: {words}")
+                self.assertIn(f"refused: {real} has the bundle identifier 'com.rearc.browser', not a verify copy's", result.stderr)
+                self.assertIn("security QD-05", result.stderr)
+                self.assertEqual(result.stdout, "")
+
+    def test_an_open_start_that_names_no_app_is_refused(self):
+        # Security S2: `open -b` or `open -a NAME` finds an app by identifier or name, the
+        # person's own Darni among them, and no bundle can be judged.
+        for shell in ["bash", "zsh"]:
+            for words in [["open", "-b", "com.rearc.browser", "--env", "REARC_DATA_DIR=/tmp/data"],
+                          ["open", "-n", "-a", "Darni", "--args", "--rearc-selftest"],
+                          ["env", "A=1", "/usr/bin/open", "-b", "com.rearc.browser.verify", "--args", "--rearc-bench"]]:
+                result = self.guard_for(words, shell=shell)
+                self.assertEqual(result.returncode, 64, f"{shell}: {words}")
+                self.assertIn("refused: this start goes through open and none of its words names an .app", result.stderr)
+            # A path is judged as before; a program started directly is not an open start.
+            verify = self.bundle(f"verify-{shell}", "com.rearc.browser.verify")
+            self.assertEqual(self.guard_for(["open", "-n", "-a", str(verify), "--env", "REARC_DATA_DIR=/tmp/d"], shell=shell).returncode, 0)
+            self.assertEqual(self.guard_for(["/tmp/somewhere/ReArc", "--rearc-selftest"], shell=shell).returncode, 0)
+
+    def test_a_copy_with_the_products_identifier_starts_only_for_a_step_on_the_exceptions_list(self):
+        real = self.bundle("real", "com.rearc.browser")
+        names = [line.split()[0] for line in (SCRIPTS / "release" / "real-id-exceptions.txt").read_text().splitlines()
+                 if line.strip() and not line.startswith("#")]
+        self.assertEqual(names, ["shipped", "upgrade", "rename-update", "onscreen-check", "cloudkit-dev", "perf"])
+        words = self.starts_of(real)[1]
+        for shell in ["bash", "zsh"]:
+            for name in names:
+                result = self.guard_for(words, named=name, shell=shell)
+                self.assertEqual(result.returncode, 0, f"{shell}: {name}")
+                # The name it accepted, in the run's log (security's condition).
+                self.assertEqual(result.stderr, f"qa-start-guard: NOTE: {real} keeps the product's identifier, com.rearc.browser, "
+                                                f"for the listed step '{name}' (scripts/release/real-id-exceptions.txt)\n")
+                self.assertEqual(result.stdout, "")
+            # Not a name on the list: nothing near one, no list of names, no empty word, no clip.
+            for name in ["", "clip", "qa", "Shipped", "shipped upgrade", "shipped\nupgrade", "ship", "#", "name", "*", ".*"]:
+                result = self.guard_for(words, named=name, shell=shell)
+                self.assertEqual(result.returncode, 64, f"{shell}: {name!r}")
+                self.assertIn("DARNI_REAL_ID_FOR=NAME", result.stderr)
+
+    def test_any_other_identifier_on_a_release_copy_is_refused_and_a_development_bundle_is_not_judged(self):
+        for identifier in ["com.rearc.browser.verify2", "com.rearc.browser.preview", "com.example.other", "COM.REARC.BROWSER.VERIFY", "", None]:
+            app = self.bundle(f"other-{identifier}", identifier)
+            self.assertEqual(self.guard_for(self.starts_of(app)[0]).returncode, 64, repr(identifier))
+            # A name on the list is for the product's identifier, and for no other.
+            self.assertEqual(self.guard_for(self.starts_of(app)[0], named="shipped").returncode, 64, repr(identifier))
+        # No ReArcRelease: a development bundle (bundle-chromium.sh without --release), as before.
+        development = self.bundle("development", "com.rearc.browser", release=False, verification=False)
+        self.assertEqual(self.guard_for(self.starts_of(development)[0]).returncode, 0)
+        # A bundle that is not there cannot be read: the start fails by itself (the paths of the tests above).
+        self.assertEqual(self.guard_for(["env", "REARC_DATA_DIR=/tmp/data", "/tmp/no-such-darni/Darni.app/Contents/MacOS/ReArc"]).returncode, 0)
+
+    def test_the_first_two_rules_come_first_for_a_verify_copy_too(self):
+        verify = self.bundle("verify", "com.rearc.browser.verify")
+        result = self.guard_for(["open", "-n", "-a", str(verify)])
+        self.assertEqual(result.returncode, 64)
+        self.assertIn("the person's own data", result.stderr)
+
     def test_a_data_folder_only_in_the_scripts_own_environment_does_not_count(self):
         result = subprocess.run(["bash", str(GUARD), "open", "-n", "-a", "/tmp/Darni.app"], capture_output=True, text=True,
                                 env={**os.environ, "REARC_DATA_DIR": "/tmp/data", window_fakes.ENVIRONMENT_LOOK: self.look}, timeout=20)
@@ -187,7 +286,11 @@ class WiringTests(unittest.TestCase):
         code = self.code("release.sh")
         text = "\n".join(code)
         # Each look of the person's data folder has a look at the windows beside it.
-        for what in ["qa launch probe", "launch check", "self-test"]:
+        # The two launch probes (a --qa bundle's, and the one of the signature that ships) are one
+        # function, called with its label.
+        for label in ["qa launch probe", "launch probe"]:
+            self.assertEqual(len([line for line in code if re.search(rf'\blaunch_probe "[^"]+" "{label}" ', line)]), 1, label)
+        for what in ["$label", "launch check", "self-test"]:
             self.assertEqual(text.count(f'owner_watch_begin "{what}"'), 1, what)
             self.assertIn(f'prompt_watch_begin "{what}"' if what != "self-test" else 'prompt_watch_check "self-test"', text)
             ended = next(index for index, line in enumerate(code) if f'owner_watch_end "{what}"' in line)
@@ -240,7 +343,7 @@ class CheckLaunchWithoutItsModeTests(unittest.TestCase):
         self.baseline = root / "baseline.txt"
         # Run by itself (no first look in the environment), the script runs again under the watch,
         # which reads this made-up window list.
-        for name in ["prompt-window-watch.py", "private_file.py"]:
+        for name in ["prompt-window-watch.py", "private_file.py", "running_program.py"]:
             shutil.copy(window_fakes.WATCH.with_name(name), scripts / "release" / name)
         self.windows = window_fakes.write_list(root / "windows.json", window_fakes.desktop() + [window_fakes.local_network_prompt()])
         self.alone = {key: value for key, value in self.env.items() if key != "DARNI_PROMPT_WATCH"}

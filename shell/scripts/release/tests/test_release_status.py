@@ -9,6 +9,8 @@ import tempfile
 import time
 import unittest
 
+import git_isolation  # first: no GIT_DIR or the like reaches any git these tests run
+
 SCRIPT = Path(__file__).resolve().parents[1] / "release-status.py"
 spec = importlib.util.spec_from_file_location("release_status", SCRIPT)
 release_status = importlib.util.module_from_spec(spec)
@@ -85,7 +87,7 @@ class RepoFixture(unittest.TestCase):
         self.releases = self.repo / "docs" / "releases"
 
     def git(self, *arguments, env=None):
-        return subprocess.run(["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *arguments],
+        return git_isolation.run(["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *arguments],
                               check=True, capture_output=True, text=True, env={**os.environ, **(env or {})}).stdout
 
     def commit(self, message, age_days=0.0):

@@ -24,6 +24,8 @@ import unittest
 
 import window_fakes
 
+import git_isolation  # first: no GIT_DIR or the like reaches any git these tests run
+
 OPTION = "--allow-unread-titles"
 REPO = Path(__file__).resolve().parents[4]
 # The watch, and the tests that run it with the option or name it.
@@ -58,7 +60,7 @@ def lines_naming_the_option(path):
 
 
 def git_top(folder):
-    result = subprocess.run(["git", "-C", str(folder), "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    result = git_isolation.run(["git", "-C", str(folder), "rev-parse", "--show-toplevel"], capture_output=True, text=True)
     return Path(result.stdout.strip()).resolve() if result.returncode == 0 and result.stdout.strip() else None
 
 
@@ -67,7 +69,7 @@ def files_of_the_checkout(repo):
     None when `repo` is not the top of a checkout (an exported copy)."""
     if git_top(repo) != Path(repo).resolve():
         return None
-    listed = subprocess.run(["git", "-C", str(repo), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+    listed = git_isolation.run(["git", "-C", str(repo), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
                             capture_output=True, check=True)
     return [name for name in listed.stdout.decode("utf-8", "surrogateescape").split("\0") if name]
 
@@ -95,7 +97,7 @@ def uses(root, names, allowed=frozenset()):
 
 def main_checkout(repo):
     """The checkout a worktree belongs to (where shell/dist is kept), or None."""
-    result = subprocess.run(["git", "-C", str(repo), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+    result = git_isolation.run(["git", "-C", str(repo), "rev-parse", "--path-format=absolute", "--git-common-dir"],
                             capture_output=True, text=True)
     common = Path(result.stdout.strip()) if result.returncode == 0 and result.stdout.strip() else None
     return common.parent.resolve() if common and common.name == ".git" else None
@@ -193,10 +195,10 @@ class TheReaders(unittest.TestCase):
         self.launchers()
         self.assertIsNone(files_of_the_checkout(self.root), "no checkout yet")
         git = ["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
-        subprocess.run([*git, "init", "-q"], check=True, capture_output=True)
+        git_isolation.run([*git, "init", "-q"], check=True, capture_output=True)
         self.write(".gitignore", "tools/Darni.app/\ntools/.release-src/\n")
-        subprocess.run([*git, "add", "shell", "docs", ".gitignore"], check=True, capture_output=True)
-        subprocess.run([*git, "commit", "-q", "-m", "fixture"], check=True, capture_output=True)
+        git_isolation.run([*git, "add", "shell", "docs", ".gitignore"], check=True, capture_output=True)
+        git_isolation.run([*git, "commit", "-q", "-m", "fixture"], check=True, capture_output=True)
         names = files_of_the_checkout(self.root)
         self.assertIn("shell/scripts/nightly.sh", names, "tracked")
         self.assertIn("tools/go", names, "new, not ignored")

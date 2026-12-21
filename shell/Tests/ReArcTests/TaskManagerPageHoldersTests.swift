@@ -148,4 +148,25 @@ final class TaskManagerPageHoldersTests: XCTestCase {
         XCTAssertEqual(TaskManagerTabControlsCard.sleepUnavailable(TaskManagerTabSleep(state: .inUse(.littleDarni))), .notNow)
         XCTAssertEqual(TaskManagerTabControlsCard.symbol(.inUse(.privateWindow)), "macwindow")
     }
+
+    /// A tab the automatic unload leaves for its unsaved input: the inspector's Unload says
+    /// what the person's own unload costs, and a refusal names the hold, not "can't now".
+    func testTheInspectorSaysWhatAnUnloadHoldMeans() {
+        func stack(_ sleep: TaskManagerTabSleep) -> TaskManagerStack {
+            TaskManagerStack(id: "tab/7", kind: .tab, title: "Mail", name: "Mail", icon: .tab(7), profile: "",
+                             members: [], sleep: sleep, tab: .engine(7))
+        }
+        let base = "Takes the page out of memory now. It loads again when you show it."
+        let unsaved = stack(TaskManagerTabSleep(state: .sleeping, idle: 7200, unloadHold: .unsavedChanges))
+        XCTAssertEqual(TaskManagerTabControlsCard.unloadHelp(unsaved), base + " The page has something unsaved: unloading it here loses it.")
+        XCTAssertEqual(TaskManagerTabControlsCard.unavailable(unsaved, action: "unload"), TabUnloadHold.unsavedChanges.explanation)
+        let kept = stack(TaskManagerTabSleep(state: .active, idle: 7200, unloadHold: .keptFromAutoArchive))
+        XCTAssertEqual(TaskManagerTabControlsCard.unloadHelp(kept), base)
+        XCTAssertEqual(TaskManagerTabControlsCard.unavailable(kept, action: "unload"), TabUnloadHold.keptFromAutoArchive.explanation)
+        let plain = stack(TaskManagerTabSleep(state: .sleeping, idle: 7200))
+        XCTAssertEqual(TaskManagerTabControlsCard.unloadHelp(plain), base)
+        XCTAssertEqual(TaskManagerTabControlsCard.unavailable(plain, action: "unload"), "Can't unload this tab now.")
+        // The State column's cell is the same words.
+        XCTAssertEqual(TaskManagerRows.rows([unsaved]).first?.text(for: .state), "Sleeping: unsaved changes")
+    }
 }

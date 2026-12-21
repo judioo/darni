@@ -8,6 +8,8 @@
 #        scripts/heavy-job.sh --status
 #        scripts/heavy-job.sh [--try] [--timeout S] --hold <name> <seconds>
 #        scripts/heavy-job.sh --release <name>
+#        scripts/heavy-job.sh --detach <log> [--try] [--timeout S] <name> -- <command…>
+#        scripts/heavy-job.sh [--timeout S] --await <name>
 #
 #   <name> -- <command…>   run the command holding the lock; the lock is freed when the command
 #                          ends or this script is signalled (the signal is passed on to it)
@@ -29,6 +31,17 @@
 #                          for it to end and then opens a window with nothing in it. End that
 #                          one with --release <name>, or stop the --hold while it still waits.
 #   --release <name>       end a --hold early; only the name that holds it can
+#   --detach <log>         start the job in the background (nohup, output to <log>) and return
+#                          once it is recorded as started; prints the line to wait with
+#   --await <name>         wait, printing nothing, until the newest job of that name has ended,
+#                          then print one line and exit with its exit status. A job that is
+#                          not there yet is waited for DARNI_HEAVY_JOB_AWAIT_GRACE seconds
+#                          (default 30), then 66; 70 the job died without a result (SIGKILL);
+#                          with --timeout S, 75 after S seconds (the job keeps running).
+#                          <name> can also be the job id --detach printed.
+#
+# An agent's way to wait: start the job with --detach, then make ONE call to --await (in the
+# background, if the tool allows) and let it wake you. Do not poll --status or tail the log.
 #
 # Waiting is the default; who holds the lock is printed at once and then once a minute.
 # The lock is a directory (mkdir is atomic): ~/Library/Caches/darni-heavy-job.lock, with a file
@@ -44,6 +57,15 @@
 # keeps its place for when it wakes. The queue only decides who tries: the lock itself is the
 # same mkdir as before, so a checkout with the older script (no queue) still shares the lock
 # safely; its jobs just do not stand in line (--status says so of a holder).
+#
+# Records, beside the lock and never in it (the older script ignores them):
+#   darni-heavy-job.history.tsv  one line per finished job: name, kind (run, join: inside a hold,
+#                                hold: the window), start (when it asked), wait seconds, run
+#                                seconds, exit status. --status gives the median run time of a
+#                                name's last 20 successful runs.
+#   darni-heavy-job.jobs/        per job <name>.<epoch>.<pid>.run (pid, name, command) when it asks
+#                                for the lock, and .done (its exit status) when it ends, also when
+#                                it gave up (75) or was stopped. Files older than 7 days go.
 #
 # Nesting: the command runs with DARNI_HEAVY_JOB_HELD=<name>. With that variable set, this
 # script runs its command directly, so a script that holds the lock can call another script
@@ -61,8 +83,10 @@
 #              DARNI_HEAVY_JOB_REPORT  seconds between "waiting for" lines (default 60)
 #              DARNI_HEAVY_JOB_ASLEEP  seconds without a sign of life after which a waiting
 #                                      job is passed over (default 30)
+#              DARNI_HEAVY_JOB_AWAIT_GRACE  seconds --await waits for a job to appear (30)
 # Exit status: the command's own; 75 the lock was not obtained (--try, --timeout);
-#              64 wrong usage; 1 --release refused.
+#              64 wrong usage; 1 --release refused; --await: the job's own, 66 no such job,
+#              70 no result, 75 --timeout.
 
 _hj_lock() { printf '%s' "${DARNI_HEAVY_JOB_LOCK:-$HOME/Library/Caches/darni-heavy-job.lock}"; }
 # Beside the lock, not in it: a job that frees the lock removes the whole lock directory.
@@ -108,7 +132,71 @@ _hj_age() {
 
 _hj_clock() { date -r "$1" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo "$1"; }
 
-# _hj_write_owner PID NAME KIND UNTIL TOKEN COMMAND: written beside the file, then renamed over it.
+# The records beside the lock: <lock without .lock>.history.tsv and <…>.jobs.
+_hj_base() { local lock; lock="$(_hj_lock)"; printf '%s' "${lock%.lock}"; }
+_hj_history() { printf '%s.history.tsv' "$(_hj_base)"; }
+_hj_jobs() { printf '%s.jobs' "$(_hj_base)"; }
+
+# _hj_job_start NAME COMMAND: this job's .run file; _HJ_JOB is its id. A record that cannot be
+# written never stops a job.
+_hj_job_start() {
+  local jobs id
+  _HJ_JOB="" _HJ_ASKED="$(date +%s)" _HJ_GOT=""
+  jobs="$(_hj_jobs)"
+  mkdir -p "$jobs" 2>/dev/null || return 0
+  id="$1.$_HJ_ASKED.$$"
+  {
+    printf 'pid=%s\n' "$$"
+    printf 'pstart=%s\n' "$(_hj_pstart "$$")"
+    printf 'name=%s\n' "$1"
+    printf 'asked=%s\n' "$_HJ_ASKED"
+    printf 'command=%s\n' "${2//$'\n'/ }"
+  } >"$jobs/$id.run.new" 2>/dev/null && mv -f "$jobs/$id.run.new" "$jobs/$id.run" 2>/dev/null && _HJ_JOB="$id"
+  return 0
+}
+
+# _hj_job_done STATUS: the .done file of this job, once.
+_hj_job_done() {
+  local jobs id="${_HJ_JOB:-}"
+  _HJ_JOB=""
+  [[ -n $id ]] || return 0
+  jobs="$(_hj_jobs)"
+  printf '%s\n' "$1" >"$jobs/$id.done.new" 2>/dev/null && mv -f "$jobs/$id.done.new" "$jobs/$id.done" 2>/dev/null
+  find "$jobs" -type f -mtime +7 -delete 2>/dev/null || true
+  return 0
+}
+
+# _hj_record NAME KIND ASKED GOT STATUS: one line of the history, appended in one write.
+_hj_record() {
+  local history now
+  [[ $3 =~ ^[0-9]+$ && $4 =~ ^[0-9]+$ ]] || return 0
+  history="$(_hj_history)"
+  now="$(date +%s)"
+  [[ -e $history ]] || ( set -C; printf 'name\tkind\tstart\twait_s\trun_s\texit\n' >"$history" ) 2>/dev/null || true
+  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$(date -r "$3" '+%Y-%m-%dT%H:%M:%S%z')" $(( $4 - $3 )) $(( now - $4 )) "$5" \
+    >>"$history" 2>/dev/null || true
+}
+
+# _hj_median NAME [KIND]: the median run seconds of NAME's last 20 successful runs, and how many
+# runs that is ("754 5"); nothing when there are none.
+_hj_median() {
+  local history
+  history="$(_hj_history)"
+  [[ -f $history ]] || return 0
+  awk -F'\t' -v name="$1" -v kind="${2:-}" \
+    'NR > 1 && $1 == name && $6 == "0" && (kind == "" || $2 == kind) && $5 ~ /^[0-9]+$/ { runs[n++ % 20] = $5 }
+     END { if (!n) exit; if (n > 20) n = 20
+           for (i = 0; i < n; i++) for (j = i + 1; j < n; j++) if (runs[j] + 0 < runs[i] + 0) { t = runs[i]; runs[i] = runs[j]; runs[j] = t }
+           m = (n % 2) ? runs[(n - 1) / 2] : int((runs[n / 2 - 1] + runs[n / 2]) / 2)
+           print m, n }' "$history" 2>/dev/null
+}
+
+# 754 → "13 min"; 40 → "40 s".
+_hj_minutes() { if (( $1 < 90 )); then echo "$1 s"; else echo "$(( ($1 + 30) / 60 )) min"; fi; }
+
+# _hj_write_owner PID NAME KIND UNTIL TOKEN COMMAND [fresh]: written beside the file, then
+# renamed over it; with "fresh" (a lock this job has just made) linked into place instead, which
+# fails if a contender has written one first.
 _hj_write_owner() {
   local lock new command="${6//$'\n'/ }"
   lock="$(_hj_lock)"
@@ -123,7 +211,13 @@ _hj_write_owner() {
     printf 'token=%s\n' "$5"
     printf 'command=%s\n' "$command"
     printf 'queue=1\n'   # written by a script that stands in the queue
-  } >"$new" 2>/dev/null && mv -f "$new" "$lock/owner" 2>/dev/null
+  } >"$new" 2>/dev/null || return 1
+  if [[ ${7:-} == fresh ]]; then
+    ln "$new" "$lock/owner" 2>/dev/null || { rm -f "$new"; return 1; }
+    rm -f "$new"
+  else
+    mv -f "$new" "$lock/owner" 2>/dev/null
+  fi
 }
 
 _hj_describe() {
@@ -274,32 +368,43 @@ _hj_join() {
   return 0
 }
 
-# _hj_own NAME KIND SECONDS TOKEN COMMAND: the owner file of a lock just taken. A hold's window
+# _hj_own NAME KIND SECONDS TOKEN COMMAND [fresh]: the owner file of a lock just taken. A hold's window
 # of SECONDS starts here, when it has the lock: _HJ_UNTIL is its end.
 _hj_own() {
   _HJ_UNTIL=""
   [[ -z $3 ]] || _HJ_UNTIL=$(( $(date +%s) + $3 ))
-  _hj_write_owner "$$" "$1" "$2" "$_HJ_UNTIL" "$4" "$5"
+  _hj_write_owner "$$" "$1" "$2" "$_HJ_UNTIL" "$4" "$5" "${6:-}"
 }
 
 # _hj_take NAME KIND SECONDS COMMAND: one try. 0 the lock is ours (_HJ_TOKEN names it); 3 we run
 # inside a hold of the same name; 1 somebody else has it. SECONDS is a hold's length, else empty.
 _hj_take() {
-  local name="$1" kind="$2" seconds="$3" command="$4" lock owner token
+  local name="$1" kind="$2" seconds="$3" command="$4" lock owner token seen
   lock="$(_hj_lock)"
   owner="$lock/owner"
   token="$$.$RANDOM.$(date +%s)"
   mkdir -p "$(dirname "$lock")" 2>/dev/null || true
   if mkdir "$lock" 2>/dev/null; then
-    _hj_own "$name" "$kind" "$seconds" "$token" "$command" || return 1
+    # Until its owner file is there, a fresh lock looks like a lock whose holder just left, and a
+    # waiter of an older checkout's script, which looked at the last holder as it left, can take it
+    # over as stale. Its owner file then came first (the link fails), or it overwrites ours after
+    # its takeover check: either way the lock is the contender's, and this job waits on.
+    _hj_own "$name" "$kind" "$seconds" "$token" "$command" fresh || return 1
+    local tries=0
+    while [[ -d $lock/takeover ]] && (( tries++ < 100 )); do sleep 0.05; done
+    [[ "$(_hj_field token "$owner")" == "$token" ]] || return 1
     _HJ_TOKEN="$token"
     return 0
   fi
   if [[ -f $owner ]]; then
+    seen="$(_hj_field token "$owner")"
     if _hj_alive "$owner"; then
       [[ $kind == run ]] && _hj_join "$name" || return 1
       return 3
     fi
+    # Freed while it was looked at (its owner file went with it): not stale, and the lock that
+    # may be there now is somebody's fresh one.
+    [[ -f $owner && "$(_hj_field token "$owner")" == "$seen" ]] || return 1
   elif [[ "$(_hj_age "$lock")" -lt 10 ]]; then
     return 1   # no owner file yet: being taken or freed this instant
   fi
@@ -379,26 +484,41 @@ _hj_release() {
 # For a script that sources this file: the lock from here to heavy_job_end, held by the
 # script's own pid. Inside another heavy job it does nothing.
 heavy_job_begin() {
-  local name="${1:?heavy_job_begin needs a name}" status
+  local name="${1:?heavy_job_begin needs a name}" status command
   [[ -z ${DARNI_HEAVY_JOB_HELD:-} ]] || return 0
-  if _hj_wait "$name" run "" "$(ps -o command= -p "$$" 2>/dev/null || echo "$0")"; then status=0; else status=$?; fi
+  command="$(ps -o command= -p "$$" 2>/dev/null || echo "$0")"
+  _hj_job_start "$name" "$command"
+  if _hj_wait "$name" run "" "$command"; then status=0; else status=$?; fi
   case "$status" in
     0) _HJ_STATE=lock ;;
     3) _HJ_STATE=join ;;
-    *) return "$status" ;;
+    *) _hj_job_done "$status"; return "$status" ;;
   esac
+  _HJ_NAME="$name" _HJ_GOT="$(date +%s)"
   export DARNI_HEAVY_JOB_HELD="$name"
   [[ -n "$(trap -p EXIT)" ]] || trap heavy_job_end EXIT
 }
 
+# heavy_job_end [STATUS]: STATUS (default: the status of the command before it, the script's
+# exit status in an EXIT trap) goes into the history and the job's .done file.
 heavy_job_end() {
+  local status="${1:-$?}" kind
   case "${_HJ_STATE:-}" in
-    lock) _hj_release ;;
-    join) rm -f "$(_hj_lock)/join.$$" ;;
+    lock) _hj_release; kind=run ;;
+    join) rm -f "$(_hj_lock)/join.$$"; kind=join ;;
     *) return 0 ;;
   esac
   _HJ_STATE=""
   unset DARNI_HEAVY_JOB_HELD
+  _hj_record "${_HJ_NAME:-}" "$kind" "${_HJ_ASKED:-}" "${_HJ_GOT:-}" "$status"
+  _hj_job_done "$status"
+}
+
+# A waiter's EXIT trap: the ticket back, and a .done file with the status it ends with.
+_hj_waiter_exit() {
+  local status=$?
+  _hj_dequeue
+  _hj_job_done "$status"
 }
 
 # The comment at the top of this file, to its last line.
@@ -408,13 +528,19 @@ _hj_run() {
   local name="$1" status child signalled=0
   shift
   if [[ -n ${DARNI_HEAVY_JOB_HELD:-} ]]; then exec "$@"; fi
-  trap _hj_dequeue EXIT   # a waiter that is stopped gives its ticket back
+  _hj_job_start "$name" "$*"
+  trap _hj_waiter_exit EXIT   # a waiter that is stopped gives its ticket back
+  # and its .done file says how it was stopped
+  trap 'exit 143' TERM
+  trap 'exit 130' INT
+  trap 'exit 129' HUP
   if _hj_wait "$name" run "" "$*"; then status=0; else status=$?; fi
   case "$status" in
     0) _HJ_STATE=lock ;;
     3) _HJ_STATE=join ;;
     *) exit "$status" ;;
   esac
+  _HJ_NAME="$name" _HJ_GOT="$(date +%s)"
   export DARNI_HEAVY_JOB_HELD="$name"
   trap heavy_job_end EXIT
   # The command runs in the background so that a signal reaches this script at once. A
@@ -429,20 +555,22 @@ _hj_run() {
   while kill -0 "$child" 2>/dev/null; do wait "$child"; status=$?; done
   if [[ $signalled != 0 ]]; then
     wait "$child" 2>/dev/null
-    exit $(( 128 + signalled ))
+    status=$(( 128 + signalled ))
   fi
+  heavy_job_end "$status"
   exit "$status"
 }
 
 _hj_hold() {
-  local name="$1" seconds="$2" until status keeper lock
+  local name="$1" seconds="$2" until status keeper lock asked
   lock="$(_hj_lock)"
   trap _hj_dequeue EXIT
+  asked="$(date +%s)"
   if _hj_wait "$name" hold "$seconds" "a hold of ${seconds}s"; then status=0; else status=$?; fi
   [[ $status == 0 ]] || exit "$status"
   until="$_HJ_UNTIL"   # counted from the moment the lock was taken
   # A keeper process owns the lock from here: it frees it when the time is up or on --release.
-  "$_HJ_SELF" --keeper "$_HJ_TOKEN" "$until" </dev/null >/dev/null 2>&1 &
+  "$_HJ_SELF" --keeper "$_HJ_TOKEN" "$until" "$asked" "$(date +%s)" </dev/null >/dev/null 2>&1 &
   keeper=$!
   _hj_write_owner "$keeper" "$name" hold "$until" "$_HJ_TOKEN" "a hold of ${seconds}s" \
     || { kill "$keeper" 2>/dev/null; _hj_say "could not hand the lock to its keeper"; exit 1; }
@@ -450,24 +578,105 @@ _hj_hold() {
 }
 
 _hj_keeper() {
-  local until="$2" lock stop=0
+  local until="$2" asked="${3:-}" got="${4:-}" lock stop=0 name
   _HJ_TOKEN="$1"
   lock="$(_hj_lock)"
   trap '' HUP INT
   trap 'stop=1' TERM
   while [[ "$(_hj_field token "$lock/owner")" == "$_HJ_TOKEN" ]]; do
     if [[ $stop == 1 ]] || { (( $(date +%s) >= until )) && ! _hj_joined; }; then
+      name="$(_hj_field name "$lock/owner")"
       _hj_release
+      _hj_record "$name" hold "$asked" "$got" 0
       exit 0
     fi
     sleep "${DARNI_HEAVY_JOB_POLL:-1}"
   done
 }
 
+# _hj_detach LOG NAME COMMAND…: the job, in the background and out of this process group's
+# reach (nohup, its own subshell); returns once its .run file is there, so an --await made
+# right after waits for this job and not for an older one of the same name.
+_hj_detach() {
+  local log="$1" name="$2" child jobs tries=0 file id="" options=()
+  shift 2
+  # Inside a heavy job it would run at once without the lock, and outlive the job that has it.
+  [[ -z ${DARNI_HEAVY_JOB_HELD:-} ]] || { _hj_say "--detach cannot be used inside the heavy job $DARNI_HEAVY_JOB_HELD"; exit 64; }
+  [[ $_HJ_TRY == 0 ]] || options+=(--try)
+  [[ -z $_HJ_TIMEOUT ]] || options+=(--timeout "$_HJ_TIMEOUT")
+  : >>"$log" || { _hj_say "cannot write $log"; exit 64; }
+  child="$( (nohup "$_HJ_SELF" ${options[@]+"${options[@]}"} "$name" -- "$@" </dev/null >>"$log" 2>&1 & echo $!) )"
+  jobs="$(_hj_jobs)"
+  while (( tries++ < 200 )); do
+    for file in "$jobs/$name".*".$child.run"; do [[ ! -e $file ]] || id="${file##*/}"; done
+    [[ -z $id ]] || break
+    kill -0 "$child" 2>/dev/null || break
+    sleep 0.05
+  done
+  id="${id%.run}"
+  if [[ -z $id ]]; then
+    _hj_say "started $name in the background (pid $child), output in $log; it wrote no job record, so --await cannot follow it"
+    exit 0
+  fi
+  echo "heavy-job: started $name in the background (pid $child), output in $log"
+  echo "heavy-job: wait for it with: $_HJ_SELF --await $id"
+  exit 0
+}
+
+# _hj_await NAME: no output until the newest job of NAME (or the job with that id) has ended.
+_hj_await() {
+  local name="$1" jobs file id rest best=-1 epoch code began=$SECONDS grace="${DARNI_HEAVY_JOB_AWAIT_GRACE:-30}"
+  [[ $grace =~ ^[0-9]+$ ]] || grace=30
+  jobs="$(_hj_jobs)"
+  while :; do
+    id=""
+    if [[ -e "$jobs/$name.run" || -e "$jobs/$name.done" ]]; then
+      id="$name"
+    else
+      best=-1
+      for file in "$jobs/$name".*.run "$jobs/$name".*.done; do
+        [[ -e $file ]] || continue
+        rest="${file#"$jobs/$name."}"
+        rest="${rest%.*}"
+        [[ $rest =~ ^([0-9]+)\.([0-9]+)$ ]] || continue   # a job whose name only starts with NAME
+        epoch="${BASH_REMATCH[1]}"
+        if (( 10#$epoch > best )); then best=$(( 10#$epoch )); id="$name.$rest"; fi
+      done
+    fi
+    if [[ -n $id ]]; then
+      if [[ -f "$jobs/$id.done" ]]; then
+        code="$(head -n 1 "$jobs/$id.done" 2>/dev/null)"
+        [[ $code =~ ^[0-9]+$ ]] || { _hj_say "$id ended with no readable status"; exit 70; }
+        echo "heavy-job: $id ended with exit $code"
+        exit "$code"
+      fi
+      if [[ -f "$jobs/$id.run" ]] && ! _hj_alive "$jobs/$id.run"; then
+        [[ ! -f "$jobs/$id.done" ]] || continue
+        _hj_say "$id ended without a result (its process is gone)"
+        exit 70
+      fi
+    elif (( SECONDS - began > grace )); then
+      _hj_say "no job named $name"
+      exit 66
+    fi
+    if [[ -n $_HJ_TIMEOUT ]] && (( SECONDS - began > _HJ_TIMEOUT )); then
+      _hj_say "${id:-$name} has not ended after ${_HJ_TIMEOUT}s (--timeout); it keeps running"
+      exit 75
+    fi
+    sleep "${DARNI_HEAVY_JOB_POLL:-1}"
+  done
+}
+
+# _hj_seconds "YYYY-mm-dd HH:MM:SS": epoch seconds, or nothing.
+_hj_seconds() { date -j -f '%Y-%m-%d %H:%M:%S' "$1" +%s 2>/dev/null || true; }
+
+# With a history, every job gets its usual run time (the median), and the queue a time to clear
+# when every job in it has one.
 _hj_status() {
-  local lock owner file place=0 note
+  local lock owner file place=0 note median kind left="" total=0 known=1 now started line
   lock="$(_hj_lock)"
   owner="$lock/owner"
+  now="$(date +%s)"
   if [[ ! -d $lock ]]; then
     echo "free"
   elif [[ -f $owner ]] && ! _hj_alive "$owner"; then
@@ -476,14 +685,38 @@ _hj_status() {
     echo "held by $(_hj_describe "$owner")"
     [[ ! -f $owner || -n "$(_hj_field queue "$owner")" ]] \
       || echo "  (taken without a ticket, by an older heavy-job.sh: that checkout's jobs do not stand in the queue)"
+    kind="$(_hj_field kind "$owner")"
+    if [[ $kind == hold ]]; then
+      left="$(_hj_field until "$owner")"
+      [[ $left =~ ^[0-9]+$ ]] && left=$(( left > now ? left - now : 0 )) || left=""
+    else
+      median="$(_hj_median "$(_hj_field name "$owner")")"
+      started="$(_hj_seconds "$(_hj_field started "$owner")")"
+      if [[ -n $median && -n $started ]]; then
+        left=$(( ${median% *} - (now - started) ))
+        (( left > 0 )) || left=0
+        echo "  usually runs $(_hj_minutes "${median% *}") (median of ${median#* } runs); about $(_hj_minutes "$left") left"
+      fi
+    fi
+    if [[ -n $left ]]; then total=$left; else known=0; fi
   fi
   for file in "$(_hj_queue)"/q.*; do
     [[ -e $file ]] && _hj_alive "$file" || continue
     (( place++ > 0 )) || echo "waiting, in this order:"
     note=""
     ! _hj_asleep "$file" || note=" (no sign of life for $(_hj_age "$(_hj_beat "$file")")s: passed over until it wakes)"
-    echo "  $place. $(_hj_ticket_describe "$file")$note"
+    median="$(_hj_median "$(_hj_field name "$file")" "$( [[ "$(_hj_field kind "$file")" == hold ]] && echo hold || true)")"
+    if [[ -n $median ]]; then
+      note="$note; usually $(_hj_minutes "${median% *}")"
+      total=$(( total + ${median% *} ))
+    else
+      known=0
+    fi
+    line="$(_hj_ticket_describe "$file")"
+    [[ -e $file && $line != " ("* ]] || { known=0; continue; }   # given back while it was read
+    echo "  $place. $line$note"
   done
+  if (( place > 0 && known )); then echo "the queue is through in about $(_hj_minutes "$total")"; fi
 }
 
 _hj_end_hold() {
@@ -514,7 +747,7 @@ _hj_end_hold() {
 
 _hj_main() {
   set -u
-  local mode=run name="" seconds=""
+  local mode=run name="" seconds="" detach=""
   _HJ_TRY=0 _HJ_TIMEOUT=""
   _HJ_SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
   while [[ $# -gt 0 ]]; do
@@ -530,7 +763,12 @@ _hj_main() {
         [[ $seconds =~ ^[0-9]+$ ]] || { _hj_say "--hold needs a name and a number of seconds"; exit 64; }
         shift 2 ;;
       --release) mode=release name="${2:-}"; [[ $# -ge 2 ]] && shift ;;
-      --keeper) _hj_keeper "${2:-}" "${3:-0}"; exit 0 ;;
+      --keeper) _hj_keeper "${2:-}" "${3:-0}" "${4:-}" "${5:-}"; exit 0 ;;
+      --await) mode=await name="${2:-}"; [[ $# -ge 2 ]] && shift ;;
+      --detach)
+        detach="${2:-}"
+        [[ -n $detach ]] || { _hj_say "--detach needs a log file"; exit 64; }
+        shift ;;
       -h|--help) _hj_usage; exit 0 ;;
       --) shift; break ;;
       -*) _hj_say "unknown option: $1"; exit 64 ;;
@@ -548,8 +786,10 @@ _hj_main() {
       [[ -z ${DARNI_HEAVY_JOB_HELD:-} ]] || { _hj_say "a hold cannot be taken from inside the heavy job $DARNI_HEAVY_JOB_HELD"; exit 64; }
       _hj_hold "$name" "$seconds" ;;
     release) _hj_end_hold "$name" || exit 1 ;;
+    await) _hj_await "$name" ;;
     run)
       [[ $# -gt 0 ]] || { _hj_say "no command: heavy-job.sh <name> -- <command…>"; exit 64; }
+      if [[ -n $detach ]]; then _hj_detach "$detach" "$name" "$@"; fi
       _hj_run "$name" "$@" ;;
   esac
 }

@@ -216,12 +216,22 @@ public enum DownloadLocationMenu {
         public var isEnabled: Bool
         /// A line is drawn above this row.
         public var startsGroup: Bool
+        /// The folder's row has the folder's symbol.
+        public var systemImage: String?
+        /// Why the row is off, for VoiceOver.
+        public var help: String?
     }
 
+    /// The control's name, in Settings and in the downloads tray.
+    public static let label = "Download location"
     public static let otherTitle = "Other…"
     public static let askTitle = "Ask every time"
     /// The folder's row when the folder has no name (a volume's root).
     public static let unnamedFolder = "Download folder"
+    public static let folderSymbol = "folder"
+    public static let cannotAskHelp = "This engine cannot ask where to save a download"
+    /// The downloads tray's first row, above the choices: the folder in Finder.
+    public static let showFolderTitle = "Show Download Folder"
 
     public static func folderTitle(_ folderName: String) -> String {
         folderName.isEmpty ? unnamedFolder : folderName
@@ -231,9 +241,11 @@ public enum DownloadLocationMenu {
     public static func rows(folderName: String, asks: Bool, canAsk: Bool) -> [Row] {
         let asking = asks && canAsk
         return [
-            Row(choice: .folder, title: folderTitle(folderName), isChecked: !asking, isEnabled: true, startsGroup: false),
+            Row(choice: .folder, title: folderTitle(folderName), isChecked: !asking, isEnabled: true, startsGroup: false,
+                systemImage: folderSymbol),
             Row(choice: .other, title: otherTitle, isChecked: false, isEnabled: true, startsGroup: false),
-            Row(choice: .askEveryTime, title: askTitle, isChecked: asking, isEnabled: canAsk, startsGroup: true),
+            Row(choice: .askEveryTime, title: askTitle, isChecked: asking, isEnabled: canAsk, startsGroup: true,
+                help: canAsk ? nil : cannotAskHelp),
         ]
     }
 

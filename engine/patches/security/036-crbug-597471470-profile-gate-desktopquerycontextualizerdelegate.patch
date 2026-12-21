@@ -1,0 +1,2456 @@
+From: ReArc Authors
+Subject: [PATCH] security backport: [ContextualTasks] Profile-gate DesktopQueryContextualizerDelegate
+
+Upstream 7303766e8 ("[M160] [ContextualTasks] Profile-gate DesktopQueryContextualizerDelegate", refs/branch-heads/8195@{#1844}), the M160 pick of
+main fc861c860 (refs/heads/main@{#1766701}); Google merged it to the 8195 branch after 160.0.8195.45
+(8195@{#1756}), so the pin lacks it.
+Upstream-Commit: 7303766e873631e0c95d005d299da70842a9245e
+Bugs: 597471470, b:583365959
+Found by the rule-2 fix check of 160.0.8195.45 (docs/engine/BUMP-160.0.8195.45): its
+M159/M156 picks shipped in Chrome 159.0.8154.107-.113 or 156.0.8078.157/.159 (2026-12-15 to 12-17).
+
+Upstream change unchanged, tests included: the same hunks (patch-id identical).
+Drop this patch when the pin moves to a build that has the fix.
+
+Last rebased: 2026-12-19 onto Chromium 160.0.8195.45.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+diff --git a/chrome/browser/contextual_tasks/contextual_tasks_composebox_handler_browsertest.cc b/chrome/browser/contextual_tasks/contextual_tasks_composebox_handler_browsertest.cc
+index 9a07529d8ec162ff6e1266fc864c235f41c197f1..dc51f95fa986912089b61557f69abb4a76edcd8e 100644
+--- a/chrome/browser/contextual_tasks/contextual_tasks_composebox_handler_browsertest.cc
++++ b/chrome/browser/contextual_tasks/contextual_tasks_composebox_handler_browsertest.cc
+@@ -34,6 +34,8 @@
+ #include "chrome/browser/contextual_search/contextual_search_service_factory.h"
+ #include "chrome/browser/contextual_search/contextual_search_web_contents_helper.h"
+ #include "chrome/browser/contextual_tasks/active_task_context_provider.h"
++#include "chrome/browser/contextual_tasks/contextual_tasks_context_service.h"
++#include "chrome/browser/contextual_tasks/contextual_tasks_context_service_factory.h"
+ #include "chrome/browser/contextual_tasks/contextual_tasks_service_factory.h"
+ #include "chrome/browser/contextual_tasks/contextual_tasks_ui.h"
+ #include "chrome/browser/contextual_tasks/contextual_tasks_ui_service.h"
+@@ -251,6 +253,8 @@ class TestContextualTasksComposeboxHandler
+     return input_state_model_.get();
+   }
+ 
++  // Overrides `SearchboxHandler::profile_` only; `desktop_delegate_` retains
++  // the `Profile*` bound at construction time.
+   void SetProfileForTesting(Profile* profile) { profile_ = profile; }
+ 
+  private:
+@@ -5277,6 +5281,190 @@ IN_PROC_BROWSER_TEST_F(
+   EXPECT_TRUE(session_handle_->smart_tab_sharing_active().value_or(false));
+ }
+ 
++class ContextualTasksComposeboxHandlerSmartTabSharingProfileGateTest
++    : public ContextualTasksComposeboxHandlerSmartTabSharingTest {
++ public:
++  class MockContextService
++      : public contextual_tasks::ContextualTasksContextService {
++   public:
++    explicit MockContextService(Profile* p)
++        : ContextualTasksContextService(p) {}
++    MOCK_METHOD(void,
++                GetRelevantTabsForConversationThread,
++                (const contextual_tasks::TabSelectionOptions&,
++                 const contextual_tasks::ConversationThread&,
++                 const std::vector<GURL>&,
++                 base::OnceCallback<
++                     void(std::vector<base::WeakPtr<content::WebContents>>)>),
++                (override));
++  };
++
++  void SetUpInProcessBrowserTestFixture() override {
++    ContextualTasksComposeboxHandlerSmartTabSharingTest::
++        SetUpInProcessBrowserTestFixture();
++    create_services_subscription_ =
++        BrowserContextDependencyManager::GetInstance()
++            ->RegisterCreateServicesCallbackForTesting(
++                base::BindRepeating([](content::BrowserContext* context) {
++                  contextual_tasks::ContextualTasksContextServiceFactory::
++                      GetInstance()
++                          ->SetTestingFactory(
++                              context,
++                              base::BindRepeating(
++                                  [](content::BrowserContext* ctx)
++                                      -> std::unique_ptr<KeyedService> {
++                                    return std::make_unique<
++                                        testing::NiceMock<MockContextService>>(
++                                        Profile::FromBrowserContext(ctx));
++                                  }));
++                }));
++  }
++
++ private:
++  base::CallbackListSubscription create_services_subscription_;
++};
++
++IN_PROC_BROWSER_TEST_F(
++    ContextualTasksComposeboxHandlerSmartTabSharingProfileGateTest,
++    SubmitQuery_SmartTabSharingDropsCrossProfileAndIncognitoTabs) {
++  auto* mock_context_service = static_cast<MockContextService*>(
++      contextual_tasks::ContextualTasksContextServiceFactory::GetForProfile(
++          profile()));
++  ASSERT_NE(mock_context_service, nullptr);
++
++  MockTabContextualizationController* const saved_tab_ctrl =
++      mock_tab_controller_;
++  MockLensSearchController* const saved_lens_ctrl = mock_lens_controller_;
++  const GURL kSameUrl("https://same-sts.example.com");
++  tabs::TabInterface* same_tab = AddTab(kSameUrl);
++  ASSERT_NE(same_tab, nullptr);
++  MockTabContextualizationController* same_ctrl = mock_tab_controller_;
++  mock_tab_controller_ = saved_tab_ctrl;
++  mock_lens_controller_ = saved_lens_ctrl;
++
++  BrowserWindowInterface* incognito_browser = CreateIncognitoBrowser();
++  mock_tab_controller_ = saved_tab_ctrl;
++  mock_lens_controller_ = saved_lens_ctrl;
++  tabs::TabInterface* incognito_tab =
++      TabListInterface::From(incognito_browser)->GetActiveTab();
++  ASSERT_NE(incognito_tab, nullptr);
++  incognito_tab->GetTabFeatures()->SetTabContextualizationControllerForTesting(
++      nullptr);
++  auto incognito_ctrl_owner =
++      std::make_unique<MockTabContextualizationController>(incognito_tab);
++  EXPECT_CALL(*incognito_ctrl_owner, GetPageContext(testing::_)).Times(0);
++  incognito_tab->GetTabFeatures()->SetTabContextualizationControllerForTesting(
++      std::move(incognito_ctrl_owner));
++
++#if !BUILDFLAG(IS_CHROMEOS)
++  ProfileManager* pm = g_browser_process->profile_manager();
++  Profile& other_profile = profiles::testing::CreateProfileSync(
++      pm, pm->GenerateNextProfileDirectoryPath());
++  BrowserWindowInterface* other_browser = CreateBrowser(&other_profile);
++  mock_tab_controller_ = saved_tab_ctrl;
++  mock_lens_controller_ = saved_lens_ctrl;
++  tabs::TabInterface* other_tab =
++      TabListInterface::From(other_browser)->GetActiveTab();
++  ASSERT_NE(other_tab, nullptr);
++  other_tab->GetTabFeatures()->SetTabContextualizationControllerForTesting(
++      nullptr);
++  auto other_ctrl_owner =
++      std::make_unique<MockTabContextualizationController>(other_tab);
++  EXPECT_CALL(*other_ctrl_owner, GetPageContext(testing::_)).Times(0);
++  other_tab->GetTabFeatures()->SetTabContextualizationControllerForTesting(
++      std::move(other_ctrl_owner));
++#endif  // !BUILDFLAG(IS_CHROMEOS)
++
++  const base::Uuid task_id = base::Uuid::GenerateRandomV4();
++  EXPECT_CALL(*mock_ui_, GetTaskId())
++      .WillRepeatedly(
++          testing::ReturnRefOfCopy(std::optional<base::Uuid>(task_id)));
++  EXPECT_CALL(*mock_contextual_tasks_service_ptr_,
++              GetContextForTask(testing::_, testing::_, testing::_, testing::_))
++      .WillOnce(
++          [task_id](
++              const base::Uuid&,
++              const std::set<contextual_tasks::ContextualTaskContextSource>&,
++              std::unique_ptr<contextual_tasks::ContextDecorationParams>,
++              base::OnceCallback<void(
++                  std::unique_ptr<contextual_tasks::ContextualTaskContext>)>
++                  cb) {
++            std::move(cb).Run(
++                std::make_unique<contextual_tasks::ContextualTaskContext>(
++                    contextual_tasks::ContextualTask(task_id)));
++          });
++
++  EXPECT_CALL(*mock_context_service,
++              GetRelevantTabsForConversationThread(testing::_, testing::_,
++                                                   testing::_, testing::_))
++      .WillOnce([&](const contextual_tasks::TabSelectionOptions&,
++                    const contextual_tasks::ConversationThread&,
++                    const std::vector<GURL>&,
++                    base::OnceCallback<void(
++                        std::vector<base::WeakPtr<content::WebContents>>)> cb) {
++        std::vector<base::WeakPtr<content::WebContents>> candidates = {
++            same_tab->GetContents()->GetWeakPtr(),
++            incognito_tab->GetContents()->GetWeakPtr()};
++#if !BUILDFLAG(IS_CHROMEOS)
++        candidates.push_back(other_tab->GetContents()->GetWeakPtr());
++#endif  // !BUILDFLAG(IS_CHROMEOS)
++        std::move(cb).Run(std::move(candidates));
++      });
++
++  const SessionID same_session =
++      sessions::SessionTabHelper::IdForTab(same_tab->GetContents());
++  EXPECT_CALL(*same_ctrl, GetPageContext(testing::_))
++      .WillOnce(
++          [same_session, kSameUrl](
++              MockTabContextualizationController::GetPageContextCallback cb) {
++            auto data = std::make_unique<lens::ContextualInputData>();
++            data->tab_session_id = same_session;
++            data->page_url = kSameUrl;
++            data->is_page_context_eligible = true;
++            std::move(cb).Run(std::move(data));
++          });
++
++  std::vector<GURL> uploaded_urls;
++  EXPECT_CALL(*mock_controller_,
++              StartFileUploadFlow(testing::_, testing::_, testing::_))
++      .WillOnce([this, &uploaded_urls](
++                    const base::UnguessableToken& file_token,
++                    std::unique_ptr<lens::ContextualInputData> data,
++                    std::optional<lens::ImageEncodingOptions>) {
++        ASSERT_NE(data, nullptr);
++        if (data->page_url.has_value()) {
++          uploaded_urls.push_back(*data->page_url);
++        }
++        PostUploadStatusChanged(
++            file_token, lens::MimeType::kUnknown,
++            contextual_search::ContextUploadStatus::kUploadSuccessful);
++      });
++  EXPECT_CALL(*mock_controller_, CreateClientToAimRequest(testing::_))
++      .WillOnce(testing::Return(lens::ClientToAimMessage()));
++  base::RunLoop submit_loop;
++  EXPECT_CALL(*mock_ui_, PostAimMessage(testing::_))
++      .WillOnce(base::test::RunClosure(submit_loop.QuitClosure()));
++
++  handler_->SetSmartTabSharingActive(true);
++  handler_->CreateAndSendQueryMessage("compare smart tabs",
++                                      /*is_voice_search=*/false);
++  submit_loop.Run();
++
++  EXPECT_THAT(uploaded_urls, testing::ElementsAre(kSameUrl));
++
++  same_tab->GetTabFeatures()->SetTabContextualizationControllerForTesting(
++      nullptr);
++  TabListInterface::From(browser())->CloseTab(same_tab->GetHandle());
++  incognito_tab->GetTabFeatures()->SetTabContextualizationControllerForTesting(
++      nullptr);
++#if !BUILDFLAG(IS_CHROMEOS)
++  other_tab->GetTabFeatures()->SetTabContextualizationControllerForTesting(
++      nullptr);
++  CloseBrowserSynchronously(other_browser);
++#endif  // !BUILDFLAG(IS_CHROMEOS)
++  CloseBrowserSynchronously(incognito_browser);
++}
++
+ IN_PROC_BROWSER_TEST_F(ContextualTasksComposeboxHandlerSmartTabSharingTest,
+                        SubmitQueryLogsThreadWithTabsSubmitted) {
+   base::HistogramTester histogram_tester;
+diff --git a/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data_unittest.cc b/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data_unittest.cc
+index e79ec993d4a6f85fe428789884c9376325300e58..38222a65cab5484cd2b296106b79046e11dd6bbb 100644
+--- a/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data_unittest.cc
++++ b/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data_unittest.cc
+@@ -86,6 +86,8 @@
+ #include "ui/display/test/test_screen.h"
+ 
+ #if !BUILDFLAG(IS_ANDROID)
++#include "chrome/browser/contextual_tasks/contextual_tasks_context_service.h"
++#include "chrome/browser/contextual_tasks/contextual_tasks_context_service_factory.h"
+ #include "chrome/browser/contextual_tasks/contextual_tasks_utils.h"
+ #include "chrome/browser/ui/browser_window/test/mock_browser_window_interface.h"
+ #include "chrome/browser/ui/contextual_search/tab_contextualization_controller.h"
+@@ -1522,6 +1524,10 @@ TEST_F(ContextualTasksWebContentsUserDataTest,
+   testing::NiceMock<MockBrowserWindowInterface> mock_browser_window;
+   ON_CALL(mock_browser_window, GetUnownedUserDataHost())
+       .WillByDefault(testing::ReturnRef(unowned_user_data_host));
++  ON_CALL(mock_browser_window, GetProfile())
++      .WillByDefault(testing::Return(profile_.get()));
++  ON_CALL(testing::Const(mock_browser_window), GetProfile())
++      .WillByDefault(testing::Return(profile_.get()));
+   testing::NiceMock<MockActiveTaskContextProvider>
+       mock_active_task_context_provider;
+   ui::ScopedUnownedUserData<ActiveTaskContextProvider>
+@@ -1853,6 +1859,10 @@ TEST_F(
+   testing::NiceMock<MockBrowserWindowInterface> mock_browser_window;
+   ON_CALL(mock_browser_window, GetUnownedUserDataHost())
+       .WillByDefault(testing::ReturnRef(unowned_user_data_host));
++  ON_CALL(mock_browser_window, GetProfile())
++      .WillByDefault(testing::Return(profile_.get()));
++  ON_CALL(testing::Const(mock_browser_window), GetProfile())
++      .WillByDefault(testing::Return(profile_.get()));
+   testing::NiceMock<MockTabListInterface> mock_tab_list;
+   ui::ScopedUnownedUserData<TabListInterface> tab_list_registration(
+       unowned_user_data_host, mock_tab_list);
+@@ -2326,6 +2336,10 @@ TEST_F(ContextualTasksWebContentsUserDataTest,
+   testing::NiceMock<MockBrowserWindowInterface> mock_browser_window;
+   ON_CALL(mock_browser_window, GetUnownedUserDataHost())
+       .WillByDefault(testing::ReturnRef(unowned_user_data_host));
++  ON_CALL(mock_browser_window, GetProfile())
++      .WillByDefault(testing::Return(profile_.get()));
++  ON_CALL(testing::Const(mock_browser_window), GetProfile())
++      .WillByDefault(testing::Return(profile_.get()));
+   testing::NiceMock<MockTabListInterface> mock_tab_list;
+   ui::ScopedUnownedUserData<TabListInterface> tab_list_registration(
+       unowned_user_data_host, mock_tab_list);
+@@ -2441,6 +2455,10 @@ TEST_F(
+   testing::NiceMock<MockBrowserWindowInterface> mock_browser_window;
+   ON_CALL(mock_browser_window, GetUnownedUserDataHost())
+       .WillByDefault(testing::ReturnRef(unowned_user_data_host));
++  ON_CALL(mock_browser_window, GetProfile())
++      .WillByDefault(testing::Return(profile_.get()));
++  ON_CALL(testing::Const(mock_browser_window), GetProfile())
++      .WillByDefault(testing::Return(profile_.get()));
+   testing::NiceMock<MockTabListInterface> mock_tab_list;
+   ui::ScopedUnownedUserData<TabListInterface> tab_list_registration(
+       unowned_user_data_host, mock_tab_list);
+@@ -2539,6 +2557,10 @@ TEST_F(
+   testing::NiceMock<MockBrowserWindowInterface> mock_browser_window;
+   ON_CALL(mock_browser_window, GetUnownedUserDataHost())
+       .WillByDefault(testing::ReturnRef(unowned_user_data_host));
++  ON_CALL(mock_browser_window, GetProfile())
++      .WillByDefault(testing::Return(profile_.get()));
++  ON_CALL(testing::Const(mock_browser_window), GetProfile())
++      .WillByDefault(testing::Return(profile_.get()));
+   testing::NiceMock<MockTabListInterface> mock_tab_list;
+   ui::ScopedUnownedUserData<TabListInterface> tab_list_registration(
+       unowned_user_data_host, mock_tab_list);
+@@ -2601,6 +2623,10 @@ TEST_F(
+   testing::NiceMock<MockBrowserWindowInterface> mock_browser_window;
+   ON_CALL(mock_browser_window, GetUnownedUserDataHost())
+       .WillByDefault(testing::ReturnRef(unowned_user_data_host));
++  ON_CALL(mock_browser_window, GetProfile())
++      .WillByDefault(testing::Return(profile_.get()));
++  ON_CALL(testing::Const(mock_browser_window), GetProfile())
++      .WillByDefault(testing::Return(profile_.get()));
+   testing::NiceMock<MockTabListInterface> mock_tab_list;
+   ui::ScopedUnownedUserData<TabListInterface> tab_list_registration(
+       unowned_user_data_host, mock_tab_list);
+@@ -3291,6 +3317,10 @@ TEST_F(
+   testing::NiceMock<MockBrowserWindowInterface> mock_browser_window;
+   ON_CALL(mock_browser_window, GetUnownedUserDataHost())
+       .WillByDefault(testing::ReturnRef(unowned_user_data_host));
++  ON_CALL(mock_browser_window, GetProfile())
++      .WillByDefault(testing::Return(profile_.get()));
++  ON_CALL(testing::Const(mock_browser_window), GetProfile())
++      .WillByDefault(testing::Return(profile_.get()));
+   testing::NiceMock<MockTabListInterface> mock_tab_list;
+   ui::ScopedUnownedUserData<TabListInterface> tab_list_registration(
+       unowned_user_data_host, mock_tab_list);
+@@ -3470,6 +3500,209 @@ TEST_F(
+   webui::SetBrowserWindowInterface(web_contents_, nullptr);
+ }
+ 
++TEST_F(ContextualTasksWebContentsUserDataTest,
++       HandleOnSubmitQueryRequest_DelegateDropsIncognitoAndCrossProfileTabs) {
++  base::test::ScopedFeatureList feature_list;
++  feature_list.InitWithFeaturesAndParameters(
++      {{kContextualTasksForceEntryPointEligibility, {}},
++       {kContextualTasksContext,
++        {{kContextualTasksContextSmartTabSharing.name, "true"},
++         {kContextualTasksContextSmartTabSharingRearchitecture.name, "true"}}},
++       {kContextualTasksContextSmartTabSharingDefaultOnAvailability, {}}},
++      {});
++  profile_->GetPrefs()->SetBoolean(kContextualTasksShareOpenTabsEveryThread,
++                                   true);
++
++  class LocalMockContextService : public ContextualTasksContextService {
++   public:
++    explicit LocalMockContextService(Profile* p)
++        : ContextualTasksContextService(p) {}
++    MOCK_METHOD(void,
++                GetRelevantTabsForConversationThread,
++                (const TabSelectionOptions&,
++                 const ConversationThread&,
++                 const std::vector<GURL>&,
++                 base::OnceCallback<
++                     void(std::vector<base::WeakPtr<content::WebContents>>)>),
++                (override));
++  };
++
++  raw_ptr<LocalMockContextService> mock_context_service =
++      static_cast<LocalMockContextService*>(
++          ContextualTasksContextServiceFactory::GetInstance()
++              ->SetTestingFactoryAndUse(
++                  profile_.get(),
++                  base::BindRepeating([](content::BrowserContext* context)
++                                          -> std::unique_ptr<KeyedService> {
++                    return std::make_unique<
++                        testing::NiceMock<LocalMockContextService>>(
++                        Profile::FromBrowserContext(context));
++                  })));
++
++  ui::UnownedUserDataHost unowned_user_data_host;
++  testing::NiceMock<MockBrowserWindowInterface> mock_browser_window;
++  base::WeakPtrFactory<BrowserWindowInterface> window_weak_factory(
++      &mock_browser_window);
++  ON_CALL(mock_browser_window, GetUnownedUserDataHost())
++      .WillByDefault(testing::ReturnRef(unowned_user_data_host));
++  ON_CALL(mock_browser_window, GetWeakPtr())
++      .WillByDefault(testing::Return(window_weak_factory.GetWeakPtr()));
++  ON_CALL(mock_browser_window, GetProfile())
++      .WillByDefault(testing::Return(profile_.get()));
++  ON_CALL(testing::Const(mock_browser_window), GetProfile())
++      .WillByDefault(testing::Return(profile_.get()));
++  webui::SetBrowserWindowInterface(web_contents_, &mock_browser_window);
++
++  struct ScopedCandidateTab {
++    ScopedCandidateTab(Profile* owner, const GURL& url)
++        : contents(content::WebContentsTester::CreateTestWebContents(owner,
++                                                                     nullptr)),
++          ctrl(&tab,
++               base::BindLambdaForTesting(
++                   [url, this](lens::TabContextualizationController::
++                                   GetPageContextCallback cb) {
++                     auto data = std::make_unique<lens::ContextualInputData>();
++                     data->page_url = url;
++                     data->tab_session_id =
++                         sessions::SessionTabHelper::IdForTab(contents.get());
++                     data->is_page_context_eligible = true;
++                     std::move(cb).Run(std::move(data));
++                   })) {
++      sessions::SessionTabHelper::CreateForWebContents(contents.get(),
++                                                       base::NullCallback());
++      content::WebContentsTester::For(contents.get())->NavigateAndCommit(url);
++      tabs::TabLookupFromWebContents::CreateForWebContents(contents.get(),
++                                                           &tab);
++      ON_CALL(tab, GetProfile()).WillByDefault(testing::Return(owner));
++      ON_CALL(tab, GetContents())
++          .WillByDefault(testing::Return(contents.get()));
++    }
++
++    tabs::MockTabInterface tab;
++    std::unique_ptr<content::WebContents> contents;
++    StubTabContextualizationController ctrl;
++  };
++
++  const GURL kSameUrl("https://same.example.com");
++  ScopedCandidateTab same_tab(profile_.get(), kSameUrl);
++  Profile* incognito =
++      profile_->GetPrimaryOTRProfile(/*create_if_needed=*/true);
++  ScopedCandidateTab incognito_tab(incognito,
++                                   GURL("https://incognito.example.com"));
++  TestingProfile other_profile;
++  ScopedCandidateTab other_tab(&other_profile,
++                               GURL("https://other.example.com"));
++
++  testing::NiceMock<contextual_search::MockContextualSearchContextController>
++      mock_context_controller;
++  base::WeakPtrFactory<contextual_search::ContextualSearchContextController>
++      controller_weak_factory(&mock_context_controller);
++  std::vector<contextual_search::ContextualSearchContextController::
++                  ContextUploadStatusObserver*>
++      upload_observers;
++  ON_CALL(mock_context_controller, AsWeakPtr()).WillByDefault([&]() {
++    return controller_weak_factory.GetWeakPtr();
++  });
++  ON_CALL(mock_context_controller, AddObserver(testing::_))
++      .WillByDefault([&](contextual_search::ContextualSearchContextController::
++                             ContextUploadStatusObserver* observer) {
++        upload_observers.push_back(observer);
++      });
++  ON_CALL(mock_context_controller, RemoveObserver(testing::_))
++      .WillByDefault([&](contextual_search::ContextualSearchContextController::
++                             ContextUploadStatusObserver* observer) {
++        std::erase(upload_observers, observer);
++      });
++  auto session_handle = std::make_unique<testing::NiceMock<
++      contextual_search::MockContextualSearchSessionHandle>>();
++  auto* mock_handle = session_handle.get();
++  ON_CALL(*mock_handle, search_session_id())
++      .WillByDefault(testing::Return("sts_profile_gate_session"));
++  ON_CALL(*mock_handle, GetController())
++      .WillByDefault(testing::Return(&mock_context_controller));
++  const base::UnguessableToken upload_token = base::UnguessableToken::Create();
++  ON_CALL(*mock_handle, CreateContextToken())
++      .WillByDefault(testing::Return(upload_token));
++
++  std::vector<GURL> uploaded_urls;
++  EXPECT_CALL(*mock_handle,
++              StartTabContextUploadFlow(testing::_, testing::_, testing::_))
++      .WillOnce([&](const base::UnguessableToken&,
++                    std::unique_ptr<lens::ContextualInputData> input_data,
++                    std::optional<lens::ImageEncodingOptions>) {
++        ASSERT_NE(input_data, nullptr);
++        if (input_data->page_url.has_value()) {
++          uploaded_urls.push_back(*input_data->page_url);
++        }
++      });
++
++  const base::Uuid task_id = base::Uuid::GenerateRandomV4();
++  ContextualSearchWebContentsHelper::GetOrCreateForWebContents(web_contents_)
++      ->SetTaskSession(task_id, std::move(session_handle),
++                       /*input_state_model=*/nullptr);
++
++  testing::NiceMock<MockContextualTasksService> mock_tasks_service;
++  ON_CALL(mock_tasks_service,
++          GetContextForTask(task_id, testing::_, testing::_, testing::_))
++      .WillByDefault(
++          [task_id](
++              const base::Uuid&, const std::set<ContextualTaskContextSource>&,
++              std::unique_ptr<ContextDecorationParams>,
++              base::OnceCallback<void(std::unique_ptr<ContextualTaskContext>)>
++                  cb) {
++            std::move(cb).Run(std::make_unique<ContextualTaskContext>(
++                ContextualTask(task_id)));
++          });
++
++  auto* user_data =
++      ContextualTasksWebContentsUserData::GetOrCreateForWebContents(
++          web_contents_);
++  ASSERT_NE(user_data, nullptr);
++  ASSERT_NE(mock_context_service, nullptr);
++  user_data->SetTaskId(task_id);
++  user_data->SetContextualTasksServiceForTesting(&mock_tasks_service);
++  user_data->SetSmartTabSharingActive(true);
++  user_data->OnHandshakeComplete();
++
++  EXPECT_CALL(*mock_context_service,
++              GetRelevantTabsForConversationThread(testing::_, testing::_,
++                                                   testing::_, testing::_))
++      .WillOnce([&](const TabSelectionOptions&, const ConversationThread&,
++                    const std::vector<GURL>&,
++                    base::OnceCallback<void(
++                        std::vector<base::WeakPtr<content::WebContents>>)> cb) {
++        std::move(cb).Run({same_tab.contents->GetWeakPtr(),
++                           incognito_tab.contents->GetWeakPtr(),
++                           other_tab.contents->GetWeakPtr()});
++      });
++
++  content::WebContentsTester::For(web_contents_)
++      ->TestDidReceiveMouseDownEvent();
++  user_data->HandleOnSubmitQueryRequest("compare tabs");
++
++  EXPECT_EQ(same_tab.ctrl.get_page_context_calls(), 1);
++  EXPECT_EQ(incognito_tab.ctrl.get_page_context_calls(), 0);
++  EXPECT_EQ(other_tab.ctrl.get_page_context_calls(), 0);
++  EXPECT_THAT(uploaded_urls, testing::ElementsAre(kSameUrl));
++
++  ASSERT_FALSE(upload_observers.empty());
++  for (auto* observer : std::exchange(upload_observers, {})) {
++    observer->OnControllerDestroyed();
++  }
++  {
++    base::RunLoop flush_loop;
++    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, flush_loop.QuitClosure());
++    flush_loop.Run();
++  }
++
++  mock_context_service = nullptr;
++  user_data->SetContextualTasksServiceForTesting(nullptr);
++  ON_CALL(*mock_handle, GetController())
++      .WillByDefault(testing::Return(nullptr));
++  webui::SetBrowserWindowInterface(web_contents_, nullptr);
++}
++
+ TEST_F(ContextualTasksWebContentsUserDataTest,
+        CaptureAndUploadTabContext_NullPageContextUnblocksSubmit) {
+   content::WebContents* tab_contents =
+@@ -3576,6 +3809,10 @@ TEST_F(ContextualTasksWebContentsUserDataTest,
+   testing::NiceMock<MockBrowserWindowInterface> mock_browser_window;
+   ON_CALL(mock_browser_window, GetUnownedUserDataHost())
+       .WillByDefault(testing::ReturnRef(unowned_user_data_host));
++  ON_CALL(mock_browser_window, GetProfile())
++      .WillByDefault(testing::Return(profile_.get()));
++  ON_CALL(testing::Const(mock_browser_window), GetProfile())
++      .WillByDefault(testing::Return(profile_.get()));
+   testing::NiceMock<MockContextualTasksPanelController> mock_panel_controller(
+       &mock_browser_window);
+   ON_CALL(mock_panel_controller, IsPanelOpenForContextualTask())
+diff --git a/chrome/browser/ui/contextual_search/BUILD.gn b/chrome/browser/ui/contextual_search/BUILD.gn
+index 0114733e9a55821c792fc0bf058f32944c1ee809..ae586dee4b11cc28dca1af906b792a34f04a9e3b 100644
+--- a/chrome/browser/ui/contextual_search/BUILD.gn
++++ b/chrome/browser/ui/contextual_search/BUILD.gn
+@@ -64,37 +64,51 @@ source_set("contextual_search") {
+   }
+ }
+ 
+-if (!is_android) {
+-  source_set("unit_tests") {
+-    testonly = true
+-    sources = [
+-      "desktop_query_contextualizer_delegate_unittest.cc",
++source_set("unit_tests") {
++  testonly = true
++  sources = [ "desktop_query_contextualizer_delegate_unittest.cc" ]
++  deps = [
++    ":contextual_search",
++    "//base",
++    "//base/test:test_support",
++    "//build:buildflag_header_h",
++    "//chrome/browser/contextual_search",
++    "//chrome/browser/contextual_tasks",
++    "//chrome/browser/contextual_tasks:test_support",
++    "//chrome/browser/contextual_tasks:ui",
++    "//chrome/browser/profiles:profile",
++    "//chrome/browser/tab_list",
++    "//chrome/browser/tab_list:test_support",
++    "//chrome/browser/ui:test_support",
++    "//chrome/browser/ui/browser_window",
++    "//chrome/test:test_support",
++    "//chrome/test/base:chrome_render_view_host_test_harness",
++    "//components/contextual_tasks/public:query_contextualizer",
++    "//components/lens",
++    "//components/sessions",
++    "//components/tabs:public",
++    "//components/tabs:test_support",
++    "//content/public/browser",
++    "//content/test:test_support",
++    "//testing/gmock",
++    "//testing/gtest",
++    "//ui/base/unowned_user_data",
++    "//url",
++  ]
++
++  if (!is_android) {
++    sources += [
+       "searchbox_context_data_unittest.cc",
+       "tab_contextualization_controller_unittest.cc",
+     ]
+-    deps = [
+-      ":contextual_search",
+-      "//base",
+-      "//base/test:test_support",
+-      "//chrome/browser/contextual_search",
+-      "//chrome/browser/contextual_tasks",
+-      "//chrome/browser/contextual_tasks:test_support",
+-      "//chrome/browser/contextual_tasks:ui",
+-      "//chrome/browser/tab_list:test_support",
+-      "//chrome/browser/ui:test_support",
++    deps += [
++      "//chrome/browser/contextual_tasks:ui_impl",
+       "//chrome/browser/ui/actions",
+-      "//chrome/test:test_support",
++      "//chrome/browser/ui/actions:actions_headers",
+       "//chrome/test:test_support_unit",
+-      "//chrome/test/base:chrome_render_view_host_test_harness",
+-      "//components/lens",
+       "//components/omnibox/browser:mojo_bindings",
+-      "//components/tabs:public",
+-      "//components/tabs:test_support",
+-      "//content/test:test_support",
+-      "//testing/gmock",
+-      "//testing/gtest",
+       "//third_party/omnibox_proto",
+-      "//url",
++      "//ui/actions:actions_headers",
+     ]
+   }
+ }
+diff --git a/chrome/browser/ui/contextual_search/desktop_query_contextualizer_delegate.cc b/chrome/browser/ui/contextual_search/desktop_query_contextualizer_delegate.cc
+index 6d04b2fc3ce519d7934d2701d66bdb38998ef4a6..5d1c4b77b0d2a8f65b3afcfc991969fec0a238c8 100644
+--- a/chrome/browser/ui/contextual_search/desktop_query_contextualizer_delegate.cc
++++ b/chrome/browser/ui/contextual_search/desktop_query_contextualizer_delegate.cc
+@@ -10,6 +10,7 @@
+ #include "build/build_config.h"
+ #include "chrome/browser/contextual_tasks/contextual_tasks_context_service.h"
+ #include "chrome/browser/contextual_tasks/contextual_tasks_panel_controller.h"
++#include "chrome/browser/contextual_tasks/contextual_tasks_utils.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/contextual_search/tab_contextualization_controller.h"
+ #include "components/contextual_search/contextual_search_session_handle.h"
+@@ -98,7 +99,8 @@ void DesktopQueryContextualizerDelegate::GetRelevantTabsForQuery(
+         callback) {
+   BrowserWindowInterface* browser_window_interface =
+       get_browser_window_interface_callback_.Run();
+-  if (!service_ || !browser_window_interface) {
++  if (!profile_ || !service_ || !browser_window_interface ||
++      browser_window_interface->GetProfile() != profile_) {
+     std::move(callback).Run({});
+     return;
+   }
+@@ -123,28 +125,35 @@ void DesktopQueryContextualizerDelegate::GetRelevantTabsForQuery(
+   service_->GetRelevantTabsForConversationThread(
+       tab_selection_options, conversation_thread, attached_context_urls,
+       base::BindOnce(
+-          [](base::WeakPtr<BrowserWindowInterface> browser_window_interface,
++          [](base::WeakPtr<DesktopQueryContextualizerDelegate> self,
++             base::WeakPtr<BrowserWindowInterface> browser_window_interface,
+              base::OnceCallback<void(std::vector<QueryContextualizer::TabId>)>
+                  cb,
+              std::vector<base::WeakPtr<content::WebContents>> relevant_tabs) {
++            if (!self) {
++              std::move(cb).Run({});
++              return;
++            }
+             std::vector<QueryContextualizer::TabId> tab_ids;
+             for (const auto& weak_wc : relevant_tabs) {
+-              if (weak_wc) {
+-                tabs::TabInterface* tab =
+-                    tabs::TabInterface::MaybeGetFromContents(weak_wc.get());
+-                if (tab) {
+-                  tab_ids.push_back(tab->GetHandle().raw_value());
+-                }
++              if (!weak_wc) {
++                continue;
++              }
++              tabs::TabInterface* tab =
++                  tabs::TabInterface::MaybeGetFromContents(weak_wc.get());
++              if (tab && tab->GetProfile() == self->profile_) {
++                tab_ids.push_back(tab->GetHandle().raw_value());
+               }
+             }
+ #if !BUILDFLAG(IS_ANDROID)
+-            if (browser_window_interface) {
++            if (browser_window_interface &&
++                browser_window_interface->GetProfile() == self->profile_) {
+               auto* controller = ContextualTasksPanelController::From(
+                   browser_window_interface.get());
+               if (controller && controller->IsPanelOpenForContextualTask()) {
+                 tabs::TabInterface* active_tab =
+                     browser_window_interface->GetActiveTabInterface();
+-                if (active_tab) {
++                if (active_tab && active_tab->GetProfile() == self->profile_) {
+                   QueryContextualizer::TabId active_tab_id =
+                       active_tab->GetHandle().raw_value();
+                   if (!std::ranges::contains(tab_ids, active_tab_id)) {
+@@ -156,6 +165,7 @@ void DesktopQueryContextualizerDelegate::GetRelevantTabsForQuery(
+ #endif  // !BUILDFLAG(IS_ANDROID)
+             std::move(cb).Run(std::move(tab_ids));
+           },
++          weak_ptr_factory_.GetWeakPtr(),
+           browser_window_interface->GetWeakPtr(), std::move(callback)));
+ }
+ 
+@@ -163,8 +173,7 @@ tabs::TabInterface* DesktopQueryContextualizerDelegate::GetTab(
+     QueryContextualizer::TabId id) {
+   // Tab handles are global across profiles, so only return tabs from the
+   // profile this delegate serves.
+-  tabs::TabInterface* tab = tabs::TabHandle(id).Get();
+-  return tab && profile_ && tab->GetProfile() == profile_ ? tab : nullptr;
++  return GetTabForProfile(id, profile_);
+ }
+ 
+ }  // namespace contextual_tasks
+diff --git a/chrome/browser/ui/contextual_search/desktop_query_contextualizer_delegate.h b/chrome/browser/ui/contextual_search/desktop_query_contextualizer_delegate.h
+index 62eb3292a3020a49b47704a4d1cb46ee3833ce7d..a2b8d73e5eff875191b0e8ad173fdf5e8a6fd4de 100644
+--- a/chrome/browser/ui/contextual_search/desktop_query_contextualizer_delegate.h
++++ b/chrome/browser/ui/contextual_search/desktop_query_contextualizer_delegate.h
+@@ -25,9 +25,9 @@ namespace contextual_tasks {
+ 
+ class ContextualTasksContextService;
+ 
+-// A shared implementation of QueryContextualizer::Delegate.
+-// It uses tabs::TabHandle to interact with tabs and delegates page context
+-// fetching to TabContextualizationController.
++// A shared single-Profile implementation of QueryContextualizer::Delegate.
++// Resolves tabs via tabs::TabHandle gated to its owning Profile and delegates
++// page context fetching to TabContextualizationController.
+ class DesktopQueryContextualizerDelegate
+     : public QueryContextualizer::Delegate {
+  public:
+@@ -76,6 +76,9 @@ class DesktopQueryContextualizerDelegate
+   GetViewportEncodingOptionsCallback get_viewport_options_callback_;
+   raw_ptr<ContextualTasksContextService> service_;
+   GetBrowserWindowInterfaceCallback get_browser_window_interface_callback_;
++
++  base::WeakPtrFactory<DesktopQueryContextualizerDelegate> weak_ptr_factory_{
++      this};
+ };
+ 
+ }  // namespace contextual_tasks
+diff --git a/chrome/browser/ui/contextual_search/desktop_query_contextualizer_delegate_unittest.cc b/chrome/browser/ui/contextual_search/desktop_query_contextualizer_delegate_unittest.cc
+index 65ca45de1a657aad3f51268909fd7580696e8e6c..a0b00d8f990e2149b41cee0d117d0494fd7eb433 100644
+--- a/chrome/browser/ui/contextual_search/desktop_query_contextualizer_delegate_unittest.cc
++++ b/chrome/browser/ui/contextual_search/desktop_query_contextualizer_delegate_unittest.cc
+@@ -5,41 +5,55 @@
+ #include "chrome/browser/ui/contextual_search/desktop_query_contextualizer_delegate.h"
+ 
+ #include <memory>
++#include <optional>
+ #include <vector>
+ 
+ #include "base/functional/callback.h"
+ #include "base/memory/weak_ptr.h"
+ #include "base/test/bind.h"
++#include "build/build_config.h"
+ #include "chrome/browser/contextual_search/contextual_search_service_factory.h"
+-#include "chrome/browser/contextual_tasks/active_task_context_provider.h"
+ #include "chrome/browser/contextual_tasks/contextual_tasks_context_service.h"
+ #include "chrome/browser/contextual_tasks/contextual_tasks_service_factory.h"
+-#include "chrome/browser/contextual_tasks/contextual_tasks_side_panel_coordinator.h"
+ #include "chrome/browser/contextual_tasks/contextual_tasks_ui_service_factory.h"
+-#include "chrome/browser/contextual_tasks/mock_contextual_tasks_panel_host.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/tab_list/mock_tab_list_interface.h"
+ #include "chrome/browser/tab_list/tab_list_interface.h"
+-#include "chrome/browser/ui/actions/chrome_actions.h"
+-#include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window/test/mock_browser_window_interface.h"
++#include "chrome/browser/ui/contextual_search/tab_contextualization_controller.h"
+ #include "chrome/test/base/chrome_render_view_host_test_harness.h"
+ #include "chrome/test/base/testing_profile.h"
++#include "components/lens/contextual_input.h"
++#include "components/sessions/content/session_tab_helper.h"
++#include "components/sessions/core/session_id.h"
+ #include "components/tabs/public/mock_tab_interface.h"
++#include "components/tabs/public/tab_interface.h"
++#include "content/public/browser/web_contents.h"
+ #include "content/public/test/browser_task_environment.h"
+ #include "content/public/test/web_contents_tester.h"
+ #include "testing/gmock/include/gmock/gmock.h"
+ #include "testing/gtest/include/gtest/gtest.h"
+-#include "ui/actions/action_id.h"
+-#include "ui/actions/actions.h"
+ #include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
++#include "url/gurl.h"
++
++#if !BUILDFLAG(IS_ANDROID)
++#include "chrome/browser/contextual_tasks/active_task_context_provider.h"
++#include "chrome/browser/contextual_tasks/contextual_tasks_side_panel_coordinator.h"
++#include "chrome/browser/contextual_tasks/mock_contextual_tasks_panel_host.h"
++#include "chrome/browser/ui/actions/chrome_actions.h"  // nogncheck
++#include "chrome/browser/ui/browser_window/public/browser_window_features.h"
++#include "ui/actions/action_id.h"  // nogncheck
++#include "ui/actions/actions.h"    // nogncheck
++#endif                             // !BUILDFLAG(IS_ANDROID)
+ 
+ namespace contextual_tasks {
+ namespace {
+ 
+ using ::testing::_;
+ using ::testing::Const;
++using ::testing::ElementsAre;
++using ::testing::IsEmpty;
+ using ::testing::NiceMock;
+ using ::testing::Return;
+ using ::testing::ReturnRef;
+@@ -59,6 +73,7 @@ class MockContextualTasksContextService
+               (override));
+ };
+ 
++#if !BUILDFLAG(IS_ANDROID)
+ class MockActiveTaskContextProvider : public ActiveTaskContextProvider {
+  public:
+   MOCK_METHOD(void, AddObserver, (Observer* observer), (override));
+@@ -78,6 +93,68 @@ class MockActiveTaskContextProvider : public ActiveTaskContextProvider {
+               (override));
+   MOCK_METHOD(void, ClearAllLocalTabUnderlines, (), (override));
+ };
++#endif  // !BUILDFLAG(IS_ANDROID)
++
++class StubTabContextualizationController
++    : public lens::TabContextualizationController {
++ public:
++  StubTabContextualizationController(tabs::TabInterface* tab, GURL page_url)
++      : lens::TabContextualizationController(tab),
++        page_url_(std::move(page_url)) {}
++
++  void GetPageContext(GetPageContextCallback callback) override {
++    ++calls_;
++    auto data = std::make_unique<lens::ContextualInputData>();
++    data->page_url = page_url_;
++    std::move(callback).Run(std::move(data));
++  }
++
++  int calls() const { return calls_; }
++
++ private:
++  GURL page_url_;
++  int calls_ = 0;
++};
++
++void AttachSessionTabHelper(content::WebContents* contents) {
++  sessions::SessionTabHelper::CreateForWebContents(
++      contents,
++      base::BindRepeating(
++          [](content::WebContents*) -> sessions::SessionTabHelperDelegate* {
++            return nullptr;
++          }));
++}
++
++// Bundles a test WebContents, MockTabInterface, SessionTabHelper, and optional
++// StubTabContextualizationController in safe destruction order.
++struct ScopedTestTab {
++  ScopedTestTab(Profile* owner_profile,
++                const GURL& url,
++                bool attach_controller = true,
++                std::optional<Profile*> reported_profile = std::nullopt)
++      : contents(
++            content::WebContentsTester::CreateTestWebContents(owner_profile,
++                                                              nullptr)) {
++    AttachSessionTabHelper(contents.get());
++    content::WebContentsTester::For(contents.get())->NavigateAndCommit(url);
++    Profile* tab_profile = reported_profile.value_or(owner_profile);
++    ON_CALL(tab, GetProfile()).WillByDefault(Return(tab_profile));
++    ON_CALL(tab, GetContents()).WillByDefault(Return(contents.get()));
++    if (attach_controller) {
++      ctrl.emplace(&tab, url);
++    }
++  }
++
++  void RegisterContentsLookup() {
++    tabs::TabLookupFromWebContents::CreateForWebContents(contents.get(), &tab);
++  }
++
++  int32_t id() const { return tab.GetHandle().raw_value(); }
++
++  tabs::MockTabInterface tab;
++  std::unique_ptr<content::WebContents> contents;
++  std::optional<StubTabContextualizationController> ctrl;
++};
+ 
+ class DesktopQueryContextualizerDelegateTest
+     : public ChromeRenderViewHostTestHarness {
+@@ -91,22 +168,22 @@ class DesktopQueryContextualizerDelegateTest
+ 
+     ContextualSearchServiceFactory::GetInstance()->SetTestingFactory(
+         profile(),
+-        base::BindRepeating([](content::BrowserContext* context)
+-                                -> std::unique_ptr<KeyedService> {
+-          return nullptr;
+-        }));
++        base::BindRepeating(
++            [](content::BrowserContext*) -> std::unique_ptr<KeyedService> {
++              return nullptr;
++            }));
+     ContextualTasksServiceFactory::GetInstance()->SetTestingFactory(
+         profile(),
+-        base::BindRepeating([](content::BrowserContext* context)
+-                                -> std::unique_ptr<KeyedService> {
+-          return nullptr;
+-        }));
++        base::BindRepeating(
++            [](content::BrowserContext*) -> std::unique_ptr<KeyedService> {
++              return nullptr;
++            }));
+     ContextualTasksUiServiceFactory::GetInstance()->SetTestingFactory(
+         profile(),
+-        base::BindRepeating([](content::BrowserContext* context)
+-                                -> std::unique_ptr<KeyedService> {
+-          return nullptr;
+-        }));
++        base::BindRepeating(
++            [](content::BrowserContext*) -> std::unique_ptr<KeyedService> {
++              return nullptr;
++            }));
+ 
+     browser_window_ = std::make_unique<NiceMock<MockBrowserWindowInterface>>();
+     browser_window_weak_ptr_factory_ =
+@@ -128,12 +205,14 @@ class DesktopQueryContextualizerDelegateTest
+     tab_list_registration_ =
+         std::make_unique<ui::ScopedUnownedUserData<TabListInterface>>(
+             unowned_user_data_host_, *tab_list_);
+-    ON_CALL(*tab_list_, GetActiveTab()).WillByDefault(Return(&mock_active_tab_));
++    ON_CALL(*tab_list_, GetActiveTab())
++        .WillByDefault(Return(&mock_active_tab_));
+ 
+     mock_service_ =
+         std::make_unique<NiceMock<MockContextualTasksContextService>>(
+             profile());
+ 
++#if !BUILDFLAG(IS_ANDROID)
+     std::unique_ptr<ContextualTasksPanelHost> mock_panel_host =
+         std::make_unique<NiceMock<MockContextualTasksPanelHost>>();
+     mock_panel_host_ =
+@@ -145,6 +224,14 @@ class DesktopQueryContextualizerDelegateTest
+         browser_window_.get(), std::move(mock_panel_host),
+         &mock_active_task_context_provider_, nullptr);
+ 
++    ON_CALL(*browser_window_, GetFeatures())
++        .WillByDefault(ReturnRef(browser_window_features_));
++    ON_CALL(Const(*browser_window_), GetFeatures())
++        .WillByDefault(ReturnRef(browser_window_features_));
++    ON_CALL(*browser_window_, GetActiveTabInterface())
++        .WillByDefault(Return(&mock_active_tab_));
++#endif  // !BUILDFLAG(IS_ANDROID)
++
+     web_contents_active_ = CreateTestWebContents();
+     web_contents_other_ = CreateTestWebContents();
+ 
+@@ -155,44 +242,21 @@ class DesktopQueryContextualizerDelegateTest
+ 
+     ON_CALL(mock_active_tab_, GetContents())
+         .WillByDefault(Return(web_contents_active_.get()));
+-    ON_CALL(mock_active_tab_, GetUnownedUserDataHost())
+-        .WillByDefault(ReturnRef(active_tab_user_data_host_));
+-    ON_CALL(Const(mock_active_tab_), GetUnownedUserDataHost())
+-        .WillByDefault(ReturnRef(active_tab_user_data_host_));
++    ON_CALL(mock_active_tab_, GetProfile()).WillByDefault(Return(profile()));
+ 
+     ON_CALL(mock_other_tab_, GetContents())
+         .WillByDefault(Return(web_contents_other_.get()));
+-    ON_CALL(mock_other_tab_, GetUnownedUserDataHost())
+-        .WillByDefault(ReturnRef(other_tab_user_data_host_));
+-    ON_CALL(Const(mock_other_tab_), GetUnownedUserDataHost())
+-        .WillByDefault(ReturnRef(other_tab_user_data_host_));
++    ON_CALL(mock_other_tab_, GetProfile()).WillByDefault(Return(profile()));
+ 
+-    ON_CALL(*browser_window_, GetFeatures())
+-        .WillByDefault(ReturnRef(browser_window_features_));
+-    ON_CALL(Const(*browser_window_), GetFeatures())
+-        .WillByDefault(ReturnRef(browser_window_features_));
+-    ON_CALL(*browser_window_, GetActiveTabInterface())
+-        .WillByDefault(Return(&mock_active_tab_));
+-
+-    delegate_ = std::make_unique<DesktopQueryContextualizerDelegate>(
+-        profile(),
+-        base::BindRepeating(
+-            []() -> contextual_search::ContextualSearchSessionHandle* {
+-              return nullptr;
+-            }),
+-        base::BindRepeating([]() -> std::optional<lens::ImageEncodingOptions> {
+-          return std::nullopt;
+-        }),
+-        mock_service_.get(),
+-        base::BindRepeating(
+-            &DesktopQueryContextualizerDelegateTest::browser_window,
+-            base::Unretained(this)));
++    delegate_ = MakeDelegate(mock_service_.get(), profile());
+   }
+ 
+   void TearDown() override {
+     delegate_.reset();
++#if !BUILDFLAG(IS_ANDROID)
+     mock_panel_host_ = nullptr;
+     coordinator_.reset();
++#endif  // !BUILDFLAG(IS_ANDROID)
+     tab_list_registration_.reset();
+     tab_list_.reset();
+     web_contents_active_.reset();
+@@ -206,6 +270,30 @@ class DesktopQueryContextualizerDelegateTest
+     ChromeRenderViewHostTestHarness::TearDown();
+   }
+ 
++  std::unique_ptr<DesktopQueryContextualizerDelegate> MakeDelegate(
++      ContextualTasksContextService* service,
++      Profile* delegate_profile,
++      std::optional<BrowserWindowInterface*> window_override = std::nullopt) {
++    auto get_window =
++        window_override.has_value()
++            ? base::BindRepeating(
++                  [](BrowserWindowInterface* win) { return win; },
++                  *window_override)
++            : base::BindRepeating(
++                  &DesktopQueryContextualizerDelegateTest::browser_window,
++                  base::Unretained(this));
++    return std::make_unique<DesktopQueryContextualizerDelegate>(
++        delegate_profile,
++        base::BindRepeating(
++            []() -> contextual_search::ContextualSearchSessionHandle* {
++              return nullptr;
++            }),
++        base::BindRepeating([]() -> std::optional<lens::ImageEncodingOptions> {
++          return std::nullopt;
++        }),
++        service, std::move(get_window));
++  }
++
+   BrowserWindowInterface* browser_window() { return browser_window_.get(); }
+ 
+  protected:
+@@ -213,19 +301,19 @@ class DesktopQueryContextualizerDelegateTest
+   std::unique_ptr<NiceMock<MockBrowserWindowInterface>> browser_window_;
+   std::unique_ptr<base::WeakPtrFactory<BrowserWindowInterface>>
+       browser_window_weak_ptr_factory_;
+-  BrowserWindowFeatures browser_window_features_;
+   std::unique_ptr<NiceMock<MockTabListInterface>> tab_list_;
+   std::unique_ptr<ui::ScopedUnownedUserData<TabListInterface>>
+       tab_list_registration_;
+-  NiceMock<MockActiveTaskContextProvider> mock_active_task_context_provider_;
+   std::unique_ptr<MockContextualTasksContextService> mock_service_;
+-  raw_ptr<MockContextualTasksPanelHost> mock_panel_host_;
++#if !BUILDFLAG(IS_ANDROID)
++  BrowserWindowFeatures browser_window_features_;
++  NiceMock<MockActiveTaskContextProvider> mock_active_task_context_provider_;
++  raw_ptr<MockContextualTasksPanelHost> mock_panel_host_ = nullptr;
+   std::unique_ptr<ContextualTasksSidePanelCoordinator> coordinator_;
++#endif  // !BUILDFLAG(IS_ANDROID)
+ 
+   tabs::MockTabInterface mock_active_tab_;
+   tabs::MockTabInterface mock_other_tab_;
+-  ui::UnownedUserDataHost active_tab_user_data_host_;
+-  ui::UnownedUserDataHost other_tab_user_data_host_;
+   std::unique_ptr<content::WebContents> web_contents_active_;
+   std::unique_ptr<content::WebContents> web_contents_other_;
+ 
+@@ -234,15 +322,15 @@ class DesktopQueryContextualizerDelegateTest
+ 
+ TEST_F(DesktopQueryContextualizerDelegateTest,
+        GetRelevantTabs_PanelClosed_ReturnsOnlyServiceTabs) {
++#if !BUILDFLAG(IS_ANDROID)
+   ON_CALL(*mock_panel_host_, IsPanelOpenForContextualTask())
+       .WillByDefault(Return(false));
++#endif  // !BUILDFLAG(IS_ANDROID)
+ 
+-  EXPECT_CALL(*mock_service_,
+-              GetRelevantTabsForConversationThread(_, _, _, _))
++  EXPECT_CALL(*mock_service_, GetRelevantTabsForConversationThread(_, _, _, _))
+       .WillOnce(
+-          [this](const TabSelectionOptions& options,
+-                 const ConversationThread& conversation_thread,
+-                 const std::vector<GURL>& explicit_urls,
++          [this](const TabSelectionOptions&, const ConversationThread&,
++                 const std::vector<GURL>&,
+                  base::OnceCallback<void(
+                      std::vector<base::WeakPtr<content::WebContents>>)> cb) {
+             std::move(cb).Run({web_contents_other_->GetWeakPtr()});
+@@ -253,24 +341,23 @@ TEST_F(DesktopQueryContextualizerDelegateTest,
+       "test query", {},
+       base::BindLambdaForTesting(
+           [&](std::vector<QueryContextualizer::TabId> tab_ids) {
+-            returned_tabs = tab_ids;
++            returned_tabs = std::move(tab_ids);
+           }));
+ 
+-  EXPECT_EQ(returned_tabs.size(), 1u);
+-  EXPECT_EQ(returned_tabs[0], mock_other_tab_.GetHandle().raw_value());
++  EXPECT_THAT(returned_tabs,
++              ElementsAre(mock_other_tab_.GetHandle().raw_value()));
+ }
+ 
++#if !BUILDFLAG(IS_ANDROID)
+ TEST_F(DesktopQueryContextualizerDelegateTest,
+        GetRelevantTabs_PanelOpen_ActiveTabMissing_AppendsActiveTab) {
+   ON_CALL(*mock_panel_host_, IsPanelOpenForContextualTask())
+       .WillByDefault(Return(true));
+ 
+-  EXPECT_CALL(*mock_service_,
+-              GetRelevantTabsForConversationThread(_, _, _, _))
++  EXPECT_CALL(*mock_service_, GetRelevantTabsForConversationThread(_, _, _, _))
+       .WillOnce(
+-          [this](const TabSelectionOptions& options,
+-                 const ConversationThread& conversation_thread,
+-                 const std::vector<GURL>& explicit_urls,
++          [this](const TabSelectionOptions&, const ConversationThread&,
++                 const std::vector<GURL>&,
+                  base::OnceCallback<void(
+                      std::vector<base::WeakPtr<content::WebContents>>)> cb) {
+             std::move(cb).Run({web_contents_other_->GetWeakPtr()});
+@@ -281,12 +368,12 @@ TEST_F(DesktopQueryContextualizerDelegateTest,
+       "test query", {},
+       base::BindLambdaForTesting(
+           [&](std::vector<QueryContextualizer::TabId> tab_ids) {
+-            returned_tabs = tab_ids;
++            returned_tabs = std::move(tab_ids);
+           }));
+ 
+-  EXPECT_EQ(returned_tabs.size(), 2u);
+-  EXPECT_EQ(returned_tabs[0], mock_other_tab_.GetHandle().raw_value());
+-  EXPECT_EQ(returned_tabs[1], mock_active_tab_.GetHandle().raw_value());
++  EXPECT_THAT(returned_tabs,
++              ElementsAre(mock_other_tab_.GetHandle().raw_value(),
++                          mock_active_tab_.GetHandle().raw_value()));
+ }
+ 
+ TEST_F(DesktopQueryContextualizerDelegateTest,
+@@ -294,12 +381,10 @@ TEST_F(DesktopQueryContextualizerDelegateTest,
+   ON_CALL(*mock_panel_host_, IsPanelOpenForContextualTask())
+       .WillByDefault(Return(true));
+ 
+-  EXPECT_CALL(*mock_service_,
+-              GetRelevantTabsForConversationThread(_, _, _, _))
++  EXPECT_CALL(*mock_service_, GetRelevantTabsForConversationThread(_, _, _, _))
+       .WillOnce(
+-          [this](const TabSelectionOptions& options,
+-                 const ConversationThread& conversation_thread,
+-                 const std::vector<GURL>& explicit_urls,
++          [this](const TabSelectionOptions&, const ConversationThread&,
++                 const std::vector<GURL>&,
+                  base::OnceCallback<void(
+                      std::vector<base::WeakPtr<content::WebContents>>)> cb) {
+             std::move(cb).Run({web_contents_active_->GetWeakPtr()});
+@@ -310,11 +395,297 @@ TEST_F(DesktopQueryContextualizerDelegateTest,
+       "test query", {},
+       base::BindLambdaForTesting(
+           [&](std::vector<QueryContextualizer::TabId> tab_ids) {
+-            returned_tabs = tab_ids;
++            returned_tabs = std::move(tab_ids);
+           }));
+ 
+-  EXPECT_EQ(returned_tabs.size(), 1u);
+-  EXPECT_EQ(returned_tabs[0], mock_active_tab_.GetHandle().raw_value());
++  EXPECT_THAT(returned_tabs,
++              ElementsAre(mock_active_tab_.GetHandle().raw_value()));
++}
++#endif  // !BUILDFLAG(IS_ANDROID)
++
++TEST_F(DesktopQueryContextualizerDelegateTest,
++       GetRelevantTabs_FiltersForeignTabsAndHandlesNullServiceOrWindow) {
++  Profile* incognito_profile =
++      profile()->GetPrimaryOTRProfile(/*create_if_needed=*/true);
++  TestingProfile other_profile;
++
++  ScopedTestTab incognito_tab(incognito_profile,
++                              GURL("https://incognito.example.com"));
++  incognito_tab.RegisterContentsLookup();
++  ScopedTestTab other_tab(&other_profile, GURL("https://other.example.com"));
++  other_tab.RegisterContentsLookup();
++  ScopedTestTab null_profile_tab(profile(),
++                                 GURL("https://null-profile.example.com"),
++                                 /*attach_controller=*/false,
++                                 /*reported_profile=*/nullptr);
++  null_profile_tab.RegisterContentsLookup();
++
++  std::unique_ptr<content::WebContents> untabbed_contents =
++      CreateTestWebContents();
++  std::unique_ptr<content::WebContents> destroyed_contents =
++      CreateTestWebContents();
++  base::WeakPtr<content::WebContents> dead_weak =
++      destroyed_contents->GetWeakPtr();
++  destroyed_contents.reset();
++
++#if !BUILDFLAG(IS_ANDROID)
++  // Even with the panel open, a foreign active tab must not be appended.
++  ON_CALL(*mock_panel_host_, IsPanelOpenForContextualTask())
++      .WillByDefault(Return(true));
++  ON_CALL(*browser_window_, GetActiveTabInterface())
++      .WillByDefault(Return(&incognito_tab.tab));
++#endif  // !BUILDFLAG(IS_ANDROID)
++
++  EXPECT_CALL(*mock_service_, GetRelevantTabsForConversationThread(_, _, _, _))
++      .WillOnce([&](const TabSelectionOptions&, const ConversationThread&,
++                    const std::vector<GURL>&,
++                    base::OnceCallback<void(
++                        std::vector<base::WeakPtr<content::WebContents>>)> cb) {
++        std::move(cb).Run({web_contents_other_->GetWeakPtr(),
++                           incognito_tab.contents->GetWeakPtr(),
++                           other_tab.contents->GetWeakPtr(),
++                           null_profile_tab.contents->GetWeakPtr(),
++                           untabbed_contents->GetWeakPtr(), dead_weak});
++      });
++
++  std::vector<QueryContextualizer::TabId> returned_tabs;
++  delegate_->GetRelevantTabsForQuery(
++      "test query", {},
++      base::BindLambdaForTesting(
++          [&](std::vector<QueryContextualizer::TabId> tab_ids) {
++            returned_tabs = std::move(tab_ids);
++          }));
++  EXPECT_THAT(returned_tabs,
++              ElementsAre(mock_other_tab_.GetHandle().raw_value()));
++
++  // Null service, null window, null delegate profile, or mismatched window
++  // profile must fail closed synchronously without invoking `mock_service_`.
++  EXPECT_CALL(*mock_service_, GetRelevantTabsForConversationThread(_, _, _, _))
++      .Times(0);
++
++  auto expect_empty = [](DesktopQueryContextualizerDelegate& d) {
++    bool called = false;
++    std::vector<QueryContextualizer::TabId> tabs = {123};
++    d.GetRelevantTabsForQuery(
++        "q", {},
++        base::BindLambdaForTesting(
++            [&](std::vector<QueryContextualizer::TabId> tab_ids) {
++              called = true;
++              tabs = std::move(tab_ids);
++            }));
++    EXPECT_TRUE(called);
++    EXPECT_THAT(tabs, IsEmpty());
++  };
++
++  auto null_service_delegate = MakeDelegate(/*service=*/nullptr, profile());
++  expect_empty(*null_service_delegate);
++
++  auto null_window_delegate =
++      MakeDelegate(mock_service_.get(), profile(), /*window_override=*/nullptr);
++  expect_empty(*null_window_delegate);
++
++  auto null_profile_delegate =
++      MakeDelegate(mock_service_.get(), /*delegate_profile=*/nullptr);
++  expect_empty(*null_profile_delegate);
++
++  // `browser_window_` belongs to `profile()`, so an OTR delegate rejects it.
++  auto mismatched_window_delegate =
++      MakeDelegate(mock_service_.get(), incognito_profile);
++  expect_empty(*mismatched_window_delegate);
++
++  // Destroying the delegate while an async tab-selection callback is in flight
++  // resolves cleanly to `{}` via WeakPtr invalidation.
++  base::OnceCallback<void(std::vector<base::WeakPtr<content::WebContents>>)>
++      in_flight_cb;
++  EXPECT_CALL(*mock_service_, GetRelevantTabsForConversationThread(_, _, _, _))
++      .WillOnce([&](const TabSelectionOptions&, const ConversationThread&,
++                    const std::vector<GURL>&,
++                    base::OnceCallback<void(
++                        std::vector<base::WeakPtr<content::WebContents>>)> cb) {
++        in_flight_cb = std::move(cb);
++      });
++  auto ephemeral_delegate = MakeDelegate(mock_service_.get(), profile());
++  bool late_called = false;
++  std::vector<QueryContextualizer::TabId> late_tabs = {456};
++  ephemeral_delegate->GetRelevantTabsForQuery(
++      "q", {},
++      base::BindLambdaForTesting(
++          [&](std::vector<QueryContextualizer::TabId> tab_ids) {
++            late_called = true;
++            late_tabs = std::move(tab_ids);
++          }));
++  ephemeral_delegate.reset();
++  ASSERT_TRUE(in_flight_cb);
++  std::move(in_flight_cb).Run({web_contents_other_->GetWeakPtr()});
++  EXPECT_TRUE(late_called);
++  EXPECT_THAT(late_tabs, IsEmpty());
++}
++
++TEST_F(DesktopQueryContextualizerDelegateTest,
++       GetPageContextAndSessionId_RejectMismatchedAndIncognitoTabs) {
++  AttachSessionTabHelper(web_contents_active_.get());
++  const GURL kSameUrl("https://same.example.com");
++  content::WebContentsTester::For(web_contents_active_.get())
++      ->NavigateAndCommit(kSameUrl);
++  StubTabContextualizationController active_ctrl(&mock_active_tab_, kSameUrl);
++
++  Profile* incognito_profile =
++      profile()->GetPrimaryOTRProfile(/*create_if_needed=*/true);
++  ScopedTestTab incognito_tab(incognito_profile,
++                              GURL("https://incognito.example.com"));
++
++  TestingProfile other_profile;
++  ScopedTestTab other_tab(&other_profile, GURL("https://other.example.com"));
++
++  const int32_t active_id = mock_active_tab_.GetHandle().raw_value();
++  EXPECT_EQ(delegate_->GetTabSessionId(active_id),
++            sessions::SessionTabHelper::IdForTab(web_contents_active_.get()));
++  EXPECT_TRUE(delegate_->GetTabSessionId(active_id).is_valid());
++
++  std::unique_ptr<lens::ContextualInputData> active_data;
++  delegate_->GetPageContext(
++      active_id, base::BindLambdaForTesting(
++                     [&](std::unique_ptr<lens::ContextualInputData> data) {
++                       active_data = std::move(data);
++                     }));
++  ASSERT_NE(active_data, nullptr);
++  EXPECT_EQ(active_data->page_url, kSameUrl);
++  EXPECT_EQ(active_ctrl.calls(), 1);
++
++  for (int32_t rejected_id :
++       {incognito_tab.id(), other_tab.id(), tabs::TabHandle::NullValue}) {
++    EXPECT_FALSE(delegate_->GetTabSessionId(rejected_id).is_valid());
++    bool called = false;
++    std::unique_ptr<lens::ContextualInputData> rejected_data =
++        std::make_unique<lens::ContextualInputData>();
++    delegate_->GetPageContext(
++        rejected_id, base::BindLambdaForTesting(
++                         [&](std::unique_ptr<lens::ContextualInputData> data) {
++                           called = true;
++                           rejected_data = std::move(data);
++                         }));
++    EXPECT_TRUE(called);
++    EXPECT_EQ(rejected_data, nullptr);
++  }
++  EXPECT_EQ(incognito_tab.ctrl->calls(), 0);
++  EXPECT_EQ(other_tab.ctrl->calls(), 0);
++}
++
++TEST_F(DesktopQueryContextualizerDelegateTest,
++       SameProfileTabWithNullContentsOrMissingController_FailsSafely) {
++  // Same-profile tab with no TabContextualizationController attached.
++  content::WebContentsTester::For(web_contents_other_.get())
++      ->NavigateAndCommit(GURL("https://no-ctrl.example.com"));
++  const int32_t no_ctrl_id = mock_other_tab_.GetHandle().raw_value();
++  EXPECT_TRUE(delegate_->IsTabValid(no_ctrl_id));
++  EXPECT_EQ(delegate_->GetTabUrl(no_ctrl_id),
++            GURL("https://no-ctrl.example.com"));
++  bool called = false;
++  std::unique_ptr<lens::ContextualInputData> received =
++      std::make_unique<lens::ContextualInputData>();
++  delegate_->GetPageContext(
++      no_ctrl_id, base::BindLambdaForTesting(
++                      [&](std::unique_ptr<lens::ContextualInputData> data) {
++                        called = true;
++                        received = std::move(data);
++                      }));
++  EXPECT_TRUE(called);
++  EXPECT_EQ(received, nullptr);
++
++  // Same-profile unloaded tab (`GetContents() == nullptr`): URL and SessionID
++  // fail safely without dereferencing null WebContents.
++  tabs::MockTabInterface unloaded_tab;
++  ON_CALL(unloaded_tab, GetProfile()).WillByDefault(Return(profile()));
++  ON_CALL(unloaded_tab, GetContents()).WillByDefault(Return(nullptr));
++  const int32_t unloaded_id = unloaded_tab.GetHandle().raw_value();
++  EXPECT_TRUE(delegate_->IsTabValid(unloaded_id));
++  EXPECT_EQ(delegate_->GetTabUrl(unloaded_id), GURL());
++  EXPECT_FALSE(delegate_->GetTabSessionId(unloaded_id).is_valid());
++}
++
++TEST_F(DesktopQueryContextualizerDelegateTest,
++       OffTheRecordAndNullProfileDelegates_EnforceExactProfileIdentity) {
++  AttachSessionTabHelper(web_contents_active_.get());
++  StubTabContextualizationController regular_ctrl(
++      &mock_active_tab_, GURL("https://regular.example.com"));
++
++  Profile* primary_otr =
++      profile()->GetPrimaryOTRProfile(/*create_if_needed=*/true);
++  const GURL kPrimaryOtrUrl("https://primary-otr.example.com");
++  ScopedTestTab primary_otr_tab(primary_otr, kPrimaryOtrUrl);
++
++  Profile* sibling_otr = profile()->GetOffTheRecordProfile(
++      Profile::OTRProfileID::CreateUniqueForTesting(),
++      /*create_if_needed=*/true);
++  ScopedTestTab sibling_otr_tab(sibling_otr,
++                                GURL("https://sibling-otr.example.com"));
++
++  ScopedTestTab null_profile_tab(profile(), GURL("https://null.example.com"),
++                                 /*attach_controller=*/true,
++                                 /*reported_profile=*/nullptr);
++
++  int32_t closed_tab_id = tabs::TabHandle::NullValue;
++  {
++    tabs::MockTabInterface transient_tab;
++    ON_CALL(transient_tab, GetProfile()).WillByDefault(Return(primary_otr));
++    closed_tab_id = transient_tab.GetHandle().raw_value();
++  }
++
++  auto otr_delegate = MakeDelegate(mock_service_.get(), primary_otr);
++  const int32_t primary_otr_id = primary_otr_tab.id();
++  EXPECT_TRUE(otr_delegate->IsTabValid(primary_otr_id));
++  EXPECT_EQ(otr_delegate->GetTabUrl(primary_otr_id), kPrimaryOtrUrl);
++  EXPECT_TRUE(otr_delegate->GetTabSessionId(primary_otr_id).is_valid());
++
++  std::unique_ptr<lens::ContextualInputData> otr_data;
++  otr_delegate->GetPageContext(
++      primary_otr_id, base::BindLambdaForTesting(
++                          [&](std::unique_ptr<lens::ContextualInputData> data) {
++                            otr_data = std::move(data);
++                          }));
++  ASSERT_NE(otr_data, nullptr);
++  EXPECT_EQ(otr_data->page_url, kPrimaryOtrUrl);
++  EXPECT_EQ(primary_otr_tab.ctrl->calls(), 1);
++
++  for (int32_t rejected_id :
++       {mock_active_tab_.GetHandle().raw_value(), sibling_otr_tab.id(),
++        null_profile_tab.id(), closed_tab_id, tabs::TabHandle::NullValue}) {
++    EXPECT_FALSE(otr_delegate->IsTabValid(rejected_id));
++    EXPECT_EQ(otr_delegate->GetTabUrl(rejected_id), GURL());
++    EXPECT_FALSE(otr_delegate->GetTabSessionId(rejected_id).is_valid());
++    bool called = false;
++    std::unique_ptr<lens::ContextualInputData> rejected =
++        std::make_unique<lens::ContextualInputData>();
++    otr_delegate->GetPageContext(
++        rejected_id, base::BindLambdaForTesting(
++                         [&](std::unique_ptr<lens::ContextualInputData> data) {
++                           called = true;
++                           rejected = std::move(data);
++                         }));
++    EXPECT_TRUE(called);
++    EXPECT_EQ(rejected, nullptr);
++  }
++  EXPECT_EQ(regular_ctrl.calls(), 0);
++  EXPECT_EQ(sibling_otr_tab.ctrl->calls(), 0);
++  EXPECT_EQ(null_profile_tab.ctrl->calls(), 0);
++
++  auto null_delegate =
++      MakeDelegate(mock_service_.get(), /*delegate_profile=*/nullptr);
++  for (int32_t rejected_id : {mock_active_tab_.GetHandle().raw_value(),
++                              primary_otr_id, null_profile_tab.id()}) {
++    EXPECT_FALSE(null_delegate->IsTabValid(rejected_id));
++    EXPECT_EQ(null_delegate->GetTabUrl(rejected_id), GURL());
++    EXPECT_FALSE(null_delegate->GetTabSessionId(rejected_id).is_valid());
++    std::unique_ptr<lens::ContextualInputData> received =
++        std::make_unique<lens::ContextualInputData>();
++    null_delegate->GetPageContext(
++        rejected_id, base::BindLambdaForTesting(
++                         [&](std::unique_ptr<lens::ContextualInputData> data) {
++                           received = std::move(data);
++                         }));
++    EXPECT_EQ(received, nullptr);
++  }
++  EXPECT_EQ(primary_otr_tab.ctrl->calls(), 1);
+ }
+ 
+ TEST_F(DesktopQueryContextualizerDelegateTest, GetTab_RejectsOtherProfile) {
+diff --git a/chrome/browser/ui/lens/lens_query_flow_router.cc b/chrome/browser/ui/lens/lens_query_flow_router.cc
+index e4d36b29fc69cda0f9495c45c001de182264260a..2e14af6d637319ca3986b577677b438f06b163f6 100644
+--- a/chrome/browser/ui/lens/lens_query_flow_router.cc
++++ b/chrome/browser/ui/lens/lens_query_flow_router.cc
+@@ -173,19 +173,25 @@ bool ShouldFetchActiveTabForInvocationSource(
+ LensQueryFlowRouter::LensQueryFlowRouter(
+     LensSearchController* lens_search_controller)
+     : lens_search_controller_(lens_search_controller) {
++  Profile* const current_profile = profile();
+   contextualizer_delegate_ =
+       std::make_unique<contextual_tasks::DesktopQueryContextualizerDelegate>(
+-          profile(),
++          current_profile,
+           base::BindRepeating(&LensQueryFlowRouter::GetOrCreateSessionHandle,
+                               base::Unretained(this)),
+           base::BindRepeating(&LensQueryFlowRouter::GetViewportEncodingOptions,
+                               base::Unretained(this)),
+-          contextual_tasks::ContextualTasksContextServiceFactory::GetForProfile(
+-              profile()),
++          current_profile
++              ? contextual_tasks::ContextualTasksContextServiceFactory::
++                    GetForProfile(current_profile)
++              : nullptr,
+           base::BindRepeating(&LensQueryFlowRouter::browser_window_interface,
+                               base::Unretained(this)));
+   auto* contextual_tasks_service =
+-      contextual_tasks::ContextualTasksServiceFactory::GetForProfile(profile());
++      current_profile
++          ? contextual_tasks::ContextualTasksServiceFactory::GetForProfile(
++                current_profile)
++          : nullptr;
+   if (contextual_tasks_service) {
+     query_contextualizer_ =
+         std::make_unique<contextual_tasks::QueryContextualizer>(
+@@ -1366,9 +1372,13 @@ bool LensQueryFlowRouter::IsActiveTabContextEligible() const {
+ }
+ 
+ Profile* LensQueryFlowRouter::profile() const {
+-  return web_contents()
+-             ? Profile::FromBrowserContext(web_contents()->GetBrowserContext())
+-             : nullptr;
++  if (!tab_interface()) {
++    return nullptr;
++  }
++  if (content::WebContents* contents = web_contents()) {
++    return Profile::FromBrowserContext(contents->GetBrowserContext());
++  }
++  return tab_interface()->GetProfile();
+ }
+ 
+ }  // namespace lens
+diff --git a/chrome/browser/ui/lens/lens_query_flow_router.h b/chrome/browser/ui/lens/lens_query_flow_router.h
+index 050b5182c2b1912eaece8c4aa47c547e4648faf6..877bee25da764bc309b354b58cd08932022b218f 100644
+--- a/chrome/browser/ui/lens/lens_query_flow_router.h
++++ b/chrome/browser/ui/lens/lens_query_flow_router.h
+@@ -165,6 +165,11 @@ class LensQueryFlowRouter
+   void SetQueryContextualizerForTesting(
+       std::unique_ptr<contextual_tasks::QueryContextualizer> contextualizer);
+ 
++  contextual_tasks::QueryContextualizer::Delegate*
++  contextualizer_delegate_for_testing() {
++    return contextualizer_delegate_.get();
++  }
++
+   void reset_context_upload_status_observation() {
+     context_upload_status_observation_.Reset();
+   }
+@@ -193,7 +198,7 @@ class LensQueryFlowRouter
+   // eligibility and permissions.
+   bool ShouldPopulateFullPageContext() const;
+ 
+-  virtual Profile* profile() const;
++  Profile* profile() const;
+ 
+  private:
+   friend class LensQueryFlowRouterTestApi;
+diff --git a/chrome/browser/ui/lens/lens_query_flow_router_unittest.cc b/chrome/browser/ui/lens/lens_query_flow_router_unittest.cc
+index b0105fa7b11721205dc203b9b9f9ecc09215f300..fca0250c2c938c195041321cfcead3977de7fefb 100644
+--- a/chrome/browser/ui/lens/lens_query_flow_router_unittest.cc
++++ b/chrome/browser/ui/lens/lens_query_flow_router_unittest.cc
+@@ -7,6 +7,7 @@
+ #include "base/check_deref.h"
+ #include "base/logging.h"
+ #include "base/strings/string_number_conversions.h"
++#include "base/test/bind.h"
+ #include "base/test/gmock_callback_support.h"
+ #include "base/test/metrics/histogram_tester.h"
+ #include "base/test/scoped_feature_list.h"
+@@ -492,12 +493,20 @@ class LensQueryFlowRouterTest : public testing::Test {
+         std::make_unique<MockBrowserWindowInterface>();
+     ON_CALL(*mock_browser_window_interface_, GetUnownedUserDataHost())
+         .WillByDefault(ReturnRef(user_data_host_));
++    ON_CALL(*mock_browser_window_interface_, GetProfile())
++        .WillByDefault(Return(profile_.get()));
++    ON_CALL(testing::Const(*mock_browser_window_interface_), GetProfile())
++        .WillByDefault(Return(profile_.get()));
+     ON_CALL(mock_tab_interface_, GetUnownedUserDataHost())
+         .WillByDefault(ReturnRef(user_data_host_));
++    ON_CALL(testing::Const(mock_tab_interface_), GetUnownedUserDataHost())
++        .WillByDefault(ReturnRef(user_data_host_));
+     ON_CALL(mock_tab_interface_, GetBrowserWindowInterface())
+         .WillByDefault(Return(mock_browser_window_interface_.get()));
+     ON_CALL(mock_tab_interface_, GetContents())
+         .WillByDefault(Return(web_contents_.get()));
++    ON_CALL(mock_tab_interface_, GetProfile())
++        .WillByDefault(Return(profile_.get()));
+ 
+     // Create a mock Lens search controller that returns a mock Lens overlay
+     // query controller.
+@@ -4693,4 +4702,269 @@ TEST_F(
+   EXPECT_EQ(resolved_inputs->search_session_id(), "bg_session_id");
+ }
+ 
++TEST_F(LensQueryFlowRouterContextualTaskEnabledTest,
++       ContextualizerDelegate_EnforcesOwningProfileAndFiltersForeignTabs) {
++  TestLensQueryFlowRouter router(mock_lens_search_controller_.get(),
++                                 mock_context_controller_.get(),
++                                 profile_.get());
++  auto* delegate = router.contextualizer_delegate_for_testing();
++  ASSERT_NE(delegate, nullptr);
++
++  auto attach_session_helper = [](content::WebContents* contents) {
++    sessions::SessionTabHelper::CreateForWebContents(
++        contents,
++        base::BindRepeating(
++            [](content::WebContents*) -> sessions::SessionTabHelperDelegate* {
++              return nullptr;
++            }));
++  };
++
++  attach_session_helper(web_contents_.get());
++  const GURL kSameUrl("https://same.example.com");
++  content::WebContentsTester::For(web_contents_.get())
++      ->NavigateAndCommit(kSameUrl);
++  const int32_t owning_id = mock_tab_interface_.GetHandle().raw_value();
++  EXPECT_TRUE(delegate->IsTabValid(owning_id));
++  EXPECT_EQ(delegate->GetTabUrl(owning_id), kSameUrl);
++  EXPECT_TRUE(delegate->GetTabSessionId(owning_id).is_valid());
++
++  EXPECT_CALL(*mock_tab_contextualization_controller_, GetPageContext(_))
++      .WillOnce(
++          [kSameUrl](
++              lens::TabContextualizationController::GetPageContextCallback cb) {
++            auto data = std::make_unique<lens::ContextualInputData>();
++            data->page_url = kSameUrl;
++            std::move(cb).Run(std::move(data));
++          });
++  std::unique_ptr<lens::ContextualInputData> owning_data;
++  delegate->GetPageContext(
++      owning_id, base::BindLambdaForTesting(
++                     [&](std::unique_ptr<lens::ContextualInputData> data) {
++                       owning_data = std::move(data);
++                     }));
++  ASSERT_NE(owning_data, nullptr);
++  EXPECT_EQ(owning_data->page_url, kSameUrl);
++
++  Profile* incognito =
++      profile_->GetPrimaryOTRProfile(/*create_if_needed=*/true);
++  std::unique_ptr<content::WebContents> incognito_contents =
++      content::WebContentsTester::CreateTestWebContents(incognito, nullptr);
++  attach_session_helper(incognito_contents.get());
++  content::WebContentsTester::For(incognito_contents.get())
++      ->NavigateAndCommit(GURL("https://incognito.example.com"));
++  tabs::MockTabInterface incognito_tab;
++  ON_CALL(incognito_tab, GetProfile()).WillByDefault(Return(incognito));
++  ON_CALL(incognito_tab, GetContents())
++      .WillByDefault(Return(incognito_contents.get()));
++  MockTabContextualizationController incognito_ctrl(&incognito_tab);
++  EXPECT_CALL(incognito_ctrl, GetPageContext(_)).Times(0);
++
++  TestingProfile other_profile;
++  std::unique_ptr<content::WebContents> other_contents =
++      content::WebContentsTester::CreateTestWebContents(&other_profile,
++                                                        nullptr);
++  attach_session_helper(other_contents.get());
++  content::WebContentsTester::For(other_contents.get())
++      ->NavigateAndCommit(GURL("https://other.example.com"));
++  tabs::MockTabInterface other_tab;
++  ON_CALL(other_tab, GetProfile()).WillByDefault(Return(&other_profile));
++  ON_CALL(other_tab, GetContents()).WillByDefault(Return(other_contents.get()));
++  MockTabContextualizationController other_ctrl(&other_tab);
++  EXPECT_CALL(other_ctrl, GetPageContext(_)).Times(0);
++
++  for (int32_t rejected_id :
++       {incognito_tab.GetHandle().raw_value(),
++        other_tab.GetHandle().raw_value(), tabs::TabHandle::NullValue}) {
++    EXPECT_FALSE(delegate->IsTabValid(rejected_id));
++    EXPECT_EQ(delegate->GetTabUrl(rejected_id), GURL());
++    EXPECT_FALSE(delegate->GetTabSessionId(rejected_id).is_valid());
++    bool context_called = false;
++    std::unique_ptr<lens::ContextualInputData> received =
++        std::make_unique<lens::ContextualInputData>();
++    delegate->GetPageContext(
++        rejected_id, base::BindLambdaForTesting(
++                         [&](std::unique_ptr<lens::ContextualInputData> data) {
++                           context_called = true;
++                           received = std::move(data);
++                         }));
++    EXPECT_TRUE(context_called);
++    EXPECT_EQ(received, nullptr);
++  }
++}
++
++TEST_F(LensQueryFlowRouterContextualTaskEnabledTest,
++       NullWebContentsAtConstruction_UsesTabProfileAndNullBothFailsClosed) {
++  content::WebContentsTester::For(web_contents_.get())
++      ->NavigateAndCommit(GURL("https://reattached.example.com"));
++
++  // Unloaded tab at construction (`GetContents() == nullptr`) with a valid
++  // `GetProfile()` still binds `profile_` cleanly for later tab lookups.
++  ON_CALL(mock_tab_interface_, GetContents()).WillByDefault(Return(nullptr));
++  TestLensQueryFlowRouter unloaded_router(mock_lens_search_controller_.get(),
++                                          mock_context_controller_.get(),
++                                          profile_.get());
++  ON_CALL(mock_tab_interface_, GetContents())
++      .WillByDefault(Return(web_contents_.get()));
++
++  auto* unloaded_delegate =
++      unloaded_router.contextualizer_delegate_for_testing();
++  ASSERT_NE(unloaded_delegate, nullptr);
++  const int32_t owning_id = mock_tab_interface_.GetHandle().raw_value();
++  EXPECT_TRUE(unloaded_delegate->IsTabValid(owning_id));
++  EXPECT_EQ(unloaded_delegate->GetTabUrl(owning_id),
++            GURL("https://reattached.example.com"));
++
++  Profile* incognito =
++      profile_->GetPrimaryOTRProfile(/*create_if_needed=*/true);
++  tabs::MockTabInterface incognito_tab;
++  ON_CALL(incognito_tab, GetProfile()).WillByDefault(Return(incognito));
++  EXPECT_FALSE(
++      unloaded_delegate->IsTabValid(incognito_tab.GetHandle().raw_value()));
++
++  // When both `GetContents()` and `GetProfile()` are null at construction, the
++  // delegate latches `nullptr` and fails closed on every tab lookup.
++  ON_CALL(mock_tab_interface_, GetContents()).WillByDefault(Return(nullptr));
++  ON_CALL(mock_tab_interface_, GetProfile()).WillByDefault(Return(nullptr));
++  TestLensQueryFlowRouter null_router(mock_lens_search_controller_.get(),
++                                      mock_context_controller_.get(),
++                                      profile_.get());
++  ON_CALL(mock_tab_interface_, GetContents())
++      .WillByDefault(Return(web_contents_.get()));
++  ON_CALL(mock_tab_interface_, GetProfile())
++      .WillByDefault(Return(profile_.get()));
++
++  auto* null_delegate = null_router.contextualizer_delegate_for_testing();
++  ASSERT_NE(null_delegate, nullptr);
++  EXPECT_FALSE(null_delegate->IsTabValid(owning_id));
++  EXPECT_EQ(null_delegate->GetTabUrl(owning_id), GURL());
++}
++
++TEST_F(LensQueryFlowRouterContextualTaskEnabledTest,
++       SendContextualTextQuery_RealDelegateContextualizesOwningTabOnly) {
++  lens::GrantLensOverlayNeededPermissions(profile_.get());
++  contextual_tasks::ContextualTasksServiceFactory::GetInstance()
++      ->SetTestingFactory(
++          profile_.get(),
++          base::BindRepeating(
++              [](content::BrowserContext*) -> std::unique_ptr<KeyedService> {
++                return std::make_unique<testing::NiceMock<
++                    contextual_tasks::MockContextualTasksService>>();
++              }));
++  sessions::SessionTabHelper::CreateForWebContents(
++      web_contents_.get(),
++      base::BindRepeating(
++          [](content::WebContents*) -> sessions::SessionTabHelperDelegate* {
++            return nullptr;
++          }));
++  const GURL kSameUrl("https://same.example.com");
++  content::WebContentsTester::For(web_contents_.get())
++      ->NavigateAndCommit(kSameUrl);
++
++  EXPECT_CALL(*mock_lens_search_controller_, IsCurrentTabSameOrigin())
++      .WillRepeatedly(Return(true));
++
++  base::WeakPtrFactory<contextual_search::ContextualSearchContextController>
++      controller_weak_factory(mock_context_controller_.get());
++  std::vector<contextual_search::ContextualSearchContextController::
++                  ContextUploadStatusObserver*>
++      upload_observers;
++  ON_CALL(*mock_context_controller_, AsWeakPtr()).WillByDefault([&]() {
++    return controller_weak_factory.GetWeakPtr();
++  });
++  ON_CALL(*mock_context_controller_, AddObserver(_))
++      .WillByDefault([&](contextual_search::ContextualSearchContextController::
++                             ContextUploadStatusObserver* observer) {
++        upload_observers.push_back(observer);
++      });
++  ON_CALL(*mock_context_controller_, RemoveObserver(_))
++      .WillByDefault([&](contextual_search::ContextualSearchContextController::
++                             ContextUploadStatusObserver* observer) {
++        std::erase(upload_observers, observer);
++      });
++
++  TestLensQueryFlowRouter router(mock_lens_search_controller_.get(),
++                                 mock_context_controller_.get(),
++                                 profile_.get());
++  router.SetTabContextualizationController(
++      mock_tab_contextualization_controller_.get());
++
++  // Exercise `SendContextualTextQuery` through the production
++  // `query_contextualizer_` and `DesktopQueryContextualizerDelegate` without
++  // calling `SetQueryContextualizerForTesting`.
++  const base::UnguessableToken token = base::UnguessableToken::Create();
++  ON_CALL(*router.mock_session_handle(), CreateContextToken())
++      .WillByDefault(Return(token));
++  EXPECT_CALL(*mock_tab_contextualization_controller_, GetPageContext(_))
++      .WillOnce(
++          [kSameUrl](
++              lens::TabContextualizationController::GetPageContextCallback cb) {
++            auto data = std::make_unique<lens::ContextualInputData>();
++            data->page_url = kSameUrl;
++            data->is_page_context_eligible = true;
++            std::move(cb).Run(std::move(data));
++          });
++  bool upload_started = false;
++  EXPECT_CALL(*router.mock_session_handle(), StartTabContextUploadFlow(_, _, _))
++      .WillOnce([&](const base::UnguessableToken&,
++                    std::unique_ptr<lens::ContextualInputData> input_data,
++                    std::optional<lens::ImageEncodingOptions>) {
++        ASSERT_NE(input_data, nullptr);
++        EXPECT_EQ(input_data->page_url, kSameUrl);
++        upload_started = true;
++      });
++
++  router.SendContextualTextQuery(
++      base::Time::Now(), "summarize page",
++      lens::LensOverlaySelectionType::MULTIMODAL_SUGGEST_TYPEAHEAD, {},
++      lens::LensOverlayInvocationSource::kAppMenu);
++  EXPECT_TRUE(upload_started);
++  ASSERT_FALSE(upload_observers.empty());
++  for (auto* observer : std::exchange(upload_observers, {})) {
++    observer->OnControllerDestroyed();
++  }
++  {
++    base::RunLoop flush_loop;
++    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, flush_loop.QuitClosure());
++    flush_loop.Run();
++  }
++
++  // If `mock_tab_interface_` subsequently reports a foreign Profile, a fresh
++  // submission through a router bound to `profile_` must skip `GetPageContext`.
++  TestLensQueryFlowRouter second_router(mock_lens_search_controller_.get(),
++                                        mock_context_controller_.get(),
++                                        profile_.get());
++  second_router.SetTabContextualizationController(
++      mock_tab_contextualization_controller_.get());
++  Profile* incognito =
++      profile_->GetPrimaryOTRProfile(/*create_if_needed=*/true);
++  ON_CALL(mock_tab_interface_, GetProfile()).WillByDefault(Return(incognito));
++  EXPECT_CALL(*mock_tab_contextualization_controller_, GetPageContext(_))
++      .Times(0);
++  EXPECT_CALL(*second_router.mock_session_handle(),
++              StartTabContextUploadFlow(_, _, _))
++      .Times(0);
++
++  second_router.SendContextualTextQuery(
++      base::Time::Now(), "summarize page",
++      lens::LensOverlaySelectionType::MULTIMODAL_SUGGEST_TYPEAHEAD, {},
++      lens::LensOverlayInvocationSource::kAppMenu);
++  for (auto* observer : std::exchange(upload_observers, {})) {
++    observer->OnControllerDestroyed();
++  }
++  {
++    base::RunLoop flush_loop;
++    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, flush_loop.QuitClosure());
++    flush_loop.Run();
++  }
++
++  ON_CALL(mock_tab_interface_, GetProfile())
++      .WillByDefault(Return(profile_.get()));
++  ON_CALL(*mock_context_controller_, AsWeakPtr())
++      .WillByDefault(Return(nullptr));
++  ON_CALL(*mock_context_controller_, AddObserver(_)).WillByDefault(Return());
++  ON_CALL(*mock_context_controller_, RemoveObserver(_)).WillByDefault(Return());
++}
++
+ }  // namespace lens
+diff --git a/chrome/browser/ui/lens/lens_search_controller_unittest.cc b/chrome/browser/ui/lens/lens_search_controller_unittest.cc
+index c3d47278f2096d1c0d48698fbd68636bdd5c3e95..3aad69f4e3c3a95165fb6f9f52ec19285b9fc68e 100644
+--- a/chrome/browser/ui/lens/lens_search_controller_unittest.cc
++++ b/chrome/browser/ui/lens/lens_search_controller_unittest.cc
+@@ -96,6 +96,8 @@ class LensSearchControllerTest : public testing::Test {
+         .WillByDefault(Return(mock_browser_window_interface_.get()));
+     ON_CALL(mock_tab_interface_, GetContents())
+         .WillByDefault(Return(web_contents_.get()));
++    ON_CALL(mock_tab_interface_, GetProfile())
++        .WillByDefault(Return(profile_.get()));
+     ON_CALL(mock_tab_interface_, IsActivated()).WillByDefault(Return(true));
+ 
+     side_panel_registry_ =
+diff --git a/chrome/browser/ui/omnibox/BUILD.gn b/chrome/browser/ui/omnibox/BUILD.gn
+index c37edac4c5e6d2d78b07b51035620d97e2ddec77..cd56b0bcae797061f886cb3d44e31d9d9c9d31ce 100644
+--- a/chrome/browser/ui/omnibox/BUILD.gn
++++ b/chrome/browser/ui/omnibox/BUILD.gn
+@@ -448,10 +448,25 @@ if (!is_android) {
+         ]
+         deps += [
+           ":omnibox",
++          "//chrome/browser:browser_process",
++          "//chrome/browser/contextual_search",
++          "//chrome/browser/contextual_tasks",
+           "//chrome/browser/history",
++          "//chrome/browser/profiles:profile_manager",
++          "//chrome/browser/profiles:profile_test_util",
++          "//chrome/browser/tab_list",
+           "//chrome/browser/ui:browser_window_header",
+           "//chrome/browser/ui/browser_window",
++          "//chrome/browser/ui/contextual_search",
+           "//chrome/browser/ui/navigator",
++          "//chrome/browser/ui/tabs:tabs_public",
++          "//components/contextual_search:public",
++          "//components/contextual_tasks/public:feature_list",
++          "//components/contextual_tasks/public:query_contextualizer",
++          "//components/lens",
++          "//components/sessions",
++          "//components/tabs:public",
++          "//testing/gmock",
+         ]
+       }
+     }
+diff --git a/chrome/browser/ui/omnibox/omnibox_edit_model.h b/chrome/browser/ui/omnibox/omnibox_edit_model.h
+index a7e17942d15ee6d25bd4d2d8f02e2e96b7c53839..027c02c7b28b471daf13649f92f910c0eaa67a67 100644
+--- a/chrome/browser/ui/omnibox/omnibox_edit_model.h
++++ b/chrome/browser/ui/omnibox/omnibox_edit_model.h
+@@ -111,6 +111,10 @@ class OmniboxEditModel {
+ 
+   void SetQueryContextualizerForTesting(
+       std::unique_ptr<contextual_tasks::QueryContextualizer> contextualizer);
++  contextual_search::ContextualSearchSessionHandle*
++  GetOrCreateContextualSearchSessionHandleForTesting(Profile* profile) {
++    return GetOrCreateContextualSearchSessionHandle(profile);
++  }
+ 
+   explicit OmniboxEditModel(OmniboxController* controller);
+   OmniboxEditModel(const OmniboxEditModel&) = delete;
+diff --git a/chrome/browser/ui/omnibox/omnibox_view_interactive_uitest.cc b/chrome/browser/ui/omnibox/omnibox_view_interactive_uitest.cc
+index cac5f28fdf17b00872f2d58b6bd6307025d1e31f..8d088001c32b7a36e619776e756ae1afbded8f03 100644
+--- a/chrome/browser/ui/omnibox/omnibox_view_interactive_uitest.cc
++++ b/chrome/browser/ui/omnibox/omnibox_view_interactive_uitest.cc
+@@ -19,6 +19,7 @@
+ #include "base/strings/string_util.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/task/single_thread_task_runner.h"
++#include "base/test/bind.h"
+ #include "base/test/metrics/histogram_tester.h"
+ #include "base/test/run_until.h"
+ #include "base/test/scoped_feature_list.h"
+@@ -26,22 +27,30 @@
+ #include "build/build_config.h"
+ #include "chrome/app/chrome_command_ids.h"
+ #include "chrome/browser/bookmarks/bookmark_model_factory.h"
++#include "chrome/browser/browser_process.h"
+ #include "chrome/browser/contextual_search/contextual_search_web_contents_helper.h"
++#include "chrome/browser/contextual_tasks/contextual_tasks_context_service.h"
++#include "chrome/browser/contextual_tasks/contextual_tasks_context_service_factory.h"
+ #include "chrome/browser/contextual_tasks/contextual_tasks_service_factory.h"
+ #include "chrome/browser/history/history_service_factory.h"
+ #include "chrome/browser/page_load_metrics/chrome_navigation_initiator.h"
+ #include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/profiles/profile_manager.h"
++#include "chrome/browser/profiles/profile_test_util.h"
+ #include "chrome/browser/search_engines/template_url_service_factory.h"
+ #include "chrome/browser/signin/identity_test_environment_profile_adaptor.h"
++#include "chrome/browser/tab_list/tab_list_interface.h"
+ #include "chrome/browser/ui/browser_commands.h"
+ #include "chrome/browser/ui/browser_window.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/contextual_search/tab_contextualization_controller.h"
+ #include "chrome/browser/ui/location_bar/location_bar.h"
+ #include "chrome/browser/ui/navigator/browser_navigator_params.h"
+ #include "chrome/browser/ui/omnibox/omnibox_controller.h"
+ #include "chrome/browser/ui/omnibox/omnibox_edit_model.h"
+ #include "chrome/browser/ui/omnibox/omnibox_tab_helper.h"
++#include "chrome/browser/ui/tabs/public/tab_features.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/ui_features.h"
+ #include "chrome/browser/ui/views/frame/toolbar_button_provider.h"
+@@ -58,8 +67,11 @@
+ #include "components/bookmarks/browser/bookmark_model.h"
+ #include "components/bookmarks/browser/bookmark_utils.h"
+ #include "components/bookmarks/test/bookmark_test_helpers.h"
++#include "components/contextual_search/contextual_search_session_handle.h"
++#include "components/contextual_tasks/public/features.h"
+ #include "components/contextual_tasks/public/mock_contextual_tasks_service.h"
+ #include "components/history/core/browser/history_service.h"
++#include "components/lens/contextual_input.h"
+ #include "components/lens/lens_features.h"
+ #include "components/omnibox/browser/aim_eligibility_service_features.h"
+ #include "components/omnibox/browser/autocomplete_input.h"
+@@ -78,14 +90,17 @@
+ #include "components/search_engines/template_url.h"
+ #include "components/search_engines/template_url_data.h"
+ #include "components/search_engines/template_url_service.h"
++#include "components/sessions/content/session_tab_helper.h"
+ #include "components/signin/public/identity_manager/identity_test_environment.h"
+ #include "components/signin/public/identity_manager/identity_test_utils.h"
++#include "components/tabs/public/tab_interface.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/test/browser_test.h"
+ #include "content/public/test/browser_test_utils.h"
+ #include "content/public/test/test_navigation_observer.h"
+ #include "content/public/test/url_loader_interceptor.h"
+ #include "net/dns/mock_host_resolver.h"
++#include "testing/gmock/include/gmock/gmock.h"
+ #include "ui/base/clipboard/clipboard.h"
+ #include "ui/base/clipboard/scoped_clipboard_writer.h"
+ #include "ui/base/mojom/window_open_disposition.mojom-shared.h"
+@@ -2088,6 +2103,203 @@ IN_PROC_BROWSER_TEST_F(OmniboxViewAiModeTest,
+   EXPECT_NE(helper->session_handle(), nullptr);
+ }
+ 
++class OmniboxViewAiModeSmartTabSharingTest : public OmniboxViewAiModeTest {
++ public:
++  OmniboxViewAiModeSmartTabSharingTest() {
++    sts_feature_list_.InitWithFeaturesAndParameters(
++        {{contextual_tasks::kContextualTasksContext,
++          {{"ContextualTasksContextSmartTabSharing", "true"}}},
++         {contextual_tasks::
++              kContextualTasksContextSmartTabSharingDefaultOnAvailability,
++          {}}},
++        {});
++  }
++
++ private:
++  base::test::ScopedFeatureList sts_feature_list_;
++};
++
++IN_PROC_BROWSER_TEST_F(
++    OmniboxViewAiModeSmartTabSharingTest,
++    OpenAiMode_SmartTabSharingUploadsSameProfileAndDropsIncognitoTabs) {
++  class LocalMockContextService
++      : public contextual_tasks::ContextualTasksContextService {
++   public:
++    explicit LocalMockContextService(Profile* p)
++        : ContextualTasksContextService(p) {}
++    MOCK_METHOD(void,
++                GetRelevantTabsForConversationThread,
++                (const contextual_tasks::TabSelectionOptions&,
++                 const contextual_tasks::ConversationThread&,
++                 const std::vector<GURL>&,
++                 base::OnceCallback<
++                     void(std::vector<base::WeakPtr<content::WebContents>>)>),
++                (override));
++  };
++
++  class CountingTabContextualizationController
++      : public lens::TabContextualizationController {
++   public:
++    CountingTabContextualizationController(tabs::TabInterface* tab,
++                                           GURL url,
++                                           std::optional<SessionID> session_id)
++        : lens::TabContextualizationController(tab),
++          url_(std::move(url)),
++          session_id_(session_id) {}
++
++    void GetPageContext(GetPageContextCallback callback) override {
++      ++calls_;
++      auto data = std::make_unique<lens::ContextualInputData>();
++      data->page_url = url_;
++      data->tab_session_id = session_id_;
++      data->is_page_context_eligible = true;
++      std::move(callback).Run(std::move(data));
++    }
++
++    int calls() const { return calls_; }
++
++   private:
++    GURL url_;
++    std::optional<SessionID> session_id_;
++    int calls_ = 0;
++  };
++
++  Profile* profile = browser()->GetProfile();
++  contextual_tasks::ContextualTasksContextServiceFactory::GetInstance()
++      ->SetTestingFactory(
++          profile,
++          base::BindLambdaForTesting([](content::BrowserContext* ctx)
++                                         -> std::unique_ptr<KeyedService> {
++            return std::make_unique<testing::NiceMock<LocalMockContextService>>(
++                Profile::FromBrowserContext(ctx));
++          }));
++
++  TemplateURLService* template_url_service =
++      TemplateURLServiceFactory::GetForProfile(profile);
++  TemplateURLData data;
++  data.SetShortName(u"google");
++  data.SetKeyword(u"google");
++  data.SetURL("http://google.com/search?q={searchTerms}");
++  TemplateURL* template_url =
++      template_url_service->Add(std::make_unique<TemplateURL>(data));
++  template_url_service->SetUserSelectedDefaultSearchProvider(template_url);
++
++  ASSERT_TRUE(embedded_test_server()->Started() ||
++              embedded_test_server()->Start());
++  const GURL kSameUrl = embedded_test_server()->GetURL("/title2.html");
++  ui_test_utils::NavigateToURLWithDisposition(
++      browser(), kSameUrl, ui::mojom::WindowOpenDisposition::kNewBackgroundTab,
++      ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
++  ASSERT_EQ(browser()->GetTabStripModel()->count(), 2);
++  tabs::TabInterface* same_tab =
++      browser()->GetTabStripModel()->GetTabAtIndex(1);
++  ASSERT_NE(same_tab, nullptr);
++
++  auto install_controller = [](tabs::TabInterface* tab, const GURL& url) {
++    tab->GetTabFeatures()->SetTabContextualizationControllerForTesting(nullptr);
++    std::optional<SessionID> sid;
++    if (tab->GetContents()) {
++      sid = sessions::SessionTabHelper::IdForTab(tab->GetContents());
++    }
++    auto ctrl =
++        std::make_unique<CountingTabContextualizationController>(tab, url, sid);
++    auto* ptr = ctrl.get();
++    tab->GetTabFeatures()->SetTabContextualizationControllerForTesting(
++        std::move(ctrl));
++    return ptr;
++  };
++
++  auto* same_ctrl = install_controller(same_tab, kSameUrl);
++
++  BrowserWindowInterface* incognito_browser = CreateIncognitoBrowser();
++  tabs::TabInterface* incognito_tab =
++      TabListInterface::From(incognito_browser)->GetActiveTab();
++  ASSERT_NE(incognito_tab, nullptr);
++  auto* incognito_ctrl =
++      install_controller(incognito_tab, GURL("https://incognito.example.com"));
++
++#if !BUILDFLAG(IS_CHROMEOS)
++  ProfileManager* pm = g_browser_process->profile_manager();
++  Profile& other_profile = profiles::testing::CreateProfileSync(
++      pm, pm->GenerateNextProfileDirectoryPath());
++  BrowserWindowInterface* other_browser = CreateBrowser(&other_profile);
++  tabs::TabInterface* other_tab =
++      TabListInterface::From(other_browser)->GetActiveTab();
++  ASSERT_NE(other_tab, nullptr);
++  auto* other_ctrl =
++      install_controller(other_tab, GURL("https://other.example.com"));
++#endif  // !BUILDFLAG(IS_CHROMEOS)
++
++  auto* context_service = static_cast<LocalMockContextService*>(
++      contextual_tasks::ContextualTasksContextServiceFactory::GetForProfile(
++          profile));
++  ASSERT_NE(context_service, nullptr);
++  EXPECT_CALL(*context_service,
++              GetRelevantTabsForConversationThread(testing::_, testing::_,
++                                                   testing::_, testing::_))
++      .WillOnce([&](const contextual_tasks::TabSelectionOptions&,
++                    const contextual_tasks::ConversationThread&,
++                    const std::vector<GURL>&,
++                    base::OnceCallback<void(
++                        std::vector<base::WeakPtr<content::WebContents>>)> cb) {
++        std::vector<base::WeakPtr<content::WebContents>> candidates = {
++            same_tab->GetContents()->GetWeakPtr(),
++            incognito_tab->GetContents()->GetWeakPtr()};
++#if !BUILDFLAG(IS_CHROMEOS)
++        candidates.push_back(other_tab->GetContents()->GetWeakPtr());
++#endif  // !BUILDFLAG(IS_CHROMEOS)
++        std::move(cb).Run(std::move(candidates));
++      });
++
++  auto* seed_handle =
++      GetOmniboxEditModel()->GetOrCreateContextualSearchSessionHandleForTesting(
++          profile);
++  ASSERT_NE(seed_handle, nullptr);
++  seed_handle->set_smart_tab_sharing_active(true);
++
++  OmniboxView* omnibox_view = nullptr;
++  ASSERT_NO_FATAL_FAILURE(GetOmniboxView(&omnibox_view));
++  omnibox_view->SetUserText(u"compare tabs");
++
++  content::WebContents* active_wc =
++      browser()->GetTabStripModel()->GetActiveWebContents();
++  content::TestNavigationObserver nav_observer(active_wc);
++
++  GetOmniboxEditModel()->OpenAiMode(
++      OmniboxEditModel::AimActivation::kClickOrGesture);
++  nav_observer.Wait();
++
++  EXPECT_EQ(same_ctrl->calls(), 1);
++  EXPECT_EQ(incognito_ctrl->calls(), 0);
++#if !BUILDFLAG(IS_CHROMEOS)
++  EXPECT_EQ(other_ctrl->calls(), 0);
++#endif  // !BUILDFLAG(IS_CHROMEOS)
++
++  content::WebContents* navigated_wc =
++      browser()->GetTabStripModel()->GetActiveWebContents();
++  EXPECT_NE(navigated_wc->GetLastCommittedURL().spec().find("q=compare+tabs"),
++            std::string::npos);
++  auto* helper =
++      ContextualSearchWebContentsHelper::FromWebContents(navigated_wc);
++  ASSERT_NE(helper, nullptr);
++  ASSERT_NE(helper->session_handle(), nullptr);
++  EXPECT_TRUE(
++      helper->session_handle()->smart_tab_sharing_active().value_or(false));
++  EXPECT_TRUE(helper->session_handle()->has_submitted_context());
++  EXPECT_EQ(helper->session_handle()->GetSubmittedContextTokens().size(), 1u);
++
++  same_tab->GetTabFeatures()->SetTabContextualizationControllerForTesting(
++      nullptr);
++  incognito_tab->GetTabFeatures()->SetTabContextualizationControllerForTesting(
++      nullptr);
++#if !BUILDFLAG(IS_CHROMEOS)
++  other_tab->GetTabFeatures()->SetTabContextualizationControllerForTesting(
++      nullptr);
++  CloseBrowserSynchronously(other_browser);
++#endif  // !BUILDFLAG(IS_CHROMEOS)
++  CloseBrowserSynchronously(incognito_browser);
++}
++
+ class SearchAggregatorPolicyOmniboxViewTest : public OmniboxViewTest {
+  public:
+   SearchAggregatorPolicyOmniboxViewTest() {
+diff --git a/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_handler.cc b/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_handler.cc
+index 8ba10854d6a4b123a8ce0d69881985ed454aa66e..a0735fa5a11c3e1b073ff0eb0eb3708fb081910a 100644
+--- a/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_handler.cc
++++ b/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_handler.cc
+@@ -2632,11 +2632,14 @@ void ContextualSearchboxHandler::UploadTabContext(
+ void ContextualSearchboxHandler::ProcessContextAndOpenUrl(
+     GURL url,
+     const ui::mojom::WindowOpenDisposition disposition) {
+-  if (!url.is_valid()) {
++  if (!url.is_valid() || !profile_) {
+     return;
+   }
+ 
+   auto* contextual_session_handle = GetContextualSessionHandle();
++  if (!contextual_session_handle) {
++    return;
++  }
+ 
+   // A Search results page URL opens like a normal search: skip the AIM side
+   // panel and don't hand the session to the target tab, where a later AIM
+@@ -2658,10 +2661,16 @@ void ContextualSearchboxHandler::ProcessContextAndOpenUrl(
+ 
+   auto* contextual_session_service =
+       ContextualSearchServiceFactory::GetForProfile(profile_);
++  if (!contextual_session_service) {
++    return;
++  }
+   std::unique_ptr<contextual_search::ContextualSearchSessionHandle>
+       new_contextual_session_handle = contextual_session_service->GetSession(
+           contextual_session_handle->session_id(),
+           contextual_session_handle->invocation_source());
++  if (!new_contextual_session_handle) {
++    return;
++  }
+   new_contextual_session_handle->set_smart_tab_sharing_active(
+       IsSmartTabSharingActive());
+   new_contextual_session_handle->set_smart_tab_sharing_toggled_since_last_turn(
+diff --git a/chrome/browser/ui/webui/searchbox/contextual_searchbox_handler_unittest.cc b/chrome/browser/ui/webui/searchbox/contextual_searchbox_handler_unittest.cc
+index dedf37bfd05674e572b967bc984ddcf6b9203f23..647d7206fa806d17e23db2de2a0890dd7cbd2e33 100644
+--- a/chrome/browser/ui/webui/searchbox/contextual_searchbox_handler_unittest.cc
++++ b/chrome/browser/ui/webui/searchbox/contextual_searchbox_handler_unittest.cc
+@@ -325,6 +325,7 @@ class FakeContextualSearchboxHandler : public ContextualSearchboxHandler {
+ 
+   using ContextualSearchboxHandler::ContextualizeQueryAndOpenUrl;
+   using ContextualSearchboxHandler::InitializeInputStateModel;
++  using ContextualSearchboxHandler::ProcessContextAndOpenUrl;
+ 
+   contextual_search::InputStateModel* input_state_model() {
+     return input_state_model_.get();
+@@ -575,6 +576,10 @@ class ContextualSearchboxHandlerTest
+ 
+     ON_CALL(mock_browser_window_interface_, GetUnownedUserDataHost())
+         .WillByDefault(testing::ReturnRef(unowned_user_data_host_));
++    ON_CALL(mock_browser_window_interface_, GetProfile())
++        .WillByDefault(testing::Return(profile()));
++    ON_CALL(testing::Const(mock_browser_window_interface_), GetProfile())
++        .WillByDefault(testing::Return(profile()));
+     ON_CALL(mock_browser_window_interface_, GetWindow())
+         .WillByDefault(testing::Return(&mock_base_window_));
+     ON_CALL(mock_browser_window_interface_, GetFeatures())
+@@ -1702,6 +1707,10 @@ class SmartTabSharingTest : public ContextualSearchboxHandlerTestHarness {
+         .WillByDefault(testing::ReturnRef(unowned_user_data_host_));
+     ON_CALL(mock_browser_window_interface_, GetWeakPtr())
+         .WillByDefault(testing::Return(weak_factory_.GetWeakPtr()));
++    ON_CALL(mock_browser_window_interface_, GetProfile())
++        .WillByDefault(testing::Return(profile()));
++    ON_CALL(testing::Const(mock_browser_window_interface_), GetProfile())
++        .WillByDefault(testing::Return(profile()));
+ 
+     feature_list_.InitWithFeaturesAndParameters(
+         {{contextual_tasks::kContextualTasks, {}},
+@@ -1924,6 +1933,202 @@ TEST_F(SmartTabSharingTest,
+       "ContextualSearch.SmartTabSharing.ThreadWithTabsSubmitted", true, 1);
+ }
+ 
++TEST_F(SmartTabSharingTest,
++       SubmitQuery_ContextualizesSameProfileTabsAndRejectsForeignTabs) {
++  ASSERT_TRUE(mock_service_);
++  handler().set_smart_tab_sharing_active_override(true);
++
++  struct ScopedCandidateTab {
++    ScopedCandidateTab(Profile* owner, const GURL& url)
++        : contents(content::WebContentsTester::CreateTestWebContents(owner,
++                                                                     nullptr)),
++          ctrl(&tab) {
++      sessions::SessionTabHelper::CreateForWebContents(
++          contents.get(),
++          base::BindRepeating(
++              [](content::WebContents*) -> sessions::SessionTabHelperDelegate* {
++                return nullptr;
++              }));
++      content::WebContentsTester::For(contents.get())->NavigateAndCommit(url);
++      tabs::TabLookupFromWebContents::CreateForWebContents(contents.get(),
++                                                           &tab);
++      ON_CALL(tab, GetProfile()).WillByDefault(testing::Return(owner));
++      ON_CALL(tab, GetContents())
++          .WillByDefault(testing::Return(contents.get()));
++    }
++
++    std::unique_ptr<content::WebContents> contents;
++    tabs::MockTabInterface tab;
++    MockTabContextualizationController ctrl;
++  };
++
++  const GURL kSameUrl("https://same.example.com");
++  ScopedCandidateTab same_tab(profile(), kSameUrl);
++  Profile* incognito =
++      profile()->GetPrimaryOTRProfile(/*create_if_needed=*/true);
++  ScopedCandidateTab incognito_tab(incognito,
++                                   GURL("https://incognito.example.com"));
++  TestingProfile other_profile;
++  ScopedCandidateTab other_tab(&other_profile,
++                               GURL("https://other.example.com"));
++
++  int same_calls = 0;
++  EXPECT_CALL(same_tab.ctrl, GetPageContext(testing::_))
++      .WillOnce(
++          [&](lens::TabContextualizationController::GetPageContextCallback cb) {
++            ++same_calls;
++            auto data = std::make_unique<lens::ContextualInputData>();
++            data->page_url = kSameUrl;
++            data->tab_session_id =
++                sessions::SessionTabHelper::IdForTab(same_tab.contents.get());
++            data->is_page_context_eligible = true;
++            std::move(cb).Run(std::move(data));
++          });
++  EXPECT_CALL(incognito_tab.ctrl, GetPageContext(testing::_)).Times(0);
++  EXPECT_CALL(other_tab.ctrl, GetPageContext(testing::_)).Times(0);
++
++  std::vector<GURL> uploaded_urls;
++  EXPECT_CALL(query_controller(), StartFileUploadFlow)
++      .WillOnce([&](const base::UnguessableToken& file_token,
++                    std::unique_ptr<lens::ContextualInputData> input_data,
++                    std::optional<lens::ImageEncodingOptions>) {
++        ASSERT_NE(input_data, nullptr);
++        if (input_data->page_url.has_value()) {
++          uploaded_urls.push_back(*input_data->page_url);
++        }
++        query_controller().NotifySuccess(file_token);
++      });
++
++  EXPECT_CALL(*mock_service_,
++              GetRelevantTabsForConversationThread(testing::_, testing::_,
++                                                   testing::_, testing::_))
++      .WillOnce(
++          [&](const contextual_tasks::TabSelectionOptions&,
++              const contextual_tasks::ConversationThread&,
++              const std::vector<GURL>&,
++              base::OnceCallback<void(
++                  std::vector<base::WeakPtr<content::WebContents>>)> callback) {
++            std::move(callback).Run({same_tab.contents->GetWeakPtr(),
++                                     incognito_tab.contents->GetWeakPtr(),
++                                     other_tab.contents->GetWeakPtr()});
++          });
++
++  SubmitQueryAndWaitForNavigation();
++
++  EXPECT_EQ(same_calls, 1);
++  EXPECT_THAT(uploaded_urls, testing::ElementsAre(kSameUrl));
++}
++
++TEST_F(SmartTabSharingTest, SubmitQuery_NullProfileFailsClosed) {
++  ASSERT_TRUE(mock_service_);
++
++  testing::NiceMock<MockSearchboxPage> null_page;
++  FakeContextualSearchboxHandler null_handler(
++      mojo::PendingReceiver<searchbox::mojom::PageHandler>(),
++      null_page.BindAndGetRemote(), /*profile=*/nullptr, web_contents(),
++      std::make_unique<TestOmniboxClient>(), base::BindLambdaForTesting([&]() {
++        return contextual_session_handle_.get();
++      }));
++  null_handler.set_smart_tab_sharing_active_override(true);
++
++  std::unique_ptr<content::WebContents> same_contents =
++      content::WebContentsTester::CreateTestWebContents(profile(), nullptr);
++  tabs::MockTabInterface same_tab;
++  tabs::TabLookupFromWebContents::CreateForWebContents(same_contents.get(),
++                                                       &same_tab);
++  ON_CALL(same_tab, GetProfile()).WillByDefault(testing::Return(profile()));
++  ON_CALL(same_tab, GetContents())
++      .WillByDefault(testing::Return(same_contents.get()));
++  MockTabContextualizationController same_ctrl(&same_tab);
++  EXPECT_CALL(same_ctrl, GetPageContext(testing::_)).Times(0);
++  EXPECT_CALL(*mock_service_,
++              GetRelevantTabsForConversationThread(testing::_, testing::_,
++                                                   testing::_, testing::_))
++      .Times(0);
++  EXPECT_CALL(query_controller(), StartFileUploadFlow).Times(0);
++
++  null_handler.SubmitQuery(kQueryText, 1, false, false, false, false,
++                           /*is_voice_search=*/false);
++  EXPECT_EQ(web_contents()->GetController().GetPendingEntry(), nullptr);
++}
++
++TEST_F(SmartTabSharingTest,
++       ProcessContextAndOpenUrl_NullSessionOrServiceFailsClosed) {
++  ASSERT_TRUE(mock_service_);
++
++  // Null ContextualSearchSessionHandle fails closed without navigating.
++  {
++    testing::NiceMock<MockSearchboxPage> null_session_page;
++    FakeContextualSearchboxHandler null_session_handler(
++        mojo::PendingReceiver<searchbox::mojom::PageHandler>(),
++        null_session_page.BindAndGetRemote(), profile(), web_contents(),
++        std::make_unique<TestOmniboxClient>(),
++        base::BindLambdaForTesting(
++            []() -> contextual_search::ContextualSearchSessionHandle* {
++              return nullptr;
++            }));
++    null_session_handler.set_smart_tab_sharing_active_override(true);
++    null_session_handler.SubmitQuery(kQueryText, 1, false, false, false, false,
++                                     /*is_voice_search=*/false);
++    EXPECT_EQ(web_contents()->GetController().GetPendingEntry(), nullptr);
++  }
++
++  // Null ContextualSearchService fails closed without navigating. Use a
++  // separate TestingProfile so replacing the factory does not free the
++  // service still referenced by `contextual_session_handle_`.
++  TestingProfile no_service_profile;
++  ContextualSearchServiceFactory::GetInstance()->SetTestingFactory(
++      &no_service_profile,
++      base::BindRepeating(
++          [](content::BrowserContext*) -> std::unique_ptr<KeyedService> {
++            return nullptr;
++          }));
++  std::unique_ptr<content::WebContents> no_service_contents =
++      content::WebContentsTester::CreateTestWebContents(&no_service_profile,
++                                                        nullptr);
++  testing::NiceMock<MockSearchboxPage> no_service_page;
++  FakeContextualSearchboxHandler no_service_handler(
++      mojo::PendingReceiver<searchbox::mojom::PageHandler>(),
++      no_service_page.BindAndGetRemote(), &no_service_profile,
++      no_service_contents.get(), std::make_unique<TestOmniboxClient>(),
++      base::BindLambdaForTesting(
++          [&]() { return contextual_session_handle_.get(); }));
++  no_service_handler.set_smart_tab_sharing_active_override(true);
++  EXPECT_CALL(*mock_service_,
++              GetRelevantTabsForConversationThread(testing::_, testing::_,
++                                                   testing::_, testing::_))
++      .Times(0);
++  no_service_handler.SubmitQuery(kQueryText, 1, false, false, false, false,
++                                 /*is_voice_search=*/false);
++  EXPECT_EQ(no_service_contents->GetController().GetPendingEntry(), nullptr);
++
++  // Missing session in ContextualSearchService (GetSession() returns nullptr)
++  // fails closed without crashing or navigating.
++  TestingProfile missing_session_profile;
++  auto* missing_session_service =
++      ContextualSearchServiceFactory::GetForProfile(&missing_session_profile);
++  ASSERT_NE(missing_session_service, nullptr);
++  ASSERT_EQ(missing_session_service->GetSession(
++                contextual_session_handle_->session_id(),
++                contextual_session_handle_->invocation_source()),
++            nullptr);
++  std::unique_ptr<content::WebContents> missing_session_contents =
++      content::WebContentsTester::CreateTestWebContents(
++          &missing_session_profile, nullptr);
++  testing::NiceMock<MockSearchboxPage> missing_session_page;
++  FakeContextualSearchboxHandler missing_session_handler(
++      mojo::PendingReceiver<searchbox::mojom::PageHandler>(),
++      missing_session_page.BindAndGetRemote(), &missing_session_profile,
++      missing_session_contents.get(), std::make_unique<TestOmniboxClient>(),
++      base::BindLambdaForTesting(
++          [&]() { return contextual_session_handle_.get(); }));
++  missing_session_handler.ProcessContextAndOpenUrl(
++      GURL("https://www.google.com/search?udm=50&q=query"),
++      ui::mojom::WindowOpenDisposition::kCurrentTab);
++  EXPECT_EQ(missing_session_contents->GetController().GetPendingEntry(),
++            nullptr);
++}
++
+ TEST_F(SmartTabSharingTest, SetSmartTabSharingActive_FeatureDisabled) {
+   base::test::ScopedFeatureList feature_list;
+   feature_list.InitAndDisableFeature(contextual_tasks::kContextualTasksContext);
+@@ -3341,6 +3546,10 @@ class ContextualSearchboxHandlerTestTabsTest
+             user_data_host_, *tab_list_);
+     ON_CALL(browser_window_interface_, GetUnownedUserDataHost)
+         .WillByDefault(::testing::ReturnRef(user_data_host_));
++    ON_CALL(browser_window_interface_, GetProfile())
++        .WillByDefault(::testing::Return(profile()));
++    ON_CALL(::testing::Const(browser_window_interface_), GetProfile())
++        .WillByDefault(::testing::Return(profile()));
+     webui::SetBrowserWindowInterface(web_contents(),
+                                      &browser_window_interface_);
+   }
+diff --git a/chrome/test/BUILD.gn b/chrome/test/BUILD.gn
+index 2da67fa5be5674483c79853ae531d1f75e9463ac..9fb058bcb638e06faade2323ce62844dd5666565 100644
+--- a/chrome/test/BUILD.gn
++++ b/chrome/test/BUILD.gn
+@@ -2656,6 +2656,7 @@ test("unit_tests") {
+     "//chrome/browser/ui/autofill/payments:unit_tests",
+     "//chrome/browser/ui/blocked_content:unit_tests",
+     "//chrome/browser/ui/browser_window/internal:unit_tests",
++    "//chrome/browser/ui/contextual_search:unit_tests",
+     "//chrome/browser/ui/cookie_controls:unit_tests",
+     "//chrome/browser/ui/file_system_access:unit_tests",
+     "//chrome/browser/ui/find_bar:unit_tests",
+@@ -3049,7 +3050,6 @@ test("unit_tests") {
+       "//chrome/browser/ui/browser_active_state_manager:unit_tests",
+       "//chrome/browser/ui/browser_window_theme_observer:unit_tests",
+       "//chrome/browser/ui/context_highlight:unit_tests",
+-      "//chrome/browser/ui/contextual_search:unit_tests",
+       "//chrome/browser/ui/desktop_to_mobile_promos:unit_tests",
+       "//chrome/browser/ui/extensions:unit_tests",
+       "//chrome/browser/ui/passwords/bubble_controllers:unit_tests",

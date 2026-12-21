@@ -19,6 +19,8 @@ import tempfile
 import time
 import unittest
 
+import git_isolation  # first: no GIT_DIR or the like reaches any git these tests run
+
 SCRIPTS = Path(__file__).resolve().parents[2]
 SCRIPT = SCRIPTS / "release" / "qa-send-link.sh"
 
@@ -261,7 +263,7 @@ class NoScriptLetsLaunchServicesChooseTests(unittest.TestCase):
     }
 
     def tracked(self):
-        listed = subprocess.run(["git", "-C", str(SCRIPTS), "ls-files", "-z", "--", "*.sh", "*.py", "*.zsh"],
+        listed = git_isolation.run(["git", "-C", str(SCRIPTS), "ls-files", "-z", "--", "*.sh", "*.py", "*.zsh"],
                                 capture_output=True, text=True, check=True).stdout
         return sorted(path for path in listed.split("\0") if path and "/tests/" not in f"/{path}")
 

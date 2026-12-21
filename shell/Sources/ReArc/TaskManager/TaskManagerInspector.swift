@@ -21,6 +21,7 @@ struct TaskManagerInspector: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 header
+                if stack.kind == .browser, !stack.browserParts.isEmpty { browserParts }
                 if !stack.members.isEmpty { byProcess }
                 memoryHistory(track: track, timeline: timeline, growth: insights.first { $0.kind == .growth })
                 if !stack.members.isEmpty {
@@ -79,7 +80,7 @@ struct TaskManagerInspector: View {
         var parts: [String] = []
         if let host = URL(string: stack.site)?.host { parts.append(host) }
         if let sleep = stack.sleep {
-            parts.append(sleep.state.title)
+            parts.append(sleep.title)
             if !sleep.isOnScreen, sleep.idle != nil, sleep.openedInDarni { parts.append("idle \(TaskManagerFormat.idle(sleep.idle))") }
             if sleep.isOnScreen { parts.append("on screen") }
             if !sleep.openedInDarni { parts.append(TaskManagerHelp.notOpenedInDarni.lowercased()) }
@@ -150,15 +151,55 @@ struct TaskManagerInspector: View {
         switch member.task.kind {
         case .tab: line = "The page's own process: its scripts, DOM, styles and decoded images"
         case .subframe: line = "A frame of another site in this page, in a process of its own"
-        case .browserExtension: line = "The extension's background page or service worker"
+        case .browserExtension: line = TaskManagerHelp.extensionProcess(pages: member.task.extensionPages)
         case .browser: line = "Darni itself: windows, tabs, the sidebar"
-        case .helper: line = "Engine work shared by every tab"
+        case .helper:
+            // A leftover page is no engine work: it says why it is there, and that it goes.
+            line = member.task.isLeftoverPage ? TaskManagerRows.leftoverPageExplanation : "Engine work shared by every tab"
         case .closedTab: line = "Left running by the closed tab: a service worker or shared worker of the site, or the page's last work"
         }
         if member.sharedBy > 1 {
             line += ". Shared by \(member.sharedBy) tabs: this one counts 1/\(member.sharedBy) of \(TaskManagerFormat.memory(member.memoryFootprint))"
         }
         return line + " · pid \(member.pid)"
+    }
+
+    // MARK: Darni's parts
+
+    /// What Darni's own row adds up: the app, the GPU process, the engine's
+    /// services, the pages no tab holds; each with its CPU and memory, and the
+    /// window's own refresh shown inside the app's figure, not taken out of it.
+    private var browserParts: some View {
+        TaskManagerCard(title: "What this row adds up", trailing: "CPU · memory") {
+            VStack(alignment: .leading, spacing: 7) {
+                ForEach(stack.browserParts, id: \.title) { part in
+                    VStack(alignment: .leading, spacing: 1) {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text(part.title).lineLimit(1)
+                            Spacer(minLength: 6)
+                            Text(TaskManagerFormat.cpu(part.cpuPercent) + " %").monospacedDigit()
+                            Text(TaskManagerFormat.memory(part.memoryFootprint))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                                .frame(width: 64, alignment: .trailing)
+                        }
+                        .font(.callout)
+                        Text(part.kind.explanation)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if part.kind == .app, let line = TaskManagerHelp.ownCost(controller.ownCostPercent) {
+                            Text(line)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .help(part.processes.joined(separator: ", "))
+                    .accessibilityElement(children: .combine)
+                }
+            }
+        }
     }
 
     // MARK: Memory history
@@ -302,8 +343,9 @@ struct TaskManagerInspector: View {
                         .help("Opens Darni's Developer Tools for this tab, on the Elements panel.")
                 }
                 Button(copied ? "Copied" : "Copy figures") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(controller.figures(for: stack), forType: .string)
+                    let pasteboard = AppPasteboard.general
+                    pasteboard.clearContents()
+                    pasteboard.setString(controller.figures(for: stack), forType: .string)
                     copied = true
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copied = false }
                 }
@@ -332,8 +374,8 @@ struct TaskManagerTabControlsCard: View {
                     Image(systemName: Self.symbol(state))
                         .foregroundStyle(state == .sleeping || state == .unloaded ? ink.accent : Color.secondary)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(state.title).font(.callout.weight(.medium))
-                        Text(state.explanation).font(.caption).foregroundStyle(.secondary)
+                        Text(stack.sleep?.title ?? state.title).font(.callout.weight(.medium))
+                        Text(stack.sleep?.explanation ?? state.explanation).font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 .accessibilityElement(children: .combine)
@@ -344,7 +386,7 @@ struct TaskManagerTabControlsCard: View {
                     .help(controller.canSleep(stack) ? TabSleepUnavailable.sleepHelp : Self.unavailable(stack, action: "sleep"))
                 Button { controller.unload(stack) } label: { Label("Unload", systemImage: "arrow.down.to.line") }
                     .disabled(!controller.canUnload(stack))
-                    .help(controller.canUnload(stack) ? "Takes the page out of memory now. It loads again when you show it."
+                    .help(controller.canUnload(stack) ? Self.unloadHelp(stack)
                           : Self.unavailable(stack, action: "unload"))
             }
             .controlSize(.small)
@@ -414,6 +456,12 @@ struct TaskManagerTabControlsCard: View {
         }
     }
 
+    /// Unload's tooltip when it applies, with what it costs a page holding unsaved input.
+    static func unloadHelp(_ stack: TaskManagerStack) -> String {
+        let help = "Takes the page out of memory now. It loads again when you show it."
+        return stack.sleep?.unloadHelp(help) ?? help
+    }
+
     /// Why Sleep or Unload is off for this tab.
     static func unavailable(_ stack: TaskManagerStack, action: String) -> String {
         guard let sleep = stack.sleep else { return "Only a tab of a space can \(action) from here." }
@@ -425,7 +473,7 @@ struct TaskManagerTabControlsCard: View {
         case .notLoaded: return "Not loaded: nothing in memory to unload."
         case .keptAwake, .inUse: return sleep.state.explanation
         case .active where sleep.isOnScreen: return "On screen. A tab unloads once you leave it."
-        case .sleeping, .fallingAsleep, .active: return "Can't unload this tab now."
+        case .sleeping, .fallingAsleep, .active: return sleep.shownUnloadHold?.explanation ?? "Can't unload this tab now."
         }
     }
 

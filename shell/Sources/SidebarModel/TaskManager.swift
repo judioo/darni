@@ -143,7 +143,7 @@ public struct TaskManagerClosedTab: Equatable, Sendable {
     /// same site closed in two containers, or in one and in its profile, is
     /// not taken for the other. The Profile column has the profile, as for an open tab.
     public func title(container: String?) -> String {
-        let place = container.flatMap { $0.isEmpty ? nil : " (Container: \($0))" } ?? ""
+        let place = container.flatMap { $0.isEmpty ? nil : " (\(TaskManagerRows.containerLabel($0)))" } ?? ""
         return name.isEmpty ? "Closed tab\(place), still running" : "Closed tab: \(name)\(place), still running"
     }
 
@@ -372,6 +372,11 @@ public struct TaskManagerTask: Equatable, Identifiable, Sendable {
     public var kind: Kind
     /// The site of a page's or a frame's process ("https://mail.google.com/"); empty when not known.
     public var site: String
+    /// An extension's process: its pages the shell has open there (`TaskManagerHelp.extensionProcess`).
+    public var extensionPages: [String] = []
+    /// A renderer whose page nothing of Darni's holds ("Leftover page: …"), which the
+    /// leftover check closes (`TaskManagerDirectory.Tab.isLeftover`, `LeftoverPageSweep`).
+    public var isLeftoverPage = false
 
     public init(id: String, title: String, icon: Icon, kind: Kind = .helper, site: String = "") {
         self.id = id
@@ -403,6 +408,9 @@ public struct TaskManagerGroup: Equatable, Sendable {
     public var cpuMicros: Int64 = 0
     /// Every engine tab with a frame here, the shell's or not (`TaskManagerProcess.tabIDs`).
     public var tabIDs: [UInt64] = []
+    /// The engine's profile of a renderer, 0 for none (`TaskManagerProcess.profileID`):
+    /// an extension's stack is one per extension and engine profile.
+    public var profileID: UInt64 = 0
 
     /// Everything but ReArc itself can be ended.
     public var isKillable: Bool { kind != .browser && pid > 0 }
@@ -495,6 +503,15 @@ public struct TaskManagerSort: Equatable, Sendable {
 /// From process lists to process groups. `TaskManagerStacks.swift` puts
 /// the groups' tasks under their tabs and makes the rows on screen.
 public enum TaskManagerRows {
+    /// The title of a renderer that holds a page nothing of Darni's holds any
+    /// more (`TaskManagerDirectory.Tab.isLeftover`, `LeftoverPageSweep`).
+    public static let leftoverPagePrefix = "Leftover page: "
+
+    /// What such a process is, for the inspector and the row's help: why it
+    /// is there, and that Darni ends it.
+    public static let leftoverPageExplanation =
+        "A page no tab, Peek or window holds any more. Darni closes it at its next check, within 10 minutes"
+
     /// One group per process, ReArc first, then the engine's helpers, then
     /// the pages, each kind by process ID. The order holds from one reading
     /// to the next, so rows do not jump about.
@@ -508,10 +525,18 @@ public enum TaskManagerRows {
                     pid: process.pid, kind: process.kind, tasks: tasks,
                     profile: directory.profiles[process.profileID] ?? "", memoryFootprint: process.memoryFootprint,
                     usage: usage[process.pid] ?? TaskManagerUsage(), tabTitles: tabTitles, cpuMicros: process.cpuMicros,
-                    tabIDs: process.tabIDs
+                    tabIDs: process.tabIDs, profileID: process.profileID
                 )
             }
             .sorted(by: inDefaultOrder)
+    }
+
+    /// "Container: Shopping", as the container's chip names it.
+    public static func containerLabel(_ name: String) -> String { "Container: \(name)" }
+
+    /// An extension's stack: one per extension and engine profile.
+    public static func extensionStackID(extensionID: String?, profileID: UInt64, pid: Int32) -> String {
+        "extension/\(profileID)/\(extensionID ?? String(pid))"
     }
 
     /// A utility's name for its row. An engine without `task_manager` gives
@@ -556,7 +581,10 @@ public enum TaskManagerRows {
                 ?? known.lazy.compactMap(\.tab.extensionID).first
             let name = process.details.map(\.extensionName).flatMap { $0.isEmpty ? nil : $0 }
                 ?? id.flatMap { directory.extensions[$0] }
-            return (single(name.map { "Extension: \($0)" } ?? "Extension", .browserExtension(id), .browserExtension), [])
+            var task = TaskManagerTask(id: "\(pid)", title: name.map { "Extension: \($0)" } ?? "Extension",
+                                       icon: .browserExtension(id), kind: .browserExtension)
+            task.extensionPages = known.map { extensionPage($0.tab) }
+            return ([task], [])
         }
 
         // Without `task_manager` the engine does not say which tabs only have
@@ -587,7 +615,20 @@ public enum TaskManagerRows {
             return ([TaskManagerTask(id: "\(pid)/closed", title: title, icon: .closedTab, kind: .closedTab, site: site)], [])
         }
         // No page of the shell's: Chrome lists these with the browser's own processes.
-        return (single(helperRendererTitle(process, directory: directory), .system), [])
+        let helper = helperRenderer(process, directory: directory)
+        var helperTasks = single(helper.title, .system)
+        for index in helperTasks.indices { helperTasks[index].isLeftoverPage = helper.isLeftoverPage }
+        return (helperTasks, [])
+    }
+
+    /// An extension's page the shell has open in its process, for the
+    /// inspector's line (`TaskManagerHelp.extensionProcess`): its popup or side
+    /// panel (the shell can't tell which), or a tab showing one of its pages.
+    /// A private window's page is not named by its title (security TP-01).
+    static func extensionPage(_ tab: TaskManagerDirectory.Tab) -> String {
+        if tab.isPrivate { return "a private tab" }
+        if tab.page == .extensionPage { return "popup or side panel" }
+        return "tab “\(tab.title)”"
     }
 
     /// The closed tab a renderer with no page of the person's worked for
@@ -610,17 +651,22 @@ public enum TaskManagerRows {
     /// nothing of Darni's holds any more ("Leftover page: Mail"); Chromium's
     /// own warmed-up spare; or a renderer the shell has no name for.
     static func helperRendererTitle(_ process: TaskManagerProcess, directory: TaskManagerDirectory) -> String {
+        helperRenderer(process, directory: directory).title
+    }
+
+    /// `helperRendererTitle`, and whether the renderer holds a leftover page.
+    static func helperRenderer(_ process: TaskManagerProcess, directory: TaskManagerDirectory) -> (title: String, isLeftoverPage: Bool) {
         let tabs = process.tabIDs.compactMap { directory.tabs[$0] }
         let spares = tabs.compactMap(\.spare)
-        if !spares.isEmpty { return "Spare page: " + spares.joined(separator: ", ") }
+        if !spares.isEmpty { return ("Spare page: " + spares.joined(separator: ", "), false) }
         // Darni's stack is not private: a private page is never named by its
         // title here (Copy figures on Darni's card would carry it; security TP-01).
         func name(_ tab: TaskManagerDirectory.Tab) -> String { tab.isPrivate ? "Private tab" : tab.title }
         let unloaded = tabs.filter { $0.sleep?.state == .unloaded }.map(name)
-        if !unloaded.isEmpty { return "Renderer kept after unload: " + unloaded.joined(separator: ", ") }
+        if !unloaded.isEmpty { return ("Renderer kept after unload: " + unloaded.joined(separator: ", "), false) }
         let leftovers = tabs.filter(\.isLeftover).map(name)
-        if !leftovers.isEmpty { return "Leftover page: " + leftovers.joined(separator: ", ") }
-        return process.details?.isSpare == true ? "Spare renderer" : "Renderer"
+        if !leftovers.isEmpty { return (leftoverPagePrefix + leftovers.joined(separator: ", "), true) }
+        return (process.details?.isSpare == true ? "Spare renderer" : "Renderer", false)
     }
 
     // MARK: Order

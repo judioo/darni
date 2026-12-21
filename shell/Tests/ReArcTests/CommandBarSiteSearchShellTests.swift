@@ -191,11 +191,8 @@ final class CommandBarSiteSearchShellTests: XCTestCase {
         XCTAssertTrue(model.enterCommandBarSiteSearch())
         model.commandBarText = "summarise this"
         XCTAssertTrue(model.commandBarResults.isEmpty, "no address carries the text, so no row pretends to")
-        let pasteboard = NSPasteboard.general
-        let saved = pasteboard.string(forType: .string)
-        defer { pasteboard.clearContents(); if let saved { pasteboard.setString(saved, forType: .string) } }
         model.submitCommandBar()
-        XCTAssertEqual(pasteboard.string(forType: .string), "summarise this")
+        XCTAssertEqual(model.linkPasteboard.string(forType: .string), "summarise this", "the model's pasteboard: private in tests")
         XCTAssertEqual(model.store.selectedTab?.url.absoluteString, "https://chat.deepseek.com/")
         XCTAssertEqual(model.toast?.message, "Copied: press ⌘V in DeepSeek")
     }

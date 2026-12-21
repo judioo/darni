@@ -100,20 +100,32 @@ extension BrowserViewModel: PageLinkRouting {
             window.engine.loadPageLink(url)
             return
         }
+        // A Little Darni's page: the window expands into the browser window and the link opens
+        // there, selected (owner 12-15), in the window's own profile.
+        if let little = littleArcWindow(prompting: prompts),
+           expandLittleArc(little.id, forNewPage: { space, opener in makeLinkTab(url, in: space, opener: opener) }) != nil {
+            return
+        }
         // The new tab inherits the source page's profile: its own space for a sidebar tab, a
-        // space of that profile for a Little ReArc, Peek or favourite (RC-0.1.0-564 S-03).
+        // space of that profile for a Peek or favourite (RC-0.1.0-564 S-03).
         let owner = prompts.ownerTabID.flatMap { store.spaceContaining(tabID: $0) }
         guard let space = store.space(forNewTabIn: prompts.profileID ?? store.activeProfileID, preferring: owner) else { return }
-        let tab = addNewTab(title: url.host() ?? "New Tab", url: url, in: space, opener: prompts.ownerTabID)
-        let engine = engineHost.engine(for: tab, profileID: profileID(for: tab))
-        configureLinkPeek(on: engine)
-        engine.loadPageLink(url)
-        syncBoosts(for: tab)
+        let tab = makeLinkTab(url, in: space, opener: prompts.ownerTabID)
         if select {
             if space != store.activeSpaceID { store.selectSpace(space) }
             store.selectTab(tab.id)
             loadSelectedIfNeeded()
         }
+    }
+
+    /// A Today tab of `space` loading the link with the page as its referrer.
+    private func makeLinkTab(_ url: URL, in space: Space.ID, opener: Tab.ID?) -> Tab {
+        let tab = addNewTab(title: url.host() ?? "New Tab", url: url, in: space, opener: opener)
+        let engine = engineHost.engine(for: tab, profileID: profileID(for: tab))
+        configureLinkPeek(on: engine)
+        engine.loadPageLink(url)
+        syncBoosts(for: tab)
+        return tab
     }
 
     // MARK: Closing through the page

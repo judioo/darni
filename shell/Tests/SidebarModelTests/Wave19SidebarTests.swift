@@ -207,19 +207,28 @@ final class Wave19SidebarTests: XCTestCase {
         XCTAssertNotEqual(store.selectedItemID, loose.id)
     }
 
-    func testClosingTodayTabStillMovesToTheNextTodayTab() {
+    /// Until 12-14 an unloaded Today tab took the selection here, and the shell loaded
+    /// it (owner: closing a tab loads the tab below). Only a loaded one does now
+    /// (`CloseLoadsNoPageTests`).
+    func testClosingTodayTabMovesToTheNextLoadedTodayTabOnly() {
         let store = makeStore()
         store.addTab(kind: .pinned, title: "Pin", url: url("https://pin.test"))
-        store.isTabOpen = { _ in false }
+        var open: Set<Tab.ID> = []
+        store.isTabOpen = { open.contains($0) }
         let older = store.addTab(kind: .today, title: "Older", url: url("https://older.test"))
         let middle = store.addTab(kind: .today, title: "Middle", url: url("https://middle.test"))
         let newer = store.addTab(kind: .today, title: "Newer", url: url("https://newer.test"))
+        open = [older.id, newer.id]
         store.selectTab(middle.id)
         store.closeTab(middle.id)
         XCTAssertEqual(store.selectedItemID, older.id, "the row below takes its place")
         store.closeTab(older.id)
         XCTAssertEqual(store.selectedItemID, newer.id, "the last row falls back to the one above")
         XCTAssertNotNil(store.archivedTabs.first { $0.id == middle.id }, "Today closes archive")
+
+        open = []
+        store.closeTab(newer.id)
+        XCTAssertNil(store.selectedItemID, "no Today tab or pin with a live page: nothing loads")
     }
 
     func testUnloadingAFavoriteSkipsSavedPinsAndArchivingDoesToo() throws {
@@ -540,7 +549,7 @@ final class SidebarWidthTests: XCTestCase {
         XCTAssertEqual(SidebarWidth.clamped(300), 300)
         let suite = "rearc-width-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { ScratchDefaults.remove(named: suite, from: defaults) }
         XCTAssertEqual(SidebarWidth.load(from: defaults), SidebarWidth.standard)
         SidebarWidth.save(310, to: defaults)
         XCTAssertEqual(SidebarWidth.load(from: defaults), 310)

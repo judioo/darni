@@ -79,6 +79,13 @@ enum WebKitProfileStores {
         privateSessions.object(forKey: session as NSUUID) != nil
     }
 
+    /// The private session whose store this is; nil for a profile's store, and
+    /// for a private page of no session (a Peek's).
+    static func privateSession(of store: WKWebsiteDataStore) -> UUID? {
+        guard let sessions = privateSessions.keyEnumerator().allObjects as? [NSUUID] else { return nil }
+        return sessions.first { privateSessions.object(forKey: $0) === store } as UUID?
+    }
+
     /// A private page's store: in memory, and not a profile's.
     static func isPrivate(_ store: WKWebsiteDataStore) -> Bool {
         guard !store.isPersistent else { return false }

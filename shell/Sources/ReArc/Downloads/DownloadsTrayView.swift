@@ -62,46 +62,72 @@ struct DownloadsButton: View {
     }
 }
 
+extension DownloadLocationMenu {
+    /// The choices as a Darni menu's rows: the model's rows (`rows`), a line
+    /// above each that starts a group. Settings › Profiles › Download
+    /// location and the downloads tray both open these.
+    static func items(folderName: String, asks: Bool, canAsk: Bool, choose: @escaping (DownloadLocationChoice) -> Void) -> [DarniMenuItem] {
+        var items: [DarniMenuItem] = []
+        for row in rows(folderName: folderName, asks: asks, canAsk: canAsk) {
+            if row.startsGroup { items.append(.separator) }
+            items.append(DarniMenuItem(row.title, systemImage: row.systemImage, isEnabled: row.isEnabled, isChecked: row.isChecked,
+                                       help: row.help) {
+                choose(row.choice)
+            })
+        }
+        return items
+    }
+
+    /// The choices for the controller as it is now, acted on through `chooseLocation`.
+    static func items(for downloads: DownloadsController) -> [DarniMenuItem] {
+        items(folderName: DownloadLocationText.folderName(downloads.directory), asks: downloads.askWhereToSave,
+              canAsk: downloads.canAskWhereToSave) { [weak downloads] in downloads?.chooseLocation($0) }
+    }
+
+    /// The downloads tray's folder menu: Show Download Folder, then the same choices under a line.
+    static func trayItems(for downloads: DownloadsController) -> [DarniMenuItem] {
+        [DarniMenuItem(showFolderTitle) { [weak downloads] in downloads?.revealDirectory() }, .separator] + items(for: downloads)
+    }
+}
+
 /// The tray's top row, also above Library › Downloads' list: the folder
 /// downloads are saved to, with its menu, and Clear.
 struct DownloadsTrayHeader: View {
     let downloads: DownloadsController
     /// The popover's "Downloads" title; the Library has its own search instead.
     var showsTitle = true
+    /// A private window's tray: Clear is for its session's rows.
+    var privateSession: UUID?
 
     var body: some View {
         HStack(spacing: 8) {
             if showsTitle { Text("Downloads").font(.headline) }
             Spacer()
-            Menu {
-                Button("Show Download Folder") { downloads.revealDirectory() }
-                Button("Change Download Folder…") { downloads.chooseDirectory() }
-                Divider()
-                Toggle("Ask Where to Save Each File", isOn: Binding(
-                    get: { downloads.askWhereToSave },
-                    set: { downloads.askWhereToSave = $0 }
-                ))
-                .disabled(!downloads.canAskWhereToSave)
-            } label: {
-                // A plain menu with its own colour: a borderless menu draws its title
-                // faded, as for an inactive window, and the tray is never key.
+            // Darni's own menu, and the same rows as Settings › Profiles › Download location, acted on the
+            // same way (`chooseLocation`). It was a stock menu whose Change Download Folder… left Ask on,
+            // where Other… in Settings turns it off (consistency's should 2, review of 9f451c7ac..f423c202a).
+            DarniMenuButton(label: DownloadLocationMenu.label, items: { DownloadLocationMenu.trayItems(for: downloads) }) {
+                // Its own colour: the tray is never the key window, and a control's own ink fades there.
                 HStack(spacing: 3) {
-                    Label(downloads.directory.lastPathComponent, systemImage: "folder")
+                    Label(downloads.directory.lastPathComponent, systemImage: DownloadLocationMenu.folderSymbol)
                     Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
+                        .accessibilityHidden(true)
                 }
                 .font(.caption)
                 .foregroundStyle(Color(nsColor: DownloadsTrayView.folderLabelColor))
                 .contentShape(Rectangle())
             }
-            .menuStyle(.button)
             .buttonStyle(.plain)
-            .menuIndicator(.hidden)
             .fixedSize()
+            .accessibilityValue(DownloadLocationMenu.buttonTitle(folderName: DownloadLocationText.folderName(downloads.directory),
+                                                                 asks: downloads.askWhereToSave, canAsk: downloads.canAskWhereToSave))
             .darniHelp(DownloadLocationText.savedTo(downloads.directory))
-            Button("Clear") { downloads.clearFinished() }
-                .buttonStyle(.borderless)
-                .font(.caption)
-                .disabled(!downloads.hasFinished)
+            Button("Clear") {
+                if let privateSession { downloads.clearFinished(inPrivateSession: privateSession) } else { downloads.clearFinished() }
+            }
+            .buttonStyle(.borderless)
+            .font(.caption)
+            .disabled(!(privateSession.map { downloads.privateDownloads.list(in: $0).summary.finished > 0 } ?? downloads.hasFinished))
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -120,18 +146,31 @@ struct DownloadsTrayView: View {
     let downloads: DownloadsController
     /// The popover's "Show All" (Library › Downloads); nil hides it.
     var showAll: (() -> Void)?
+    /// A private window's tray lists its session's downloads and no others
+    /// (PD-01); a browser window's lists the shared ones, which have none of a
+    /// private window's.
+    var privateSession: UUID?
+
+    static let privateEmptyText = "No downloads in this private window"
+    static let privateNote = "This list is forgotten when the window closes. The files stay where they were saved."
+
+    /// The rows a tray lists.
+    static func records(of downloads: DownloadsController, privateSession: UUID?) -> [DownloadRecord] {
+        if let privateSession { return Array(downloads.privateDownloads.list(in: privateSession).records.prefix(popoverLimit)) }
+        return Array(downloads.records.prefix(popoverLimit))
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            DownloadsTrayHeader(downloads: downloads)
+            DownloadsTrayHeader(downloads: downloads, privateSession: privateSession)
             Divider()
-            let records = downloads.records.prefix(Self.popoverLimit)
+            let records = Self.records(of: downloads, privateSession: privateSession)
             if records.isEmpty {
                 VStack(spacing: 6) {
                     Image(systemName: "arrow.down.circle")
                         .font(.system(size: 26, weight: .light))
                         .foregroundStyle(.tertiary)
-                    Text("No downloads yet").font(.callout).foregroundStyle(.secondary)
+                    Text(privateSession == nil ? "No downloads yet" : Self.privateEmptyText).font(.callout).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 28)
@@ -145,7 +184,7 @@ struct DownloadsTrayView: View {
                     .padding(6)
                 }
                 .frame(maxHeight: 360)
-                if let showAll, let title = Self.showAllTitle(total: downloads.historyCount, shown: records.count) {
+                if privateSession == nil, let showAll, let title = Self.showAllTitle(total: downloads.historyCount, shown: records.count) {
                     Divider()
                     Button(title, action: showAll)
                         .buttonStyle(.borderless)
@@ -154,11 +193,21 @@ struct DownloadsTrayView: View {
                         .padding(.vertical, 8)
                 }
             }
+            if privateSession != nil {
+                Divider()
+                Text(Self.privateNote)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+            }
         }
         .frame(width: 340)
         // Show All counts the engine's whole history, which loads on the
-        // session's first download or here (a no-op once it has).
-        .onAppear { downloads.loadEngineHistory() }
+        // session's first download or here (a no-op once it has). A private
+        // window's tray has no history to count.
+        .onAppear { if privateSession == nil { downloads.loadEngineHistory() } }
     }
 
     /// The folder menu's label. A borderless menu drew it as inactive,

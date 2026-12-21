@@ -40,7 +40,8 @@ final class TaskManagerWindowController: NSWindowController, NSWindowDelegate {
     let controller: TaskManagerController
 
     /// Only the frame is remembered (a launch on `REARC_DATA_DIR` keeps its own).
-    static var frameName: String { WindowFrameIsolation.name("ReArcTaskManager") }
+    static let frameBase = "ReArcTaskManager"
+    static var frameName: String { WindowFrameIsolation.name(frameBase) }
 
     init(controller: TaskManagerController) {
         self.controller = controller
@@ -59,8 +60,8 @@ final class TaskManagerWindowController: NSWindowController, NSWindowDelegate {
         // The window's size is its own and the user's, not the table's.
         hosting.sizingOptions = []
         window.contentView = hosting
-        if !window.setFrameUsingName(Self.frameName) { window.center() }
-        window.setFrameAutosaveName(Self.frameName)
+        if !WindowFrameIsolation.restoreFrame(of: window, base: Self.frameBase) { window.center() }
+        WindowFrameIsolation.autosaveFrame(of: window, base: Self.frameBase)
         window.delegate = self
     }
 

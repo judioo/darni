@@ -17,6 +17,12 @@ import SwiftUI
 /// every step passed and the engine
 /// shut down cleanly. Optional steps run only when the engine advertises
 /// them; an older engine logs ABI-GAP lines instead.
+///
+/// Clipboard (owner bug 12-18): the self-test never uses the person's clipboard. Every copy, the
+/// engine's own inside a page included, goes to the run's private pasteboard, which stands in for
+/// the general one in the whole process (`AppPasteboard.installStandIn`); the Copy URL formats step
+/// checks it (`AppPasteboard.systemPasteboardIsPrivate`). A step that copies or pastes inside a page
+/// must come after that check, and reads the result from `AppPasteboard.general`.
 final class ChromiumSelfTest {
     private struct Failure: Error, CustomStringConvertible {
         let description: String
@@ -24,8 +30,10 @@ final class ChromiumSelfTest {
 
     /// The self-test's own limit: it prints SELFTEST FAIL and exits. The full self-test took 290 s
     /// at 1741 and about 310 s with the 12-03 steps (PK-01, live video), more with the steps that
-    /// post input; release.sh's watchdog (480 s) stays above this one, so this message comes first.
-    static let watchdogSeconds = 420.0
+    /// post input; 402 s at 2606, and past 420 s with the 12-15 steps (private downloads, the
+    /// automatic unload's memory drop, a close that loads no page). release.sh's watchdog (660 s)
+    /// stays above this one, so this message comes first.
+    static let watchdogSeconds = 600.0
     static let titleA = "ReArc Selftest A"
     static let titleData = "ReArc Selftest Data"
     static let boostPackageID = UUID(uuidString: "5E1F7E57-B005-4000-8000-000000000001")!
@@ -53,6 +61,9 @@ final class ChromiumSelfTest {
     /// launch for blocking is a step of a run that already watches it.
     private let ownerData = SelfTestBlockingFixture.isColdLaunch(CommandLine.arguments) ? nil : SelfTestOwnerDataWatch()
 
+    /// What macOS already allows this run, read once and without asking (`SelfTestPermissions`).
+    private lazy var permissions = SelfTestPermissions.current()
+
     init(runtime: ChromiumRuntime) {
         self.runtime = runtime
     }
@@ -69,7 +80,19 @@ final class ChromiumSelfTest {
         // Every setting the run writes goes to a scratch domain; the person's own is watched.
         let defaultsWatch = SelfTestDefaultsWatch()
         Task { @MainActor in
+            // First, before any step: which copy this is, which keychain it reads, and what it
+            // will not ask macOS for (security/PRE-verify-bundle-identifier.md, "Tests and records").
+            let updaterStarted = AppUpdater.shared.updater != nil
+            for line in SelfTestIdentity.lines(bundleIdentifier: Bundle.main.bundleIdentifier, keychain: self.runtime.keychainMode,
+                                               safeStorageItem: self.runtime.capabilities.safeStorageKeychainItem,
+                                               updaterStarted: updaterStarted, permissions: self.permissions) {
+                self.log(line)
+            }
             do {
+                // A verify copy has no updater and asks no feed (security's ruling, Q4).
+                if let problem = SelfTestIdentity.updaterProblem(bundleIdentifier: Bundle.main.bundleIdentifier, started: updaterStarted) {
+                    throw Failure(description: problem)
+                }
                 // Before any step: this launch's own files are in a folder of its own (QD-01).
                 if let problem = SelfTestOwnerDataWatch.rootProblem() { throw Failure(description: problem) }
                 self.log("PASS data root: \(SelfTestOwnerDataWatch.rootSummary())")
@@ -188,14 +211,6 @@ final class ChromiumSelfTest {
         let capabilities = runtime.capabilities
         log("engine ABI \(ReArcEngineABIVersion()), bridge \(String(cString: ReArcEngineBridgeVersion())), Chromium \(String(cString: ReArcEngineVersion())), default profile \(runtime.defaultProfileID)")
         log("capabilities: \(capabilities.summary)")
-        switch runtime.keychainMode {
-        case .system:
-            log("keychain: macOS Keychain ('\(capabilities.safeStorageKeychainItem)')")
-        case .devMock:
-            log("keychain: MOCK (--use-mock-keychain, development bundle; cookies not Keychain-encrypted)")
-        case .devMockRefused:
-            log("keychain: macOS Keychain (mock keychain refused in a release build)")
-        }
         let features = ["native_view", "navigation", "navigation_extended", "media_session", "media_metadata_snapshot",
                         "favicon", "security_state", "user_scripts", "script_evaluation", "link_peek",
                         "snapshot_viewport", "snapshot_full_page", "pip_control", "pip_native",
@@ -313,7 +328,7 @@ final class ChromiumSelfTest {
             do {
                 try await wait("title event '\(Self.titleA)' after attach") { engine.pageTitle == Self.titleA }
             } catch {
-                if runtime.keychainMode != .devMock, capabilities.navigationExtended {
+                if !runtime.keychainMode.usesMockKeychain, capabilities.navigationExtended {
                     // Cookie access for http(s) waits for the Safe Storage key; data: needs no cookies.
                     log("KEYCHAIN-STALL first http load still loading (progress \(engine.loadProgress)) ~23 s after it started, "
                         + "while the cookie-free data: document committed. With the real macOS Keychain this matches the "
@@ -1308,6 +1323,145 @@ final class ChromiumSelfTest {
             + "\(backend.eventCount) events; \(asked)")
     }
 
+    /// PD-01 (security, 2026-12-14, HIGH; its condition for the release candidate), through the shell's own
+    /// downloads: the model's controller, the shell's backend on the engine's events, a real private window
+    /// and its real close. A private window's download is a row, a cue and a count of its private session.
+    /// It is in nothing a browser window shows (the tray, the quick view, the Library button's cue and ring),
+    /// not in the Library's list or its search, and not in `Downloads.json`. After its window closes it is
+    /// gone everywhere, and its file is still on disk. A browser tab's download beside it is the shared list's.
+    /// The step saves into a folder of its own and puts the download folder back.
+    @MainActor
+    private func privateDownloadChecks(model: BrowserViewModel, tab: Tab, engine: ChromiumEngine, base: String, window: NSWindow) async throws {
+        let downloads = model.downloads
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rearc-selftest-private-downloads-\(UUID().uuidString)", isDirectory: true)
+        let folderBefore = downloads.directory
+        let asksBefore = downloads.askWhereToSave
+        downloads.askWhereToSave = false
+        downloads.setDirectory(directory)
+        defer {
+            downloads.setDirectory(folderBefore)
+            downloads.askWhereToSave = asksBefore
+            try? FileManager.default.removeItem(at: directory)
+        }
+        try check(runtime.downloadDirectory == directory.standardizedFileURL, "the engine saves to \(runtime.downloadDirectory?.path ?? "nil")")
+        let file = try XUnwrap(downloads.savedFileURL, "the shell's Downloads.json")
+
+        // The browser tab that downloads beside the private window, shown in the browser window.
+        model.selectTab(tab.id)
+        try await wait("the browser tab shown for the private download checks", timeout: 20) {
+            engine.leaseHolder?.window === window && engine.attachmentID != nil && !engine.isLoading
+        }
+        let browserPage = engine.currentURL
+        let sharedBefore = Set(downloads.records.map(\.id))
+        let cueBefore = downloads.startCue
+        let startsBefore = downloads.startCount
+
+        let privateWindow = model.openPrivateWindow(url: URL(string: "\(base)/a")!)
+        guard let privateEngine = privateWindow.engine as? ChromiumEngine else {
+            throw Failure(description: "the private window's engine is not Chromium")
+        }
+        try await wait("the private window for the download checks attached and loaded", timeout: 20) {
+            privateEngine.attachmentID != nil && privateEngine.pageTitle == Self.titleA && !privateEngine.isLoading
+                && privateWindow.hostWindow != nil
+        }
+        let session = privateWindow.session
+        let privateKey = privateEngine.profileKey
+        try check(privateKey == .offTheRecord(session: session, parent: privateWindow.parentProfileID) && downloads.isPrivateWindowSession(session),
+                  "the private window's profile is \(privateKey), its session \(session)")
+        try check(runtime.applyDownloadPolicy(profile: privateEngine.engineProfileID) == .rearcOK, "download policy for the private profile")
+        func own() -> [DownloadRecord] { downloads.privateDownloads.list(in: session).records }
+        /// Everywhere a browser window, or the Library, could show a row.
+        func shownOutside(_ id: String) -> [String] {
+            var places: [String] = []
+            if downloads.records.contains(where: { $0.id == id }) { places.append("the shared list") }
+            if downloads.recent.contains(where: { $0.id == id }) { places.append("the quick view") }
+            if DownloadsTrayView.records(of: downloads, privateSession: nil).contains(where: { $0.id == id }) { places.append("a browser window's tray") }
+            if downloads.matching("").contains(where: { $0.id == id }) { places.append("the Library") }
+            if downloads.matching("rearc-small").contains(where: { $0.id == id }) { places.append("the Library's search") }
+            if downloads.startCue?.id == id { places.append("the Library button's cue") }
+            return places
+        }
+        /// The id, as written or not in the file the shared list is saved to.
+        func isSaved(_ id: String) -> Bool {
+            downloads.save()
+            let listed = DownloadListFile.load(from: file).list.records.contains { $0.id == id }
+            let raw = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+            return listed || raw.contains(id)
+        }
+        /// What of a private row is in the file: its row or id, its file's name, its address (as written or JSON-escaped).
+        func traces(of record: DownloadRecord) -> [String] {
+            var found: [String] = []
+            if isSaved(record.id) { found.append("its row") }
+            let raw = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+            let name = (record.targetPath as NSString).lastPathComponent
+            func written(_ text: String) -> Bool { raw.contains(text) || raw.contains(text.replacingOccurrences(of: "/", with: "\\/")) }
+            if written(name) { found.append("its name '\(name)'") }
+            if written(record.url) { found.append("its address") }
+            return found
+        }
+
+        // 1. The private window's page downloads the small attachment: its session's row and cue, and nothing outside.
+        // A name and address of its own, so Downloads.json can be searched for them (security asked for name and URL).
+        let privateName = "rearc-small-pd01-\(UUID().uuidString.prefix(8).lowercased()).bin"
+        let privateURL = URL(string: "\(base)/download/\(privateName)")!
+        try check(privateEngine.navigateNow(privateURL) == .rearcOK, "the private download was rejected")
+        try await wait("the private window's download complete", timeout: 20) { own().first?.state == .complete }
+        let secret = try XUnwrap(own().first)
+        let size = (try? FileManager.default.attributesOfItem(atPath: secret.targetPath))?[.size] as? Int ?? -1
+        try check(size == LoopbackFixtureServer.smallDownloadSize && secret.targetPath.hasPrefix(directory.standardizedFileURL.path)
+                  && (secret.targetPath as NSString).lastPathComponent == privateName && secret.url == privateURL.absoluteString,
+                  "the private download was saved to '\(secret.targetPath)' (\(size) bytes) from '\(secret.url)'")
+        try check(own().count == 1 && downloads.privateDownloads.startCues[session]?.id == secret.id
+                  && DownloadsTrayView.records(of: downloads, privateSession: session).map(\.id) == [secret.id],
+                  "the private window shows \(own().count) row(s), cue \(String(describing: downloads.privateDownloads.startCues[session]))")
+        try check(shownOutside(secret.id).isEmpty, "the private download is in \(shownOutside(secret.id).joined(separator: ", "))")
+        try check(downloads.startCue == cueBefore && downloads.startCount == startsBefore,
+                  "the private download cued the browser windows: \(String(describing: downloads.startCue)), start count \(downloads.startCount)")
+        try check(Set(downloads.records.map(\.id)) == sharedBefore, "the shared list changed with only a private download")
+        try check(downloads.activeCount == 0, "the browser windows' ring counts \(downloads.activeCount) download(s) with only a private one")
+        try check(traces(of: secret).isEmpty, "\(file.lastPathComponent) holds the private download's \(traces(of: secret).joined(separator: ", "))")
+        try await wait("the private tab still on its page after its download", timeout: 5) { privateEngine.currentURL?.path == "/a" }
+
+        // 2. A browser tab's download beside it is the shared list's, with the shared cue, and not the session's.
+        try check(engine.navigateNow(URL(string: "\(base)/download/rearc-small.bin")!) == .rearcOK, "the browser tab's download was rejected")
+        try await wait("the browser tab's download complete", timeout: 20) {
+            downloads.records.contains { !sharedBefore.contains($0.id) && $0.state == .complete }
+        }
+        let open = try XUnwrap(downloads.records.first { !sharedBefore.contains($0.id) })
+        try check(open.id != secret.id && downloads.startCue?.id == open.id && downloads.startCount == startsBefore + 1,
+                  "the browser tab's download: cue \(String(describing: downloads.startCue)), start count \(downloads.startCount)")
+        try check(own().map(\.id) == [secret.id] && downloads.privateDownloads.startCues[session]?.id == secret.id,
+                  "the browser tab's download reached the private session: \(own().map(\.id))")
+        try check(isSaved(open.id) && traces(of: secret).isEmpty,
+                  "\(file.lastPathComponent) lacks the shared row, or holds the private download's \(traces(of: secret).joined(separator: ", "))")
+        try await wait("the browser tab still on its page after its download", timeout: 5) { engine.currentURL == browserPage }
+
+        // 3. The private window closes: its download is gone everywhere, and its file is still on disk.
+        model.closePrivateWindow(privateWindow)
+        try await wait("the private window of the download checks closed", timeout: 20) {
+            model.privateWindows[privateWindow.id] == nil && runtime.engineProfileID(for: privateKey) == nil
+        }
+        // The engine's last words of the session's downloads, if it has any, have time to come.
+        try await Task.sleep(nanoseconds: 500_000_000)
+        try check(own().isEmpty && downloads.privateDownloads.startCues[session] == nil && downloads.privateDownloads.hasEnded(session),
+                  "the closed private window's session kept \(own().count) row(s)")
+        try check(downloads.record(withID: secret.id) == nil && shownOutside(secret.id).isEmpty,
+                  "after its window closed the private download is in \(shownOutside(secret.id).joined(separator: ", "))")
+        try check(traces(of: secret).isEmpty,
+                  "after its window closed \(file.lastPathComponent) holds the private download's \(traces(of: secret).joined(separator: ", "))")
+        try check(Set(downloads.records.map(\.id)) == sharedBefore.union([open.id]), "after the private window closed the shared list is \(downloads.records.map(\.id))")
+        let stays = (try? FileManager.default.attributesOfItem(atPath: secret.targetPath))?[.size] as? Int ?? -1
+        try check(stays == LoopbackFixtureServer.smallDownloadSize, "the private download's file went with its window (\(stays) bytes at '\(secret.targetPath)')")
+
+        downloads.perform(.remove, on: open.id)
+        try await wait("the browser tab's row removed") { downloads.record(withID: open.id) == nil }
+        log("PASS private downloads (PD-01, the shell's own tray and a real private window): the \(size)-byte download was its session's row and cue only "
+            + "(not in the shared list, the quick view, a browser window's tray, the Library or its search; cue, start count and ring untouched; "
+            + "neither its name '\(privateName)', its address nor its id in \(file.lastPathComponent)); a browser tab's download beside it was the shared list's and was saved; "
+            + "the window's close left it nowhere and kept its \(stays)-byte file")
+    }
+
     private func XUnwrap<T>(_ value: T?, _ label: String = #function) throws -> T {
         guard let value else { throw Failure(description: "unexpected nil in \(label)") }
         return value
@@ -1497,6 +1651,165 @@ final class ChromiumSelfTest {
         try checkOneLease(engine, label)
         try check(runtime.registeredWindowCount == registeredWindows,
                   "\(label): \(runtime.registeredWindowCount) windows registered with the engine, \(registeredWindows) before (a closed window was registered)")
+    }
+
+    /// A link in Little Darni that opens a new page expands the window into the browser
+    /// window, and the page opens there, in front (owner bug 12-15, build 2701: WhatsApp's
+    /// target=_blank button did nothing in Little Darni and put a tab, one per click, in the
+    /// window behind it). A plain link first: it stays in Little Darni, with no tab anywhere.
+    /// Then the target=_blank link (the engine's adopted contents) and a ⌘-click (a link-open
+    /// request), each from its own Little Darni: the window closes, its page is a tab of the
+    /// browser window with the same document (moved, not loaded again), the link's page is
+    /// selected there, that window is key, and no other space gains a tab. Without input the
+    /// page menu's Open Link in New Tab drives the same expansion.
+    @MainActor
+    private func littleDarniNewPageExpandsChecks(model: BrowserViewModel, shell: ChromiumShell, store: SidebarStore,
+                                                 base: String, window: NSWindow) async throws {
+        let previous = store.selectedTab?.id
+        let activeSpace = store.activeSpaceID
+        func otherSpacesTabs() -> [Space.ID: [Tab.ID]] {
+            Dictionary(uniqueKeysWithValues: store.spaces.filter { $0.id != activeSpace }.map { ($0.id, store.displayTabs(in: $0.id).map(\.id)) })
+        }
+        let othersBefore = otherSpacesTabs()
+        var made: [Tab.ID] = []
+        defer {
+            for id in made where store.tab(withID: id) != nil { model.deleteTabNow(id) }
+            for record in store.littleArcLiveWindows where record.url.path == "/links" { shell.dismissLittleArcWindow(record.id) }
+            focus(window)
+            if let previous { model.selectTab(previous) }
+        }
+        let links = try XUnwrap(URL(string: "\(base)/links"), "links address")
+
+        /// A Little Darni on the link fixture, key, its page shown.
+        func openOnLinks() async throws -> (LittleArcWindow, ChromiumEngine, NSWindow) {
+            let record = model.openLittleArc(url: links)
+            guard let littleWindow = shell.window(forLittleArc: record.id),
+                  let little = model.littleArcEngine(for: record.id) as? ChromiumEngine else {
+                throw Failure(description: "new page from Little Darni: no window or engine")
+            }
+            focus(littleWindow)
+            try await wait("new page from Little Darni: the window key on the link fixture", timeout: 20) {
+                little.pageTitle == "links" && !little.isLoading && little.attachmentID != nil && model.keyLittleArcID == record.id
+            }
+            return (record, little, littleWindow)
+        }
+
+        /// The window expanded: checks the browser window, both tabs and the page's document.
+        func checkExpanded(_ record: LittleArcWindow, _ little: ChromiumEngine, document: ChromiumDocumentIdentity?,
+                           generation: UInt64, how: String) async throws {
+            try await wait("\(how): the Little Darni window closed and its page became a tab", timeout: 15) {
+                store.littleArcWindow(withID: record.id) == nil && shell.window(forLittleArc: record.id) == nil
+                    && store.tab(withID: record.id) != nil
+            }
+            made.append(record.id)
+            let opened = try XUnwrap(store.selectedTab, "\(how): a selected tab")
+            made.append(opened.id)
+            try check(opened.id != record.id && store.spaceContaining(tabID: opened.id) == activeSpace
+                      && store.spaceContaining(tabID: record.id) == activeSpace && model.tabOpeners.opener(of: opened.id) == record.id,
+                      "\(how): the link's page is not the selected tab below the Little Darni page in the active space")
+            let openedEngine = try shellEngine(model, opened)
+            try await wait("\(how): the link's page loaded in the browser window, which is key", timeout: 20) {
+                openedEngine.currentURL?.path == "/a" && !openedEngine.isLoading && openedEngine.leaseHolder?.window === window
+                    && window.isKeyWindow
+            }
+            try check(otherSpacesTabs() == othersBefore, "\(how): another space gained or lost a tab")
+            // The Little Darni page moved as it was: the same engine and document, shown when selected.
+            let pageTab = try XUnwrap(store.tab(withID: record.id), "\(how): the page's tab")
+            try check(model.engineHost.engine(forTabID: pageTab.id, profileID: model.profileID(for: pageTab)) === little
+                      && little.role == .tab && model.littleArcWindow(showing: little) == nil,
+                      "\(how): the page's tab has another engine than the Little Darni's (role \(little.role))")
+            model.selectTab(pageTab.id)
+            try await wait("\(how): the Little Darni page shown in the browser window", timeout: 15) {
+                little.attachmentID != nil && little.leaseHolder?.window === window && !little.isLoading
+            }
+            let documentAfter = runtime.documentIdentity(tab: little.tabID)
+            let sameDocument = document.flatMap { before in documentAfter.map { $0.isSameDocument(as: before) } } ?? true
+            try check(little.currentURL?.path == "/links" && little.contentGeneration == generation && sameDocument,
+                      "\(how): the Little Darni page was loaded again (\(little.currentURL?.path ?? "nil"), generation "
+                        + "\(generation) -> \(little.contentGeneration), same document \(sameDocument))")
+        }
+
+        // 1. A plain link navigates the Little Darni page and nothing else.
+        var (record, little, littleWindow) = try await openOnLinks()
+        let tabsBefore = store.displayTabs(in: activeSpace).map(\.id)
+        let deliverable = inputDeliverable(littleWindow)
+        if deliverable {
+            // The window opens at its default size and then takes the remembered frame (the
+            // placement step's), so the page may still be laid out for the old size when the link
+            // is first read: a click there misses it (the 2026-12-21 verify-ID runs a and c, 2 of 3).
+            // The link is read again before each click, up to 3 clicks, and each miss is said.
+            var missed: [String] = []
+            var loaded = false
+            for attempt in 1...3 where !loaded {
+                let plain = try await cssCenter(of: "#plain", in: little)
+                let aim = hitReport(littleWindow, engine: little, at: plain)
+                model.noteMouseDown(modifiers: [])
+                click(littleWindow, engine: little, at: plain)
+                loaded = await eventually(timeout: 6) { little.currentURL?.path == "/a" && !little.isLoading }
+                if !loaded {
+                    missed.append("click \(attempt) at \(plain) (window \(littleWindow.frame), key \(littleWindow.isKeyWindow), "
+                                  + "active \(NSApp.isActive)): \(aim.text)")
+                    focus(littleWindow)
+                }
+            }
+            try check(loaded, "new page from Little Darni: the plain link did not load in Little Darni after 3 clicks: "
+                      + missed.joined(separator: "; "))
+            if !missed.isEmpty {
+                log("NOTE new page from Little Darni: the plain link loaded at click \(missed.count + 1); missed: "
+                    + missed.joined(separator: "; "))
+            }
+            try check(store.littleArcWindow(withID: record.id) != nil && shell.window(forLittleArc: record.id) === littleWindow
+                      && store.displayTabs(in: activeSpace).map(\.id) == tabsBefore && otherSpacesTabs() == othersBefore
+                      && model.keyLittleArcID == record.id && !window.isKeyWindow,
+                      "new page from Little Darni: a plain link expanded the window or added a tab")
+            little.load(links)
+            try await wait("new page from Little Darni: back on the link fixture", timeout: 20) {
+                little.pageTitle == "links" && !little.isLoading
+            }
+        } else {
+            log("NOTE new page from Little Darni: synthesized input is not deliverable (app active \(NSApp.isActive)); "
+                + "the plain link and the clicks are not exercised, the page menu's new tab is")
+        }
+
+        // 2. The target=_blank link (Chromium's adopted contents), or without input the page menu's new tab.
+        var document = runtime.documentIdentity(tab: little.tabID)
+        var generation = little.contentGeneration
+        var how = "target=_blank"
+        if deliverable {
+            let blank = try await cssCenter(of: "#blank", in: little)
+            var expanded = false
+            for _ in 0..<3 where !expanded {
+                focus(littleWindow)
+                model.noteMouseDown(modifiers: [])
+                click(littleWindow, engine: little, at: blank)
+                expanded = await eventually(timeout: 3) { store.littleArcWindow(withID: record.id) == nil }
+            }
+        } else {
+            how = "Open Link in New Tab (page menu)"
+            model.openLinkInNewTab(try XUnwrap(URL(string: "\(base)/a"), "link address"), from: little.pagePrompts)
+        }
+        try await checkExpanded(record, little, document: document, generation: generation, how: how)
+        var passed = [how]
+
+        // 3. A ⌘-click on the plain link (a link-open request for a background tab).
+        if deliverable {
+            (record, little, littleWindow) = try await openOnLinks()
+            document = runtime.documentIdentity(tab: little.tabID)
+            generation = little.contentGeneration
+            let plain = try await cssCenter(of: "#plain", in: little)
+            var expanded = false
+            for _ in 0..<3 where !expanded {
+                focus(littleWindow)
+                model.noteMouseDown(modifiers: [.command])
+                click(littleWindow, engine: little, at: plain, modifiers: [.command])
+                expanded = await eventually(timeout: 3) { store.littleArcWindow(withID: record.id) == nil }
+            }
+            try await checkExpanded(record, little, document: document, generation: generation, how: "⌘-click")
+            passed.append("⌘-click")
+        }
+        log("PASS new page from Little Darni: \(deliverable ? "a plain link stayed in Little Darni; " : "")"
+            + "\(passed.joined(separator: " and ")) expanded the window into the browser window, which came forward with the "
+            + "link's page selected below the Little Darni page (same engine and document), and no other space gained a tab")
     }
 
     /// A new Little Darni window opens where the last one was left, on that
@@ -1709,7 +2022,7 @@ final class ChromiumSelfTest {
             model.tabUnloadDefaults = sleepDefaults
             model.tabFreezeThreshold = .never
         }
-        defer { sleepDefaults?.removePersistentDomain(forName: sleepDomain) }
+        defer { ScratchDefaults.remove(named: sleepDomain, from: sleepDefaults) }
         // Every other setting the model saves (picture in picture, video in the sidebar, Peek,
         // shortcuts, Warn Before Quitting, ...) goes to a scratch domain for the whole run: a step
         // that changes one and puts it back never touches the person's store (SelfTestDefaultsWatch).
@@ -1729,7 +2042,7 @@ final class ChromiumSelfTest {
             // and put this back. Written to the scratch domain only.
             model.newTabPosition = .top
         }
-        defer { UserDefaults(suiteName: settingsDomain)?.removePersistentDomain(forName: settingsDomain) }
+        defer { ScratchDefaults.remove(named: settingsDomain) }
         // A temp session file: the user's window-session.json is never read or written.
         let sessionFile = shellData.appendingPathComponent("window-session.json")
         let shell = ChromiumShell(runtime: runtime, autosavesFrames: false, sessionFile: sessionFile)
@@ -1939,6 +2252,7 @@ final class ChromiumSelfTest {
             + "\(little.attachmentID == nil)) and archived; app still running")
         try await littleArcOpenInOtherProfileChecks(model: model, shell: shell, store: store, base: base)
         try await littleArcPlacementChecks(model: model, shell: shell, store: store, base: base)
+        try await littleDarniNewPageExpandsChecks(model: model, shell: shell, store: store, base: base, window: first)
 
         // Zoom commands: Cmd+= on the focused tab; Chromium's per-host zoom also
         // reaches a sibling same-host tab of the same profile.
@@ -2008,11 +2322,21 @@ final class ChromiumSelfTest {
         } else {
             abiGap("picture_in_picture not advertised (ABI minor \(runtime.capabilities.abiMinorVersion.map(String.init) ?? "absent") < 30): Picture in Picture is WebKit-only")
         }
+        // PD-01 (security's RC condition): a private window's download is in no browser window, not in the
+        // Library and not in Downloads.json; after its window closes it is gone everywhere, and its file stays.
+        if runtime.capabilities.downloads {
+            try await privateDownloadChecks(model: model, tab: tabA, engine: engineA, base: base, window: first)
+        } else {
+            abiGap("downloads not advertised: no private download to check (PD-01)")
+        }
         try await codecChecks(model: model, store: store)
         try await prerenderChecks(model: model, store: store)
         try await taskManagerChecks(model: model, store: store, window: first)
         try await unloadShownTabChecks(model: model, store: store)
+        try await closeShownTabLoadsNoPageChecks(model: model, store: store)
         try await closedTabChecks(model: model, store: store, window: first)
+        try await autoUnloadChecks(model: model, store: store, window: first)
+        try await leftoverPageChecks(model: model, store: store)
         try await contentBlockingChecks(model: model, store: store)
         try await readerViewChecks(model: model, store: store)
         try await readerAlwaysUseChecks(model: model, store: store)
@@ -2589,7 +2913,7 @@ final class ChromiumSelfTest {
         defer {
             model.tabFreezeThreshold = savedThreshold
             model.tabUnloadDefaults = savedDefaults
-            scratch.removePersistentDomain(forName: scratchName)
+            ScratchDefaults.remove(named: scratchName, from: scratch)
         }
 
         let sleepURL = URL(string: "\(base)/sleep")!
@@ -2735,7 +3059,7 @@ final class ChromiumSelfTest {
         defer {
             model.tabFreezeThreshold = savedThreshold
             model.tabUnloadDefaults = savedDefaults
-            scratch.removePersistentDomain(forName: scratchName)
+            ScratchDefaults.remove(named: scratchName, from: scratch)
         }
         let protection = ChromiumLaunchArguments.selfTestVisibleProtectionSeconds
         let within: TimeInterval = 5
@@ -2985,7 +3309,7 @@ final class ChromiumSelfTest {
             model.setWebsiteDarkMode(nil, forSiteOf: engine, site: site)
             model.websiteDarkModeSetting = savedSetting
             model.externalLinkDefaults = realDefaults
-            defaults.removePersistentDomain(forName: suite)
+            ScratchDefaults.remove(named: suite, from: defaults)
         }
         model.websiteDarkModeSetting = .off
         model.selectTab(tab.id)
@@ -3923,10 +4247,24 @@ final class ChromiumSelfTest {
         try check(!model.isPinnedSectionCollapsed(spaceID: space, in: keyWindow), "Expand Pinned Section left it collapsed")
         log("PASS pinned section: Collapse (menu) hides the pinned rows in the key window, Expand (command) shows them")
 
-        // Copy URL formats, on a private pasteboard; Quote reads the page's selection.
+        // No copy in the self-test reaches the person's clipboard (owner bug 12-18): every copy
+        // default is this run's private pasteboard (AppPasteboard), and the same board stands in
+        // for the general pasteboard in the whole process (AppPasteboard.installStandIn), so a copy
+        // or paste INSIDE A PAGE (the engine's ui::Clipboard, ⌘C/⌘V on page content, a context
+        // menu's Copy) uses it too. Any step that copies inside a page relies on this check;
+        // keep it before such steps (security MERGE-c2519635d..fb43ed80b).
+        try check(!AppPasteboard.usesPersonsClipboard && model.linkPasteboard.name != .general
+                  && model.capturePasteboard.name != .general && model.downloads.pasteboard.name != .general,
+                  "a self-test copy default is the person's clipboard")
+        try check(AppPasteboard.systemPasteboardIsPrivate && model.linkPasteboard.name == AppPasteboard.privateBoardName,
+                  "the self-test's private pasteboard does not stand in for the general one: a copy inside a page would reach the person's clipboard")
+        log("PASS the self-test's copies, the engine's own included, go to its private pasteboard '\(model.linkPasteboard.name.rawValue)', not the clipboard")
+
+        // Copy URL formats, on this check's own pasteboard; Quote reads the page's selection.
         let realPasteboard = model.linkPasteboard
-        model.linkPasteboard = NSPasteboard(name: NSPasteboard.Name("rearc-selftest-\(UUID().uuidString)"))
-        defer { model.linkPasteboard = realPasteboard }
+        let formatsPasteboard = NSPasteboard.withUniqueName()
+        model.linkPasteboard = formatsPasteboard
+        defer { model.linkPasteboard = realPasteboard; formatsPasteboard.releaseGlobally() }
         model.copyURL(format: .markdown)
         let markdown = "[\(Self.titleA)](\(base)/a)"
         try check(model.linkPasteboard.string(forType: .string) == markdown && model.toast?.message == "Copied Current URL",
@@ -4023,7 +4361,7 @@ final class ChromiumSelfTest {
             model.linkRouting = savedRouting
             model.externalLinkDestination = savedDestination
             model.externalLinkDefaults = savedLinkDefaults
-            linkScratch.removePersistentDomain(forName: linkScratchName)
+            ScratchDefaults.remove(named: linkScratchName, from: linkScratch)
         }
         model.externalLinkDestination = .activeSpace
         model.linkRouting = LinkRoutingState(rules: [
@@ -5094,26 +5432,35 @@ extension ChromiumSelfTest {
         }
         func reset() async throws { _ = try await engine.evaluate("(document.title = 'permissions', true)", in: .page) }
 
-        // This time only: the next request prompts again.
-        _ = try await engine.evaluate("notify()", in: .page)
-        let notify = try await waitRequest("notifications")
-        try check(notify.origin.hasPrefix("http://127.0.0.1") && notify.phrases == ["Show notifications"], "request \(notify)")
-        prompts.rememberPermission = false
-        prompts.answerPermission(.allow)
-        try await wait("granted this time") { engine.pageTitle == "notify:granted" }
-        try await reset()
-        _ = try await engine.evaluate("notify()", in: .page)
-        _ = try await waitRequest("notifications")
-        // Remembered: Chromium stores the block, and the next request gets no prompt.
-        prompts.rememberPermission = true
-        prompts.answerPermission(.deny)
-        try await wait("denied and remembered") { engine.pageTitle == "notify:denied" }
-        try await reset()
-        let eventsBefore = runtime.promptEvents["permission"] ?? 0
-        _ = try await engine.evaluate("notify()", in: .page)
-        try await wait("remembered block answers without a prompt") { engine.pageTitle == "notify:denied" }
-        try check(prompts.permission == nil && (runtime.promptEvents["permission"] ?? 0) == eventsBefore,
-                  "a remembered block prompted again")
+        // Security N1: notifications are granted only in the person's own run. Elsewhere (a
+        // verify copy, any run of the self-test) the page never asks, so no grant can reach the
+        // engine and macOS is never asked for notification authorization. The rule that withholds
+        // such a grant is EnginePermissionReply (EnginePermissionReplyTests).
+        let notificationsSkip = permissions.notificationsSkipReason
+        if let notificationsSkip {
+            log("SKIP permission prompts, notifications: skipped: \(notificationsSkip) (security N1: no notifications grant reaches "
+                + "the engine, so macOS is never asked for notification authorization)")
+        } else {
+            _ = try await engine.evaluate("notify()", in: .page)
+            let notify = try await waitRequest("notifications")
+            try check(notify.origin.hasPrefix("http://127.0.0.1") && notify.phrases == ["Show notifications"], "request \(notify)")
+            prompts.rememberPermission = false
+            prompts.answerPermission(.allow)
+            try await wait("granted this time") { engine.pageTitle == "notify:granted" }
+            try await reset()
+            _ = try await engine.evaluate("notify()", in: .page)
+            _ = try await waitRequest("notifications")
+            // Remembered: Chromium stores the block, and the next request gets no prompt.
+            prompts.rememberPermission = true
+            prompts.answerPermission(.deny)
+            try await wait("denied and remembered") { engine.pageTitle == "notify:denied" }
+            try await reset()
+            let eventsBefore = runtime.promptEvents["permission"] ?? 0
+            _ = try await engine.evaluate("notify()", in: .page)
+            try await wait("remembered block answers without a prompt") { engine.pageTitle == "notify:denied" }
+            try check(prompts.permission == nil && (runtime.promptEvents["permission"] ?? 0) == eventsBefore,
+                      "a remembered block prompted again")
+        }
 
         // Dismiss stores nothing; the page sees PERMISSION_DENIED.
         _ = try await engine.evaluate("geo()", in: .page)
@@ -5133,7 +5480,14 @@ extension ChromiumSelfTest {
         }
         let late = runtime.respondPermission(pending.id, .allow, persist: true)
         try check(late == ReArcStatus(REARC_NOT_FOUND), "a reply to the withdrawn request returned \(late.rearcName)")
-        let recorded = sites.entries(origin: notify.origin, scope: prompts.permissionScope)
+        let recorded = sites.entries(origin: geo.origin, scope: prompts.permissionScope)
+        if let notificationsSkip {
+            try check(recorded.isEmpty, "site record without the notifications part \(recorded.map { "\($0.type.key)=\($0.entry.decision)" })")
+            try await wait("page A after permissions") { engine.pageTitle == Self.titleA && !engine.isLoading }
+            log("PASS permission prompts (ABI 1.20): geolocation dismissed -> PERMISSION_DENIED, navigation withdrew a pending "
+                + "request (late reply -> \(late.rearcName)); no site record. Notifications: skipped: \(notificationsSkip)")
+            return
+        }
         try check(recorded.map(\.type.key) == ["notifications"] && recorded.first?.entry.decision == .deny && recorded.first?.entry.remembered == true,
                   "site record \(recorded.map { "\($0.type.key)=\($0.entry.decision)" })")
         try await wait("page A after permissions") { engine.pageTitle == Self.titleA && !engine.isLoading }
@@ -5312,8 +5666,9 @@ extension ChromiumSelfTest {
         // pasteboard and dismisses the engine's request (whose own copy would be the link as it is).
         if let model = prompts.router as? BrowserViewModel, model.copiesCleanLinks {
             let realPasteboard = model.linkPasteboard
-            model.linkPasteboard = NSPasteboard(name: NSPasteboard.Name("rearc-selftest-link-\(UUID().uuidString)"))
-            defer { model.linkPasteboard = realPasteboard }
+            let linkPasteboard = NSPasteboard.withUniqueName()
+            model.linkPasteboard = linkPasteboard
+            defer { model.linkPasteboard = realPasteboard; linkPasteboard.releaseGlobally() }
             _ = try await engine.evaluate("(document.getElementById('link').href = '/a?utm_source=news&id=7&fbclid=x#top', true)", in: .page)
             menus.choice = .copyLink
             let trackedBase = menus.plans.count
@@ -7478,7 +7833,7 @@ extension ChromiumSelfTest {
             // New tabs at the top of Today for this run, whatever the person chose (scratch only).
             model.newTabPosition = .top
         }
-        defer { UserDefaults(suiteName: coldSettingsDomain)?.removePersistentDomain(forName: coldSettingsDomain) }
+        defer { ScratchDefaults.remove(named: coldSettingsDomain) }
         let shell = ChromiumShell(runtime: runtime, autosavesFrames: false, sessionFile: scratch.appendingPathComponent("window-session.json"))
         let shellStarted = Date()
         shell.start(model: model)
@@ -8006,6 +8361,284 @@ extension ChromiumSelfTest {
                    uptime() - began))
     }
 
+    /// The automatic unload of a page the engine will not discard (owner's report of
+    /// 2026-12-10: 36.8 GB, tabs idle for days never unloaded;
+    /// docs/releases/next/tab-unload-fix.md), end to end through the engine.
+    ///
+    /// 1. A page with a handler for leaving it (`SelfTestTabUnloadFixture`: a pagehide
+    ///    listener, as mail and document pages have) holds 96 MB in a renderer of its own.
+    ///    Hidden and idle, the engine still refuses to discard it: the cause. The model's own
+    ///    check leaves it while it is not due. Once it is due the check asks the engine, which
+    ///    refuses, then the page, which closes: the tab stays in the sidebar unloaded, nothing
+    ///    else is selected or loaded, its renderer ends (so its memory is back, and the Task
+    ///    Manager's history says what the unload freed), and choosing the tab loads it again.
+    /// 2. A page with unsaved input (`/leave`, after a synthesized click: "Leave site?" needs
+    ///    the page's activation) is asked the same way and stays: no question shows, its
+    ///    window is not brought to it, and the next check does not ask it again.
+    ///
+    /// The unload choice is written to a scratch domain and put back. Pids are read from the
+    /// Task Manager's rows. Part 2 clicks in the window. About 20 s.
+    @MainActor
+    private func autoUnloadChecks(model: BrowserViewModel, store: SidebarStore, window: NSWindow) async throws {
+        typealias Fixture = SelfTestTabUnloadFixture
+        guard runtime.capabilities.tabDiscard, runtime.capabilities.javascriptDialogs else {
+            abiGap("tab_discard or javascript_dialogs not advertised: the automatic unload drops the engine or leaves the page")
+            return
+        }
+        func uptime() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
+        let previous = store.selectedTab?.id
+        let manager = model.taskManager
+        let saved = (filter: manager.filter, search: manager.search, sort: manager.sort, expanded: manager.expanded)
+        // The choice is the person's: this step writes it to a scratch domain and puts it back.
+        let savedDefaults = model.tabUnloadDefaults
+        let savedThreshold = model.tabUnloadThreshold
+        let scratchName = "darni-selftest-unload-\(UUID().uuidString)"
+        guard let scratch = UserDefaults(suiteName: scratchName) else { throw Failure(description: "no scratch defaults for the unload step") }
+        model.tabUnloadDefaults = scratch
+        model.tabUnloadThreshold = .fourHours
+        var opened: [Tab.ID] = []
+        defer {
+            model.tabUnloadThreshold = savedThreshold
+            model.tabUnloadDefaults = savedDefaults
+            ScratchDefaults.remove(named: scratchName, from: scratch)
+            model.taskManagerWindow?.close()
+            manager.filter = saved.filter
+            manager.search = saved.search
+            manager.sort = saved.sort
+            manager.expanded = saved.expanded
+            manager.selection = []
+            // Nothing asked: the page with unsaved input would ask "Leave site?".
+            for id in opened where store.tab(withID: id) != nil { model.deleteTabNow(id) }
+            if let previous { model.selectTab(previous) }
+            window.makeKeyAndOrderFront(nil)
+        }
+        func engine(of tab: Tab) -> (any WebEngine)? { model.engineHost.engine(forTabID: tab.id, profileID: model.profileID(for: tab)) }
+        /// The tab's stack at the Task Manager's last reading, and the process its page runs in.
+        func page(_ engine: ChromiumEngine) -> (stack: TaskManagerStack, pid: Int32)? {
+            guard let stack = manager.allStacks.first(where: { $0.id == "tab/\(engine.tabID)" }),
+                  let pid = stack.members.first(where: { $0.task.kind == .tab })?.pid else { return nil }
+            return (stack, pid)
+        }
+        func megabytes(_ bytes: UInt64) -> String { String(format: "%.0f MB", Double(bytes) / 1_048_576) }
+        /// Hidden for a moment longer than a refused discard's retries: the page's view has left the window.
+        func hidden(_ engine: ChromiumEngine, _ label: String) async throws {
+            try await wait("\(label) off screen", timeout: 10) { engine.attachmentID == nil && !engine.isLoading }
+            try await Task.sleep(nanoseconds: 3_000_000_000)
+        }
+
+        model.showTaskManager()
+        try check(manager.isPolling, "the Task Manager does not read with its window shown")
+        manager.filter = .all
+        manager.search = ""
+        manager.sort = nil
+
+        // 1. A page with a handler for leaving it, holding memory in a renderer of its own.
+        guard let appURL = Fixture.url(base: serverBase) else { throw Failure(description: "no address for the unload step's page from \(serverBase)") }
+        let app = store.addTab(kind: .today, title: "Tab unload: app", url: appURL)
+        opened.append(app.id)
+        model.selectTab(app.id)
+        let appEngine = try shellEngine(model, app)
+        // ABI 1.84 (`tab_discard_asking`): the page is discarded after asking it, and the tab keeps its
+        // back and forward history. The app page gets an entry before it to go back to.
+        let keepsHistory = appEngine.canDiscardAskingPage
+        if keepsHistory, let first = URL(string: "\(serverBase)/a") {
+            loadShellTab(model, app, appEngine, first)
+            try await wait("the app tab's first page", timeout: 15) { appEngine.pageTitle == Self.titleA && !appEngine.isLoading }
+        }
+        loadShellTab(model, app, appEngine, appURL)
+        try await wait("the app page wrote its memory", timeout: 20) { appEngine.pageTitle == Fixture.readyTitle && !appEngine.isLoading }
+        try check(!keepsHistory || appEngine.canGoBack, "the app tab has no entry to go back to before the unload")
+        let (front, frontEngine) = try openFixtureTab(model, store, title: "Tab unload: front", path: "/a")
+        opened.append(front.id)
+        try await wait("the front page on screen", timeout: 10) { frontEngine.attachmentID != nil && frontEngine.pageTitle == Self.titleA && !frontEngine.isLoading }
+        try await hidden(appEngine, "the app page")
+        try await wait("the Task Manager's reading with the app page", timeout: 10) { page(appEngine)?.stack.name == Fixture.readyTitle }
+        guard let (appStack, appPID) = page(appEngine) else { throw Failure(description: "no process for the app page") }
+        let before = appStack.memoryFootprint ?? 0
+        try check(appPID != getpid() && TaskManagerProcessControl.isRunningChild(appPID)
+                    && manager.groups.first { $0.pid == appPID }?.tabIDs == [appEngine.tabID],
+                  "the app page's renderer \(appPID) is not its own: tabs \(manager.groups.first { $0.pid == appPID }?.tabIDs ?? [])")
+        try check(before >= Fixture.heldBytes / 2, "the app page's row shows \(megabytes(before)); the page wrote \(megabytes(Fixture.heldBytes))")
+
+        // The cause: hidden and idle, with nothing unsaved, and the engine will not discard it.
+        let refused = appEngine.discard()
+        try check(refused == .refusedForNow && !appEngine.isDiscarded && appEngine.queryDiscardState() == false,
+                  "the engine's answer to a discard of a hidden page with a pagehide handler: \(refused)")
+        // Not due: the check leaves it.
+        model.tabLastShown[app.id] = Date().addingTimeInterval(-3 * 3600)
+        try check(!model.runAutoUnload().contains(app.id), "the check unloads a tab unseen for three hours with the unload at four")
+        // Due: the engine is asked and refuses, then the page is asked: discarded in place after asking
+        // it (ABI 1.84), or on an older engine asked to close.
+        model.tabLastShown[app.id] = Date().addingTimeInterval(-4 * 3600 - 60)
+        let asked = uptime()
+        try check(model.runAutoUnload().contains(app.id), "the check does not find a tab unseen for four hours due")
+        if keepsHistory {
+            try await wait("the app tab discarded after asking its page", timeout: 20) {
+                model.isTabUnloaded(app.id) && engine(of: app) === appEngine && appEngine.isDiscarded
+            }
+            try check(appEngine.queryDiscardState() == true, "the engine does not say the app page is discarded")
+        } else {
+            try await wait("the app tab unloaded through its page", timeout: 20) { model.isTabUnloaded(app.id) && engine(of: app) == nil }
+        }
+        let took = uptime() - asked
+        try check(store.tab(withID: app.id) != nil && store.selectedTab?.id == front.id && frontEngine.attachmentID != nil
+                    && model.selectedItemID(in: store.keyWindowID) == front.id,
+                  "the unload took the app tab's row or moved the selection")
+        let ended = await eventually(timeout: 5) { !TaskManagerProcessControl.isRunningChild(appPID) }
+        try check(ended, "the unloaded page's renderer (pid \(appPID), \(megabytes(before))) still runs 5 s after its tab was unloaded: nothing came back")
+        let rendererEndedAfter = uptime() - asked
+        try await wait("the Task Manager no longer lists the ended renderer", timeout: 10) { !manager.groups.contains { $0.pid == appPID } }
+        // The history's figure, when its measuring window caught the page's last reading.
+        var effect = "no event"
+        _ = await eventually(timeout: 12) {
+            guard let event = manager.history[TaskManagerStack.historyKey(sidebarID: app.id.uuidString)]?.events.last(where: { $0.kind == .unloaded }) else { return false }
+            effect = "\(event.cause.rawValue): \(event.effect)"
+            if case .measuring = event.effect { return false }
+            return true
+        }
+        try check(effect.hasPrefix(TaskManagerTabEvent.Cause.automatic.rawValue), "the Task Manager's history of the unload: \(effect)")
+
+        // Chosen again: it loads, in a new engine; with ABI 1.84 the same engine reloads its page, with
+        // its back and forward history, and Back works.
+        model.selectTab(app.id)
+        let again = try shellEngine(model, app)
+        try await wait("the app page loads again when chosen", timeout: 20) {
+            again.pageTitle == Fixture.readyTitle && !again.isLoading && again.attachmentID != nil
+        }
+        var historyNote = "chosen -> loaded again"
+        if keepsHistory {
+            try check(again === appEngine && !again.isDiscarded && !model.isTabUnloaded(app.id),
+                      "the tab chosen after its unload did not reload its own page")
+            try check(again.canGoBack, "the app tab lost its back entry through the unload")
+            again.goBack()
+            try await wait("Back from the reloaded app page", timeout: 15) { again.pageTitle == Self.titleA && !again.isLoading }
+            historyNote = "chosen -> the same tab reloaded with its history, Back went to its first page"
+        } else {
+            try check(again !== appEngine && !model.isTabUnloaded(app.id), "the tab chosen after its unload did not get a new page")
+        }
+        var notes = [String(format: "a page with a pagehide handler holding %@ (row %@, renderer %d): discard refused; due -> %@, "
+                                + "unloaded in %.1f s, row kept, selection kept, renderer ended (%.1f s), history \"%@\"; %@",
+                            megabytes(Fixture.heldBytes), megabytes(before), appPID,
+                            keepsHistory ? "discarded after asking it" : "asked to close", took, rendererEndedAfter, effect, historyNote)]
+
+        // 2. Unsaved input: the page stays, and nobody is asked.
+        let (leave, leaveEngine) = try openFixtureTab(model, store, title: "Tab unload: unsaved", path: "/leave")
+        opened.append(leave.id)
+        try await wait("the leave fixture on screen", timeout: 15) { leaveEngine.pageTitle == "leave" && !leaveEngine.isLoading && leaveEngine.attachmentID != nil }
+        var activated = false
+        for _ in 0..<3 where !activated {
+            focus(window)
+            click(window, engine: leaveEngine, at: CGPoint(x: 200, y: 200))
+            activated = await waitActivation(leaveEngine)
+        }
+        if activated {
+            model.selectTab(front.id)
+            try await hidden(leaveEngine, "the page with unsaved input")
+            let prompts = leaveEngine.pagePrompts
+            let answeredBefore = prompts.answered["dialog"] ?? 0
+            model.tabLastShown[leave.id] = Date().addingTimeInterval(-4 * 3600 - 60)
+            try check(model.runAutoUnload().contains(leave.id), "the check does not find the page with unsaved input due")
+            try await wait("the page with unsaved input asked to stay", timeout: 20) { model.tabsThatAskedToStay.contains(leave.id) }
+            try await Task.sleep(nanoseconds: 1_000_000_000)
+            try check(engine(of: leave) === leaveEngine && leaveEngine.tabID != 0 && !leaveEngine.isDiscarded && !model.isTabUnloaded(leave.id)
+                        && leaveEngine.pageTitle == "leave",
+                      "the page with unsaved input did not stay: tab \(leaveEngine.tabID), unloaded \(model.isTabUnloaded(leave.id))")
+            try check(prompts.dialog == nil && (prompts.answered["dialog"] ?? 0) == answeredBefore && !prompts.hasPendingPrompt,
+                      "a \"Leave site?\" was shown for the automatic unload")
+            try check(store.selectedTab?.id == front.id && leaveEngine.attachmentID == nil, "the page with unsaved input was brought on screen")
+            try check(!model.runAutoUnload().contains(leave.id) && model.tabsAskedToCloseForUnload.isEmpty,
+                      "the page that asked to stay is asked again at the next check")
+            notes.append("a page with unsaved input (\"Leave site?\"): asked, stayed loaded, no question shown, not asked again")
+        } else {
+            notes.append("NOTE synthesized input did not activate the leave page (app active \(NSApp.isActive), key \(window.isKeyWindow)): "
+                + "\"Leave site?\" needs the page's activation, so the page that asks to stay is not exercised in this run")
+        }
+        log("PASS automatic unload of a page the engine will not discard: " + notes.joined(separator: "; "))
+    }
+
+    /// Leftover pages (owner, 2026-12-18, build 2701: ten mail pages listed as "Leftover
+    /// page" in Darni's row, about 3 GB, alive up to 36 hours). A page the shell let go
+    /// that something still refers to keeps its engine tab and its whole renderer; nothing
+    /// closed it. The step makes one the owner's way: a fixture page holding 96 MB in a
+    /// renderer of its own, its tab's engine taken out of the engine host while the step
+    /// keeps a reference to it. Then, with the check's view of the engine limited to that
+    /// page and the front tab's (the control, held by its tab):
+    /// - the page is a leftover: nothing of Darni's holds it;
+    /// - the first check notes it and closes nothing;
+    /// - the next one, the grace later, closes it as the shell's own close (no "Leave
+    ///   site?", `requestedByShell`), and its renderer ends within 5 s;
+    /// - the front tab's page and the leftover's sidebar row stay.
+    /// No input, no Task Manager window. About 10 s.
+    @MainActor
+    private func leftoverPageChecks(model: BrowserViewModel, store: SidebarStore) async throws {
+        typealias Fixture = SelfTestTabUnloadFixture
+        guard runtime.capabilities.perfMetrics else {
+            abiGap("perf_metrics not advertised: the step cannot tell the leftover page's renderer")
+            return
+        }
+        let previous = store.selectedTab?.id
+        let savedLivePages = model.livePages
+        var opened: [Tab.ID] = []
+        defer {
+            model.livePages = savedLivePages
+            for id in opened where store.tab(withID: id) != nil { model.deleteTabNow(id) }
+            if let previous { model.selectTab(previous) }
+        }
+        func megabytes(_ bytes: UInt64) -> String { String(format: "%.0f MB", Double(bytes) / 1_048_576) }
+        /// The renderer that holds `engine`'s page and nothing else.
+        func ownRenderer(_ engine: ChromiumEngine) async -> ChromiumProcessInfo? {
+            await ChromiumPerfMetrics.shared.processes().first { $0.kind == .renderer && $0.tabIDs == [engine.tabID] }
+        }
+
+        guard let appURL = Fixture.url(base: serverBase) else { throw Failure(description: "no address for the leftover step's page from \(serverBase)") }
+        let mail = store.addTab(kind: .today, title: "Leftover: mail", url: appURL)
+        opened.append(mail.id)
+        model.selectTab(mail.id)
+        let mailEngine = try shellEngine(model, mail)
+        loadShellTab(model, mail, mailEngine, appURL)
+        try await wait("the leftover step's page wrote its memory", timeout: 20) { mailEngine.pageTitle == Fixture.readyTitle && !mailEngine.isLoading }
+        let (front, frontEngine) = try openFixtureTab(model, store, title: "Leftover: front", path: "/a")
+        opened.append(front.id)
+        try await wait("the front page on screen", timeout: 10) { frontEngine.attachmentID != nil && frontEngine.pageTitle == Self.titleA && !frontEngine.isLoading }
+        try await wait("the leftover step's page off screen", timeout: 10) { mailEngine.attachmentID == nil }
+        var renderer: ChromiumProcessInfo?
+        _ = await eventuallyAsync(timeout: 10) {
+            renderer = await ownRenderer(mailEngine)
+            return renderer != nil
+        }
+        guard let renderer else { throw Failure(description: "no renderer of its own for the leftover step's page (tab \(mailEngine.tabID))") }
+        try check(renderer.physFootprint >= Fixture.heldBytes / 2,
+                  "the leftover step's renderer \(renderer.pid) holds \(megabytes(renderer.physFootprint)); the page wrote \(megabytes(Fixture.heldBytes))")
+
+        // The owner's case: the shell lets the engine go, something still holds it.
+        let stray = mailEngine
+        model.engineHost.evictEngines(forTabIDs: [mail.id])
+        try check(model.liveEngine(for: mail.id) == nil && stray.hasOpenPage && runtime.openPages.contains { $0 === stray },
+                  "the stray page is not open with its tab's engine gone: open \(stray.hasOpenPage)")
+        model.livePages = { [runtime] in
+            runtime.openPagesOutsideToolsAndExtensions(model.extensions.backend as? ChromiumExtensionHost)
+                .filter { $0 === stray || $0 === frontEngine }
+        }
+        let leftovers = model.leftoverPagesNow()
+        try check(leftovers.count == 1 && leftovers.values.first === stray,
+                  "the check's leftovers: \(leftovers.keys.map(\.shellID)) (the front tab's page is held by its tab)")
+
+        let start = Date()
+        try check(model.closeLeftoverPages(now: start).isEmpty && stray.hasOpenPage, "the first check closed the leftover page")
+        try check(model.closeLeftoverPages(now: start.addingTimeInterval(LeftoverPageSweep<LeftoverPageKey>.grace)) == [mail.id],
+                  "the second check did not close the leftover page")
+        try await wait("the leftover page's tab.closed", timeout: 10) { stray.closedPage != nil }
+        try check(stray.closedPage?.requestedByShell == true && stray.pagePrompts.dialog == nil,
+                  "the leftover's close was not the shell's own: \(stray.closedPage.map { $0.who } ?? "none")")
+        let ended = await eventually(timeout: 5) { !TaskManagerProcessControl.isRunningChild(renderer.pid) }
+        try check(ended, "the leftover page's renderer (pid \(renderer.pid), \(megabytes(renderer.physFootprint))) still runs 5 s after its close")
+        try check(frontEngine.hasOpenPage && frontEngine.attachmentID != nil && store.selectedTab?.id == front.id,
+                  "the front tab's page or selection changed")
+        try check(store.tab(withID: mail.id) != nil, "closing the leftover took its tab's row")
+        log("PASS leftover page: a page held by nothing of Darni's (\(megabytes(renderer.physFootprint)), renderer \(renderer.pid)) "
+            + "noted at the first check, closed at the next as the shell's own close, renderer ended; the front tab's page and the row stayed")
+    }
+
     /// Unloading the tab on screen from the Task Manager (owner's recording,
     /// 2026-11-30: each unload selected the next tab, which loaded it, down
     /// the list). The window that shows the tab goes blank: nothing is
@@ -8053,7 +8686,7 @@ extension ChromiumSelfTest {
         // Blank at once: nothing selected, and no tab of the three counts as on screen.
         try check(store.selectedItemID == nil && model.selectedTab(in: nil) == nil,
                   "after the unload the window shows \(store.selectedTab?.title ?? "a row that is not a tab")")
-        try check(model.visibleTabIDs.isDisjoint(with: [shown.id, cold.id, loaded.id]), "a tab of the step is still on screen")
+        try check(model.tabIDsShownOrRemembered.isDisjoint(with: [shown.id, cold.id, loaded.id]), "a tab of the step is still on screen")
         if runtime.capabilities.tabDiscard {
             try await wait("the shown tab's view left the window and its page was discarded", timeout: 10) {
                 shownEngine.attachmentID == nil && shownEngine.isDiscarded && shownEngine.queryDiscardState() == true
@@ -8126,6 +8759,55 @@ extension ChromiumSelfTest {
             + "the window and the page was \(runtime.capabilities.tabDiscard ? "discarded in place" : "dropped"), the tab under it "
             + "got no engine, the other loaded tab kept its document off screen, the history says Task Manager, and choosing "
             + "the tab loaded it again")
+    }
+
+    /// ⌘W on the tab on screen loads no page (owner, 2026-12-14: closing a tab loaded the
+    /// tab below it, which the automatic unload had unloaded). From the top of Today: the
+    /// shown tab, a tab whose page was unloaded, a tab never loaded, a loaded tab. The close
+    /// selects the loaded tab; the unloaded tab stays unloaded, the tab never loaded gets
+    /// no engine, and the loaded tab keeps its document.
+    @MainActor
+    private func closeShownTabLoadsNoPageChecks(model: BrowserViewModel, store: SidebarStore) async throws {
+        let previous = store.selectedTab?.id
+        let (loaded, loadedEngine) = try openFixtureTab(model, store, title: "Close no load: loaded", path: "/search")
+        let cold = store.addTab(kind: .today, title: "Close no load: not loaded", url: URL(string: "\(serverBase)/a")!)
+        let (below, belowEngine) = try openFixtureTab(model, store, title: "Close no load: unloaded", path: "/a")
+        let (shown, shownEngine) = try openFixtureTab(model, store, title: "Close no load: shown", path: "/boost")
+        defer {
+            // Nothing asked: these pages have nothing unsaved.
+            for tab in [shown, below, cold, loaded] where store.tab(withID: tab.id) != nil { model.deleteTabNow(tab.id) }
+            if let previous { model.selectTab(previous) }
+        }
+        func engine(of tab: Tab) -> (any WebEngine)? { model.engineHost.engine(forTabID: tab.id, profileID: model.profileID(for: tab)) }
+        try await wait("the shown tab on screen and the other pages loaded", timeout: 20) {
+            shownEngine.attachmentID != nil && !shownEngine.isLoading && !belowEngine.isLoading && belowEngine.attachmentID == nil
+                && !loadedEngine.isLoading && loadedEngine.currentURL?.path == "/search" && loadedEngine.attachmentID == nil
+        }
+        try check(store.displayTabs().prefix(4).map(\.id) == [shown.id, below.id, cold.id, loaded.id] && engine(of: cold) == nil,
+                  "the step's tabs are not shown, loaded, not loaded, loaded from the top")
+        // As the automatic unload does it, off screen.
+        model.unloadTab(below.id, cause: .automatic)
+        try await wait("the tab below unloaded", timeout: 15) { model.isTabUnloaded(below.id) }
+        try check(store.selectedItemID == shown.id, "unloading the tab below moved the selection")
+        let documentBefore = runtime.documentIdentity(tab: loadedEngine.tabID)
+        let generationBefore = loadedEngine.contentGeneration
+
+        model.closeSelectedTab()
+        try await wait("the shown tab closed", timeout: 10) { store.tab(withID: shown.id) == nil }
+        try check(store.selectedItemID == loaded.id,
+                  "the close selected \(store.selectedTab?.title ?? "nothing"), not the nearest tab below with a live page")
+        // Longer than a load takes to start: a tab the old close rule selected would be loading by now.
+        try await Task.sleep(nanoseconds: 1_500_000_000)
+        try check(model.isTabUnloaded(below.id) && !store.isSelected(below.id, inSpace: store.activeSpaceID),
+                  "the unloaded tab below the closed one was loaded or selected")
+        try check(engine(of: cold) == nil, "an engine was made for the tab that was never loaded")
+        let documentAfter = runtime.documentIdentity(tab: loadedEngine.tabID)
+        let sameDocument = documentBefore.flatMap { before in documentAfter.map { $0.isSameDocument(as: before) } } ?? true
+        try check(loadedEngine.contentGeneration == generationBefore && sameDocument && !loadedEngine.isDiscarded,
+                  "the loaded tab's page was loaded again: generation \(generationBefore) -> \(loadedEngine.contentGeneration), "
+                    + "same document \(sameDocument)")
+        log("PASS ⌘W on the shown tab loads no page: the nearest tab below with a live page was selected, the unloaded tab "
+            + "below stayed unloaded, the tab never loaded got no engine, the selected tab kept its document")
     }
 
     /// H.264/AAC (media/001, security RC-811 AD-02): a clip the page records
@@ -9110,7 +9792,7 @@ extension ChromiumSelfTest {
         try check(abs(piece.width * 2 - full.width) <= 2 && abs(piece.height * 2 - full.height) <= 2,
                   "capture \(piece.width)x\(piece.height) of \(full.width)x\(full.height)")
         let personPasteboard = model.capturePasteboard
-        let pasteboard = NSPasteboard(name: NSPasteboard.Name("darni-selftest-capture-\(UUID().uuidString)"))
+        let pasteboard = NSPasteboard.withUniqueName()
         model.capturePasteboard = pasteboard
         model.performCaptureResultAction(.copy)
         model.capturePasteboard = personPasteboard
@@ -12134,7 +12816,7 @@ extension ChromiumSelfTest {
             model.warnBeforeQuitting = saved.warn
             model.settingsPane = saved.pane
             model.externalLinkDefaults = realDefaults
-            defaults.removePersistentDomain(forName: suite)
+            ScratchDefaults.remove(named: suite, from: defaults)
         }
         let tabsBefore = model.store.displayTabs().count
         guard let comma = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
@@ -12212,9 +12894,11 @@ extension ChromiumSelfTest {
             self.releaseModifiers(in: window, model: model, delivery: delivery)
         }
         let realPasteboard = model.linkPasteboard
-        model.linkPasteboard = NSPasteboard(name: NSPasteboard.Name("rearc-selftest-keys-\(UUID().uuidString)"))
+        let keysPasteboard = NSPasteboard.withUniqueName()
+        model.linkPasteboard = keysPasteboard
         defer {
             model.linkPasteboard = realPasteboard
+            keysPasteboard.releaseGlobally()
             router.isEnabled = true
         }
         func pageKeys(_ page: ChromiumEngine = engine) async -> [String] {
@@ -12977,7 +13661,7 @@ extension ChromiumSelfTest {
     /// started from a terminal inherits the terminal's Accessibility grant; a
     /// LaunchServices launch (`open`) is its own responsible process, and
     /// without a grant of its own macOS drops its posted clicks silently.
-    private var canPostSystemInput: Bool { CGPreflightPostEventAccess() }
+    private var canPostSystemInput: Bool { permissions.postsInput }
 
     private func systemInputNote(_ checks: String) -> String {
         "NOTE \(checks) skipped: this process may not post window-server input "

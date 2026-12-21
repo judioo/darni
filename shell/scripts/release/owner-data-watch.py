@@ -22,6 +22,24 @@ What a change means (security MERGE-2bc5a20fe..cdf447605, decision 1):
 - Every other change fails, and so does a change to either file when no such process ran
   throughout.
 
+"Ran throughout" (security, GATE-FIX-BRIEF.md of the 2819 nightly): the same process number
+and the same start time (`ps` lstart) at both looks, neither missing. A process keeps both
+through an exec of another program, so the program counts as well. Each look keeps the path the
+system gives for the program (proc_pidpath) and the CDHash the kernel holds for it
+(running_program.py). That path is not fixed: Chromium's code-sign clone gives the running
+program a second name (a hard link), and the system names whichever was looked up last. When the
+two looks have the same number and start time:
+
+- a CDHash at either look that differs from the other look's (or is missing there) fails: another
+  program;
+- the same path is the same process;
+- another path is read again, up to 3 times 50 ms apart. A read that gives the first look's path
+  again, while the start time is still the same, is the same process. Otherwise the CDHash the
+  kernel holds now must equal the first look's: the same code, whatever its path says. Without a
+  CDHash at the first look it fails.
+
+Nothing is excused by a bundle identifier or a process name.
+
 The journal save (security ruling 2026-12-07, RC-2026.1207-nightly.md). The person's Darni also
 saves `sidebar.json` and `History.json` by itself, every few minutes, when it journals a change
 that changed nothing. That save is reported and does not fail, only when all of this holds:
@@ -43,7 +61,11 @@ that changed nothing. That save is reported and does not fail, only when all of 
 - `History.json` has the same bytes (it may have been written again).
 - The process that holds the person's engine profile ran from before the first look to after
   the last, runs from PERSONS_APP (which calls itself PERSONS_BUNDLE_ID), and is no process of
-  the copy (`--gone APP`).
+  the copy (`--gone APP`). It runs from PERSONS_APP when the system's path for its program is
+  inside PERSONS_APP/Contents/MacOS/, or when that path is another name of PERSONS_APP's main
+  program file (the same device and file number: the code-sign clone's hard link) and the
+  CDHash the kernel holds for the process is that file's on disk. The NOTE then says so. A copy
+  of the same build elsewhere has the same CDHash and another file, and is not accepted.
 
 The report names the fields with their numbers before and after, and no contents. Anything else
 in either file fails as before. Of `sidebar.json` the first look keeps two digests and the
@@ -64,7 +86,6 @@ Exit status: 0 nothing failed; 1 a change that fails, or processes of the copy s
 2 the first look cannot be read; 64 wrong usage.
 """
 import argparse
-import ctypes
 import hashlib
 import importlib.util
 import json
@@ -83,6 +104,10 @@ import time
 _spec = importlib.util.spec_from_file_location("darni_private_file", Path(__file__).resolve().with_name("private_file.py"))
 private_file = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(private_file)
+# What a process runs, as the kernel says it: shared with prompt-window-watch.py.
+_spec = importlib.util.spec_from_file_location("darni_running_program", Path(__file__).resolve().with_name("running_program.py"))
+running_program = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(running_program)
 
 ENGINE_FOLDER = "Chromium"
 PROFILE_LOCK = "SingletonLock"
@@ -384,18 +409,17 @@ def started(pid):
     return text or None
 
 
-def executable(pid):
-    """The path of the file a process runs, as the system says it (proc_pidpath: the file itself,
-    not the name the process was started under); None when there is none with that number."""
-    try:
-        buffer = ctypes.create_string_buffer(4 * 1024)
-        length = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True).proc_pidpath(int(pid), buffer, len(buffer))
-        return os.fsdecode(buffer.raw[:length]) if length > 0 else None
-    except (OSError, AttributeError, ValueError):
-        return None
+# The path of the file a process runs, as the system says it (proc_pidpath: the file itself, not
+# the name the process was started under); None when there is none with that number.
+executable = running_program.program_path
+# The CDHash the kernel holds for a running process; None when there is none, or it is not valid.
+cdhash = running_program.running_cdhash
+cdhashes_on_disk = running_program.cdhashes_on_disk
+file_identity = running_program.file_identity
+main_executable = running_program.main_executable
 
 
-def owner_process(folder, started=started, executable=executable):
+def owner_process(folder, started=started, executable=executable, cdhash=cdhash):
     """The process that holds the engine profile in `folder`, from where the engine's own link
     there points. The link is read, never followed, and no file is opened."""
     try:
@@ -406,7 +430,7 @@ def owner_process(folder, started=started, executable=executable):
     if pid is None or pid == os.getpid():
         return None
     began = started(pid)
-    return {"pid": pid, "started": began, "executable": executable(pid)} if began else None
+    return {"pid": pid, "started": began, "executable": executable(pid), "cdhash": cdhash(pid)} if began else None
 
 
 def bundle_identifier(app):
@@ -418,22 +442,38 @@ def bundle_identifier(app):
         return None
 
 
-def why_not_the_persons_app(owner, copy=None, app=PERSONS_APP, identifier=PERSONS_BUNDLE_ID, bundle_identifier=bundle_identifier):
-    """Why `owner` is not the person's own Darni; None when it is: it runs from `app`, that
-    bundle calls itself `identifier`, and it is no process of the copy (the bundle `copy`)."""
+def persons_app(owner, copy=None, app=PERSONS_APP, identifier=PERSONS_BUNDLE_ID, bundle_identifier=bundle_identifier,
+                cdhashes_on_disk=cdhashes_on_disk, file_identity=file_identity, main_executable=main_executable):
+    """(why, note). `why` says why `owner` is not the person's own Darni, and is None when it is:
+    it runs from `app`, that bundle calls itself `identifier`, and it is no process of the copy
+    (the bundle `copy`). It runs from `app` when its program's path is in `app`/Contents/MacOS/,
+    or another name of `app`'s main program file (the same file) while the CDHash the kernel
+    holds for it (`owner["cdhash"]`) is that file's on disk; `note` then says so."""
     if owner is None:
-        return "no process holds the person's engine profile"
+        return "no process holds the person's engine profile", None
     path = owner.get("executable")
     who = f"the process that holds the person's engine profile (pid {owner['pid']})"
     if not path:
-        return f"{who} does not say what it runs"
+        return f"{who} does not say what it runs", None
+    note = None
     if not path.startswith(app + "/Contents/MacOS/"):
-        return f"{who} does not run from {app}"
+        program = main_executable(app)
+        if not running_program.runs_the_file(owner["pid"], path, program, running_cdhash=lambda pid: owner.get("cdhash"),
+                                             cdhashes_on_disk=cdhashes_on_disk, file_identity=file_identity):
+            return (f"{who} does not run from {app} (its program is {path}, which is not {app}'s program file with the "
+                    f"CDHash on disk)"), None
+        note = (f"running {app}'s program under another name ({path}: the same file, and the CDHash "
+                f"{running_program.short(owner.get('cdhash'))} of that file on disk)")
     if copy and path.startswith(copy.rstrip("/") + "/"):
-        return f"{who} is one of the copy's"
+        return f"{who} is one of the copy's", None
     if bundle_identifier(app) != identifier:
-        return f"{app} does not call itself {identifier}"
-    return None
+        return f"{app} does not call itself {identifier}", None
+    return None, note
+
+
+def why_not_the_persons_app(owner, copy=None, **more):
+    """persons_app's `why` alone."""
+    return persons_app(owner, copy, **more)[0]
 
 
 def clock(mtime_ns):
@@ -479,8 +519,23 @@ def changes(before, after):
     return found
 
 
-def ran_throughout(owner_before, owner_after):
-    return owner_before is not None and owner_before == owner_after
+def ran_throughout(owner_before, owner_after, started=started, executable=executable, cdhash=cdhash, sleep=time.sleep):
+    """Whether the two looks saw one process (the rule in the notes above): the same number and
+    start time, the same program by its CDHash, and its path the same or read again."""
+    if owner_before is None or owner_after is None:
+        return False
+    pid, began = owner_before["pid"], owner_before.get("started")
+    if pid != owner_after["pid"] or not began or began != owner_after.get("started"):
+        return False
+    was = owner_before.get("cdhash")
+    if (was or owner_after.get("cdhash")) and was != owner_after.get("cdhash"):
+        return False
+    path = owner_before.get("executable")
+    if path and path == owner_after.get("executable"):
+        return True
+    if path and running_program.read_again(lambda: executable(pid), lambda now: now == path, sleep=sleep):
+        return started(pid) == began
+    return bool(was) and cdhash(pid) == was and started(pid) == began
 
 
 def journal_save(before, after, darni_ran, journal):
@@ -501,13 +556,15 @@ def journal_save(before, after, darni_ran, journal):
     return journal_verdict(journal["before"], journal["after"], journal["began"], journal["ended"])
 
 
-def judge(before, after, owner_before, owner_after, journal=None):
+def judge(before, after, owner_before, owner_after, journal=None, darni_ran=None):
     """(failures, reported). Reported, while the person's Darni ran throughout: one of
     FILES_OF_A_RUNNING_DARNI that is a plain file in every look that has it; and, with `journal`
     and the person's own app, sidebar.json changed in its journal's three numbers alone and
-    History.json written again with the same bytes. All else fails."""
+    History.json written again with the same bytes. All else fails. `darni_ran` is
+    ran_throughout's answer when the caller has it."""
     failures, reported = [], []
-    darni_ran = ran_throughout(owner_before, owner_after)
+    if darni_ran is None:
+        darni_ran = ran_throughout(owner_before, owner_after)
     for name, text, kind in changes(before, after):
         looks = [look[name] for look in (before or {}, after or {}) if name in look] if name is not None else []
         plain = bool(looks) and all(entry["file"] for entry in looks)
@@ -526,16 +583,27 @@ def judge(before, after, owner_before, owner_after, journal=None):
     return failures, reported
 
 
-def owner_line(owner_before, owner_after):
+def owner_line(owner_before, owner_after, same=None):
+    """What the two looks saw. `same` is ran_throughout's answer (a look compared with itself
+    when it is not given)."""
+    if same is None:
+        same = owner_before is not None and owner_before == owner_after
     if owner_before is None and owner_after is None:
         return "no Darni of the person's was running, before or after"
-    if owner_before == owner_after:
+    if same:
         return f"the person's Darni (pid {owner_before['pid']}) ran from before the run to after it"
     if owner_after is None:
         return f"the person's Darni (pid {owner_before['pid']}) ended during the run"
     if owner_before is None:
         return f"a Darni of the person's (pid {owner_after['pid']}) started during the run"
-    return f"the person's Darni was started again during the run (pid {owner_before['pid']}, then {owner_after['pid']})"
+    pid = owner_before["pid"]
+    if pid == owner_after["pid"] and not (owner_before.get("started") and owner_after.get("started")):
+        return f"the person's Darni (pid {pid}) has no start time at one of the looks, so it cannot be told from one started again"
+    if pid == owner_after["pid"] and owner_before["started"] == owner_after["started"]:
+        return (f"the person's Darni (pid {pid}, the same start time) runs another program than at the first look, or one that "
+                f"could not be checked (CDHash {running_program.short(owner_before.get('cdhash'))}, then "
+                f"{running_program.short(owner_after.get('cdhash'))})")
+    return f"the person's Darni was started again during the run (pid {pid}, then {owner_after['pid']})"
 
 
 def processes():
@@ -571,7 +639,7 @@ def wait_until_gone(app, owner, timeout, processes=processes, sleep=time.sleep):
 def snapshot(arguments):
     look = {"version": 2, "folder": arguments.folder, "taken": time.time(), "entries": entries(arguments.folder)}
     look["sidebar"] = read_journal_look(arguments.folder, look["entries"])
-    look["owner"] = owner_process(arguments.folder)
+    look["owner"] = owner_process(arguments.folder, started=started, executable=executable, cdhash=cdhash)
     private_file.write_private(arguments.out, json.dumps(look))
     names = look["entries"]
     count = "no such folder" if names is None else f"{len(names)} name(s), {sum(1 for e in names.values() if e['file'])} file(s)"
@@ -598,17 +666,19 @@ def compare(arguments):
             status = 1
     after = entries(folder)
     sidebar_after = read_journal_look(folder, after)
-    owner_after = owner_process(folder)
+    owner_after = owner_process(folder, started=started, executable=executable, cdhash=cdhash)
+    same = ran_throughout(owner_before, owner_after, started=started, executable=executable, cdhash=cdhash, sleep=time.sleep)
     ended = time.time()
     if not arguments.keep:
         try:
             os.unlink(arguments.before)
         except OSError:
             pass
-    journal = {"before": sidebar_before, "after": sidebar_after, "began": began, "ended": max(began, ended),
-               "not_the_persons_app": why_not_the_persons_app(owner_after, copy=arguments.gone)}
-    failures, reported = judge(before, after, owner_before, owner_after, journal)
-    who = owner_line(owner_before, owner_after)
+    why, note = persons_app(owner_after, copy=arguments.gone, bundle_identifier=bundle_identifier, cdhashes_on_disk=cdhashes_on_disk,
+                            file_identity=file_identity, main_executable=main_executable)
+    journal = {"before": sidebar_before, "after": sidebar_after, "began": began, "ended": max(began, ended), "not_the_persons_app": why}
+    failures, reported = judge(before, after, owner_before, owner_after, journal, darni_ran=same)
+    who = owner_line(owner_before, owner_after, same) + (f", {note}" if same and note else "")
     for text in reported:
         print(f"{PREFIX} NOTE {text}: {who}, which saves that file by itself")
     if failures:

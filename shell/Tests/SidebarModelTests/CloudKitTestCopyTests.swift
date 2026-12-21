@@ -184,12 +184,18 @@ final class CloudKitTestCopyTests: XCTestCase {
     }
 
     /// A transport the person's own run would make is told so by the same default the gate
-    /// reads: the two cannot part.
+    /// reads, and the sync coordinator asks the same: the one rule for whose run this is
+    /// (`PersonalResource.iCloudSync`, pinned in PersonalResourceTests). They cannot part.
     func testTheTransportAndTheGateReadTheSameRule() throws {
         let source = try String(contentsOf: Self.sources.appendingPathComponent("Sync/CloudKitSyncTransport.swift"), encoding: .utf8)
-        XCTAssertTrue(source.contains("personsOwnRun: Bool = !ShellDataLocation.isOverridden"))
+        XCTAssertTrue(source.contains("personsOwnRun: Bool = PersonalResource.iCloudSync.isPersons"))
         let gate = try String(contentsOf: Self.sources.appendingPathComponent("CloudKitSyncEngine.swift"), encoding: .utf8)
-        XCTAssertTrue(gate.contains("personsOwnRun: !ShellDataLocation.isOverridden"))
+        XCTAssertTrue(gate.contains("personsOwnRun: PersonalResource.iCloudSync.isPersons"))
+        let coordinator = try String(contentsOf: Self.sources.appendingPathComponent("Sync/SidebarSyncCoordinator.swift"), encoding: .utf8)
+        XCTAssertTrue(coordinator.contains("var isPersonsOwnRun = PersonalResource.iCloudSync.isPersons"))
+        for text in [source, gate, coordinator] {
+            XCTAssertFalse(text.contains("personsOwnRun: Bool = !ShellDataLocation.isOverridden"), "the old rule is gone")
+        }
     }
 
     private func assertRefused(_ name: String, _ call: () async throws -> Void) async {

@@ -1,5 +1,6 @@
 import XCTest
 @testable import ReArc
+import SidebarModel
 
 /// The self-test's watch on the person's defaults domain (security, 2026-12-01): a key changed at
 /// any moment of the run fails it, even when put back; scratch domains are counted, not judged.
@@ -17,8 +18,8 @@ final class SelfTestDefaultsWatchTests: XCTestCase {
     }
 
     override func tearDown() {
-        person.removePersistentDomain(forName: personDomain)
-        UserDefaults(suiteName: scratchDomain)?.removePersistentDomain(forName: scratchDomain)
+        ScratchDefaults.remove(named: personDomain, from: person)
+        ScratchDefaults.remove(named: scratchDomain)
     }
 
     private func watch() -> SelfTestDefaultsWatch { SelfTestDefaultsWatch(watched: person, domain: personDomain) }
@@ -117,5 +118,66 @@ final class SelfTestDefaultsWatchTests: XCTestCase {
         person.set(false, forKey: "AutomaticPictureInPicture")
         XCTAssertEqual(watch.watchedWrites, 0)
         XCTAssertTrue(try XCTUnwrap(watch.finish()).contains("AutomaticPictureInPicture"))
+    }
+
+    /// security/PRE-verify-bundle-identifier.md, 8: the watch names the person's domain outright.
+    /// "The bundle's own identifier" is another domain in a verify copy.
+    func testThePersonsDomainIsWatchedInEveryCopy() {
+        XCTAssertEqual(SelfTestDefaultsWatch.personDomain, "com.rearc.browser")
+        for identifier in ["com.rearc.browser", "com.rearc.browser.verify", "com.example.other", "", nil] as [String?] {
+            XCTAssertEqual(SelfTestDefaultsWatch.personTarget(bundleIdentifier: identifier).domain, "com.rearc.browser", identifier ?? "nil")
+        }
+        // The product's identifier: the standard store is that domain. Any other copy: a store
+        // opened on the person's domain, never its own standard one.
+        XCTAssertTrue(SelfTestDefaultsWatch.personTarget(bundleIdentifier: "com.rearc.browser").store === UserDefaults.standard)
+        XCTAssertFalse(SelfTestDefaultsWatch.personTarget(bundleIdentifier: "com.rearc.browser.verify").store === UserDefaults.standard)
+    }
+
+    func testAVerifyCopysOwnDomainIsNamedAndNotJudged() {
+        XCTAssertNil(SelfTestDefaultsWatch.ownDomain(bundleIdentifier: "com.rearc.browser"))
+        XCTAssertNil(SelfTestDefaultsWatch.ownDomain(bundleIdentifier: nil))
+        XCTAssertEqual(SelfTestDefaultsWatch.ownDomain(bundleIdentifier: "com.rearc.browser.verify"), "com.rearc.browser.verify")
+        // A verify copy: its own store is written (AppKit, Sparkle); the person's is not.
+        let own = UserDefaults(suiteName: scratchDomain)!
+        let watch = SelfTestDefaultsWatch(watched: person, domain: personDomain, ownDomain: "com.rearc.browser.verify")
+        own.set("1 2 3 4", forKey: "NSWindow Frame main")
+        XCTAssertNil(watch.finish(), "a write to the copy's own domain is not a write to the person's")
+        XCTAssertEqual(watch.watchedWrites, 0)
+        XCTAssertTrue(watch.summary.hasPrefix("\(personDomain!): 0 write(s) seen, no key changed"), watch.summary)
+        XCTAssertTrue(watch.summary.contains("this copy's own domain com.rearc.browser.verify, which is not judged"), watch.summary)
+        // And the person's domain is still judged in such a copy.
+        let judged = SelfTestDefaultsWatch(watched: person, domain: personDomain, ownDomain: "com.rearc.browser.verify")
+        person.set(false, forKey: "AutomaticPictureInPicture")
+        XCTAssertNotNil(judged.finish())
+    }
+
+    // Security QD-06 (12-19 RC, qa1219a): WebKit writes its content rule list's cache version into
+    // the app's own domain when the first WKWebView loads. It is WebKit's, not a setting Darni or
+    // a step writes, and no scratch domain can take it. Excused by its exact name only.
+    private let webKitRuleListVersion = "com.apple.WebPrivacy.DefaultContentRuleListVersion"
+
+    func testWebKitsContentRuleListVersionIsExcusedByName() {
+        let watch = watch()
+        person.set(Data(base64Encoded: "qrsAAAGhoX68gMF3DI0="), forKey: webKitRuleListVersion)
+        XCTAssertNil(watch.finish())
+        XCTAssertTrue(watch.summary.contains(webKitRuleListVersion), watch.summary)
+    }
+
+    func testAChangedContentRuleListVersionIsExcusedToo() {
+        person.set(Data([1, 2]), forKey: webKitRuleListVersion)
+        let watch = watch()
+        person.set(Data([3, 4]), forKey: webKitRuleListVersion)
+        XCTAssertNil(watch.finish())
+    }
+
+    func testOnlyThatOneWebKitKeyIsExcused() throws {
+        let watch = watch()
+        person.set(Data([1]), forKey: webKitRuleListVersion)
+        person.set(Data([1]), forKey: "com.apple.WebPrivacy.ResourceMonitorURLsVersion")
+        person.set(true, forKey: "com.apple.WebPrivacy.DefaultContentRuleListVersionX")
+        let problem = try XCTUnwrap(watch.finish())
+        XCTAssertTrue(problem.contains("com.apple.WebPrivacy.ResourceMonitorURLsVersion"), problem)
+        XCTAssertTrue(problem.contains("DefaultContentRuleListVersionX"), problem)
+        XCTAssertFalse(problem.contains(webKitRuleListVersion + ","), problem)
     }
 }

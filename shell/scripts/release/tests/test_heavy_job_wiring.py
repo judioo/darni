@@ -3,6 +3,7 @@ in a throwaway checkout where every tool it calls is a stub that notes whether t
 when it ran. No build, no measurement, no app, no signing; the lock is a temporary path.
 (check-webkit.sh's part is in test_check_webkit.py.)"""
 import json
+import re
 import os
 from pathlib import Path
 import plistlib
@@ -11,9 +12,13 @@ import subprocess
 import tempfile
 import unittest
 
+import git_isolation  # first: no GIT_DIR or the like reaches any git these tests run
+
 import window_fakes
 
 SCRIPTS = Path(__file__).resolve().parents[2]
+# release.sh's own default, read as SelfTestWatchdogTests reads it (consistency could 2).
+SELFTEST_TIMEOUT = int(re.search(r"^SELFTEST_TIMEOUT=(\d+)$", (SCRIPTS / "release.sh").read_text(), re.M).group(1))
 
 # A stub's first lines: "<what> held=<the nesting variable> owner=<who has the lock>".
 NOTE = '''echo "{what} held=${{DARNI_HEAVY_JOB_HELD-none}} owner=$(sed -n 's/^name=//p' "$DARNI_HEAVY_JOB_LOCK/owner" 2>/dev/null)" >> "$STUB_CALLS"\n'''
@@ -40,12 +45,12 @@ class Wiring(unittest.TestCase):
         self.calls.write_text("")
         self.lock = self.root / "heavy.lock"
         (self.root / "tmp").mkdir()
-        self.env = {**os.environ, "PATH": f"{self.bin}:{os.environ['PATH']}", "STUB_CALLS": str(self.calls),
-                    "DARNI_HEAVY_JOB_LOCK": str(self.lock), "DARNI_HEAVY_JOB_POLL": "0.05", "TMPDIR": str(self.root / "tmp")}
+        self.env = git_isolation.scrubbed({**os.environ, "PATH": f"{self.bin}:{os.environ['PATH']}", "STUB_CALLS": str(self.calls),
+                    "DARNI_HEAVY_JOB_LOCK": str(self.lock), "DARNI_HEAVY_JOB_POLL": "0.05", "TMPDIR": str(self.root / "tmp")})
         self.env.pop("DARNI_HEAVY_JOB_HELD", None)
 
     def git(self, *arguments, cwd=None):
-        subprocess.run(["git", "-C", str(cwd or self.repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *arguments],
+        git_isolation.run(["git", "-C", str(cwd or self.repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *arguments],
                        check=True, capture_output=True)
 
     def seen(self):
@@ -146,28 +151,47 @@ class PerfCheckTests(Wiring):
         self.assertEqual(self.seen_by("measure"), [])
 
 
-BUNDLE = '''dist=""
+# The app a bundle stub makes: a launch probe answers ready, anything else is the self-test.
+# Each notes the bundle identifier it ran under and the bundle's path ("probe-app ID PATH").
+BUNDLE = '''echo "bundle-bridge ${REARC_ENGINE_BRIDGE:-}" >> "$STUB_CALLS"
+dist=""
 while [[ $# -gt 0 ]]; do [[ $1 == --dist ]] && dist="$2"; shift; done
 app="$dist/Darni.app/Contents"
 mkdir -p "$app/MacOS" "$app/Resources/Blocklists"
 plutil -create xml1 "$app/Info.plist"
+plutil -insert CFBundleIdentifier -string com.rearc.browser "$app/Info.plist"
+plutil -insert ReArcRelease -bool true "$app/Info.plist"
 cat > "$app/MacOS/ReArc" <<'APP'
 #!/bin/bash
+bundle="$(cd "$(dirname "$0")/../.." && pwd)"
+id="$(plutil -extract CFBundleIdentifier raw "$bundle/Contents/Info.plist")"
+for arg in "$@"; do
+  if [[ $arg == --rearc-launch-probe=* ]]; then
+    echo "probe-app $id $bundle" >> "$STUB_CALLS"
+    [[ -z ${STUB_PROBE_RAISES:-} ]] || python3 -I "$STUB_ADD_WINDOW" "$DARNI_WINDOW_LIST_FILE" "$STUB_PROBE_RAISES"
+    [[ -n ${STUB_PROBE_FAILS:-} ]] || echo "ready=1 engine=chromium" > "${arg#*=}"
+    exit "${STUB_PROBE_EXIT:-0}"
+  fi
+done
+echo "selftest-app $id $bundle" >> "$STUB_CALLS"
 ''' + NOTE.format(what="selftest") + '''[[ -z ${STUB_SELFTEST_WRITES:-} ]] || echo "a line" >> "$STUB_SELFTEST_WRITES"
 [[ -z ${STUB_SELFTEST_RAISES:-} ]] || python3 -I "$STUB_ADD_WINDOW" "$DARNI_WINDOW_LIST_FILE" "$STUB_SELFTEST_RAISES"
 echo "selftest-arguments $*" >> "$STUB_CALLS"
 echo "selftest-environment ${REARC_SELFTEST_OPENAI_HOST_HOME:-}" >> "$STUB_CALLS"
-for word in "$@"; do [[ $word != --rearc-launch-probe=* ]] || echo "ready=1" > "${word#*=}"; done
 [[ -z ${STUB_SELFTEST_SAYS:-} ]] || echo "[selftest  1.00s] $STUB_SELFTEST_SAYS"
 echo "[selftest] passed"
 exit "${STUB_SELFTEST_STATUS:-0}"
 APP
 chmod +x "$app/MacOS/ReArc"
 '''
+# Notes the identifier and the path of the bundle a script was given as its last argument.
+APP_NOTE = '''app="${{@: -1}}"; echo "{what}-app $(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist") $app" >> "$STUB_CALLS"\n'''
 
 
-class ReleaseTests(Wiring):
-    """release.sh: the lock from the bundle build to the end of the checks, not for what follows."""
+class ReleaseHarness(Wiring):
+    """release.sh in a throwaway checkout: the bundle, signing and check scripts are stubs; the
+    verify copy's own script (release/verify-bundle.sh) is the real one, with a stub
+    lsregister and defaults and a throwaway home. (test_release_verify_copy.py uses it too.)"""
 
     def setUp(self):
         super().setUp()
@@ -177,7 +201,7 @@ class ReleaseTests(Wiring):
         # The start guard and the watch of the person's data folder (security QD-01), and the watch
         # of this Mac's windows (security PT-01), as they are. The window list is made up: the
         # person's Local Network prompt from before the run, and nothing else asking.
-        for name in ["qa-start-guard.sh", "owner-data-watch.py", "prompt-window-watch.py", "private_file.py"]:
+        for name in ["qa-start-guard.sh", "owner-data-watch.py", "prompt-window-watch.py", "private_file.py", "running_program.py"]:
             shutil.copy(SCRIPTS / "release" / name, self.scripts / "release" / name)
         self.windows = window_fakes.write_list(self.root / "windows.json", window_fakes.desktop() + [window_fakes.local_network_prompt()])
         self.env[window_fakes.ENVIRONMENT_LIST] = str(self.windows)
@@ -186,13 +210,26 @@ class ReleaseTests(Wiring):
         add.write_text("import json, sys\nd = json.load(open(sys.argv[1]))\nd['windows'].append(json.loads(sys.argv[2]))\n"
                        "json.dump(d, open(sys.argv[1], 'w'))\n")
         self.env["STUB_ADD_WINDOW"] = str(add)
+        # The verify copy's own script (release/verify-bundle.sh) is the real one, with a stub
+        # lsregister and defaults and a throwaway home: its cleanup removes folders under HOME.
+        # Its cleanup removes the domain through the defaults guard beside it (security QD-06).
+        for name in ("verify-bundle.sh", "defaults_guard.sh", "real-id-exceptions.txt"):
+            shutil.copy(SCRIPTS / "release" / name, self.scripts / "release" / name)
+        (self.scripts / "release" / "check-verify-bundle.py").write_text(
+            "import os, sys\nopen(os.environ['STUB_CALLS'], 'a').write('verify-check ' + sys.argv[1] + '\\n')\n")
+        for tool in ("lsregister", "defaults"):
+            stub(self.bin / tool, tool, 'echo "' + tool + '-call $*" >> "$STUB_CALLS"\n')
+        home = self.root / "home"
+        (home / "Library").mkdir(parents=True)
+        self.env.update(HOME=str(home), REARC_LSREGISTER=str(self.bin / "lsregister"), REARC_CODE_SIGN_CLONE_DIR=str(self.root / "X"))
         self.owner = self.root / "owner-data"
         self.env["DARNI_OWNER_DATA_FOLDER"] = str(self.owner)
         (self.scripts / "release" / "signing-env.sh").write_text('load_signing_env() { :; }\nrelease_identity() { printf "Test Identity"; }\n')
         stub(self.scripts / "bundle-chromium.sh", "bundle", BUNDLE)
         stub(self.scripts / "release" / "check-rename.sh", "rename-gate")
-        stub(self.scripts / "sign-release.sh", "sign")
-        stub(self.scripts / "check-launch.sh", "launch-check", 'echo "launch-check-look ${DARNI_PROMPT_WATCH:-none}" >> "$STUB_CALLS"\n'
+        stub(self.scripts / "sign-release.sh", "sign", APP_NOTE.format(what="sign"))
+        stub(self.scripts / "check-launch.sh", "launch-check", APP_NOTE.format(what="launch-check") + 'echo "launch-check-look ${DARNI_PROMPT_WATCH:-none}" >> "$STUB_CALLS"\n'
+             'echo "launch-check-real-id ${DARNI_REAL_ID_FOR-unset}" >> "$STUB_CALLS"\n'
              '[[ -z ${STUB_LAUNCH_RAISES:-} ]] || python3 -I "$STUB_ADD_WINDOW" "$DARNI_WINDOW_LIST_FILE" "$STUB_LAUNCH_RAISES"\n'
              '[[ -z ${STUB_LAUNCH_FAILS:-} ]] || exit 1\n')
         # The self-test's fixture host (release/selftest-openai-host.sh): "<home folder><TAB><cdhash>".
@@ -206,6 +243,8 @@ class ReleaseTests(Wiring):
         # The keychain access group gate of the bundle as it ships (python3 -I, so a Python stub).
         (self.scripts / "release" / "check-keychain-groups.py").write_text(
             "import sys\nsys.argv[1:] = ['keychain-groups-' + sys.argv[1]]\n" + FAKE_PERF.replace("import os, sys\n", "import os\n"))
+        # The gate against the test-only pasteboard guard (test_check_no_test_guard covers it).
+        (self.scripts / "release" / "check-no-test-guard.py").write_text('print("no-test-guard")\n')
         blocklists = self.scripts / "blocklists" / "build-blocklists.py"
         blocklists.parent.mkdir()
         blocklists.write_text('print("packed")\n')
@@ -215,14 +254,29 @@ class ReleaseTests(Wiring):
         self.git("init", "-q")
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "fixture")
-        self.engine = self.root / "engine-out"
+        # The engine out dir sits in its own source tree (out/<dir> under src), as a clone's does,
+        # with a commit of its own: release.sh reads that tree, not the repo's engine/chromium.
+        self.engine_src = self.root / "engine-src"
+        self.engine = self.engine_src / "out" / "ReArc-codecs-arm64"
         (self.engine / "Chromium.app" / "Contents").mkdir(parents=True)
+        (self.engine_src / "keep").touch()
+        self.git("init", "-q", cwd=self.engine_src)
+        self.git("add", "keep", cwd=self.engine_src)
+        self.git("commit", "-q", "-m", "engine fixture", cwd=self.engine_src)
+        # What build-engine-release.sh writes after a build: the overlay the engine was built from.
+        self.engine_head = git_isolation.run(["git", "-C", str(self.engine_src), "rev-parse", "HEAD"], capture_output=True,
+                                             text=True, check=True).stdout.strip()
+        (self.engine / "rearc-engine-overlay").write_text(self.engine_head + "\n")
         (self.engine / "Chromium.app" / "Contents" / "Info.plist").write_bytes(plistlib.dumps({"CFBundleShortVersionString": "156.0.1.2"}))
         self.dist = self.root / "dist"
 
     def release(self, *arguments, **env):
         return subprocess.run([str(self.scripts / "release.sh"), "--worktree", "--engine-out", str(self.engine), "--dist", str(self.dist),
                                *arguments], capture_output=True, text=True, env={**self.env, **env}, timeout=120)
+
+
+class ReleaseTests(ReleaseHarness):
+    """release.sh: the lock from the bundle build to the end of the checks, not for what follows."""
 
     def test_the_build_and_the_checks_hold_the_lock_and_the_shipped_signing_does_not(self):
         result = self.release()
@@ -231,7 +285,8 @@ class ReleaseTests(Wiring):
         self.assertEqual(self.seen_by("bundle"), [held])
         self.assertEqual(self.seen_by("launch-check"), [held])
         self.assertEqual(self.seen_by("selftest"), [held])
-        self.assertEqual(self.seen_by("sign"), [held, free], "the bundle the checks run on, then the one that ships")
+        self.assertEqual(self.seen_by("sign"), [held, held, free], "the bundle that will ship, its verify copy for the checks, then the one that ships")
+        self.assertEqual(self.seen_by("lsregister"), [held], "the verify copy is unregistered while the lock is held")
         self.assertEqual(self.seen_by("rename-gate"), [held, free])
         self.assertEqual(self.seen_by("keychain-groups-gate"), [free], "once, on the bundle that ships")
         self.assertFalse(self.lock.exists())
@@ -268,8 +323,9 @@ class ReleaseTests(Wiring):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         log = (self.dist / "prompt-window-watch.log").read_text()
         self.assertEqual(log.count("first look: 5 window(s)"), 1, "one first look, before the first start")
-        self.assertIn(f"[launch check] prompt windows: first look: 5 window(s), every layer, on screen and off, titles read; 1 known", log)
-        for what in ["launch check", "self-test"]:
+        # The first start is the launch probe of the signature that ships (the product's identifier).
+        self.assertIn(f"[launch probe] prompt windows: first look: 5 window(s), every layer, on screen and off, titles read; 1 known", log)
+        for what in ["launch probe", "launch check", "self-test"]:
             self.assertIn(f"[{what}] {self.KNOWN}", log)
             self.assertIn(f"[{what}] prompt windows: PASS: no new prompt window", log)
         # Before the build, the run says whether it can look at all.
@@ -304,7 +360,7 @@ class ReleaseTests(Wiring):
         self.assertIn("release: a prompt window appeared during the self-test", result.stderr)
         self.assertIn("answer none of them", result.stderr)
         self.assertNotIn("self-test passed", result.stdout)
-        self.assertEqual(self.seen_by("sign"), ["held=release owner=release"], "nothing is signed to ship")
+        self.assertEqual(self.seen_by("sign"), ["held=release owner=release"] * 2, "the bundle and its verify copy; nothing is signed to ship")
         self.assertEqual(list((self.root / "tmp").glob("rearc-prompt-watch.*")), [])
         self.assertFalse(self.lock.exists())
 
@@ -370,6 +426,40 @@ class ReleaseTests(Wiring):
         home = next(line for line in self.seen_by("selftest-environment"))
         self.assertTrue(home.endswith("/fixture/home"), home)
 
+    def test_the_overlay_and_the_bridge_are_the_engine_out_dirs_tree(self):
+        # Consistency should 1 (REVIEW-561c4c611-3b4e4cb09-engine-1216.md): --engine-out naming
+        # another checkout stamps that checkout's overlay and builds against its bridge headers.
+        result = self.release()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        head = lambda tree: git_isolation.run(["git", "-C", str(tree), "rev-parse", "HEAD"], capture_output=True, text=True,
+                                              check=True).stdout.strip()
+        self.assertIn(f"overlay {head(self.engine_src)[:10]}", result.stdout)
+        self.assertNotIn(f"overlay {head(self.repo)[:10]}", result.stdout)
+        self.assertEqual(self.seen_by("bundle-bridge"), [str(self.engine_src / "chrome/browser/rearc_bridge")])
+        stamped = plistlib.loads((self.dist / "Darni.app" / "Contents" / "Info.plist").read_bytes())
+        self.assertEqual(stamped["ReArcEngineRevision"], head(self.engine_src))
+
+    def test_an_engine_built_from_another_overlay_is_refused(self):
+        # Security's should (MERGE-561c4c611..3b4e4cb09): the stamp is the overlay the engine was built from.
+        (self.engine / "rearc-engine-overlay").write_text("0" * 40 + "\n")
+        result = self.release()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"was built from overlay 0000000000, but its source tree {self.engine_src} is at {self.engine_head[:10]}",
+                      result.stdout + result.stderr)
+        self.assertEqual(self.seen_by("bundle"), [], "refused before the bundle is built")
+
+    def test_an_engine_without_its_overlay_record_is_refused(self):
+        (self.engine / "rearc-engine-overlay").unlink()
+        result = self.release()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("has no rearc-engine-overlay", result.stdout + result.stderr)
+        self.assertEqual(self.seen_by("bundle"), [])
+
+    def test_a_bridge_the_caller_names_is_kept(self):
+        result = self.release(REARC_ENGINE_BRIDGE="/somewhere/rearc_bridge")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.seen_by("bundle-bridge"), ["/somewhere/rearc_bridge"])
+
     def test_release_sh_reads_no_process_substitution(self):
         # Every shell script under shell/scripts (release.sh runs most of them with their output in
         # a pipe; the screen guard's probe runs every second for hours).
@@ -417,7 +507,7 @@ class ReleaseTests(Wiring):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn(self.LOOP_FLAG, self.seen_by("selftest-arguments")[0])
         self.assertNotIn("private Return loop", result.stdout)
-        self.assertIn("watchdog 480s", result.stdout)
+        self.assertIn(f"watchdog {SELFTEST_TIMEOUT}s", result.stdout)
 
     def test_the_private_return_loop_is_passed_on_and_its_count_said(self):
         result = self.release("--private-return-loop", "20", STUB_SELFTEST_SAYS="private Return loop: 20/20 passed")
@@ -426,7 +516,7 @@ class ReleaseTests(Wiring):
         self.assertIn(self.LOOP_FLAG + "20", arguments)
         self.assertIn("--rearc-selftest", arguments, "in the one start the guard checked")
         self.assertIn("==> private Return loop: 20/20 passed", result.stdout)
-        self.assertIn("watchdog 632s", result.stdout, "8 s more for each of the 19 times after the first")
+        self.assertIn(f"watchdog {SELFTEST_TIMEOUT + 19 * 8}s", result.stdout, "8 s more for each of the 19 times after the first")
 
     def test_a_private_return_loop_that_failed_says_its_count(self):
         result = self.release("--private-return-loop", "20", STUB_SELFTEST_SAYS="private Return loop: 18/20 passed", STUB_SELFTEST_STATUS="1")
@@ -462,6 +552,24 @@ class ReleaseTests(Wiring):
         self.assertEqual(self.seen_by("launch-check"), ["held=release owner=release"])
         self.assertEqual(self.seen_by("selftest"), [])
         self.assertFalse(self.lock.exists())
+
+    def test_a_gate_that_stops_the_release_is_recorded_with_its_status(self):
+        # Security R1: the EXIT trap cleans up after the verify copy first; the job's record
+        # (its .done file and the history, which `heavy-job.sh --await` reads) must still hold
+        # the run's status, not the cleanup's 0.
+        result = self.release(STUB_LAUNCH_FAILS="1")
+        self.assertEqual(result.returncode, 1)
+        jobs = self.root / "heavy.jobs"
+        done = sorted(jobs.glob("release.*.done"))
+        self.assertEqual(len(done), 1, sorted(p.name for p in jobs.iterdir()))
+        self.assertEqual(done[0].read_text().strip(), "1")
+        history = (self.root / "heavy.history.tsv").read_text().splitlines()
+        self.assertEqual(history[-1].split("\t")[0], "release")
+        self.assertEqual(history[-1].split("\t")[-1], "1")
+        # And a release that passes records 0.
+        self.assertEqual(self.release().returncode, 0)
+        done = sorted(jobs.glob("release.*.done"), key=lambda p: p.stat().st_mtime)
+        self.assertEqual(done[-1].read_text().strip(), "0")
 
     def test_inside_a_heavy_job_the_release_does_not_wait_for_itself(self):
         self.assertEqual(self.heavy("--hold", "nightly", "60").returncode, 0)
@@ -507,7 +615,7 @@ class EngineBuildTests(Wiring):
         self.git("add", "-A", cwd=src)
         self.git("commit", "-q", "-m", "pin", cwd=src)
         self.git("tag", "1.2.3.4", cwd=src)
-        base = subprocess.run(["git", "-C", str(src), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        base = git_isolation.run(["git", "-C", str(src), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
         (engine / "chromium" / ".rearc-hooks-complete").write_text(base + "\n")
         for tool in ("xcodebuild", "xcrun", "nm"):
             stub(self.bin / tool, tool)
@@ -542,6 +650,27 @@ class EngineBuildTests(Wiring):
         self.assertNotIn("Release engine built", result.stdout)
         self.assertEqual(self.seen_by("autoninja"), ["held=engine-build owner=engine-build"])
         self.assertFalse(self.lock.exists())
+
+    def overlay_record(self):
+        src = self.repo / "engine" / "chromium" / "src"
+        outs = list(src.glob("out/ReArc-release-*/rearc-engine-overlay"))
+        head = git_isolation.run(["git", "-C", str(src), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        return outs, head
+
+    def test_the_build_records_the_overlay_it_was_built_from(self):
+        # release.sh checks ReArcEngineRevision against it (security's should, MERGE-561c4c611..3b4e4cb09).
+        result = self.build()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        outs, head = self.overlay_record()
+        self.assertEqual(len(outs), 1, outs)
+        self.assertEqual(outs[0].read_text(), head + "\n")
+
+    def test_a_failed_build_leaves_no_overlay_record(self):
+        self.assertEqual(self.build().returncode, 0)
+        result = self.build(STUB_BUILD_FAILS="1")
+        self.assertEqual(result.returncode, 1)
+        outs, _ = self.overlay_record()
+        self.assertEqual(outs, [], "the record of the earlier build is gone with the failed one")
 
     def test_the_job_count_reaches_the_build(self):
         stub(self.bin / "autoninja", "autoninja", 'echo "args $*" >> "$STUB_CALLS"\n' + AUTONINJA.replace("$2", "$4"))

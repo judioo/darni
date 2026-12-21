@@ -19,9 +19,9 @@ final class DownloadMenuActionTests: XCTestCase {
 
     private func makeController() -> (DownloadsController, NSPasteboard, Trash) {
         let downloads = DownloadsController(fileURL: nil)
-        let pasteboard = NSPasteboard(name: NSPasteboard.Name("rearc-download-menu-\(UUID().uuidString)"))
+        // This test's private board (AppPasteboard), released when the test ends.
+        let pasteboard = downloads.pasteboard
         let trash = Trash()
-        downloads.pasteboard = pasteboard
         downloads.trashItem = { try trash.move($0) }
         downloads.apply([
             DownloadEvent(kind: .created, guid: "gif", url: "https://c.tenor.com/HR3YZjYlr_UAAAAC/tenor.gif",

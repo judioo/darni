@@ -524,7 +524,8 @@ final class PrivateReturnFocusTests: XCTestCase {
         let release = try String(contentsOf: shell.appendingPathComponent("scripts/release.sh"), encoding: .utf8)
         let selfTest = try String(contentsOf: shell.appendingPathComponent("Sources/ReArc/Chromium/ChromiumSelfTest.swift"), encoding: .utf8)
         XCTAssertTrue(release.contains("--private-return-loop) PRIVATE_RETURN_LOOP=\"$2\""), "release.sh takes --private-return-loop N")
-        XCTAssertTrue(release.contains("\"$APP/Contents/MacOS/ReArc\" ${loop_times:+\"\(SelfTestPrivateReturnLoop.flagPrefix)$loop_times\"}"),
+        // The self-test runs on the copy release.sh checks: the verify copy, or a --qa bundle kept for a listed step.
+        XCTAssertTrue(release.contains("\"$CHECK_APP/Contents/MacOS/ReArc\" ${loop_times:+\"\(SelfTestPrivateReturnLoop.flagPrefix)$loop_times\"}"),
                       "and passes the self-test's flag in the start it checks, for more than one time only")
         XCTAssertTrue(release.contains("\nSELFTEST_TIMEOUT=$(( SELFTEST_TIMEOUT + (PRIVATE_RETURN_LOOP - 1) * \(Int(SelfTestPrivateReturnLoop.secondsPerRun)) ))\n"),
                       "release.sh's limit grows by the same seconds a time as the self-test's own")

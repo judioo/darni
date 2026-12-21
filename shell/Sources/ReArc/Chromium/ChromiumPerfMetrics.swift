@@ -52,6 +52,19 @@ struct ChromiumProcessInfo: Equatable {
     var details: TaskManagerProcess.Details?
 }
 
+/// One answer of the engine's process list, with when its CPU totals were read.
+struct ChromiumProcessReading: Equatable {
+    var processes: [ChromiumProcessInfo]
+    /// `ProcessInfo.systemUptime` when the list arrived. The engine reads every
+    /// process's CPU (`FillUsage`, tab/063) in the same browser-UI-thread task
+    /// that then calls the completion, so this is the read's time, not the
+    /// time the shell later gets round to the list. nil: no list.
+    var readAt: TimeInterval?
+    /// The main thread's CPU seconds turning the engine's answer into this
+    /// list (the details' JSON): part of the Task Manager's own cost.
+    var parseCost: TimeInterval = 0
+}
+
 /// The bench's engine measurement channels. `install` registers both
 /// callbacks once, before any tab exists (page timing attaches at tab
 /// creation); the normal app never installs them.
@@ -93,6 +106,11 @@ final class ChromiumPerfMetrics {
     /// engine count network bytes for the next few seconds; the bench does
     /// not ask.
     func processes(withDetails: Bool = false) async -> [ChromiumProcessInfo] {
+        await processReading(withDetails: withDetails).processes
+    }
+
+    /// The same, with when the CPU was read (`ChromiumProcessReading.readAt`).
+    func processReading(withDetails: Bool = false) async -> ChromiumProcessReading {
         let getProcessDetails = withDetails
             ? dlsym(UnsafeMutableRawPointer(bitPattern: -2), "ReArcEngineGetProcessDetails").map { unsafeBitCast($0, to: GetProcessDetails.self) }
             : nil
@@ -100,8 +118,8 @@ final class ChromiumPerfMetrics {
             let box = Unmanaged.passRetained(Box(continuation)).toOpaque()
             let status = getProcessDetails.map { $0(processDetailsCallback, box) } ?? ReArcEngineGetProcesses(processesCallback, box)
             if status != .rearcOK {
-                Unmanaged<Box<[ChromiumProcessInfo]>>.fromOpaque(box).release()
-                continuation.resume(returning: [])
+                Unmanaged<Box<ChromiumProcessReading>>.fromOpaque(box).release()
+                continuation.resume(returning: ChromiumProcessReading(processes: []))
             }
         }
     }
@@ -161,8 +179,11 @@ private func resumeProcesses(
     _ context: UnsafeMutableRawPointer?, _ status: ReArcStatus, _ processes: UnsafePointer<ReArcProcessInfo>?, _ count: Int,
     detailsJSON: String?
 ) {
-    let box = Unmanaged<ChromiumPerfMetrics.Box<[ChromiumProcessInfo]>>.fromOpaque(context!).takeRetainedValue()
-    guard status == .rearcOK else { return box.continuation.resume(returning: []) }
+    // Stamped first: the engine read the CPU just before calling this, in the same task.
+    let readAt = ProcessInfo.processInfo.systemUptime
+    let parseStart = TaskManagerController.mainThreadCPUTime()
+    let box = Unmanaged<ChromiumPerfMetrics.Box<ChromiumProcessReading>>.fromOpaque(context!).takeRetainedValue()
+    guard status == .rearcOK else { return box.continuation.resume(returning: ChromiumProcessReading(processes: [])) }
     let details = detailsJSON.map(TaskManagerProcess.Details.byProcess(json:))
     let rows = UnsafeBufferPointer(start: processes, count: count).map { p in
         ChromiumProcessInfo(
@@ -173,6 +194,8 @@ private func resumeProcesses(
             details: details.map { $0[p.pid] ?? TaskManagerProcess.Details() }
         )
     }
-    box.continuation.resume(returning: rows)
+    box.continuation.resume(returning: ChromiumProcessReading(
+        processes: rows, readAt: readAt, parseCost: TaskManagerController.mainThreadCPUTime() - parseStart
+    ))
 }
 #endif

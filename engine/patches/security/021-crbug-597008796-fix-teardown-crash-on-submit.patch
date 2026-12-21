@@ -1,0 +1,501 @@
+From: ReArc Authors
+Subject: [PATCH] security backport: [ContextualTasks] Fix teardown crash on submit
+
+Upstream b13ac8746 ("[M160] [ContextualTasks] Fix teardown crash on submit", refs/branch-heads/8195@{#1760}), the M160 pick of
+main 817a3b153 (refs/heads/main@{#1772067}); Google merged it to the 8195 branch after 160.0.8195.45
+(8195@{#1756}), so the pin lacks it.
+Upstream-Commit: b13ac87462f66fc7bd00f5ec467fe752eaa065d8
+Bugs: 597008796, 596147911
+Found by the rule-2 fix check of 160.0.8195.45 (docs/engine/BUMP-160.0.8195.45): its
+M159/M156 picks shipped in Chrome 159.0.8154.107-.113 or 156.0.8078.157/.159 (2026-12-15 to 12-17).
+
+Upstream change unchanged, tests included: the same hunks (patch-id identical).
+Drop this patch when the pin moves to a build that has the fix.
+
+Last rebased: 2026-12-19 onto Chromium 160.0.8195.45.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+diff --git a/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.cc b/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.cc
+index c2598563da9cf21f2886af1b2c6501dafe7bdcaa..9338b6898a8835799db31fa51168b7413290deda 100644
+--- a/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.cc
++++ b/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.cc
+@@ -1171,6 +1171,9 @@ void ContextualTasksWebContentsUserData::OnContextUploadStatusChanged(
+     contextual_search::ContextUploadStatus context_upload_status,
+     const std::optional<contextual_search::ContextUploadErrorType>&
+         error_type) {
++  if (IsWebContentsBeingDestroyed()) {
++    return;
++  }
+   if (contextual_search::IsTerminalContextStatus(context_upload_status)) {
+     pending_context_uploads_.erase(context_token);
+     if (context_upload_status ==
+@@ -1204,6 +1207,9 @@ void ContextualTasksWebContentsUserData::OnContextUploadStatusChanged(
+ void ContextualTasksWebContentsUserData::OnTaskUpdated(
+     const ContextualTask& task,
+     ContextualTasksService::TriggerSource source) {
++  if (IsWebContentsBeingDestroyed()) {
++    return;
++  }
+   auto* page_state =
+       PageSearchState::GetForPage(GetWebContents().GetPrimaryPage());
+   if (!page_state || !page_state->synced_thread_title.has_value()) {
+@@ -1246,6 +1252,9 @@ void ContextualTasksWebContentsUserData::OnTaskUpdated(
+ void ContextualTasksWebContentsUserData::OnTaskDisassociatedFromTab(
+     const base::Uuid& task_id,
+     SessionID tab_id) {
++  if (IsWebContentsBeingDestroyed()) {
++    return;
++  }
+   if (GetEffectiveTaskId() != task_id) {
+     return;
+   }
+@@ -1297,8 +1306,30 @@ void ContextualTasksWebContentsUserData::RenderFrameDeleted(
+   }
+ }
+ 
++void ContextualTasksWebContentsUserData::WebContentsDestroyed() {
++  // Invalidate WeakPtrs and abandon any pending submit before
++  // `SupportsUserData::~SupportsUserData()` destroys sibling user data in
++  // arbitrary order.
++  weak_ptr_factory_.InvalidateWeakPtrs();
++  pending_submit_.reset();
++  query_contextualizer_.reset();
++  if (auto* session_handle = GetExistingContextualSessionHandle()) {
++    session_handle->CancelAllPendingTabContextCaptures();
++  }
++  ObserveContextController(nullptr);
++  contextual_tasks_service_observation_.Reset();
++  session_changed_subscription_ = {};
++  tab_context_subscription_ = {};
++  subscribed_session_handle_ = nullptr;
++  input_state_subscription_ = {};
++  subscribed_model_ = nullptr;
++}
++
+ void ContextualTasksWebContentsUserData::HandleOnSubmitQueryRequest(
+     std::string_view query_text) {
++  if (IsWebContentsBeingDestroyed()) {
++    return;
++  }
+   auto& page_state = GetPrimaryPageSearchState();
+   page_state.is_zero_state = false;
+   page_state.has_known_page_state = true;
+@@ -1447,6 +1478,10 @@ std::vector<int32_t> ContextualTasksWebContentsUserData::GetPendingDelayedTabs(
+   return tabs;
+ }
+ 
++bool ContextualTasksWebContentsUserData::IsWebContentsBeingDestroyed() const {
++  return !web_contents() || web_contents()->IsBeingDestroyed();
++}
++
+ void ContextualTasksWebContentsUserData::OnSubmitQueryContextualized() {
+   if (!pending_submit_.has_value()) {
+     return;
+@@ -1456,6 +1491,10 @@ void ContextualTasksWebContentsUserData::OnSubmitQueryContextualized() {
+ }
+ 
+ void ContextualTasksWebContentsUserData::MaybeFinishPendingSubmit() {
++  if (IsWebContentsBeingDestroyed()) {
++    pending_submit_.reset();
++    return;
++  }
+   if (!pending_submit_.has_value() || !pending_submit_->contextualized) {
+     return;
+   }
+@@ -1521,7 +1560,8 @@ void ContextualTasksWebContentsUserData::MaybeFinishPendingSubmit() {
+ }
+ 
+ void ContextualTasksWebContentsUserData::OnPageContextIneligible() {
+-  if (!pending_submit_.has_value() || !GetIsProtectedPageErrorEnabled()) {
++  if (IsWebContentsBeingDestroyed() || !pending_submit_.has_value() ||
++      !GetIsProtectedPageErrorEnabled()) {
+     return;
+   }
+   auto* browser = GetBrowserWindowInterface();
+@@ -2013,7 +2053,7 @@ void ContextualTasksWebContentsUserData::RemoveLensCrop() {
+ 
+ void ContextualTasksWebContentsUserData::OnInputStateChanged(
+     const omnibox::InputState& state) {
+-  if (!subscribed_model_) {
++  if (!subscribed_model_ || IsWebContentsBeingDestroyed()) {
+     return;
+   }
+ 
+@@ -2059,6 +2099,10 @@ void ContextualTasksWebContentsUserData::OnInputStateChanged(
+ 
+ void ContextualTasksWebContentsUserData::OnSessionChanged(
+     contextual_search::ContextualSearchSessionHandle* session_handle) {
++  if (IsWebContentsBeingDestroyed()) {
++    MaybeRefreshTabContextSubscription(nullptr);
++    return;
++  }
+   if (MaybeRefreshTabContextSubscription(session_handle)) {
+     UpdateContextLibraryInputState();
+   }
+@@ -2092,7 +2136,7 @@ void ContextualTasksWebContentsUserData::OnTabContextUpdated(
+   // Defer intermediate updates while adding an implicit tab (before
+   // `implicit_tab_` records its token) or performing multi-step session clears
+   // ahead of `ClearFiles()`.
+-  if (defer_tab_context_updates_) {
++  if (defer_tab_context_updates_ || IsWebContentsBeingDestroyed()) {
+     return;
+   }
+   UpdateContextLibraryInputState();
+@@ -2277,6 +2321,9 @@ ContextualTasksWebContentsUserData::GetExistingContextualSessionHandle() {
+ 
+ contextual_search::ContextualSearchSessionHandle*
+ ContextualTasksWebContentsUserData::GetOrCreateContextualSessionHandle() {
++  if (IsWebContentsBeingDestroyed()) {
++    return nullptr;
++  }
+   content::WebContents* web_contents = &GetWebContents();
+   auto* helper = ContextualSearchWebContentsHelper::GetOrCreateForWebContents(
+       web_contents);
+diff --git a/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.h b/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.h
+index b4aa0c0da257419bc29cedc7eeb8bded324c9e50..43b629d0519cde3dc4f56abadd53d9982a827b9f 100644
+--- a/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.h
++++ b/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.h
+@@ -262,6 +262,7 @@ class ContextualTasksWebContentsUserData
+   void RenderFrameHostChanged(content::RenderFrameHost* old_host,
+                               content::RenderFrameHost* new_host) override;
+   void RenderFrameDeleted(content::RenderFrameHost* render_frame_host) override;
++  void WebContentsDestroyed() override;
+ 
+   void HandleOnSubmitQueryRequest(std::string_view query_text = {});
+   void HandleOpenLinkInSidePanelMode(std::string_view url);
+@@ -455,6 +456,10 @@ class ContextualTasksWebContentsUserData
+   // Returns the delayed tabs in `session_handle` to upload on submit.
+   std::vector<int32_t> GetPendingDelayedTabs(
+       contextual_search::ContextualSearchSessionHandle& session_handle);
++  // Returns true once the `WebContents` begins teardown (`IsBeingDestroyed()`)
++  // or after `WebContentsObserver::ResetWebContents()` clears `web_contents()`
++  // ahead of `SupportsUserData::~SupportsUserData()`.
++  bool IsWebContentsBeingDestroyed() const;
+   // Marks `pending_submit_` as contextualized once `query_contextualizer_`
+   // finishes and attempts to complete the submission.
+   void OnSubmitQueryContextualized();
+diff --git a/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data_unittest.cc b/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data_unittest.cc
+index 4d0ba39c56b824a4f211f44556ac3a1d36ff70df..33c08418b8b03c051f12464558017f75149deb90 100644
+--- a/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data_unittest.cc
++++ b/chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data_unittest.cc
+@@ -4,17 +4,26 @@
+ 
+ #include "chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.h"
+ 
++#include <algorithm>
+ #include <array>
+ #include <variant>
+ 
++#include "base/functional/bind.h"
+ #include "base/functional/callback_helpers.h"
++#include "base/location.h"
+ #include "base/memory/scoped_refptr.h"
++#include "base/memory/weak_ptr.h"
++#include "base/observer_list.h"
++#include "base/run_loop.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/string_util.h"
++#include "base/supports_user_data.h"
++#include "base/task/sequenced_task_runner.h"
+ #include "base/test/bind.h"
+ #include "base/test/metrics/histogram_tester.h"
+ #include "base/test/metrics/user_action_tester.h"
+ #include "base/test/scoped_feature_list.h"
++#include "base/unguessable_token.h"
+ #include "chrome/browser/autocomplete/aim_eligibility_service_factory.h"
+ #include "chrome/browser/contextual_search/contextual_search_service_factory.h"
+ #include "chrome/browser/contextual_search/contextual_search_web_contents_helper.h"
+@@ -45,6 +54,7 @@
+ #include "components/contextual_tasks/public/prefs.h"
+ #include "components/contextual_tasks/public/query_contextualizer.h"
+ #include "components/lens/contextual_input.h"
++#include "components/lens/lens_features.h"
+ #include "components/lens/lens_overlay_mime_type.h"
+ #include "components/omnibox/browser/mock_aim_eligibility_service.h"
+ #include "components/omnibox/common/omnibox_features.h"
+@@ -58,6 +68,7 @@
+ #include "components/tabs/public/mock_tab_interface.h"
+ #include "components/tabs/public/tab_interface.h"
+ #include "content/public/browser/media_stream_request.h"
++#include "content/public/browser/web_contents_observer.h"
+ #include "content/public/test/browser_task_environment.h"
+ #include "content/public/test/navigation_simulator.h"
+ #include "content/public/test/test_web_contents_factory.h"
+@@ -6584,4 +6595,276 @@ TEST_F(
+   prompt_factory.reset();
+ }
+ 
++namespace {
++
++// Context controller mock that tracks observers and notifies
++// `OnControllerDestroyed()` in its destructor, matching
++// `ComposeboxQueryController::~ComposeboxQueryController()`.
++class DestroyingContextController
++    : public testing::NiceMock<
++          contextual_search::MockContextualSearchContextController> {
++ public:
++  explicit DestroyingContextController(
++      base::OnceClosure on_destroying = base::NullCallback())
++      : on_destroying_(std::move(on_destroying)) {
++    ON_CALL(*this, AddObserver(testing::_))
++        .WillByDefault([this](ContextUploadStatusObserver* observer) {
++          observers_.AddObserver(observer);
++        });
++    ON_CALL(*this, RemoveObserver(testing::_))
++        .WillByDefault([this](ContextUploadStatusObserver* observer) {
++          observers_.RemoveObserver(observer);
++        });
++    ON_CALL(*this, AsWeakPtr()).WillByDefault([this]() {
++      return weak_factory_.GetWeakPtr();
++    });
++  }
++
++  ~DestroyingContextController() override {
++    if (on_destroying_) {
++      std::move(on_destroying_).Run();
++    }
++    observers_.Notify(&ContextUploadStatusObserver::OnControllerDestroyed);
++  }
++
++ private:
++  base::OnceClosure on_destroying_;
++  base::ObserverList<ContextUploadStatusObserver> observers_;
++  base::WeakPtrFactory<contextual_search::ContextualSearchContextController>
++      weak_factory_{this};
++};
++
++// Session handle mock that owns a `DestroyingContextController` so destroying
++// `ContextualSearchWebContentsHelper` synchronously destroys the controller.
++class OwningControllerSessionHandle
++    : public testing::NiceMock<
++          contextual_search::MockContextualSearchSessionHandle> {
++ public:
++  explicit OwningControllerSessionHandle(
++      std::unique_ptr<DestroyingContextController> controller)
++      : controller_(std::move(controller)) {
++    ON_CALL(*this, GetController()).WillByDefault([this]() {
++      return controller_.get();
++    });
++    ON_CALL(*this, CreateContextToken()).WillByDefault([]() {
++      return base::UnguessableToken::Create();
++    });
++  }
++
++  ~OwningControllerSessionHandle() override = default;
++
++  void DestroyController() { controller_.reset(); }
++
++ private:
++  std::unique_ptr<DestroyingContextController> controller_;
++};
++
++class DummyUserData : public base::SupportsUserData::Data {};
++
++void FlushCurrentSequence() {
++  base::RunLoop run_loop;
++  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++      FROM_HERE, run_loop.QuitClosure());
++  run_loop.Run();
++}
++
++}  // namespace
++
++TEST_F(ContextualTasksWebContentsUserDataTest,
++       WebContentsTeardownWithPendingSubmit_DoesNotRecreateUserData) {
++  base::test::ScopedFeatureList feature_list;
++  feature_list.InitAndEnableFeature(
++      lens::features::kLensSendUrlsInComposeboxes);
++
++  bool helper_destroyed_before_user_data = false;
++  int submit_response_count = 0;
++
++  // Vary the number of user-data entries across attempts so
++  // `absl::flat_hash_map` allocates distinct table capacities/slabs and hits
++  // the teardown order where `ContextualSearchWebContentsHelper` is destroyed
++  // before `ContextualTasksWebContentsUserData` inside `~SupportsUserData()`.
++  std::array<int, 128> dummy_keys{};
++  for (size_t attempt = 0; attempt < 32 && !helper_destroyed_before_user_data;
++       ++attempt) {
++    bool user_data_destroyed = false;
++    std::unique_ptr<content::WebContents> contents =
++        content::WebContentsTester::CreateTestWebContents(profile_.get(),
++                                                          nullptr);
++    for (size_t i = 0; i < std::min(attempt * 4, dummy_keys.size()); ++i) {
++      contents->SetUserData(&dummy_keys[i], std::make_unique<DummyUserData>());
++    }
++
++    auto controller = std::make_unique<DestroyingContextController>(
++        base::BindLambdaForTesting(
++            [&helper_destroyed_before_user_data, &user_data_destroyed]() {
++              if (!user_data_destroyed) {
++                helper_destroyed_before_user_data = true;
++              }
++            }));
++    auto session_handle =
++        std::make_unique<OwningControllerSessionHandle>(std::move(controller));
++
++    ContextualSearchWebContentsHelper::GetOrCreateForWebContents(contents.get())
++        ->SetTaskSession(std::nullopt, std::move(session_handle),
++                         /*input_state_model=*/nullptr);
++
++    auto* user_data =
++        ContextualTasksWebContentsUserData::GetOrCreateForWebContents(
++            contents.get());
++    user_data->OnHandshakeComplete();
++    // `base::Owned` destroys the `ScopedClosureRunner` immediately when
++    // `~ContextualTasksWebContentsUserData()` destroys this callback.
++    user_data->SetSearchMessageDispatcherForTesting(base::BindRepeating(
++        [](int* response_count, base::ScopedClosureRunner*,
++           const lens::ClientToSearchMessage& message) {
++          if (message.has_on_submit_query_response()) {
++            ++(*response_count);
++          }
++        },
++        base::Unretained(&submit_response_count),
++        base::Owned(std::make_unique<base::ScopedClosureRunner>(
++            base::BindLambdaForTesting(
++                [&user_data_destroyed]() { user_data_destroyed = true; })))));
++
++    content::WebContentsTester::For(contents.get())
++        ->TestDidReceiveMouseDownEvent();
++    user_data->HandleOnSubmitQueryRequest("check https://example.com");
++    ASSERT_TRUE(user_data->submit_pending());
++
++    // Destroy `WebContents` while `UploadTracker` is observing the controller.
++    contents.reset();
++  }
++
++  FlushCurrentSequence();
++  ASSERT_TRUE(helper_destroyed_before_user_data);
++  EXPECT_EQ(submit_response_count, 0);
++}
++
++TEST_F(
++    ContextualTasksWebContentsUserDataTest,
++    WebContentsDestroyed_AbandonsPendingSubmitDuringEarlierObserverTeardown) {
++  base::test::ScopedFeatureList feature_list;
++  feature_list.InitAndEnableFeature(
++      lens::features::kLensSendUrlsInComposeboxes);
++
++  std::unique_ptr<content::WebContents> contents =
++      content::WebContentsTester::CreateTestWebContents(profile_.get(),
++                                                        nullptr);
++
++  // Register an observer before `ContextualTasksWebContentsUserData` so its
++  // `WebContentsDestroyed()` destroys the controller while
++  // `web_contents->IsBeingDestroyed()` is true and before
++  // `ContextualTasksWebContentsUserData::WebContentsDestroyed()` runs.
++  class EarlierTeardownObserver : public content::WebContentsObserver {
++   public:
++    EarlierTeardownObserver(content::WebContents* contents,
++                            base::OnceClosure on_destroyed)
++        : content::WebContentsObserver(contents),
++          on_destroyed_(std::move(on_destroyed)) {}
++
++    void WebContentsDestroyed() override {
++      if (on_destroyed_) {
++        std::move(on_destroyed_).Run();
++      }
++    }
++
++   private:
++    base::OnceClosure on_destroyed_;
++  };
++
++  OwningControllerSessionHandle* session_handle_ptr = nullptr;
++  ContextualTasksWebContentsUserData* user_data_ptr = nullptr;
++  bool observer_ran = false;
++  bool got_session_handle_during_teardown = true;
++  bool submit_pending_after_controller_destroyed = true;
++
++  EarlierTeardownObserver earlier_observer(
++      contents.get(), base::BindLambdaForTesting([&]() {
++        observer_ran = true;
++        session_handle_ptr->DestroyController();
++        got_session_handle_during_teardown =
++            user_data_ptr->GetOrCreateContextualSessionHandle() != nullptr;
++        submit_pending_after_controller_destroyed =
++            user_data_ptr->submit_pending();
++        session_handle_ptr = nullptr;
++        user_data_ptr = nullptr;
++      }));
++
++  auto session_handle = std::make_unique<OwningControllerSessionHandle>(
++      std::make_unique<DestroyingContextController>());
++  session_handle_ptr = session_handle.get();
++  ContextualSearchWebContentsHelper::GetOrCreateForWebContents(contents.get())
++      ->SetTaskSession(std::nullopt, std::move(session_handle),
++                       /*input_state_model=*/nullptr);
++
++  user_data_ptr = ContextualTasksWebContentsUserData::GetOrCreateForWebContents(
++      contents.get());
++  user_data_ptr->OnHandshakeComplete();
++
++  int submit_response_count = 0;
++  user_data_ptr->SetSearchMessageDispatcherForTesting(
++      base::BindLambdaForTesting(
++          [&submit_response_count](const lens::ClientToSearchMessage& message) {
++            if (message.has_on_submit_query_response()) {
++              ++submit_response_count;
++            }
++          }));
++
++  content::WebContentsTester::For(contents.get())
++      ->TestDidReceiveMouseDownEvent();
++  user_data_ptr->HandleOnSubmitQueryRequest("check https://example.com");
++  ASSERT_TRUE(user_data_ptr->submit_pending());
++
++  contents.reset();
++  FlushCurrentSequence();
++
++  EXPECT_TRUE(observer_ran);
++  EXPECT_FALSE(got_session_handle_during_teardown);
++  EXPECT_FALSE(submit_pending_after_controller_destroyed);
++  EXPECT_EQ(submit_response_count, 0);
++}
++
++TEST_F(ContextualTasksWebContentsUserDataTest,
++       NonTeardownControllerDestruction_StillFinishesPendingSubmit) {
++  base::test::ScopedFeatureList feature_list;
++  feature_list.InitAndEnableFeature(
++      lens::features::kLensSendUrlsInComposeboxes);
++
++  auto session_handle = std::make_unique<OwningControllerSessionHandle>(
++      std::make_unique<DestroyingContextController>());
++  OwningControllerSessionHandle* session_handle_ptr = session_handle.get();
++  ContextualSearchWebContentsHelper::GetOrCreateForWebContents(web_contents_)
++      ->SetTaskSession(std::nullopt, std::move(session_handle),
++                       /*input_state_model=*/nullptr);
++
++  auto* user_data =
++      ContextualTasksWebContentsUserData::GetOrCreateForWebContents(
++          web_contents_);
++  user_data->OnHandshakeComplete();
++
++  int submit_response_count = 0;
++  user_data->SetSearchMessageDispatcherForTesting(base::BindLambdaForTesting(
++      [&submit_response_count](const lens::ClientToSearchMessage& message) {
++        if (message.has_on_submit_query_response()) {
++          ++submit_response_count;
++        }
++      }));
++
++  content::WebContentsTester::For(web_contents_)
++      ->TestDidReceiveMouseDownEvent();
++  user_data->HandleOnSubmitQueryRequest("check https://example.com");
++  ASSERT_TRUE(user_data->submit_pending());
++  EXPECT_EQ(submit_response_count, 0);
++
++  // Destroying the controller while the `WebContents` is alive finishes the
++  // pending submit so AIM does not hang waiting for a response.
++  session_handle_ptr->DestroyController();
++  FlushCurrentSequence();
++
++  EXPECT_FALSE(user_data->submit_pending());
++  EXPECT_EQ(submit_response_count, 1);
++
++  user_data->SetSearchMessageDispatcherForTesting(base::NullCallback());
++}
++
+ }  // namespace contextual_tasks

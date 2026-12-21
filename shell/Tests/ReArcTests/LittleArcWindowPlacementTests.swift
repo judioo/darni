@@ -1,6 +1,7 @@
 import AppKit
 import XCTest
 @testable import ReArc
+import SidebarModel
 
 /// Owner, 2026-11-23: Little Darni always opened in the same place, even
 /// after one was moved to another screen. A new one opens where the last was
@@ -56,7 +57,7 @@ final class LittleArcWindowPlacementTests: XCTestCase {
     func testTheInstalledAppRemembersInItsDefaultsAndTheSelfTestInMemory() throws {
         let suite = "rearc-little-darni-frame-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { ScratchDefaults.remove(named: suite, from: defaults) }
         let left = NSRect(x: 2400, y: 300, width: 1100, height: 800)
 
         LittleArcFrameMemory(defaults: defaults, key: "frame").remember(left)

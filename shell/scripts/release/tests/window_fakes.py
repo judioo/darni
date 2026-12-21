@@ -32,9 +32,25 @@ def local_network_prompt(number=511995, onscreen=True, bounds=(682, 100, 410, 40
                   exe="/System/Library/CoreServices/UserNotificationCenter.app/Contents/MacOS/UserNotificationCenter")
 
 
-def write_list(path, windows, titles_readable=True):
-    Path(path).write_text(json.dumps({"titles_readable": titles_readable, "windows": windows}))
+def write_list(path, windows, titles_readable=True, alerts=None, alerts_readable=True):
+    """`alerts`: Notification Centre's alert rows (`notification_alert`), none by default."""
+    Path(path).write_text(json.dumps({"titles_readable": titles_readable, "windows": windows,
+                                      "nc_alerts": list(alerts or []), "alerts_readable": alerts_readable}))
     return path
+
+
+def notification_alert(identifier="NCAlert-0"):
+    """The negative control of security N2: macOS's "“Darni” Notifications" request (Allow /
+    Don't Allow) as it was on 2026-12-21, a row inside Notification Centre's window, which was
+    there before. No window is new."""
+    return {"id": identifier}
+
+
+def add_alert(path, alert):
+    """An alert row appears in Notification Centre."""
+    data = json.loads(Path(path).read_text())
+    data.setdefault("nc_alerts", []).append(alert)
+    Path(path).write_text(json.dumps(data))
 
 
 def add_window(path, new):

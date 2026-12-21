@@ -254,7 +254,9 @@ class ScreenRunGuardTests(unittest.TestCase):
         release = RELEASE.read_text()
         self.assertNotIn("--twice", release)
         self.assertNotIn("prompt-seen-once", release)
-        self.assertIn('prompt_watch compare --before "$PROMPT_WATCH_LOOK" --keep --own-app "$APP" 2>&1', release)
+        # (Both of the run's bundles are its own since the verify copy: `own` holds the --own-app words.)
+        self.assertIn('prompt_watch compare --before "$PROMPT_WATCH_LOOK" --keep "${own[@]}" 2>&1', release)
+        self.assertIn('own=(--own-app "$APP")\n  [[ -z $VERIFY_APP ]] || own+=(--own-app "$VERIFY_APP")\n', release)
 
     def test_no_window_is_watched_before_the_step_took_its_first_look(self):
         # The build: no copy is running, and a window that appears now is there at the step's first look.
@@ -293,6 +295,114 @@ class ScreenRunGuardTests(unittest.TestCase):
         self.assertIn("its title names Darni", log)
         self.assertNotIn("FAIL new window: Darni (program ReArc) \"ReArc Chromium selftest\"", log)
         self.assert_tree_gone(1)
+
+    def test_the_runs_own_copies_named_by_their_code_sign_clones_are_no_prompt_and_the_persons_is(self):
+        """The 2819 nightly's false alarm 2, GATE-FIX-BRIEF.md: Chromium's code-sign clone gives a
+        running copy's program a second name outside the attempt folder (a hard link in
+        .../X/com.rearc.browser.code_sign_clone/), and the system may give that name. The copy in
+        the attempt folder (--own-app "$dir") and a named copy of the previous release (OWN_APPS)
+        are known by that name being the same file with the file's CDHash. The person's Darni of
+        the same build, on its own clone, has the same CDHash and another file: it stops the run,
+        though its argv[0] names the attempt's program."""
+        self.added = []
+        self.reach_build(1)
+        self.reach_selftest(1)
+        self.watching()
+        plist = (b'<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict>'
+                 b"<key>CFBundleExecutable</key><string>ReArc</string></dict></plist>\n")
+        program = (self.work / "attempt-1" / "Darni.app" / "Contents" / "MacOS" / "ReArc").resolve()
+        (program.parents[1] / "Info.plist").write_bytes(plist)
+        copy = self.previous_copy("rearc-upgrade.Ab12Cd", "2565")
+        (copy / "Contents" / "Info.plist").write_bytes(plist)
+        shutil.copyfile(self.dir / "sleeper", copy / "Contents" / "MacOS" / "ReArc")
+        persons = self.dir / "Applications" / "ReArc.app" / "Contents" / "MacOS" / "ReArc"
+        persons.parent.mkdir(parents=True)
+        (persons.parents[1] / "Info.plist").write_bytes(plist)
+        shutil.copyfile(self.dir / "sleeper", persons)
+        clones = (self.dir / "X" / "com.rearc.browser.code_sign_clone").resolve()
+
+        def clone(of, suffix, name):
+            link = clones / f"code_sign_clone.{suffix}" / f"{name}.bundle" / "Contents" / "MacOS" / "ReArc"
+            link.parent.mkdir(parents=True)
+            os.link(of, link)
+            return str(link)
+
+        shown = subprocess.run(["/usr/bin/codesign", "-dvvv", str(program)], capture_output=True, text=True).stderr
+        cdhash = next(line[7:] for line in shown.splitlines() if line.startswith("CDHash="))
+        self.name_copies(copy)
+        self.add_window({**window_fakes.window(840, "Darni", "Little Darni", exe=clone(program, "Ab12Cd", "Darni.app")),
+                         "ps_name": "(ReArc)", "cdhash": cdhash})
+        self.add_window({**window_fakes.window(841, "Darni", "Darni", exe=clone(copy / "Contents" / "MacOS" / "ReArc", "Cd34Ef", "ReArc.app")),
+                         "ps_name": "(ReArc)", "cdhash": cdhash})
+        self.looks()
+        self.assertNotIn("PROMPT attempt", self.log_text())
+        self.add_window({**window_fakes.window(842, "Darni", "Darni", exe=clone(persons, "Zz98Yy", "ReArc.app")),
+                         "ps_name": str(program), "cdhash": cdhash})
+        self.assertEqual(self.guard.wait(timeout=20), 77, self.log_text())
+        log = self.log_text()
+        self.assertIn("id 842", log)
+        self.assertIn("its title names Darni", log)
+        self.assertNotIn("id 840", log)
+        self.assertNotIn("id 841", log)
+        self.assert_tree_gone(1)
+
+    # The input check (input_seen) knows the run's own app in front by the program the system says
+    # it runs (running_program.py runs-own), never by `ps`'s name, argv[0], which the process
+    # chooses (consistency REVIEW-f338f3b81-e0517acaa should 1).
+
+    def front_process(self, program, argv0):
+        """A process in front, running `program` and started under the name `argv0`."""
+        front = subprocess.Popen([argv0, "300"], executable=str(program))
+        self.addCleanup(front.wait)
+        self.addCleanup(front.kill)
+        self.wait_for("the process's name", lambda: subprocess.run(["ps", "-o", "comm=", "-p", str(front.pid)], capture_output=True,
+                                                                   text=True).stdout.strip() == argv0)
+        return front
+
+    def attempts_program(self):
+        program = self.work / "attempt-1" / "Darni.app" / "Contents" / "MacOS" / "ReArc"
+        (program.parents[1] / "Info.plist").write_bytes(
+            b'<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict>'
+            b"<key>CFBundleExecutable</key><string>ReArc</string></dict></plist>\n")
+        return program
+
+    def test_input_with_the_runs_own_copy_in_front_on_its_code_sign_clone_is_the_self_tests(self):
+        """The 2819 false alarm 2 for the input check: the attempt's copy, its program named by its
+        code-sign clone (a hard link outside the attempt folder) and argv[0] no path, is the run's
+        own app: the same file with the file's CDHash. Its clicks stop nothing."""
+        self.reach_build(1)
+        app = self.reach_selftest(1)
+        program = self.attempts_program()
+        clone = self.dir / "X" / "com.rearc.browser.code_sign_clone" / "code_sign_clone.Ab12Cd" / "Darni.app.bundle" / "Contents" / "MacOS" / "ReArc"
+        clone.parent.mkdir(parents=True)
+        os.link(program, clone)
+        front = self.front_process(clone, "ReArc")
+        os.stat(clone)
+        self.set_state(f"100 200000 5 0 {front.pid} Darni")
+        time.sleep(1)
+        self.assertNotIn("STOP", self.log_text())
+        self.assertTrue(alive(app))
+        # A key press still stops it: the self-test never posts one.
+        self.set_state(f"100 100 10 0 {front.pid} Darni")
+        self.wait_for("the stop", lambda: "STOPPED attempt 1" in self.log_text())
+        self.assertIn("STOP attempt 1: event type 10 100 ms ago (the self-test moves none), Darni in front", self.log_text())
+        self.assert_tree_gone(1)
+
+    def test_input_with_a_foreign_process_in_front_whose_argv0_is_in_the_attempt_folder_stops_the_run(self):
+        """A process that chose the attempt's program as its argv[0]: the same build in another file
+        (the same CDHash). Not the run's own: the person's input in it stops the run."""
+        self.reach_build(1)
+        app = self.reach_selftest(1)
+        program = self.attempts_program()
+        other = self.dir / "elsewhere" / "Darni.app" / "Contents" / "MacOS" / "ReArc"
+        other.parent.mkdir(parents=True)
+        shutil.copy(self.dir / "sleeper", other)
+        front = self.front_process(other, str(program))
+        self.set_state(f"100 200000 5 0 {front.pid} Darni")
+        self.wait_for("the stop", lambda: "STOPPED attempt 1" in self.log_text())
+        self.assertIn("STOP attempt 1: input 100 ms ago with Darni in front", self.log_text())
+        self.assert_tree_gone(1)
+        self.assertFalse(alive(app))
 
     def upgrade_tmp(self, attempt=1):
         """The folder the guard made for this attempt's upgrade checks, as the step was told."""

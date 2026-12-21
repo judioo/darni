@@ -34,15 +34,16 @@ final class SettingsWindowController: NSWindowController, NSToolbarDelegate, NSW
         window.setContentSize(NSSize(width: SettingsMetrics.windowSize.width, height: SettingsMetrics.contentHeight))
         fixSize()
         // Only the position is remembered (a launch on `REARC_DATA_DIR` keeps its own).
-        if !window.setFrameUsingName(Self.frameName) { window.center() }
+        if !WindowFrameIsolation.restoreFrame(of: window, base: Self.frameBase) { window.center() }
         fixSize()
-        window.setFrameAutosaveName(Self.frameName)
+        WindowFrameIsolation.autosaveFrame(of: window, base: Self.frameBase)
         window.delegate = self
         showPane()
         observePane()
     }
 
-    static var frameName: String { WindowFrameIsolation.name("ReArcSettings") }
+    static let frameBase = "ReArcSettings"
+    static var frameName: String { WindowFrameIsolation.name(frameBase) }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }

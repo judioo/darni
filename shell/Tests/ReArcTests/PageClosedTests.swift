@@ -132,7 +132,7 @@ private final class RuntimeEngine: WebEngine, PageCloseReporting, PageClosing {
     }
 
     /// "Leave site?" answered Leave: the shell's own close of this page.
-    func requestPageClose(_ completion: @escaping (Bool) -> Void) -> Bool {
+    func requestPageClose(askingThePerson: Bool, _ completion: @escaping (Bool) -> Void) -> Bool {
         guard tabID != 0 else { return false }
         pageCloseRequested = true
         runtime.close(tabID, reason: 0)
@@ -432,9 +432,10 @@ final class PageClosedTests: XCTestCase {
         }
     }
 
-    /// The next tab may not be loaded yet: an ordinary close loads it, and so does this. What
-    /// is loaded is that tab's page, never the closed one's.
-    func testTheTabShownAfterAClosedTodayTabIsLoadedAsAfterAnOrdinaryClose() throws {
+    /// The next tab may not be loaded yet: an ordinary close does not load it (owner,
+    /// 2026-12-14), and nor does this. The window is blank, and the closed page is not
+    /// loaded again either. Until 12-14 both loaded the next tab.
+    func testATabNotLoadedAfterAClosedTodayTabStaysUnloadedAsAfterAnOrdinaryClose() throws {
         for reason in reasons {
             let (model, runtime) = makeModel()
             let store = model.store
@@ -445,11 +446,12 @@ final class PageClosedTests: XCTestCase {
             XCTAssertEqual(runtime.navigations, [shown.url])
             runtime.close(closing.tabID, reason: reason)
             runtime.turn()
-            XCTAssertEqual(store.selectedItemID, cold.id)
-            XCTAssertEqual(runtime.navigations, [shown.url, cold.url], "reason \(reason): the next tab's page, once")
+            XCTAssertNil(store.tab(withID: shown.id))
+            XCTAssertNil(store.selectedItemID, "reason \(reason): the window is blank")
+            XCTAssertNotNil(store.tab(withID: cold.id))
             for _ in 0 ..< 3 { viewPass(model, [closing]) }
-            XCTAssertEqual(runtime.navigations, [shown.url, cold.url], "the closed page is not loaded again")
-            XCTAssertEqual(runtime.created.count, 2)
+            XCTAssertEqual(runtime.navigations, [shown.url], "no page loads: not the next tab's, not the closed one's")
+            XCTAssertEqual(runtime.created.count, 1)
         }
     }
 
@@ -535,7 +537,7 @@ final class PageClosedTests: XCTestCase {
                 XCTAssertEqual(settled, [.tabUnloaded], what)
                 XCTAssertNotNil(store.tab(withID: shown.id), "\(what): the row stays")
                 XCTAssertNil(store.selectedItemID, "\(what): the window is blank")
-                XCTAssertEqual(model.visibleTabIDs, [], "no tab took its place")
+                XCTAssertEqual(model.tabIDsShownOrRemembered, [], "no tab took its place")
                 XCTAssertTrue(model.isTabUnloaded(shown.id), "\(what): its row dims")
                 XCTAssertNil(model.shownEngine(for: shown), "its engine is dropped, not kept closed")
                 XCTAssertEqual(events(model, shown), ["unloaded engine"], what)

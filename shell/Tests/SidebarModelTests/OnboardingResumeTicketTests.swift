@@ -125,4 +125,22 @@ final class OnboardingResumeTicketTests: XCTestCase {
         XCTAssertTrue(lines[1].hasSuffix("second"))
         XCTAssertFalse(OnboardingResumeTicket.defaultURL.path.contains("/Library/Caches/"), "tests never use the real Caches")
     }
+
+    /// The ticket's folder follows the bundle that runs: it was `com.rearc.browser` for every
+    /// copy, so a verify copy wrote the person's cache (security/PRE-verify-bundle-identifier.md, 7).
+    func testTheCacheFolderFollowsTheRunningBundle() {
+        let caches = URL(fileURLWithPath: "/Users/someone/Library/Caches", isDirectory: true)
+        XCTAssertEqual(OnboardingResumeTicket.cachesFolder(bundleIdentifier: "com.rearc.browser", caches: caches).path,
+                       "/Users/someone/Library/Caches/com.rearc.browser")
+        let verify = OnboardingResumeTicket.cachesFolder(bundleIdentifier: "com.rearc.browser.verify", caches: caches)
+        XCTAssertEqual(verify.path, "/Users/someone/Library/Caches/com.rearc.browser.verify")
+        XCTAssertNotEqual(verify.lastPathComponent, BundleIdentity.ownerDefaultsDomain, "a verify copy never writes the person's cache folder")
+        // No bundle at all: the folder it always was.
+        XCTAssertEqual(OnboardingResumeTicket.cachesFolder(bundleIdentifier: nil, caches: caches).lastPathComponent, "com.rearc.browser")
+    }
+
+    func testATestProcessStillWritesNoTicketToTheRealCaches() {
+        XCTAssertTrue(OnboardingResumeTicket.defaultURL.path.contains("ReArcResumeTests-"))
+        XCTAssertFalse(OnboardingResumeTicket.defaultURL.path.contains("/Library/Caches/com.rearc.browser"))
+    }
 }

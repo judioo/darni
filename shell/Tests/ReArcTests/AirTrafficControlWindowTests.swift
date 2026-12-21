@@ -68,7 +68,9 @@ final class AirTrafficControlWindowTests: XCTestCase {
         XCTAssertTrue(window.styleMask.contains(.resizable), "the window can be made bigger")
         XCTAssertGreaterThanOrEqual(window.contentRect(forFrameRect: window.frame).width, 860)
         XCTAssertGreaterThanOrEqual(window.contentMinSize.width, AirTrafficControlView.minWidth)
-        XCTAssertEqual(window.frameAutosaveName, AirTrafficControlWindow.autosaveName, "it keeps the size it was given")
+        // A test process isn't the person's launch, so the frame is kept in the scratch domain (QD-06).
+        XCTAssertNotNil(WindowFrameIsolation.frameDefaults.string(forKey: WindowFrameIsolation.frameKey(AirTrafficControlWindow.autosaveName)),
+                        "it keeps the size it was given")
     }
 
     /// Every rule's bin and arrows stay clear of the scroll bar, with the

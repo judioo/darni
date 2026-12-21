@@ -34,7 +34,6 @@ final class DarniSheetsTests: XCTestCase {
         )
         model.tabUnloadDefaults = UserDefaults(suiteName: "darni-sheets-\(UUID().uuidString)")!
         model.externalLinkDefaults = UserDefaults(suiteName: "darni-sheets-links-\(UUID().uuidString)")!
-        model.linkPasteboard = NSPasteboard(name: NSPasteboard.Name("darni-sheets-\(UUID().uuidString)"))
         return model
     }
 

@@ -1,0 +1,1043 @@
+From: ReArc Authors
+Subject: [PATCH] security backport: [omnibox] Gate ContextualSearchboxHandler tab lookups on Profile
+
+Upstream 92e203308 ("[M160] [omnibox] Gate ContextualSearchboxHandler tab lookups on Profile", refs/branch-heads/8195@{#1773}), the M160 pick of
+main 3d72264d5 (refs/heads/main@{#1766357}); Google merged it to the 8195 branch after 160.0.8195.45
+(8195@{#1756}), so the pin lacks it.
+Upstream-Commit: 92e203308ea1bcab6f76f18b345c68538a17458c
+Bugs: 597471470, b:583365959
+Found by the rule-2 fix check of 160.0.8195.45 (docs/engine/BUMP-160.0.8195.45): its
+M159/M156 picks shipped in Chrome 159.0.8154.107-.113 or 156.0.8078.157/.159 (2026-12-15 to 12-17).
+
+Upstream change unchanged, tests included: the same hunks (patch-id identical).
+Drop this patch when the pin moves to a build that has the fix.
+
+Last rebased: 2026-12-19 onto Chromium 160.0.8195.45.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+diff --git a/chrome/browser/contextual_tasks/contextual_tasks_extension_handler.cc b/chrome/browser/contextual_tasks/contextual_tasks_extension_handler.cc
+index c5988b239694be3c2f3910f1d98abd2d0ea9a816..52eff60d457d9ff36baa95fefa6d1e96cf8eae32 100644
+--- a/chrome/browser/contextual_tasks/contextual_tasks_extension_handler.cc
++++ b/chrome/browser/contextual_tasks/contextual_tasks_extension_handler.cc
+@@ -525,19 +525,22 @@ void ContextualTasksExtensionHandler::WaitForTabFaviconLoad(
+     std::move(callback).Run(std::nullopt);
+     return;
+   }
++  Profile* profile =
++      Profile::FromBrowserContext(render_frame_host().GetBrowserContext());
+   tab_favicon_helper_.WaitForTabFaviconLoad(
+-      tab_id, base::BindOnce(
+-                  [](base::WeakPtr<ContextualTasksExtensionHandler> self,
+-                     int32_t tab_id, WaitForTabFaviconLoadCallback callback,
+-                     const std::optional<GURL>& favicon_data_url) {
+-                    std::move(callback).Run(
+-                        (self && favicon_data_url.has_value() &&
+-                         IsTabSharable(self->render_frame_host(), tab_id,
+-                                       /*allow_empty_url=*/false))
+-                            ? favicon_data_url
+-                            : std::nullopt);
+-                  },
+-                  weak_ptr_factory_.GetWeakPtr(), tab_id, std::move(callback)));
++      tab_id, profile,
++      base::BindOnce(
++          [](base::WeakPtr<ContextualTasksExtensionHandler> self,
++             int32_t tab_id, WaitForTabFaviconLoadCallback callback,
++             const std::optional<GURL>& favicon_data_url) {
++            std::move(callback).Run(
++                (self && favicon_data_url.has_value() &&
++                 IsTabSharable(self->render_frame_host(), tab_id,
++                               /*allow_empty_url=*/false))
++                    ? favicon_data_url
++                    : std::nullopt);
++          },
++          weak_ptr_factory_.GetWeakPtr(), tab_id, std::move(callback)));
+ #else
+   std::move(callback).Run(std::nullopt);
+ #endif
+diff --git a/chrome/browser/contextual_tasks/contextual_tasks_interactive_test_base.cc b/chrome/browser/contextual_tasks/contextual_tasks_interactive_test_base.cc
+index 56de195cb1b72559354dac22770270ae9dc7772d..6f6d6f6c719df3ccb8c2ee624bff90caebf0e5d8 100644
+--- a/chrome/browser/contextual_tasks/contextual_tasks_interactive_test_base.cc
++++ b/chrome/browser/contextual_tasks/contextual_tasks_interactive_test_base.cc
+@@ -323,7 +323,7 @@ std::unique_ptr<KeyedService>
+ ContextualTasksInteractiveTestBase::BuildMockAimServiceInstance(
+     content::BrowserContext* context) {
+   Profile* profile = Profile::FromBrowserContext(context);
+-  auto mock = std::make_unique<MockAimEligibilityService>(
++  auto mock = std::make_unique<testing::NiceMock<MockAimEligibilityService>>(
+       CHECK_DEREF(profile->GetPrefs()), /*template_url_service=*/nullptr,
+       /*url_loader_factory=*/nullptr,
+       IdentityManagerFactory::GetForProfile(profile));
+diff --git a/chrome/browser/contextual_tasks/contextual_tasks_utils.cc b/chrome/browser/contextual_tasks/contextual_tasks_utils.cc
+index f0a33b11c2c855800177faf462551500867fb88d..ead538bb3c56a6166a6feaa9b97dcc0bf05ab961 100644
+--- a/chrome/browser/contextual_tasks/contextual_tasks_utils.cc
++++ b/chrome/browser/contextual_tasks/contextual_tasks_utils.cc
+@@ -463,6 +463,15 @@ void RecordTabAddedMetric(
+   }
+ }
+ 
++tabs::TabInterface* GetTabForProfile(int32_t tab_id,
++                                     const Profile* expected_profile) {
++  if (!expected_profile) {
++    return nullptr;
++  }
++  tabs::TabInterface* const tab = tabs::TabHandle(tab_id).Get();
++  return (tab && tab->GetProfile() == expected_profile) ? tab : nullptr;
++}
++
+ #if !BUILDFLAG(IS_ANDROID)
+ void RemoveTabUnderline(int32_t tab_id,
+                         BrowserWindowInterface* browser_window_interface,
+diff --git a/chrome/browser/contextual_tasks/contextual_tasks_utils.h b/chrome/browser/contextual_tasks/contextual_tasks_utils.h
+index 5f65460b1b19a3242588993d335124843d2e7e8a..3d8bc36f0e90d1d9f724f869d6fd4f5afac7c7c2 100644
+--- a/chrome/browser/contextual_tasks/contextual_tasks_utils.h
++++ b/chrome/browser/contextual_tasks/contextual_tasks_utils.h
+@@ -5,6 +5,7 @@
+ #ifndef CHROME_BROWSER_CONTEXTUAL_TASKS_CONTEXTUAL_TASKS_UTILS_H_
+ #define CHROME_BROWSER_CONTEXTUAL_TASKS_CONTEXTUAL_TASKS_UTILS_H_
+ 
++#include <cstdint>
+ #include <optional>
+ #include <string>
+ #include <vector>
+@@ -125,6 +126,13 @@ bool ShouldUseContextualTasksContextMenuSubmenu(Profile* profile);
+ // the given profile.
+ bool CanShareTabContext(Profile* profile);
+ 
++// Resolves `tab_id` via `tabs::TabHandle` and returns the tab only if
++// `expected_profile` is non-null and matches `tab->GetProfile()` exactly (so
++// regular and OTR profiles never match each other). `tabs::TabHandle` values
++// are process-global; use this instead of `Get()` for renderer-supplied IDs.
++tabs::TabInterface* GetTabForProfile(int32_t tab_id,
++                                     const Profile* expected_profile);
++
+ // Creates the image encoding options used for uploading images and tab
+ // viewports.
+ lens::ImageEncodingOptions CreateImageEncodingOptions();
+diff --git a/chrome/browser/contextual_tasks/contextual_tasks_utils_unittest.cc b/chrome/browser/contextual_tasks/contextual_tasks_utils_unittest.cc
+index 7d645c91a1b1b89955db74c0acf9790d323c0389..c36c44952e1eb6fed689def194ebc1849faa126a 100644
+--- a/chrome/browser/contextual_tasks/contextual_tasks_utils_unittest.cc
++++ b/chrome/browser/contextual_tasks/contextual_tasks_utils_unittest.cc
+@@ -16,10 +16,7 @@
+ #include "chrome/browser/contextual_tasks/contextual_tasks_eligibility_manager.h"
+ #include "chrome/browser/contextual_tasks/contextual_tasks_ui_service_factory.h"
+ #include "chrome/browser/contextual_tasks/mock_contextual_tasks_ui_service.h"
+-#if !BUILDFLAG(IS_ANDROID)
+-#include "chrome/browser/themes/theme_service.h"
+-#include "chrome/browser/themes/theme_service_factory.h"
+-#endif
++#include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/actions/chrome_action_id.h"
+ #include "chrome/browser/ui/actions/chrome_actions.h"
+ #include "chrome/browser/ui/browser_actions.h"
+@@ -41,6 +38,7 @@
+ #include "components/omnibox/browser/mock_aim_eligibility_service.h"
+ #include "components/omnibox/common/composebox_features.h"
+ #include "components/strings/grit/components_strings.h"
++#include "components/tabs/public/mock_tab_interface.h"
+ #include "content/public/browser/navigation_controller.h"
+ #include "content/public/common/content_features.h"
+ #include "content/public/test/browser_task_environment.h"
+@@ -61,6 +59,11 @@
+ #include "ui/gfx/image/image_skia.h"
+ #include "ui/gfx/image/image_skia_operations.h"
+ 
++#if !BUILDFLAG(IS_ANDROID)
++#include "chrome/browser/themes/theme_service.h"
++#include "chrome/browser/themes/theme_service_factory.h"
++#endif
++
+ namespace contextual_tasks {
+ 
+ namespace {
+@@ -624,6 +627,81 @@ TEST_F(ContextualTasksUtilsTest, CreateImageEncodingOptions) {
+   EXPECT_GT(options.max_width, 0);
+ }
+ 
++TEST_F(ContextualTasksUtilsTest,
++       GetTabForProfile_EnforcesExactNonNullProfileMatch) {
++  TestingProfile other_profile;
++  Profile* primary_otr =
++      profile_->GetPrimaryOTRProfile(/*create_if_needed=*/true);
++  Profile* secondary_otr = profile_->GetOffTheRecordProfile(
++      Profile::OTRProfileID::CreateUniqueForTesting(),
++      /*create_if_needed=*/true);
++
++  tabs::MockTabInterface regular_tab;
++  ON_CALL(regular_tab, GetProfile())
++      .WillByDefault(testing::Return(profile_.get()));
++  tabs::MockTabInterface other_regular_tab;
++  ON_CALL(other_regular_tab, GetProfile())
++      .WillByDefault(testing::Return(&other_profile));
++  tabs::MockTabInterface primary_otr_tab;
++  ON_CALL(primary_otr_tab, GetProfile())
++      .WillByDefault(testing::Return(primary_otr));
++  tabs::MockTabInterface secondary_otr_tab;
++  ON_CALL(secondary_otr_tab, GetProfile())
++      .WillByDefault(testing::Return(secondary_otr));
++  tabs::MockTabInterface null_profile_tab;
++  ON_CALL(null_profile_tab, GetProfile())
++      .WillByDefault(testing::Return(nullptr));
++
++  int32_t closed_tab_id = tabs::TabHandle::NullValue;
++  {
++    tabs::MockTabInterface closed_tab;
++    ON_CALL(closed_tab, GetProfile())
++        .WillByDefault(testing::Return(profile_.get()));
++    closed_tab_id = closed_tab.GetHandle().raw_value();
++  }
++
++  // Exact profile ownership succeeds for regular and distinct OTR profiles.
++  EXPECT_EQ(
++      GetTabForProfile(regular_tab.GetHandle().raw_value(), profile_.get()),
++      &regular_tab);
++  EXPECT_EQ(GetTabForProfile(other_regular_tab.GetHandle().raw_value(),
++                             &other_profile),
++            &other_regular_tab);
++  EXPECT_EQ(
++      GetTabForProfile(primary_otr_tab.GetHandle().raw_value(), primary_otr),
++      &primary_otr_tab);
++  EXPECT_EQ(GetTabForProfile(secondary_otr_tab.GetHandle().raw_value(),
++                             secondary_otr),
++            &secondary_otr_tab);
++
++  // Null expected_profile, null/closed handles, and null tab profiles all fail
++  // closed (even `nullptr` vs `nullptr`).
++  EXPECT_EQ(GetTabForProfile(regular_tab.GetHandle().raw_value(), nullptr),
++            nullptr);
++  EXPECT_EQ(GetTabForProfile(null_profile_tab.GetHandle().raw_value(), nullptr),
++            nullptr);
++  EXPECT_EQ(GetTabForProfile(null_profile_tab.GetHandle().raw_value(),
++                             profile_.get()),
++            nullptr);
++  EXPECT_EQ(GetTabForProfile(tabs::TabHandle::NullValue, profile_.get()),
++            nullptr);
++  EXPECT_EQ(GetTabForProfile(closed_tab_id, profile_.get()), nullptr);
++
++  // Cross-profile, regular-to-OTR, reverse OTR-to-regular, and sibling OTR
++  // combinations all fail closed.
++  EXPECT_EQ(GetTabForProfile(regular_tab.GetHandle().raw_value(), primary_otr),
++            nullptr);
++  EXPECT_EQ(
++      GetTabForProfile(primary_otr_tab.GetHandle().raw_value(), profile_.get()),
++      nullptr);
++  EXPECT_EQ(
++      GetTabForProfile(primary_otr_tab.GetHandle().raw_value(), secondary_otr),
++      nullptr);
++  EXPECT_EQ(GetTabForProfile(other_regular_tab.GetHandle().raw_value(),
++                             profile_.get()),
++            nullptr);
++}
++
+ #if !BUILDFLAG(IS_ANDROID)
+ TEST_F(ContextualTasksUtilsTest, RemoveTabUnderline_ClosedTabDoesNotCrash) {
+   base::test::ScopedFeatureList feature_list;
+diff --git a/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_handler.cc b/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_handler.cc
+index 53312944f65eea19cfc7ab9e55610da427bc315f..8ba10854d6a4b123a8ce0d69881985ed454aa66e 100644
+--- a/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_handler.cc
++++ b/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_handler.cc
+@@ -471,17 +471,20 @@ void ContextualSearchboxHandler::GetTabPreview(int32_t tab_id,
+     return;
+   }
+ 
+-  const tabs::TabHandle handle = tabs::TabHandle(tab_id);
+-  tabs::TabInterface* const tab = handle.Get();
+-  if (!tab || tab->GetProfile() != profile_) {
++  tabs::TabInterface* const tab = GetTabForProfile(tab_id);
++  if (!tab) {
+     std::move(callback).Run(std::nullopt);
+     return;
+   }
+ 
+   lens::TabContextualizationController* tab_context_controller =
+       lens::TabContextualizationController::From(tab);
+-
+   content::WebContents* web_contents = tab->GetContents();
++  if (!tab_context_controller || !web_contents) {
++    std::move(callback).Run(std::nullopt);
++    return;
++  }
++
+   tab_context_controller->CaptureScreenshot(
+       CreateTabPreviewEncodingOptions(web_contents),
+       base::BindOnce(&ContextualSearchboxHandler::OnPreviewReceived,
+@@ -491,6 +494,10 @@ void ContextualSearchboxHandler::GetTabPreview(int32_t tab_id,
+ void ContextualSearchboxHandler::OnPreviewReceived(
+     GetTabPreviewCallback callback,
+     const SkBitmap& preview_bitmap) {
++  if (!IsContextualSearchTabSharingEligible()) {
++    std::move(callback).Run(std::nullopt);
++    return;
++  }
+   std::move(callback).Run(
+       preview_bitmap.isNull()
+           ? std::nullopt
+@@ -515,14 +522,23 @@ ContextualSearchboxHandler::CreateTabPreviewEncodingOptions(
+ void ContextualSearchboxHandler::WaitForTabFaviconLoad(
+     int32_t tab_id,
+     WaitForTabFaviconLoadCallback callback) {
+-  const tabs::TabHandle handle = tabs::TabHandle(tab_id);
+-  tabs::TabInterface* const tab = handle.Get();
+-  if (!tab || tab->GetProfile() != profile_) {
++  if (!IsContextualSearchTabSharingEligible()) {
+     std::move(callback).Run(std::nullopt);
+     return;
+   }
+-
+-  tab_favicon_helper_->WaitForTabFaviconLoad(tab_id, std::move(callback));
++  tab_favicon_helper_->WaitForTabFaviconLoad(
++      tab_id, profile_,
++      base::BindOnce(
++          [](base::WeakPtr<ContextualSearchboxHandler> self,
++             WaitForTabFaviconLoadCallback callback,
++             const std::optional<GURL>& favicon_data_url) {
++            if (!self || !self->IsContextualSearchTabSharingEligible()) {
++              std::move(callback).Run(std::nullopt);
++              return;
++            }
++            std::move(callback).Run(favicon_data_url);
++          },
++          weak_ptr_factory_.GetWeakPtr(), std::move(callback)));
+ }
+ 
+ // Helper class that observes the WebContents of the active tab for navigation.
+@@ -630,13 +646,15 @@ ContextualSearchboxHandler::ContextualSearchboxHandler(
+               web_contents,
+               this,
+               screenshare_delegate)) {
+-  if (auto* aim_eligibility_service =
+-          AimEligibilityServiceFactory::GetForProfile(profile)) {
+-    aim_eligibility_subscription_ =
+-        aim_eligibility_service->RegisterEligibilityChangedCallback(
+-            base::BindRepeating(
+-                &ContextualSearchboxHandler::OnAimEligibilityChanged,
+-                weak_ptr_factory_.GetWeakPtr()));
++  if (profile) {
++    if (auto* aim_eligibility_service =
++            AimEligibilityServiceFactory::GetForProfile(profile)) {
++      aim_eligibility_subscription_ =
++          aim_eligibility_service->RegisterEligibilityChangedCallback(
++              base::BindRepeating(
++                  &ContextualSearchboxHandler::OnAimEligibilityChanged,
++                  weak_ptr_factory_.GetWeakPtr()));
++    }
+   }
+   InitializeInputStateModel();
+   tab_favicon_helper_ = std::make_unique<ContextualSearchboxTabFaviconHelper>();
+@@ -647,13 +665,16 @@ ContextualSearchboxHandler::ContextualSearchboxHandler(
+   ObserveEmbeddingWindowTabs();
+ 
+   contextual_tasks_context_service_ =
+-      contextual_tasks::ContextualTasksContextServiceFactory::GetForProfile(
+-          profile);
++      profile ? contextual_tasks::ContextualTasksContextServiceFactory::
++                    GetForProfile(profile)
++              : nullptr;
+   if (contextual_tasks_context_service_ && IsSmartTabSharingActive()) {
+     contextual_tasks_context_service_->EnsureObservingPageEmbeddingsService();
+   }
+   contextual_tasks_service_ =
+-      contextual_tasks::ContextualTasksServiceFactory::GetForProfile(profile);
++      profile ? contextual_tasks::ContextualTasksServiceFactory::GetForProfile(
++                    profile)
++              : nullptr;
+   // It is safe to use base::Unretained(this) here because `desktop_delegate_`
+   // is owned by `this` and will be destroyed when `this` is destroyed,
+   // cancelling any pending callbacks.
+@@ -869,7 +890,7 @@ void ContextualSearchboxHandler::UpdateTabLoadStopObservers(
+     if (!tab_info->is_loading) {
+       continue;
+     }
+-    tabs::TabInterface* tab = tabs::TabHandle(tab_info->tab_id).Get();
++    tabs::TabInterface* tab = GetTabForProfile(tab_info->tab_id);
+     if (!tab || !tab->GetContents()) {
+       continue;
+     }
+@@ -1340,9 +1361,10 @@ void ContextualSearchboxHandler::ContinueAddTabContext(
+     AddTabContextCallback callback) {
+   // TODO(crbug.com/458050417): Move more of the tab context logic to
+   // ContextualSessionHandle.
+-  const tabs::TabHandle handle = tabs::TabHandle(tab_id);
+-  tabs::TabInterface* const tab = handle.Get();
+-  if (!tab || tab->GetProfile() != profile_) {
++  tabs::TabInterface* const tab = GetTabForProfile(tab_id);
++  lens::TabContextualizationController* const tab_contextualization_controller =
++      tab ? lens::TabContextualizationController::From(tab) : nullptr;
++  if (!tab || !tab_contextualization_controller) {
+     if (contextual_search::
+             ContextualSearchSessionHandle* contextual_session_handle =
+                 GetContextualSessionHandle()) {
+@@ -1369,8 +1391,6 @@ void ContextualSearchboxHandler::ContinueAddTabContext(
+     }
+   }
+ 
+-  lens::TabContextualizationController* tab_contextualization_controller =
+-      lens::TabContextualizationController::From(tab);
+   auto* contextual_session_handle = GetContextualSessionHandle();
+   auto fetch = std::make_unique<TabContextFetch>();
+   fetch->tab_id = tab_id;
+@@ -1435,12 +1455,22 @@ void ContextualSearchboxHandler::AddTabContext(
+     return;
+   }
+ 
+-  if (!contextual_search::ContextualSearchService::IsContextSharingEnabled(
++  if (!profile_ ||
++      !contextual_search::ContextualSearchService::IsContextSharingEnabled(
+           profile_->GetPrefs())) {
+     std::move(callback).Run(base::unexpected(
+         contextual_search::ContextUploadErrorType::kBrowserProcessingError));
+     return;
+   }
++  // Validate before mutating session state or minting a token;
++  // `ContinueAddTabContext()` re-checks for subclass callers that mint their
++  // own token directly.
++  tabs::TabInterface* const tab = GetTabForProfile(tab_id);
++  if (!tab || !lens::TabContextualizationController::From(tab)) {
++    std::move(callback).Run(base::unexpected(
++        contextual_search::ContextUploadErrorType::kBrowserProcessingError));
++    return;
++  }
+   auto* contextual_session_handle = GetContextualSessionHandle();
+   if (!contextual_session_handle) {
+     std::move(callback).Run(base::unexpected(
+@@ -1912,6 +1942,11 @@ bool ContextualSearchboxHandler::IsContextualSearchTabSharingEligible() const {
+   return true;
+ }
+ 
++tabs::TabInterface* ContextualSearchboxHandler::GetTabForProfile(
++    int32_t tab_id) {
++  return contextual_tasks::GetTabForProfile(tab_id, profile_);
++}
++
+ void ContextualSearchboxHandler::RecordTabAddedMetric(
+     tabs::TabInterface* const tab,
+     bool is_tab_suggestion_chip) {
+@@ -2531,7 +2566,7 @@ void ContextualSearchboxHandler::ReleaseTabContextFetchResources(
+   }
+   auto* tab_contextualization_controller =
+       lens::TabContextualizationController::From(
+-          tabs::TabHandle(fetch.tab_id).Get());
++          GetTabForProfile(fetch.tab_id));
+   if (tab_contextualization_controller) {
+     tab_contextualization_controller->CancelPageContextRequest(context_token);
+   }
+diff --git a/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_handler.h b/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_handler.h
+index d2991bfc18b03060609e089c40c7d2bfc3265a0d..6d74580b16e41717b17224cf54141c9c8589b49a 100644
+--- a/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_handler.h
++++ b/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_handler.h
+@@ -303,12 +303,14 @@ class ContextualSearchboxHandler
+ 
+   virtual bool SessionHandleHasPreviousSubmittedThreadContext();
+ 
+-  // Continues the process of adding tab context for a given `tab_id`.
+-  // This method is used when a `context_token` has already been generated
+-  // (e.g., by a composebox handler's AddTabContext) and the tab context needs
+-  // to be associated with that specific token. This differs from
++  // Continues the process of adding tab context for a given `tab_id` belonging
++  // to `profile_`. This method is used when a `context_token` has already been
++  // generated (e.g., by a composebox handler's AddTabContext) and the tab
++  // context needs to be associated with that specific token. This differs from
+   // `AddTabContext` since `AddTabContext` generates a new context token
+-  // associated with a session handle.
++  // associated with a session handle. If `tab_id` does not resolve to a
++  // contextualizable tab in `profile_`, removes `context_token` from the
++  // session handle and fails via `callback`.
+   void ContinueAddTabContext(int32_t tab_id,
+                              bool delay_upload,
+                              base::UnguessableToken context_token,
+@@ -506,6 +508,9 @@ class ContextualSearchboxHandler
+   // state changes mid-session.
+   virtual bool IsContextualSearchTabSharingEligible() const;
+ 
++  // Resolves `tab_id` and returns the tab only if it belongs to `profile_`.
++  tabs::TabInterface* GetTabForProfile(int32_t tab_id);
++
+   base::WeakPtr<contextual_search::InputStateModel>
+   GetOrCreateInputStateModel();
+ 
+diff --git a/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_tab_favicon_helper.cc b/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_tab_favicon_helper.cc
+index f33bc51337c844f7489eb67ab19032e179cd6241..bdbebbdd289fc8b65a655ee225271c5e52dd4938 100644
+--- a/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_tab_favicon_helper.cc
++++ b/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_tab_favicon_helper.cc
+@@ -11,6 +11,7 @@
+ #include "base/memory/raw_ptr.h"
+ #include "base/task/sequenced_task_runner.h"
+ #include "base/timer/timer.h"
++#include "chrome/browser/contextual_tasks/contextual_tasks_utils.h"
+ #include "components/favicon/content/content_favicon_driver.h"
+ #include "components/favicon/core/favicon_driver_observer.h"
+ #include "components/tabs/public/tab_interface.h"
+@@ -143,9 +144,10 @@ ContextualSearchboxTabFaviconHelper::~ContextualSearchboxTabFaviconHelper() =
+ 
+ void ContextualSearchboxTabFaviconHelper::WaitForTabFaviconLoad(
+     int32_t tab_id,
++    const Profile* expected_profile,
+     base::OnceCallback<void(const std::optional<GURL>&)> callback) {
+-  const tabs::TabHandle handle = tabs::TabHandle(tab_id);
+-  tabs::TabInterface* const tab = handle.Get();
++  tabs::TabInterface* const tab =
++      contextual_tasks::GetTabForProfile(tab_id, expected_profile);
+   if (!tab || !tab->GetContents()) {
+     std::move(callback).Run(std::nullopt);
+     return;
+diff --git a/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_tab_favicon_helper.h b/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_tab_favicon_helper.h
+index a6475cbaaace52516b8c04e2e809aa6f2ee7c00b..88f611fde8bf5fe451e4246cc6ace1b7fb7459ad 100644
+--- a/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_tab_favicon_helper.h
++++ b/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_tab_favicon_helper.h
+@@ -5,6 +5,7 @@
+ #ifndef CHROME_BROWSER_UI_WEBUI_CR_COMPONENTS_SEARCHBOX_CONTEXTUAL_SEARCHBOX_TAB_FAVICON_HELPER_H_
+ #define CHROME_BROWSER_UI_WEBUI_CR_COMPONENTS_SEARCHBOX_CONTEXTUAL_SEARCHBOX_TAB_FAVICON_HELPER_H_
+ 
++#include <cstdint>
+ #include <memory>
+ #include <optional>
+ #include <string>
+@@ -14,6 +15,8 @@
+ #include "base/memory/weak_ptr.h"
+ #include "url/gurl.h"
+ 
++class Profile;
++
+ class ContextualSearchboxTabFaviconHelper {
+  public:
+   ContextualSearchboxTabFaviconHelper();
+@@ -23,10 +26,13 @@ class ContextualSearchboxTabFaviconHelper {
+       const ContextualSearchboxTabFaviconHelper&) = delete;
+   ~ContextualSearchboxTabFaviconHelper();
+ 
+-  // Waits for the tab with `tab_id` to finish loading its favicon and
+-  // returns its base64 data URL via `callback`.
++  // Waits for the tab with `tab_id` in `expected_profile` to finish loading
++  // its favicon and passes its base64 data URL to `callback`, or
++  // `std::nullopt` if the tab cannot be resolved in `expected_profile`,
++  // closes, or times out.
+   void WaitForTabFaviconLoad(
+       int32_t tab_id,
++      const Profile* expected_profile,
+       base::OnceCallback<void(const std::optional<GURL>&)> callback);
+ 
+  private:
+diff --git a/chrome/browser/ui/webui/searchbox/contextual_searchbox_handler_browsertest.cc b/chrome/browser/ui/webui/searchbox/contextual_searchbox_handler_browsertest.cc
+index 675a5db543a6d7c9bb9460b472b8f907475428cf..3af153fa249a3f607131c6b122c245f7e2f2d00e 100644
+--- a/chrome/browser/ui/webui/searchbox/contextual_searchbox_handler_browsertest.cc
++++ b/chrome/browser/ui/webui/searchbox/contextual_searchbox_handler_browsertest.cc
+@@ -102,6 +102,20 @@ class TestSearchboxHandler : public ContextualSearchboxHandler {
+   ~TestSearchboxHandler() override = default;
+ 
+   void OnThumbnailRemoved() override {}
++
++  void set_tab_sharing_eligible(std::optional<bool> eligible) {
++    tab_sharing_eligible_ = eligible;
++  }
++
++  bool IsContextualSearchTabSharingEligible() const override {
++    if (tab_sharing_eligible_.has_value()) {
++      return *tab_sharing_eligible_;
++    }
++    return ContextualSearchboxHandler::IsContextualSearchTabSharingEligible();
++  }
++
++ private:
++  std::optional<bool> tab_sharing_eligible_;
+ };
+ 
+ class ContextualSearchboxHandlerBrowserTest : public InProcessBrowserTest {
+@@ -387,6 +401,39 @@ IN_PROC_BROWSER_TEST_F(ContextualSearchboxHandlerBrowserTest,
+   EXPECT_FALSE(future.Get().has_value());
+ }
+ 
++IN_PROC_BROWSER_TEST_F(
++    ContextualSearchboxHandlerBrowserTest,
++    WaitForTabFaviconLoad_DropsFaviconWhenEligibilityRevokedWhileWaiting) {
++  ASSERT_TRUE(embedded_test_server()->Start());
++  const GURL initial_url = embedded_test_server()->GetURL("/empty.html");
++  const GURL favicon_url =
++      embedded_test_server()->GetURL("/favicon/page_with_favicon.html");
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), initial_url));
++
++  tabs::TabInterface* tab = browser()->GetTabStripModel()->GetActiveTab();
++  ASSERT_TRUE(tab);
++  const int32_t tab_id = tab->GetHandle().raw_value();
++
++  base::test::TestFuture<const std::optional<GURL>&> revoked_future;
++  handler_->WaitForTabFaviconLoad(tab_id, revoked_future.GetCallback());
++  ASSERT_FALSE(revoked_future.IsReady());
++
++  // Revoking eligibility before the favicon finishes loading must drop the
++  // resolved data URL rather than delivering it asynchronously.
++  handler_->set_tab_sharing_eligible(false);
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), favicon_url));
++  EXPECT_FALSE(revoked_future.Get().has_value());
++
++  // Re-enabling eligibility returns the loaded favicon data URL on the same
++  // tab, proving `/favicon/page_with_favicon.html` actually supplied a favicon.
++  handler_->set_tab_sharing_eligible(true);
++  base::test::TestFuture<const std::optional<GURL>&> allowed_future;
++  handler_->WaitForTabFaviconLoad(tab_id, allowed_future.GetCallback());
++  std::optional<GURL> data_url = allowed_future.Get();
++  ASSERT_TRUE(data_url.has_value());
++  EXPECT_TRUE(data_url->spec().starts_with("data:image/png;base64,"));
++}
++
+ IN_PROC_BROWSER_TEST_F(ContextualSearchboxHandlerBrowserTest,
+                        SmartTabSharingActive) {
+   base::test::TestFuture<bool> get_future;
+diff --git a/chrome/browser/ui/webui/searchbox/contextual_searchbox_handler_unittest.cc b/chrome/browser/ui/webui/searchbox/contextual_searchbox_handler_unittest.cc
+index a055a039adc5bb131274480ad82a0cc964a4e11e..01686a34c55e45c47846f7700e1f33d9c5f35acb 100644
+--- a/chrome/browser/ui/webui/searchbox/contextual_searchbox_handler_unittest.cc
++++ b/chrome/browser/ui/webui/searchbox/contextual_searchbox_handler_unittest.cc
+@@ -76,6 +76,7 @@
+ #include "chrome/browser/ui/webui/top_chrome/top_chrome_webui_profile.h"
+ #include "chrome/browser/ui/webui/webui_embedding_context.h"
+ #include "chrome/common/webui_url_constants.h"
++#include "chrome/test/base/testing_profile.h"
+ #include "components/contextual_search/contextual_search_metrics_recorder.h"
+ #include "components/contextual_search/contextual_search_service.h"
+ #include "components/contextual_search/footprints/public/drive_disclaimer_controller.h"
+@@ -3357,6 +3358,7 @@ class ContextualSearchboxHandlerTestTabsTest
+     tab_list_.reset();
+     all_tabs_.clear();
+     owned_tabs_.clear();
++    other_profile_.reset();
+     ContextualSearchboxHandlerTest::TearDown();
+   }
+ 
+@@ -3369,6 +3371,15 @@ class ContextualSearchboxHandlerTestTabsTest
+   MockBrowserWindowInterface* browser_window_interface() {
+     return &browser_window_interface_;
+   }
++  // Returns a second regular profile, distinct from `profile()` and its
++  // OTR profiles, creating it on first use.
++  TestingProfile* GetOrCreateOtherProfile() {
++    if (!other_profile_) {
++      other_profile_ = std::make_unique<TestingProfile>();
++    }
++    return other_profile_.get();
++  }
++
+   std::unique_ptr<content::WebContents> CreateWebContents(
+       Profile* tab_profile = nullptr) {
+     return content::WebContentsTester::CreateTestWebContents(
+@@ -3429,6 +3440,7 @@ class ContextualSearchboxHandlerTestTabsTest
+ 
+  protected:
+   base::TimeTicks last_active_time_ticks_;
++  std::unique_ptr<TestingProfile> other_profile_;
+   std::vector<std::unique_ptr<tabs::TabModel>> owned_tabs_;
+   std::vector<raw_ptr<tabs::TabInterface>> all_tabs_;
+   std::unique_ptr<MockTabListInterface> tab_list_;
+@@ -5262,6 +5274,414 @@ TEST_F(ContextualSearchboxHandlerTestTabsTest,
+   EXPECT_FALSE(future.Get().has_value());
+ }
+ 
++TEST_F(ContextualSearchboxHandlerTestTabsTest,
++       ContinueAddTabContext_RejectsInvalidAndCrossProfileTabAndRemovesToken) {
++  Profile* incognito_profile =
++      profile()->GetPrimaryOTRProfile(/*create_if_needed=*/true);
++  tabs::TabInterface* incognito_tab =
++      AddTab(GURL("https://incognito.example.com"), incognito_profile);
++  tabs::TabInterface* other_profile_tab =
++      AddTab(GURL("https://other.example.com"), GetOrCreateOtherProfile());
++  tabs::TabInterface* controllerless_tab =
++      AddTab(GURL("https://controllerless.example.com"));
++  controllerless_tab->GetTabFeatures()
++      ->SetTabContextualizationControllerForTesting(nullptr);
++  tabs::TabInterface* same_profile_tab =
++      AddTab(GURL("https://same.example.com"));
++
++  EXPECT_CALL(*static_cast<MockTabContextualizationController*>(
++                  lens::TabContextualizationController::From(incognito_tab)),
++              GetPageContext(testing::_))
++      .Times(0);
++  EXPECT_CALL(
++      *static_cast<MockTabContextualizationController*>(
++          lens::TabContextualizationController::From(other_profile_tab)),
++      GetPageContext(testing::_))
++      .Times(0);
++  EXPECT_CALL(query_controller(), StartFileUploadFlow).Times(0);
++
++  const base::UnguessableToken preserved_token =
++      contextual_session_handle_->CreateContextToken();
++  for (bool delay_upload : {false, true}) {
++    for (int32_t tab_id :
++         {incognito_tab->GetHandle().raw_value(),
++          other_profile_tab->GetHandle().raw_value(),
++          controllerless_tab->GetHandle().raw_value(), int32_t{999999}}) {
++      const base::UnguessableToken token =
++          contextual_session_handle_->CreateContextToken();
++      ASSERT_EQ(handler().GetUploadedContextTokens().size(), 2u);
++
++      base::test::TestFuture<base::expected<
++          base::UnguessableToken, contextual_search::ContextUploadErrorType>>
++          future;
++      handler().ContinueAddTabContext(tab_id, delay_upload, token,
++                                      future.GetCallback());
++      ASSERT_FALSE(future.Get().has_value());
++      EXPECT_EQ(
++          future.Get().error(),
++          contextual_search::ContextUploadErrorType::kBrowserProcessingError);
++      EXPECT_THAT(handler().GetUploadedContextTokens(),
++                  testing::ElementsAre(preserved_token));
++      EXPECT_TRUE(handler().selected_tabs.empty());
++    }
++  }
++
++  // Null session handle still fails closed without crashing during rollback.
++  {
++    testing::NiceMock<MockSearchboxPage> null_session_page;
++    FakeContextualSearchboxHandler null_session_handler(
++        mojo::PendingReceiver<searchbox::mojom::PageHandler>(),
++        null_session_page.BindAndGetRemote(), profile(), web_contents(),
++        std::make_unique<TestOmniboxClient>(),
++        base::BindLambdaForTesting(
++            []() -> contextual_search::ContextualSearchSessionHandle* {
++              return nullptr;
++            }));
++    base::test::TestFuture<base::expected<
++        base::UnguessableToken, contextual_search::ContextUploadErrorType>>
++        null_session_future;
++    null_session_handler.ContinueAddTabContext(
++        incognito_tab->GetHandle().raw_value(), /*delay_upload=*/false,
++        base::UnguessableToken::Create(), null_session_future.GetCallback());
++    ASSERT_FALSE(null_session_future.Get().has_value());
++    EXPECT_EQ(
++        null_session_future.Get().error(),
++        contextual_search::ContextUploadErrorType::kBrowserProcessingError);
++  }
++
++  EXPECT_CALL(*static_cast<MockTabContextualizationController*>(
++                  lens::TabContextualizationController::From(same_profile_tab)),
++              GetPageContext(testing::_))
++      .Times(1);
++  const base::UnguessableToken valid_token =
++      contextual_session_handle_->CreateContextToken();
++  base::test::TestFuture<base::expected<
++      base::UnguessableToken, contextual_search::ContextUploadErrorType>>
++      same_future;
++  handler().ContinueAddTabContext(same_profile_tab->GetHandle().raw_value(),
++                                  /*delay_upload=*/false, valid_token,
++                                  same_future.GetCallback());
++  auto same_result = same_future.Take();
++  ASSERT_TRUE(same_result.has_value());
++  EXPECT_EQ(same_result.value(), valid_token);
++}
++
++TEST_F(ContextualSearchboxHandlerTestTabsTest,
++       WaitForTabFaviconLoad_RejectsIneligibleHandler) {
++  tabs::TabInterface* loading_tab = AddTab(GURL("https://same.example.com"));
++  std::unique_ptr<content::NavigationSimulator> navigation =
++      content::NavigationSimulator::CreateBrowserInitiated(
++          GURL("https://same.example.com/next"), loading_tab->GetContents());
++  navigation->Start();
++  const int32_t tab_id = loading_tab->GetHandle().raw_value();
++
++  // An ineligible handler resolves synchronously with nullopt instead of
++  // queueing an async waiter on the loading tab.
++  handler().set_tab_sharing_eligible(false);
++  base::test::TestFuture<const std::optional<GURL>&> ineligible_future;
++  handler().WaitForTabFaviconLoad(tab_id, ineligible_future.GetCallback());
++  ASSERT_TRUE(ineligible_future.IsReady());
++  EXPECT_FALSE(ineligible_future.Get().has_value());
++
++  // An eligible handler queues a waiter for the same loading tab.
++  handler().set_tab_sharing_eligible(true);
++  base::test::TestFuture<const std::optional<GURL>&> eligible_future;
++  handler().WaitForTabFaviconLoad(tab_id, eligible_future.GetCallback());
++  EXPECT_FALSE(eligible_future.IsReady());
++  handler().set_tab_sharing_eligible(false);
++}
++
++TEST_F(ContextualSearchboxHandlerTestTabsTest,
++       GetTabPreviewAndAddTabContext_MissingControllerFailsClosed) {
++  tabs::TabInterface* tab = AddTab(GURL("https://same.example.com"));
++  tab->GetTabFeatures()->SetTabContextualizationControllerForTesting(nullptr);
++
++  base::test::TestFuture<const std::optional<std::string>&> preview_future;
++  handler().GetTabPreview(tab->GetHandle().raw_value(),
++                          preview_future.GetCallback());
++  EXPECT_FALSE(preview_future.Get().has_value());
++
++  base::test::TestFuture<base::expected<
++      base::UnguessableToken, contextual_search::ContextUploadErrorType>>
++      add_future;
++  handler().AddTabContext(tab->GetHandle().raw_value(), /*delay_upload=*/false,
++                          searchbox::mojom::TabAttachmentSource::kContextMenu,
++                          add_future.GetCallback());
++  ASSERT_FALSE(add_future.Get().has_value());
++  EXPECT_EQ(add_future.Get().error(),
++            contextual_search::ContextUploadErrorType::kBrowserProcessingError);
++  EXPECT_TRUE(handler().GetUploadedContextTokens().empty());
++  EXPECT_TRUE(handler().selected_tabs.empty());
++
++  // A same-profile tab with a controller but null WebContents (e.g. an
++  // unloaded Android tab) also fails closed without invoking CaptureScreenshot.
++  ui::UnownedUserDataHost unloaded_host;
++  tabs::MockTabInterface unloaded_tab;
++  ON_CALL(unloaded_tab, GetUnownedUserDataHost())
++      .WillByDefault(testing::ReturnRef(unloaded_host));
++  ON_CALL(testing::Const(unloaded_tab), GetUnownedUserDataHost())
++      .WillByDefault(testing::ReturnRef(unloaded_host));
++  ON_CALL(unloaded_tab, GetProfile()).WillByDefault(testing::Return(profile()));
++  ON_CALL(unloaded_tab, GetContents()).WillByDefault(testing::Return(nullptr));
++  MockTabContextualizationController unloaded_controller(&unloaded_tab);
++  EXPECT_CALL(unloaded_controller, CaptureScreenshot(testing::_, testing::_))
++      .Times(0);
++
++  base::test::TestFuture<const std::optional<std::string>&> unloaded_future;
++  handler().GetTabPreview(unloaded_tab.GetHandle().raw_value(),
++                          unloaded_future.GetCallback());
++  EXPECT_FALSE(unloaded_future.Get().has_value());
++
++  // Revoking tab-sharing eligibility while screenshot capture is in flight
++  // drops the async bitmap instead of encoding and returning it.
++  tabs::TabInterface* live_tab = AddTab(GURL("https://live.example.com"));
++  lens::TabContextualizationController::CaptureScreenshotCallback
++      pending_screenshot_cb;
++  EXPECT_CALL(*static_cast<MockTabContextualizationController*>(
++                  lens::TabContextualizationController::From(live_tab)),
++              CaptureScreenshot(testing::_, testing::_))
++      .WillOnce(
++          [&pending_screenshot_cb](
++              std::optional<lens::ImageEncodingOptions>,
++              lens::TabContextualizationController::CaptureScreenshotCallback
++                  callback) { pending_screenshot_cb = std::move(callback); });
++  base::test::TestFuture<const std::optional<std::string>&> revoked_preview;
++  handler().GetTabPreview(live_tab->GetHandle().raw_value(),
++                          revoked_preview.GetCallback());
++  ASSERT_TRUE(pending_screenshot_cb);
++  EXPECT_FALSE(revoked_preview.IsReady());
++  handler().set_tab_sharing_eligible(false);
++  SkBitmap bitmap;
++  bitmap.allocN32Pixels(1, 1);
++  bitmap.eraseColor(SK_ColorGREEN);
++  std::move(pending_screenshot_cb).Run(bitmap);
++  EXPECT_FALSE(revoked_preview.Get().has_value());
++}
++
++TEST_F(ContextualSearchboxHandlerTestTabsTest,
++       DeleteContext_CancelsPendingTabContextFetch) {
++  profile()->GetPrefs()->SetInteger(
++      contextual_search::kSearchContentSharingSettings,
++      static_cast<int>(
++          contextual_search::SearchContentSharingSettingsValue::kEnabled));
++
++  tabs::TabInterface* tab1 = AddTab(GURL("https://one.example.com"));
++  tabs::TabInterface* tab2 = AddTab(GURL("https://two.example.com"));
++  tab1->GetTabFeatures()->SetTabContextualizationControllerForTesting(nullptr);
++  tab1->GetTabFeatures()->SetTabContextualizationControllerForTesting(
++      tabs::TabFeatures::GetUserDataFactoryForTesting()
++          .CreateInstance<lens::TabContextualizationController>(*tab1, tab1));
++  tab2->GetTabFeatures()->SetTabContextualizationControllerForTesting(nullptr);
++  tab2->GetTabFeatures()->SetTabContextualizationControllerForTesting(
++      tabs::TabFeatures::GetUserDataFactoryForTesting()
++          .CreateInstance<lens::TabContextualizationController>(*tab2, tab2));
++  auto* controller1 = lens::TabContextualizationController::From(tab1);
++  auto* controller2 = lens::TabContextualizationController::From(tab2);
++  ASSERT_NE(controller1, nullptr);
++  ASSERT_NE(controller2, nullptr);
++
++  // Leave uncommitted primary-frame navigations active so real
++  // `GetPageContext(..., token)` calls defer and record `cancellation_id`.
++  auto nav1 = content::NavigationSimulator::CreateBrowserInitiated(
++      GURL("https://one.example.com/loading"), tab1->GetContents());
++  nav1->Start();
++  auto nav2 = content::NavigationSimulator::CreateBrowserInitiated(
++      GURL("https://two.example.com/loading"), tab2->GetContents());
++  nav2->Start();
++
++  base::test::TestFuture<base::expected<
++      base::UnguessableToken, contextual_search::ContextUploadErrorType>>
++      add1;
++  handler().AddTabContext(tab1->GetHandle().raw_value(), /*delay_upload=*/false,
++                          searchbox::mojom::TabAttachmentSource::kContextMenu,
++                          add1.GetCallback());
++  ASSERT_TRUE(add1.Get().has_value());
++  const base::UnguessableToken token1 = add1.Get().value();
++
++  base::test::TestFuture<base::expected<
++      base::UnguessableToken, contextual_search::ContextUploadErrorType>>
++      add2;
++  handler().AddTabContext(tab2->GetHandle().raw_value(), /*delay_upload=*/false,
++                          searchbox::mojom::TabAttachmentSource::kContextMenu,
++                          add2.GetCallback());
++  ASSERT_TRUE(add2.Get().has_value());
++  const base::UnguessableToken token2 = add2.Get().value();
++
++  handler().DeleteContext(token1, /*from_automatic_chip=*/false);
++
++  // `ReleaseTabContextFetchResources` already resolved `tab1` via
++  // `GetTabForProfile` and cancelled `token1`, leaving `token2` active on
++  // `controller2`.
++  EXPECT_FALSE(controller1->CancelPageContextRequest(token1));
++  EXPECT_TRUE(controller2->CancelPageContextRequest(token2));
++}
++
++TEST_F(ContextualSearchboxHandlerTestTabsTest,
++       AddTabContext_RejectedTabDoesNotClearDeselectedTabOrMintToken) {
++  base::test::ScopedFeatureList deselection_features;
++  deselection_features.InitAndEnableFeatureWithParameters(
++      omnibox::kContextManagementInComposebox,
++      {{"enable_tab_deselection", "true"}});
++  ASSERT_TRUE(omnibox::IsTabDeselectionInComposeboxEnabled());
++  profile()->GetPrefs()->SetInteger(
++      contextual_search::kSearchContentSharingSettings,
++      static_cast<int>(
++          contextual_search::SearchContentSharingSettingsValue::kEnabled));
++
++  Profile* incognito_profile =
++      profile()->GetPrimaryOTRProfile(/*create_if_needed=*/true);
++  tabs::TabInterface* incognito_tab =
++      AddTab(GURL("https://incognito.example.com"), incognito_profile);
++  tabs::TabInterface* other_profile_tab =
++      AddTab(GURL("https://other.example.com"), GetOrCreateOtherProfile());
++  tabs::TabInterface* controllerless_tab =
++      AddTab(GURL("https://controllerless.example.com"));
++  controllerless_tab->GetTabFeatures()
++      ->SetTabContextualizationControllerForTesting(nullptr);
++  tabs::TabInterface* valid_tab = AddTab(GURL("https://valid.example.com"));
++
++  const std::vector<int32_t> rejected_ids = {
++      incognito_tab->GetHandle().raw_value(),
++      other_profile_tab->GetHandle().raw_value(),
++      controllerless_tab->GetHandle().raw_value(),
++      int32_t{999999},
++  };
++  for (int32_t id : rejected_ids) {
++    contextual_session_handle_->AddDeselectedTab(
++        SessionID::FromSerializedValue(id), GURL("https://seeded.example.com"),
++        "Seeded");
++  }
++  const SessionID valid_deselected_id =
++      SessionID::FromSerializedValue(valid_tab->GetHandle().raw_value());
++  contextual_session_handle_->AddDeselectedTab(
++      valid_deselected_id, GURL("https://valid.example.com"), "Valid");
++  ASSERT_EQ(contextual_session_handle_->deselected_tabs_urls().size(), 5u);
++
++  for (bool delay_upload : {false, true}) {
++    for (int32_t id : rejected_ids) {
++      base::test::TestFuture<base::expected<
++          base::UnguessableToken, contextual_search::ContextUploadErrorType>>
++          rejected_future;
++      handler().AddTabContext(
++          id, delay_upload, searchbox::mojom::TabAttachmentSource::kContextMenu,
++          rejected_future.GetCallback());
++      ASSERT_FALSE(rejected_future.Get().has_value());
++      EXPECT_EQ(
++          rejected_future.Get().error(),
++          contextual_search::ContextUploadErrorType::kBrowserProcessingError);
++    }
++  }
++  for (int32_t id : rejected_ids) {
++    EXPECT_TRUE(contextual_session_handle_->deselected_tabs_urls().contains(
++        SessionID::FromSerializedValue(id)));
++  }
++  EXPECT_EQ(contextual_session_handle_->deselected_tabs_urls().size(), 5u);
++  EXPECT_TRUE(handler().GetUploadedContextTokens().empty());
++
++  // Positive control: a valid same-profile tab clears its deselected entry.
++  EXPECT_CALL(*static_cast<MockTabContextualizationController*>(
++                  lens::TabContextualizationController::From(valid_tab)),
++              GetPageContext(testing::_))
++      .Times(1);
++  base::test::TestFuture<base::expected<
++      base::UnguessableToken, contextual_search::ContextUploadErrorType>>
++      valid_future;
++  handler().AddTabContext(valid_tab->GetHandle().raw_value(),
++                          /*delay_upload=*/false,
++                          searchbox::mojom::TabAttachmentSource::kContextMenu,
++                          valid_future.GetCallback());
++  ASSERT_TRUE(valid_future.Get().has_value());
++  EXPECT_FALSE(contextual_session_handle_->deselected_tabs_urls().contains(
++      valid_deselected_id));
++  EXPECT_EQ(contextual_session_handle_->deselected_tabs_urls().size(), 4u);
++}
++
++TEST_F(ContextualSearchboxHandlerTestTabsTest,
++       TabEndpoints_NullProfileHandlerFailsClosed) {
++  tabs::TabInterface* live_tab = AddTab(GURL("https://same.example.com"));
++  const int32_t tab_id = live_tab->GetHandle().raw_value();
++  auto* controller = static_cast<MockTabContextualizationController*>(
++      lens::TabContextualizationController::From(live_tab));
++  EXPECT_CALL(*controller, CaptureScreenshot(testing::_, testing::_)).Times(0);
++  EXPECT_CALL(*controller, GetPageContext(testing::_)).Times(0);
++
++  testing::NiceMock<MockSearchboxPage> null_profile_page;
++  FakeContextualSearchboxHandler null_profile_handler(
++      mojo::PendingReceiver<searchbox::mojom::PageHandler>(),
++      null_profile_page.BindAndGetRemote(), /*profile=*/nullptr, web_contents(),
++      std::make_unique<TestOmniboxClient>(), base::BindLambdaForTesting([&]() {
++        return contextual_session_handle_.get();
++      }));
++
++  base::test::TestFuture<const std::optional<std::string>&> preview_future;
++  null_profile_handler.GetTabPreview(tab_id, preview_future.GetCallback());
++  EXPECT_FALSE(preview_future.Get().has_value());
++
++  base::test::TestFuture<const std::optional<GURL>&> favicon_future;
++  null_profile_handler.WaitForTabFaviconLoad(tab_id,
++                                             favicon_future.GetCallback());
++  EXPECT_FALSE(favicon_future.Get().has_value());
++
++  for (bool delay_upload : {false, true}) {
++    base::test::TestFuture<base::expected<
++        base::UnguessableToken, contextual_search::ContextUploadErrorType>>
++        add_future;
++    null_profile_handler.AddTabContext(
++        tab_id, delay_upload,
++        searchbox::mojom::TabAttachmentSource::kContextMenu,
++        add_future.GetCallback());
++    ASSERT_FALSE(add_future.Get().has_value());
++    EXPECT_EQ(
++        add_future.Get().error(),
++        contextual_search::ContextUploadErrorType::kBrowserProcessingError);
++  }
++  EXPECT_TRUE(contextual_session_handle_->GetUploadedContextTokens().empty());
++
++  const base::UnguessableToken pre_minted =
++      contextual_session_handle_->CreateContextToken();
++  base::test::TestFuture<base::expected<
++      base::UnguessableToken, contextual_search::ContextUploadErrorType>>
++      continue_future;
++  null_profile_handler.ContinueAddTabContext(tab_id, /*delay_upload=*/false,
++                                             pre_minted,
++                                             continue_future.GetCallback());
++  ASSERT_FALSE(continue_future.Get().has_value());
++  EXPECT_EQ(continue_future.Get().error(),
++            contextual_search::ContextUploadErrorType::kBrowserProcessingError);
++  EXPECT_TRUE(contextual_session_handle_->GetUploadedContextTokens().empty());
++}
++
++TEST_F(ContextualSearchboxHandlerTestTabsTest,
++       GetRecentTabs_IgnoresCrossProfileLoadingTabStop) {
++  tabs::TabInterface* other_loading_tab =
++      AddTab(GURL("https://other.example.com"), GetOrCreateOtherProfile());
++  tabs::TabInterface* active_same_tab =
++      AddTab(GURL("https://active.example.com"));
++  auto navigation = content::NavigationSimulator::CreateBrowserInitiated(
++      GURL("https://other.example.com/search"),
++      other_loading_tab->GetContents());
++  navigation->Start();
++
++  // Force `tab_list_` to expose the loading cross-profile handle so
++  // `UpdateTabLoadStopObservers` exercises its `GetTabForProfile` filter.
++  const std::vector<tabs::TabInterface*> forced_tabs = {other_loading_tab,
++                                                        active_same_tab};
++  ON_CALL(*tab_list(), GetAllTabs())
++      .WillByDefault(testing::Return(forced_tabs));
++  ON_CALL(*tab_list(), GetTabCount()).WillByDefault(testing::Return(2));
++
++  base::test::TestFuture<std::vector<searchbox::mojom::TabInfoPtr>> future;
++  handler().GetRecentTabs(future.GetCallback());
++  auto tabs = future.Take();
++  ASSERT_EQ(tabs.size(), 2u);
++  ASSERT_EQ(tabs[1]->tab_id, other_loading_tab->GetHandle().raw_value());
++  ASSERT_TRUE(tabs[1]->is_loading);
++
++  EXPECT_CALL(mock_searchbox_page_, OnTabStripChanged).Times(0);
++  navigation->Commit();
++  mock_searchbox_page_.FlushForTesting();
++}
++
+ TEST_F(ContextualSearchboxHandlerTest,
+        IncompatibleToolDisablesSmartTabSharing) {
+   base::test::ScopedFeatureList local_feature_list;

@@ -31,10 +31,14 @@ final class SelfTestOwnerDataWatchTests: XCTestCase {
         init(_ process: Watch.OwnerProcess?) { self.process = process }
     }
 
-    private static let darni = Watch.OwnerProcess(pid: 99266, started: 1_796_343_329_000_000)
+    private static let darni = Watch.OwnerProcess(pid: 99266, started: 1_796_343_329_000_000, executable: personsExecutable)
+    static let personsExecutable = "/Applications/ReArc.app/Contents/MacOS/ReArc"
 
-    private func watch(_ folder: URL, owner: Owner = Owner(nil)) -> Watch {
-        Watch(folder: folder, owner: { _ in owner.process })
+    /// No process is read here: a process gone, and pauses not waited.
+    static let nothingRead = SelfTestOwnerDataWatch.ProcessReads(started: { _ in nil }, executable: { _ in nil }, cdhash: { _ in nil }, pause: { _ in })
+
+    private func watch(_ folder: URL, owner: Owner = Owner(nil), reads: Watch.ProcessReads = SelfTestOwnerDataWatchTests.nothingRead) -> Watch {
+        Watch(folder: folder, owner: { _ in owner.process }, reads: reads)
     }
 
     private func rewrite(_ name: String, in folder: URL, _ text: String) throws {
@@ -167,8 +171,8 @@ final class SelfTestOwnerDataWatchTests: XCTestCase {
             XCTAssertTrue(problem.contains("\"sync-state.json\" has other contents") && problem.contains(said), problem)
             XCTAssertEqual(watch.reported, [])
         }
-        XCTAssertTrue(Watch.ranThroughout(Self.darni, Self.darni))
-        XCTAssertFalse(Watch.ranThroughout(nil, nil))
+        XCTAssertTrue(Watch.ranThroughout(Self.darni, Self.darni, reads: Self.nothingRead))
+        XCTAssertFalse(Watch.ranThroughout(nil, nil, reads: Self.nothingRead))
     }
 
     /// Beside a running Darni, another file's change still fails, and the two files are still only said.
@@ -280,7 +284,8 @@ final class SelfTestOwnerDataWatchTests: XCTestCase {
         let lock = folder.appendingPathComponent("Chromium/SingletonLock")
         XCTAssertNil(Watch.ownerProcess(of: folder), "no lock: no Darni holds the profile")
         try FileManager.default.createSymbolicLink(atPath: lock.path, withDestinationPath: "MacBook-Pro.local-99266")
-        XCTAssertEqual(Watch.ownerProcess(of: folder, own: 1, started: { $0 == 99266 ? 42 : nil }), Watch.OwnerProcess(pid: 99266, started: 42))
+        XCTAssertEqual(Watch.ownerProcess(of: folder, own: 1, started: { $0 == 99266 ? 42 : nil }, executable: { _ in nil }, cdhash: { _ in nil }),
+                       Watch.OwnerProcess(pid: 99266, started: 42))
         XCTAssertNil(Watch.ownerProcess(of: folder, own: 1, started: { _ in nil }), "a lock left by a process that is gone")
         XCTAssertNil(Watch.ownerProcess(of: folder, own: 99266, started: { _ in 42 }), "never this process itself")
         // A real process: this one's parent runs through the whole test, and has one start time.
@@ -321,5 +326,276 @@ final class SelfTestOwnerDataWatchTests: XCTestCase {
         XCTAssertTrue(Watch.rootSummary(root: own, place: .throwaway(.selfTest)).contains("made for the self-test"))
         // This test process's own root is one a self-test could run on.
         XCTAssertNil(Watch.rootProblem())
+    }
+
+    /// The folder watched is the person's, named outright: `~/Library/Application Support/ReArc`.
+    /// In a verify copy "this copy's default folder" is the copy's own, and a watch on that would
+    /// leave the person's unwatched without a word (security/PRE-verify-bundle-identifier.md, 8).
+    func testTheFolderWatchedIsThePersonsInEveryCopy() throws {
+        XCTAssertEqual(Watch.personsFolder, ShellDataLocation.personRoot)
+        XCTAssertEqual(Watch.personsFolder.lastPathComponent, "ReArc")
+        let support = URL(fileURLWithPath: "/Users/someone/Library/Application Support", isDirectory: true)
+        let verifyDefault = ShellDataLocation.defaultRoot(bundleIdentifier: BundleIdentity.verifyIdentifier, applicationSupport: support)
+        XCTAssertEqual(verifyDefault.lastPathComponent, "com.rearc.browser.verify", "a verify copy's default folder is another one")
+        XCTAssertNotEqual(verifyDefault, ShellDataLocation.defaultRoot(bundleIdentifier: BundleIdentity.productIdentifier, applicationSupport: support))
+        // Where the default folder is not the person's, the watch still looks at the person's: a watch
+        // made as the self-test makes it (no folder named), with the copy's default folder beside it.
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("darni-owner-watch-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let persons = home.appendingPathComponent("ReArc", isDirectory: true)
+        let copys = ShellDataLocation.defaultRoot(bundleIdentifier: BundleIdentity.verifyIdentifier, applicationSupport: home)
+        for folder in [persons, copys] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        try Data("{}".utf8).write(to: persons.appendingPathComponent("sidebar.json"))
+        let watch = Watch(folder: persons, owner: { _ in nil }, personsApp: { _ in (nil, nil) })
+        XCTAssertEqual(watch.folder, persons)
+        try Data("a line".utf8).write(to: copys.appendingPathComponent("debugger.log"))
+        XCTAssertNil(watch.finish(), "a write to the copy's own default folder is not a write to the person's")
+        let judged = Watch(folder: persons, owner: { _ in nil }, personsApp: { _ in (nil, nil) })
+        try Data("a line".utf8).write(to: persons.appendingPathComponent("debugger.log"))
+        XCTAssertNotNil(judged.finish(), "and the person's folder is still judged")
+        // A verify copy on its own default folder is not on the person's; a self-test still never runs there.
+        let person = support.appendingPathComponent("ReArc", isDirectory: true)
+        XCTAssertTrue(Watch.rootSummary(root: verifyDefault, place: .verifyCopy).contains("a verify copy's own default folder"))
+        XCTAssertNil(Watch.rootProblem(root: verifyDefault, place: .verifyCopy, personRoot: person))
+        XCTAssertNotNil(Watch.rootProblem(root: person, place: .verifyCopy, personRoot: person))
+        // Neither default names the copy's own default folder.
+        let source = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Sources/ReArc/Engine/SelfTestOwnerDataWatch.swift"), encoding: .utf8)
+        XCTAssertFalse(source.contains("= ShellDataLocation.defaultRoot"), "the watch must name ShellDataLocation.personRoot")
+        XCTAssertTrue(source.contains("init(folder: URL = SelfTestOwnerDataWatch.personsFolder"))
+        XCTAssertTrue(source.contains("personRoot: URL = SelfTestOwnerDataWatch.personsFolder"))
+    }
+
+    // MARK: The same process at both looks (the 2819 nightly's false alarm 1)
+
+    /// Chromium's code-sign clone gives the program of a running Darni a second name, a hard
+    /// link; the system names whichever was looked up last (docs/releases/2819/rc/GATE-FIX-BRIEF.md).
+    static let clone = "/private/var/folders/77/gm57ynl17sjf45q91d238kk40000gn/X/com.rearc.browser.code_sign_clone/"
+        + "code_sign_clone.dSYpdM/ReArc.app.bundle/Contents/MacOS/ReArc"
+    static let cdhash = "12021a672434141206c0a393082460c0767d25c4"
+    static let otherCDHash = "9f0c1b2a3d4e5f60718293a4b5c6d7e8f9001122"
+    private static let signed = Watch.OwnerProcess(pid: 99266, started: darni.started, executable: personsExecutable, cdhash: cdhash)
+
+    /// The process as read again: `paths` in order, then the last of them again.
+    private final class Again {
+        var paths: [String?]
+        var running: String?
+        var started: Int64?
+        var pauses: [TimeInterval] = []
+        var asked: [pid_t] = []
+        init(paths: [String?] = [], running: String? = nil, started: Int64?) {
+            self.paths = paths
+            self.running = running
+            self.started = started
+        }
+
+        var reads: Watch.ProcessReads {
+            Watch.ProcessReads(started: { self.asked.append($0); return self.started },
+                               executable: { self.asked.append($0); return self.paths.count > 1 ? self.paths.removeFirst() : self.paths.first ?? nil },
+                               cdhash: { self.asked.append($0); return self.running },
+                               pause: { self.pauses.append($0) })
+        }
+    }
+
+    private struct SharedCase: Decodable {
+        struct Look: Decodable {
+            var pid: Int32
+            var started: Int64?
+            var executable: String?
+            var cdhash: String?
+
+            /// Swift has no look without a start time: `ownerProcess` gives none for it.
+            var process: Watch.OwnerProcess? {
+                started.map { Watch.OwnerProcess(pid: pid, started: $0, executable: executable, cdhash: cdhash) }
+            }
+        }
+
+        var what: String
+        var before: Look?
+        var after: Look?
+        var reads: [String?]
+        var running: String?
+        var startedNow: Int64??
+        var same: Bool
+        var pauses: Int
+
+        enum CodingKeys: String, CodingKey { case what, before, after, reads, running, startedNow, same, pauses }
+
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            what = try values.decode(String.self, forKey: .what)
+            before = try values.decodeIfPresent(Look.self, forKey: .before)
+            after = try values.decodeIfPresent(Look.self, forKey: .after)
+            reads = try values.decode([String?].self, forKey: .reads)
+            running = try values.decodeIfPresent(String.self, forKey: .running)
+            // Absent: the first look's start time; null: the process is gone.
+            startedNow = values.contains(.startedNow) ? .some(try values.decodeIfPresent(Int64.self, forKey: .startedNow)) : nil
+            same = try values.decode(Bool.self, forKey: .same)
+            pauses = try values.decode(Int.self, forKey: .pauses)
+        }
+    }
+
+    private static let sharedCases = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("scripts/release/tests/fixtures/ran-throughout.json")
+
+    /// The cases the script's suite reads too (consistency REVIEW-f338f3b81-e0517acaa could 3):
+    /// the two rules give the same verdict, after the same number of pauses.
+    func testTheSharedSameProcessCases() throws {
+        struct File: Decodable { var cases: [SharedCase] }
+        let cases = try JSONDecoder().decode(File.self, from: Data(contentsOf: Self.sharedCases)).cases
+        XCTAssertGreaterThan(cases.count, 20)
+        XCTAssertEqual(Set(cases.map(\.same)), [true, false])
+        for shared in cases {
+            let again = Again(paths: shared.reads, running: shared.running, started: shared.startedNow ?? shared.before?.started)
+            let same = Watch.ranThroughout(shared.before?.process, shared.after?.process, reads: again.reads)
+            XCTAssertEqual(same, shared.same, shared.what)
+            XCTAssertEqual(again.pauses, Array(repeating: 0.05, count: shared.pauses), shared.what)
+            if let pid = shared.before?.pid { XCTAssertTrue(again.asked.allSatisfy { $0 == pid }, shared.what) }
+        }
+    }
+
+    func testTheScriptReadsAgainAsOftenAndAsLongApart() throws {
+        let module = Self.sharedCases.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("running_program.py")
+        let text = try String(contentsOf: module, encoding: .utf8)
+        XCTAssertTrue(text.contains("\nRE_READS = \(Watch.reReads)\n"), "running_program.py RE_READS")
+        XCTAssertTrue(text.contains("\nRE_READ_PAUSE = \(Watch.reReadPause)\n"), "running_program.py RE_READ_PAUSE")
+    }
+
+    /// The person's Darni ran from its clone between the two looks: the same process.
+    func testThePersonsDarniOnItsCloneRanThroughout() throws {
+        for (after, again) in [
+            // Read again: the first look's path once more.
+            (Watch.OwnerProcess(pid: 99266, started: Self.darni.started, executable: Self.clone, cdhash: Self.cdhash),
+             Again(paths: [Self.clone, Self.personsExecutable], running: Self.otherCDHash, started: Self.darni.started)),
+            // Still the clone: the same CDHash.
+            (Watch.OwnerProcess(pid: 99266, started: Self.darni.started, executable: Self.clone, cdhash: Self.cdhash),
+             Again(paths: [Self.clone], running: Self.cdhash, started: Self.darni.started)),
+        ] {
+            let folder = try folder()
+            let owner = Owner(Self.signed)
+            let watch = watch(folder, owner: owner, reads: again.reads)
+            owner.process = after
+            try rewrite("sync-state.json", in: folder, "{\"enabled\":true}")
+            XCTAssertNil(watch.finish())
+            XCTAssertEqual(watch.reported.count, 1)
+            XCTAssertTrue(watch.reported.first?.contains("the person's Darni (pid 99266) ran from before the run to after it") == true, "\(watch.reported)")
+            XCTAssertTrue(watch.summary.contains("ran from before the run to after it"), watch.summary)
+            XCTAssertFalse(again.pauses.isEmpty, "read again")
+            XCTAssertTrue(again.asked.allSatisfy { $0 == 99266 })
+        }
+    }
+
+    /// A real start again, another program in the same process, or another pid still fails.
+    func testAStartAgainOrAnotherProgramStillFails() throws {
+        let cases: [(Watch.OwnerProcess, Again, String)] = [
+            (Watch.OwnerProcess(pid: 99266, started: Self.darni.started + 60_000_000, executable: Self.personsExecutable, cdhash: Self.cdhash),
+             Again(paths: [Self.personsExecutable], running: Self.cdhash, started: Self.darni.started + 60_000_000),
+             "the person's Darni was started again during the run (pid 99266, then 99266)"),
+            (Watch.OwnerProcess(pid: 4711, started: Self.darni.started, executable: Self.personsExecutable, cdhash: Self.cdhash),
+             Again(paths: [Self.personsExecutable], running: Self.cdhash, started: Self.darni.started),
+             "the person's Darni was started again during the run (pid 99266, then 4711)"),
+            (Watch.OwnerProcess(pid: 99266, started: Self.darni.started, executable: Self.personsExecutable, cdhash: Self.otherCDHash),
+             Again(paths: [Self.personsExecutable], running: Self.otherCDHash, started: Self.darni.started),
+             "the person's Darni (pid 99266, the same start time) runs another program than at the first look, or one that could not be "
+                + "checked (CDHash 12021a67…, then 9f0c1b2a…)"),
+            (Watch.OwnerProcess(pid: 99266, started: Self.darni.started, executable: Self.clone, cdhash: Self.cdhash),
+             Again(paths: [Self.clone], running: Self.otherCDHash, started: Self.darni.started),
+             "the person's Darni (pid 99266, the same start time) runs another program than at the first look"),
+        ]
+        for (after, again, said) in cases {
+            let folder = try folder()
+            let owner = Owner(Self.signed)
+            let watch = watch(folder, owner: owner, reads: again.reads)
+            owner.process = after
+            try rewrite("sync-state.json", in: folder, "{\"enabled\":true}")
+            let problem = try XCTUnwrap(watch.finish(), said)
+            XCTAssertTrue(problem.contains("\"sync-state.json\" has other contents") && problem.contains(said), problem)
+            XCTAssertEqual(watch.reported, [])
+        }
+    }
+
+    /// `==` is the record less its CDHash; whether two looks are one process is `ranThroughout`'s.
+    func testTheRecordsEqualityIsNotTheRule() {
+        let onClone = Watch.OwnerProcess(pid: 99266, started: Self.darni.started, executable: Self.clone, cdhash: Self.cdhash)
+        XCTAssertNotEqual(Self.signed, onClone)
+        XCTAssertTrue(Watch.ranThroughout(Self.signed, onClone, reads: Again(paths: [Self.clone], running: Self.cdhash, started: Self.darni.started).reads))
+        let otherCode = Watch.OwnerProcess(pid: 99266, started: Self.darni.started, executable: Self.personsExecutable, cdhash: Self.otherCDHash)
+        XCTAssertEqual(Self.signed, otherCode)
+        XCTAssertFalse(Watch.ranThroughout(Self.signed, otherCode, reads: Self.nothingRead))
+        XCTAssertEqual(Watch.ownerLine(Self.signed, onClone, same: true), "the person's Darni (pid 99266) ran from before the run to after it")
+        XCTAssertTrue(Watch.ownerLine(Self.signed, otherCode).contains("runs another program than at the first look"), "a look compared by its record")
+    }
+
+    func testTheOwnerLookKeepsTheCDHash() throws {
+        let folder = try folder()
+        try FileManager.default.createSymbolicLink(atPath: folder.appendingPathComponent("Chromium/SingletonLock").path,
+                                                   withDestinationPath: "MacBook-Pro.local-99266")
+        let found = try XCTUnwrap(Watch.ownerProcess(of: folder, own: 1, started: { _ in 42 }, executable: { _ in Self.clone }, cdhash: { _ in Self.cdhash }))
+        XCTAssertEqual(found.cdhash, Self.cdhash)
+        XCTAssertEqual(found.executable, Self.clone)
+    }
+
+    // MARK: What the system says of a process and a file
+
+    /// The kernel's CDHash of a process, through `csops` (what the script reads): the test's
+    /// check that the Security framework's answer is that number.
+    private static func kernelCDHash(of pid: pid_t) -> String? {
+        typealias Csops = @convention(c) (pid_t, UInt32, UnsafeMutableRawPointer?, Int) -> Int32
+        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "csops") else { return nil }
+        let csops = unsafeBitCast(symbol, to: Csops.self)
+        var bytes = [UInt8](repeating: 0, count: 20)
+        guard csops(pid, 5, &bytes, bytes.count) == 0 else { return nil }
+        return bytes.map { String(format: "%02x", $0) }.joined()
+    }
+
+    func testTheRunningCDHashOfAProcessThisTestStarts() throws {
+        let child = Process()
+        child.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        child.arguments = ["30"]
+        try child.run()
+        defer { child.terminate(); child.waitUntilExit() }
+        let running = try XCTUnwrap(Watch.runningCDHash(of: child.processIdentifier))
+        XCTAssertNotNil(running.range(of: "^[0-9a-f]{40}$", options: .regularExpression), running)
+        XCTAssertEqual(running, Self.kernelCDHash(of: child.processIdentifier), "the CDHash the kernel holds for it")
+        let onDisk = Watch.cdhashesOnDisk(of: "/bin/sleep")
+        XCTAssertTrue(onDisk.contains(running), "the running code is the file's: \(onDisk)")
+        XCTAssertNil(Watch.runningCDHash(of: 0x3FFF_FFF0), "no such process")
+        let folder = try folder()
+        XCTAssertEqual(Watch.cdhashesOnDisk(of: folder.appendingPathComponent("sidebar.json").path), [], "no signature")
+        XCTAssertEqual(Watch.cdhashesOnDisk(of: folder.appendingPathComponent("none").path), [])
+    }
+
+    func testAFileIsKnownByItsDeviceAndNumber() throws {
+        let folder = try folder()
+        let file = folder.appendingPathComponent("sidebar.json").path
+        let link = folder.appendingPathComponent("hard-link").path
+        try FileManager.default.linkItem(atPath: file, toPath: link)
+        let soft = folder.appendingPathComponent("soft-link").path
+        try FileManager.default.createSymbolicLink(atPath: soft, withDestinationPath: file)
+        let identity = try XCTUnwrap(Watch.fileIdentity(of: file))
+        XCTAssertEqual(Watch.fileIdentity(of: link), identity, "another name of the same file")
+        XCTAssertNotEqual(Watch.fileIdentity(of: folder.appendingPathComponent("debugger.log").path), identity)
+        XCTAssertNil(Watch.fileIdentity(of: soft), "a link is not followed")
+        XCTAssertNil(Watch.fileIdentity(of: folder.appendingPathComponent("Favicons").path), "no plain file")
+        XCTAssertNil(Watch.fileIdentity(of: folder.appendingPathComponent("none").path))
+    }
+
+    func testTheMainProgramIsTheOneTheBundleNames() throws {
+        let folder = try folder()
+        func app(_ executable: Any?) throws -> String {
+            let bundle = folder.appendingPathComponent("\(UUID().uuidString).app/Contents", isDirectory: true)
+            try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
+            var plist: [String: Any] = ["CFBundleIdentifier": "com.example.test"]
+            plist["CFBundleExecutable"] = executable
+            try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0).write(to: bundle.appendingPathComponent("Info.plist"))
+            return bundle.deletingLastPathComponent().path
+        }
+        let named = try app("Darni")
+        XCTAssertEqual(Watch.mainExecutable(ofAppAt: named), named + "/Contents/MacOS/Darni")
+        for wrong: Any? in [nil, "", "..", ".", "a/b", 7] {
+            XCTAssertNil(Watch.mainExecutable(ofAppAt: try app(wrong)), String(describing: wrong))
+        }
+        XCTAssertNil(Watch.mainExecutable(ofAppAt: folder.appendingPathComponent("None.app").path))
     }
 }

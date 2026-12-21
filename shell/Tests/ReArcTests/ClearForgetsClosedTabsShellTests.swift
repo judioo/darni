@@ -43,7 +43,7 @@ final class ClearForgetsClosedTabsShellTests: XCTestCase {
         model.clearPreferences = ClearBrowsingDataPreferences(defaults: UserDefaults(suiteName: suite)!)
         // The reader's Always use Reader sites, which a clear may take, in the same scratch domain.
         model.reader = ReaderCenter(defaults: UserDefaults(suiteName: suite)!)
-        addTeardownBlock { UserDefaults().removePersistentDomain(forName: suite) }
+        addTeardownBlock { ScratchDefaults.remove(named: suite) }
         model.tabUnloadDefaults = UserDefaults(suiteName: "darni-cl01-\(UUID().uuidString)")!
         model.externalLinkDefaults = UserDefaults(suiteName: "darni-cl01-links-\(UUID().uuidString)")!
         model.shortcutOverrides = ShortcutOverrides()
@@ -242,7 +242,7 @@ final class ClearForgetsClosedTabsShellTests: XCTestCase {
     func testTheTickIsOnByDefaultAndKeptForEachProfile() throws {
         let suite = "darni-cl01-tick-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { ScratchDefaults.remove(named: suite, from: defaults) }
         let personal = UUID(), work = UUID()
         let preferences = ClearBrowsingDataPreferences(defaults: defaults)
         XCTAssertTrue(preferences.clearsArchive(for: personal))
@@ -447,7 +447,7 @@ final class ClearForgetsClosedTabsShellTests: XCTestCase {
     func testTheTickIsOnByDefaultAndKeptForEachProfileAcrossLaunches() throws {
         let suite = "darni-reader-clear-tick-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { ScratchDefaults.remove(named: suite, from: defaults) }
         let personal = UUID(), work = UUID()
         let preferences = ClearBrowsingDataPreferences(defaults: defaults)
         XCTAssertTrue(preferences.clearsReaderSites(for: personal))
@@ -523,7 +523,7 @@ final class ClearForgetsClosedTabsShellTests: XCTestCase {
     func testTheStoredListsAreReadAndWrittenAsEarlierBuildsKeptThem() throws {
         let suite = "darni-cl01-kept-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { ScratchDefaults.remove(named: suite, from: defaults) }
         let a = UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
         let b = UUID(uuidString: "BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB")!
         let c = UUID(uuidString: "55555555-5555-5555-5555-555555555555")!

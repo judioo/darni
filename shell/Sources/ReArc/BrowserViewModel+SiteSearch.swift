@@ -150,8 +150,8 @@ extension BrowserViewModel {
         if let page = engine.clipboardPage {
             let text = commandBarText.trimmingCharacters(in: .whitespacesAndNewlines)
             if !text.isEmpty {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(text, forType: .string)
+                linkPasteboard.clearContents()
+                linkPasteboard.setString(text, forType: .string)
             }
             routeCommandBar(to: page, route)
             if !text.isEmpty { showToast("Copied: press ⌘V in \(engine.name)", systemImage: "doc.on.clipboard", keycaps: ["⌘V"]) }

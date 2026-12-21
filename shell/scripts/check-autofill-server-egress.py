@@ -184,9 +184,10 @@ def dns_probe_signs(constants, events):
     return sorted(signs)
 
 
-def analyse(path, expect, scratch=None, out=print):
-    """Read one launch's net log, print a summary without this Mac's paths, and return
-    (the verdict's failures, the method's failures)."""
+def launch_facts(path, scratch=None):
+    """What one launch's net log shows, whatever the check looks for: its URL requests, name
+    lookups, socket addresses, signs of the DNS probe and command line. Shared with
+    check-search-preconnect-egress.py."""
     constants, events, cut_short = read_events(path)
     type_names = {number: name for name, number in constants.get("logEventTypes", {}).items()}
     error_names = {number: name for name, number in constants.get("netError", {}).items()}
@@ -194,8 +195,6 @@ def analyse(path, expect, scratch=None, out=print):
     def error_name(number):
         return "no result yet" if number is None else "OK" if number == 0 else "%s (%d)" % (error_names.get(number, "?"), number)
 
-    requests = url_requests(constants, events)
-    probe_signs = dns_probe_signs(constants, events)
     lookups, open_lookup, connects, connecting = [], {}, {}, {}
     for event in events:
         params = event.get("params") or {}
@@ -222,35 +221,40 @@ def analyse(path, expect, scratch=None, out=print):
 
     command_line = clean(str(constants.get("clientInfo", {}).get("command_line", "")))
     off = re.search(r"--disable-features=(\S*)", command_line)
-    off_names = off.group(1).split(",") if off else []
-    rules_kept = RESOLVER_RULES in command_line
-
-    autofill = autofill_server_requests(constants, events)
-    resolved = [entry for entry in lookups if entry["answered"] and "127.0.0.1" not in entry["host"]]
     outside = {address: entry for address, entry in connects.items() if not netlog.is_loopback(address)}
-    # The resolver's IPv6 probe is expected here, failed (no route). One that did not fail counts.
-    outside_connected = {address: entry for address, entry in outside.items() if entry["error"] in (None, 0)}
-    page_loads = [entry for entry in requests if entry["url"].startswith("http://127.0.0.1:") and entry["url"].endswith("/form")]
+    return {
+        "constants": constants, "events": events, "cut_short": cut_short, "error_names": error_names,
+        "error_name": error_name, "clean": clean, "requests": url_requests(constants, events),
+        "probe_signs": dns_probe_signs(constants, events), "lookups": lookups,
+        "off_names": off.group(1).split(",") if off else [], "rules_kept": RESOLVER_RULES in command_line,
+        "resolved": [entry for entry in lookups if entry["answered"] and "127.0.0.1" not in entry["host"]],
+        "outside": outside,
+        # The resolver's IPv6 probe is expected here, failed (no route). One that did not fail counts.
+        "outside_connected": {address: entry for address, entry in outside.items() if entry["error"] in (None, 0)},
+    }
 
+
+def print_facts(facts, expect, feature, out, shown_url=lambda url: url):
+    """The summary of one launch, without this Mac's paths. `shown_url` cuts what an address must
+    not show in a release's record."""
+    constants, requests, lookups, outside = facts["constants"], facts["requests"], facts["lookups"], facts["outside"]
     out("--- %s ---" % expect)
     out("engine: %s; net log: %d events%s; %d URL requests, %d name lookups" % (
-        constants.get("clientInfo", {}).get("version", "?"), len(events),
-        " (cut short: the engine was stopped)" if cut_short else "", len(requests), len(lookups)))
+        constants.get("clientInfo", {}).get("version", "?"), len(facts["events"]),
+        " (cut short: the engine was stopped)" if facts["cut_short"] else "", len(requests), len(lookups)))
     out("resolver rules with EXCLUDE 127.0.0.1 on the command line: %s; --disable-features names: %d; %s in the off list: %s" % (
-        rules_kept, len(off_names), FEATURE, FEATURE in off_names))
+        facts["rules_kept"], len(facts["off_names"]), feature, feature in facts["off_names"]))
     out("URL requests (count, annotation, result, address without its query):")
     grouped = {}
     for entry in requests:
-        # The Autofill server's query carries the form signatures in its path: cut there.
-        url = re.sub(r"(/v1/pages/).*", r"\1<signatures>", entry["url"].split("?")[0])
-        key = (str(entry["annotation"]), error_name(entry["error"]), clean(url)[:120])
+        key = (str(entry["annotation"]), facts["error_name"](entry["error"]), facts["clean"](shown_url(entry["url"].split("?")[0]))[:120])
         grouped[key] = grouped.get(key, 0) + 1
     for (annotation, result, url), count in grouped.items():
         out("  x%-3d %-26s %-30s %s" % (count, annotation, result, url))
     out("name lookups (name: result):")
     seen = {}
     for entry in lookups:
-        key = (entry["host"], "ANSWERED" if entry["answered"] else error_name(entry["error"]))
+        key = (entry["host"], "ANSWERED" if entry["answered"] else facts["error_name"](entry["error"]))
         seen[key] = seen.get(key, 0) + 1
     for (host, result), count in seen.items():
         out("  %s: %s%s" % (host, result, " x%d" % count if count > 1 else ""))
@@ -258,26 +262,54 @@ def analyse(path, expect, scratch=None, out=print):
     if not outside:
         out("  none")
     for address, entry in outside.items():
-        out("  %s: %s, %s" % (address, "/".join(sorted(entry["events"])), error_name(entry["error"])))
-    out("signs of Chromium's DNS probe (%s asked on port 53): %s" % (DNS_PROBE_NAME, ", ".join(probe_signs) or "none"))
+        out("  %s: %s, %s" % (address, "/".join(sorted(entry["events"])), facts["error_name"](entry["error"])))
+    out("signs of Chromium's DNS probe (%s asked on port 53): %s" % (DNS_PROBE_NAME, ", ".join(facts["probe_signs"]) or "none"))
 
+
+def method_failures(facts, page="/form", page_name="the form page"):
+    """Why a launch proves nothing, whatever its verdict: the rules were not on its command line,
+    its loopback page never loaded, a name was resolved, a socket connected outside this Mac, or
+    Chromium's DNS probe ran."""
     method = []
-    if not rules_kept:
+    if not facts["rules_kept"]:
         method.append("the engine's command line does not carry %s" % RESOLVER_RULES)
-    if not page_loads:
-        method.append("the net log shows no load of the form page, so it proves nothing")
-    if resolved:
-        method.append("a name was resolved: " + ", ".join(sorted({entry["host"] for entry in resolved})))
-    if outside_connected:
-        method.append("a socket connected outside this Mac: " + ", ".join(sorted(outside_connected)))
-    if probe_signs:
-        method.append("Chromium's DNS probe ran: " + ", ".join(probe_signs))
+    if not [entry for entry in facts["requests"] if entry["url"].startswith("http://127.0.0.1:") and entry["url"].endswith(page)]:
+        method.append("the net log shows no load of %s, so it proves nothing" % page_name)
+    if facts["resolved"]:
+        method.append("a name was resolved: " + ", ".join(sorted({entry["host"] for entry in facts["resolved"]})))
+    if facts["outside_connected"]:
+        method.append("a socket connected outside this Mac: " + ", ".join(sorted(facts["outside_connected"])))
+    if facts["probe_signs"]:
+        method.append("Chromium's DNS probe ran: " + ", ".join(facts["probe_signs"]))
+    return method
+
+
+def print_verdict(expect, verdict, method, passed, out):
+    for failure in method:
+        out("FAIL (method, %s): %s" % (expect, failure))
+    for failure in verdict:
+        out("FAIL (%s): %s" % (expect, failure))
+    if not method and not verdict:
+        out("PASS (%s): %s" % (expect, passed))
+
+
+def analyse(path, expect, scratch=None, out=print):
+    """Read one launch's net log, print a summary without this Mac's paths, and return
+    (the verdict's failures, the method's failures)."""
+    facts = launch_facts(path, scratch)
+    requests, off_names, error_names = facts["requests"], facts["off_names"], facts["error_names"]
+    autofill = autofill_server_requests(facts["constants"], facts["events"])
+    # The Autofill server's query carries the form signatures in its path: cut there.
+    print_facts(facts, expect, FEATURE, out, lambda url: re.sub(r"(/v1/pages/).*", r"\1<signatures>", url))
+    method = method_failures(facts)
     verdict = []
     if expect == "darni":
         if autofill:
             verdict.append("the engine asked the Autofill server %d time(s)" % len(autofill))
         if FEATURE not in off_names:
             verdict.append("%s is not in the launch's off list" % FEATURE)
+        passed = ("no request to the Autofill server in %d URL requests; the form page loaded; "
+                  "every other lookup failed; nothing connected outside this Mac" % len(requests))
     else:
         if FEATURE in off_names:
             method.append("the control launch still turns %s off" % FEATURE)
@@ -285,28 +317,22 @@ def analyse(path, expect, scratch=None, out=print):
             verdict.append("the control made no request to the Autofill server: the check cannot tell on from off")
         elif not all(SERVER_HOST in entry["url"] and error_names.get(entry["error"]) == "ERR_NAME_NOT_RESOLVED" for entry in autofill):
             method.append("a request of the control did not fail at the name lookup")
-    for failure in method:
-        out("FAIL (method, %s): %s" % (expect, failure))
-    for failure in verdict:
-        out("FAIL (%s): %s" % (expect, failure))
-    if not method and not verdict:
-        if expect == "darni":
-            out("PASS (darni): no request to the Autofill server in %d URL requests; the form page loaded; "
-                "every other lookup failed; nothing connected outside this Mac" % len(requests))
-        else:
-            out("PASS (control): without %s in the off list the engine asked the Autofill server %d time(s), "
-                "each failed with ERR_NAME_NOT_RESOLVED" % (FEATURE, len(autofill)))
+        passed = ("without %s in the off list the engine asked the Autofill server %d time(s), "
+                  "each failed with ERR_NAME_NOT_RESOLVED" % (FEATURE, len(autofill)))
+    print_verdict(expect, verdict, method, passed, out)
     return verdict, method
 
 
-def run(name, copy, scratch, port, seconds, source=None, drop_disabled=()):
-    """One launch for `seconds`, then its net log's (verdict failures, method failures)."""
+def run(name, copy, scratch, port, seconds, source=None, drop_disabled=(), check=NAME, page="/form", read=None):
+    """One launch for `seconds`, then its net log's (verdict failures, method failures). `check`,
+    `page` and `read` are another check's name, loopback page and `analyse`
+    (check-search-preconnect-egress.py)."""
     folder = os.path.join(scratch, name)
     shutil.rmtree(folder, ignore_errors=True)
     os.makedirs(os.path.join(folder, "profile"))
     with open(os.path.join(folder, "profile", "Local State"), "w") as state:
         state.write('{"dns_over_https":{"mode":"off"}}')  # Secure DNS off before the first start
-    engine_probe.route_guard(NAME, name)
+    engine_probe.route_guard(check, name)
     log_path, net_log = os.path.join(folder, "engine.log"), os.path.join(folder, "netlog.json")
     print("==> %s: %d s%s" % (name, seconds, ", without %s in the off list" % ", ".join(drop_disabled) if drop_disabled else ""), flush=True)
     with open(log_path, "w") as log:
@@ -315,7 +341,7 @@ def run(name, copy, scratch, port, seconds, source=None, drop_disabled=()):
         process = subprocess.Popen(
             engine_probe.command(copy, os.path.join(folder, "profile"), [
                 "--headless=new", "--no-first-run", "--enable-logging=stderr", RESOLVER_RULES,
-                "--log-net-log=" + net_log, "http://127.0.0.1:%d/form" % port],
+                "--log-net-log=" + net_log, "http://127.0.0.1:%d%s" % (port, page)],
                 source=source, drop_disabled=drop_disabled),
             env=engine_probe.environment(folder), stdout=log, stderr=subprocess.STDOUT)
         try:
@@ -323,10 +349,10 @@ def run(name, copy, scratch, port, seconds, source=None, drop_disabled=()):
             while time.time() < deadline:
                 time.sleep(0.5)
                 if "ignoring launch switch" in open(log_path, errors="replace").read():
-                    print("%s: STOPPED (%s): the engine dropped a launch switch" % (NAME, name), file=sys.stderr)
+                    print("%s: STOPPED (%s): the engine dropped a launch switch" % (check, name), file=sys.stderr)
                     sys.exit(3)
                 if process.poll() is not None:
-                    print("%s: FAIL (%s): the engine ended by itself (%s)" % (NAME, name, log_path), file=sys.stderr)
+                    print("%s: FAIL (%s): the engine ended by itself (%s)" % (check, name, log_path), file=sys.stderr)
                     sys.exit(3)
         finally:
             if process.poll() is None:
@@ -337,25 +363,26 @@ def run(name, copy, scratch, port, seconds, source=None, drop_disabled=()):
                     process.kill()
                     process.wait()
     lines = []
-    result = analyse(net_log, name, scratch, lines.append)
+    result = (read or analyse)(net_log, name, scratch, lines.append)
     with open(os.path.join(folder, "summary.txt"), "w") as summary:
         summary.write("\n".join(lines) + "\n")
     print("\n".join(lines), flush=True)
     return result
 
 
-def gate_status(launch, only=None, older_lists=False):
+def gate_status(launch, only=None, older_lists=False, feature=FEATURE):
     """The exit status from the launches' verdicts. `launch(name, drop_disabled)` makes one launch
     and returns (verdict failures, method failures). With no option it is 0 only when "darni"
     asked the server nothing AND the control asked it: the control runs only after "darni"
     passed, and a control that shows no request is a failure of its own (4), so a check that
-    cannot see the request never passes. A method failure (3) is a failure whichever launch."""
+    cannot see the request never passes. A method failure (3) is a failure whichever launch.
+    `feature` is the one the control leaves on (another check's: check-search-preconnect-egress.py)."""
     status = 0
     if only != "control":
         verdict, method = launch("darni", ())
         status = 3 if method else 1 if verdict else 0
     if only != "darni" and status == 0 and not older_lists:
-        verdict, method = launch("control", [FEATURE])
+        verdict, method = launch("control", [feature])
         status = 3 if method else 4 if verdict else 0
     return status
 

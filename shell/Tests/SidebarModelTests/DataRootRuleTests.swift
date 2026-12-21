@@ -76,6 +76,35 @@ struct DataRootRuleTests {
         #expect(ShellDataLocation.place(arguments: ["ReArc"], environment: [:], honoursOverride: false, testProcess: true) == .person)
     }
 
+    /// A verify copy (com.rearc.browser.verify) is never the person's own run: started with
+    /// nothing said it is on its own default folder, and a mode or a given folder still comes first.
+    @Test func aVerifyCopyIsNeverThePersonsLaunch() {
+        func verify(_ arguments: [String], _ environment: [String: String] = [:], shipped: Bool = false) -> ShellDataLocation.Place {
+            ShellDataLocation.place(arguments: ["/tmp/dist/Darni.app/Contents/MacOS/ReArc"] + arguments, environment: environment,
+                                    honoursOverride: !shipped, testProcess: false, verifyCopy: true)
+        }
+        #expect(verify([]) == .verifyCopy)
+        #expect(verify(["--no-onboarding", "https://example.com/"]) == .verifyCopy)
+        #expect(verify(["--rearc-selftest", "--user-data-dir=/tmp/p"]) == .throwaway(.selfTest))
+        #expect(verify(["--rearc-launch-probe=/tmp/r"]) == .throwaway(.launchProbe))
+        #expect(verify([], [ShellDataLocation.environmentKey: "/tmp/qa-data"]) == .given("/tmp/qa-data"))
+        // Whatever its Info.plist says (it refuses to start without its verification key).
+        #expect(verify([], shipped: true) == .verifyCopy)
+        #expect(verify([], [ShellDataLocation.environmentKey: "/tmp/qa-data"], shipped: true) == .verifyCopy)
+        #expect(ShellDataLocation.Place.verifyCopy != .person, "so isOverridden is true: no iCloud, never the person's own run")
+        // Every other copy: as before.
+        #expect(place([]) == .person)
+    }
+
+    /// `isOverridden` is `place != .person` and nothing else: the gates that keep a run that
+    /// is not the person's from iCloud read it (CloudKitSyncGate, CloudKitSyncTransport).
+    @Test func theGatesReadThePlace() throws {
+        let source = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Sources/SidebarModel/ShellDataLocation.swift"), encoding: .utf8)
+        #expect(source.contains("public static let isOverridden: Bool = place != .person"))
+        #expect(source.contains("case .person, .verifyCopy: return defaultRoot"))
+    }
+
     @Test func theProgramsOwnPathIsNotAFlag() {
         #expect(ShellDataLocation.throwaway(arguments: ["--rearc-selftest"]) == nil)
         #expect(ShellDataLocation.throwaway(arguments: ["/tmp/--user-data-dir=/x/ReArc", "--no-onboarding"]) == nil)

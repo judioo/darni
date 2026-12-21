@@ -300,6 +300,22 @@ final class EngineHost {
         removeTabEngines { !keys.contains($0) }
     }
 
+    /// Drops the tab engines `isStale` picks (a tab that left the sidebar, an
+    /// engine of another profile than its tab's now) and says which went.
+    /// Narrower than a reconcile: a tab no space shows keeps its engine.
+    @discardableResult
+    func dropStaleTabEngines(where isStale: (TabEngineKey) -> Bool) -> [TabEngineKey] {
+        let stale = engines.keys.filter(isStale)
+        removeTabEngines(where: isStale)
+        return stale
+    }
+
+    /// Every Peek's and preview's page this host keeps (`BrowserViewModel.pageHolders`).
+    var allEphemeralEngines: [any WebEngine] { Array(ephemeralEngines.values) }
+
+    /// Every Little Darni page this host keeps (`BrowserViewModel.pageHolders`).
+    var allLittleArcEngines: [any WebEngine] { Array(littleArcEngines.values) }
+
     func pruneLittleArcEngines(retaining keys: Set<LittleArcEngineKey>) {
         guard littleArcEngines.keys.contains(where: { !keys.contains($0) }) else { return }
         littleArcEngines = littleArcEngines.filter { keys.contains($0.key) }
@@ -345,6 +361,18 @@ final class EngineHost {
     func promoteEphemeral(id: UUID, profileID: Profile.ID, to tab: Tab) -> (any WebEngine)? {
         let key = EphemeralEngineKey(id: id, profileID: profileID)
         guard tab.id == id, let engine = ephemeralEngines.removeValue(forKey: key) else { return nil }
+        (engine as? EngineRoleRetagging)?.retag(as: .tab)
+        adopt(engine, for: tab, profileID: profileID)
+        return engine
+    }
+
+    /// A Little Darni's page becomes `tab`'s with its history and state, as a
+    /// Peek's does (`promoteEphemeral`): the engine moves out of the Little
+    /// Darni set rather than a new one loading the URL. `tab.id` must be the
+    /// window's id, which is its engine's shell identity.
+    func promoteLittleArc(id: UUID, profileID: Profile.ID, to tab: Tab) -> (any WebEngine)? {
+        let key = LittleArcEngineKey(id: id, profileID: profileID)
+        guard tab.id == id, let engine = littleArcEngines.removeValue(forKey: key) else { return nil }
         (engine as? EngineRoleRetagging)?.retag(as: .tab)
         adopt(engine, for: tab, profileID: profileID)
         return engine

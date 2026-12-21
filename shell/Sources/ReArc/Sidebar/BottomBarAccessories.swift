@@ -188,6 +188,8 @@ private struct RecentDownloadRow: View {
 /// round its chip while any is running.
 struct LibraryButton: View {
     let isRevealed: Bool
+    /// Arc's box; a private window's sidebar has no Library, and its button is for downloads alone.
+    var symbol = "archivebox.fill"
     /// The downloads that are running, drawn round the chip.
     var progress: LibraryButtonProgress = .none
     /// Start cues that have reached the box: it pops as it takes each.
@@ -205,7 +207,7 @@ struct LibraryButton: View {
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: "archivebox.fill")
+            Image(systemName: symbol)
                 .font(.system(size: 14))
                 .foregroundStyle(chrome.glyph)
                 .symbolEffect(.bounce.up, options: .speed(1.4), value: reveals)
@@ -252,7 +254,7 @@ struct DownloadsLibraryButton: View {
     var body: some View {
         let progress = LibraryButtonProgress(activeCount: downloads.activeCount, activeFraction: downloads.activeFraction)
         LibraryButton(isRevealed: isRevealed, progress: progress, catches: catches, action: action, onHover: onHover)
-            .overlay { DownloadStartCueLayer(downloads: downloads) { catches += 1 } }
+            .overlay { DownloadStartCueLayer(cue: downloads.startCue) { catches += 1 } }
             .accessibilityValue(progress.accessibilityValue(activeCount: downloads.activeCount) ?? "")
     }
 }
@@ -358,8 +360,10 @@ struct LibraryProgressRing: View {
 /// The start cue over the Library button: the new download's file icon
 /// drops into the box (`DownloadStartCueMotion`). It is drawn over the
 /// button and takes no pointer. `landed` runs as each icon reaches the box.
+/// `cue` is the newest start its window may show: the shared list's in a
+/// browser window, its own session's in a private window (PD-01).
 struct DownloadStartCueLayer: View {
-    let downloads: DownloadsController
+    let cue: DownloadStartCue?
     var landed: () -> Void = {}
     @State private var flying: DownloadStartCue?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -374,7 +378,7 @@ struct DownloadStartCueLayer: View {
         .frame(width: 0, height: 0)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
-        .onChange(of: downloads.startCue) { _, cue in
+        .onChange(of: cue) { _, cue in
             guard let cue else { return }
             flying = cue
             Task { @MainActor in

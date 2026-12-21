@@ -67,7 +67,7 @@ private let snapshotCallback: ReArcSnapshotCallback = { context, status, _, gene
 /// engine profile is open (named profiles open asynchronously); commands
 /// issued earlier wait for it.
 @Observable
-final class ChromiumEngine: WebEngine, NavigationCommitReporting, FirstPaintReporting, TabDiscarding, TabFreezing, PageActivationReporting, PageCloseReporting, PageFullscreenControlling, LiveVideoProviding, MediaCaptureProviding, ScreenShareProviding, SiteAccessProviding {
+final class ChromiumEngine: WebEngine, NavigationCommitReporting, FirstPaintReporting, TabDiscarding, TabDiscardAsking, TabFreezing, PageActivationReporting, PageCloseReporting, PageFullscreenControlling, LiveVideoProviding, MediaCaptureProviding, ScreenShareProviding, SiteAccessProviding {
     let profileContext: EngineProfileContext
     /// Only a Peek's changes, to `.tab`, when it is expanded (`retag(as:)`).
     @ObservationIgnored private(set) var role: EngineRole
@@ -177,7 +177,10 @@ final class ChromiumEngine: WebEngine, NavigationCommitReporting, FirstPaintRepo
     /// What the engine holds for this page's site (ABI 1.67); without the feature it reports nothing.
     @ObservationIgnored private(set) lazy var siteAccess: SiteAccessModel = makeSiteAccessModel()
     /// A normal close (beforeunload) is in flight.
-    @ObservationIgnored private(set) var pageCloseRequested = false
+    var pageCloseRequested: Bool { pageClose.isRequested }
+    /// The close in flight: the person's, or the automatic unload's, whose "Leave site?"
+    /// is answered Stay with nothing shown (`PageCloseInFlight`).
+    @ObservationIgnored private var pageClose = PageCloseInFlight()
     /// The last committed main-frame URL (`currentURL` runs ahead while a navigation is pending).
     @ObservationIgnored private(set) var committedURL: URL?
     /// The context menu request awaiting its command; every menu ends with one (dismiss included).
@@ -506,6 +509,39 @@ final class ChromiumEngine: WebEngine, NavigationCommitReporting, FirstPaintRepo
         default:
             return .unsupported
         }
+    }
+
+    // MARK: Discard asking the page (ABI 1.84, `TabDiscardAsking`)
+
+    var canDiscardAskingPage: Bool {
+        runtime.capabilities.tabDiscardAsking && tabID != 0 && runtime.isReady && !runtime.isStopping
+            && ChromiumTabDiscardAskingCalls.shared != nil
+    }
+
+    /// The page is asked as for a discard: Chromium answers Stay for a page
+    /// that wants "Leave site?" and shows nothing. On leave it is discarded as
+    /// `discard()` does, and the kind 5 event follows.
+    func discardAskingPage(_ completion: @escaping (AskedDiscardOutcome) -> Void) -> Bool {
+        guard canDiscardAskingPage, !isDiscarded, let calls = ChromiumTabDiscardAskingCalls.shared else { return false }
+        let tab = tabID
+        let receiver = Unmanaged.passRetained(ChromiumDiscardAskingReceiver { [weak self] status in
+            ChromiumLog.info("tab \(tab) discard asking the page -> \(status.rearcName)")
+            let outcome = ChromiumTabDiscardAskingCalls.outcome(status)
+            if outcome == .discarded, let self, self.tabID == tab {
+                // As `discard()`: the shell shows the state right away.
+                self.isDiscarded = true
+                self.isLoading = false
+            }
+            completion(outcome)
+        })
+        let status = calls.discardAskingPage(tab, chromiumDiscardAskingAnswered, receiver.toOpaque())
+        guard status == .rearcOK else {
+            // Refused: no completion will come.
+            receiver.release()
+            ChromiumLog.info("tab \(tab) discard asking the page refused: \(status.rearcName)")
+            return false
+        }
+        return true
     }
 
     // MARK: Freeze (ABI 1.71)
@@ -1656,6 +1692,13 @@ extension ChromiumEngine: PageClosing {
         let id = event.identity.requestID
         if event.identity.isCancellation { return pagePrompts.cancelDialog(id: id) }
         let leaving = event.request.kind == .beforeUnload
+        if leaving, pageClose.answersLeaveSiteWithStay {
+            // The automatic unload asked the page to close, and the page has something unsaved.
+            // Nobody is at it to answer: it stays, and no question shows or brings its window forward.
+            ChromiumLog.info("tab \(tabID) asks \"Leave site?\" at the automatic unload: it stays loaded")
+            runtime.respondDialog(id, JavaScriptDialogReply(accept: false))
+            return
+        }
         pagePrompts.presentDialog(event.request) { [weak self, weak runtime] reply in
             runtime?.respondDialog(id, reply)
             if leaving, !reply.accept { self?.navigationVetoed() }
@@ -1673,8 +1716,16 @@ extension ChromiumEngine: PageClosing {
     func handlePermission(_ event: ChromiumPermissionEvent) {
         let id = event.identity.requestID
         if event.identity.isCancellation { return pagePrompts.cancelPermission(id: id) }
+        let types = event.request.types
         pagePrompts.presentPermission(event.request) { [weak runtime] decision, persist in
-            runtime?.respondPermission(id, decision, persist: persist)
+            // Security N1: a notifications Allow reaches the engine (which asks macOS) only in
+            // the person's own run.
+            let reply = EnginePermissionReply.reply(decision, persist: persist, types: types)
+            if reply.withheld {
+                ChromiumLog.info("permission \(id): notifications allowed in Darni's prompt, sent to the engine as dismiss: "
+                    + "this run is not the person's, so macOS is never asked for notification authorization")
+            }
+            runtime?.respondPermission(id, reply.decision, persist: reply.persist)
         }
     }
 
@@ -1800,23 +1851,52 @@ extension ChromiumEngine: PageClosing {
 
     /// `ReArcTabClose(tab, false)`: Chromium runs beforeunload, which may ask
     /// "Leave site?" through the dialog channel; Stay vetoes (OK, cancelled).
-    func requestPageClose(_ completion: @escaping (Bool) -> Void) -> Bool {
+    /// The engine thaws a frozen page before it asks it.
+    ///
+    /// `askingThePerson` false (the automatic unload): the question is
+    /// answered Stay here (`handleDialog`), and the page stays.
+    func requestPageClose(askingThePerson: Bool, _ completion: @escaping (Bool) -> Void) -> Bool {
         guard runtime.capabilities.javascriptDialogs, tabID != 0, runtime.isReady, !runtime.isStopping else { return false }
-        // A second close while one waits on the page changes nothing.
-        guard !pageCloseRequested else { return true }
+        switch pageClose.start(askingThePerson: askingThePerson, completion) {
+        case .waits: return true
+        case .refused: return false
+        case .ask: break
+        }
         let tab = tabID
-        pageCloseRequested = true
         let status = runtime.callAsync({ [weak self] status, cancelled in
-            self?.pageCloseRequested = false
             ChromiumLog.trace("tab \(tab) normal close -> \(status.rearcName) vetoed \(cancelled)")
             // A failed close (tab already gone) still lets the shell drop the tab.
-            completion(status != .rearcOK || !cancelled)
+            let closed = status != .rearcOK || !cancelled
+            for heard in self?.pageClose.finished() ?? [completion] { heard(closed) }
         }) { ReArcTabClose(tab, false, $1, $0) }
         if status != .rearcOK {
-            pageCloseRequested = false
+            pageClose.rejected()
             ChromiumLog.info("tab \(tab) normal close rejected: \(status.rearcName)")
             return false
         }
+        return true
+    }
+}
+
+extension ChromiumEngine: LeftoverPageClosing {
+    var pageShellID: UUID { shellID }
+
+    var hasOpenPage: Bool { tabID != 0 && closedPage == nil }
+
+    /// A host view holds the page's lease in a visible window, not hidden: someone may be looking at it.
+    var isShownInAWindow: Bool {
+        guard let host = leaseHolder, let window = host.window else { return false }
+        return window.isVisible && !host.isHiddenOrHasHiddenAncestor
+    }
+
+    /// What the shell's release of the engine does (`ChromiumRuntime.releaseTab`):
+    /// `ReArcTabClose` forced, no "Leave site?". The close is the shell's own, so
+    /// its `tab.closed` settles nothing in the model (`PageClose.requestedByShell`).
+    @discardableResult
+    func closeLeftoverPage() -> Bool {
+        guard hasOpenPage, runtime.isReady, !runtime.isStopping else { return false }
+        ChromiumLog.info("tab \(tabID) closed as a leftover page: \(role) page \(shellID.uuidString.prefix(8)), held by nothing of Darni's")
+        runtime.forceCloseTab(tabID)
         return true
     }
 }

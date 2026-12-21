@@ -102,11 +102,11 @@ final class PageToolbarColorTests: XCTestCase {
 
     func testPreferenceIsOnByDefaultAndOnlyWebPagesHaveAColour() {
         let defaults = UserDefaults(suiteName: "PageToolbarColorTests")!
-        defaults.removePersistentDomain(forName: "PageToolbarColorTests")
+        ScratchDefaults.remove(named: "PageToolbarColorTests", from: defaults)
         XCTAssertTrue(ToolbarPageColorPreference.isEnabled(in: defaults))
         defaults.set(false, forKey: ToolbarPageColorPreference.key)
         XCTAssertFalse(ToolbarPageColorPreference.isEnabled(in: defaults))
-        defaults.removePersistentDomain(forName: "PageToolbarColorTests")
+        ScratchDefaults.remove(named: "PageToolbarColorTests", from: defaults)
         XCTAssertTrue(ToolbarPageColorPreference.pageHasColor(URL(string: "https://www.panhomestores.com/")))
         XCTAssertFalse(ToolbarPageColorPreference.pageHasColor(URL(string: "about:blank")))
         XCTAssertFalse(ToolbarPageColorPreference.pageHasColor(URL(string: "chrome://settings")))

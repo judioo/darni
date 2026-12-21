@@ -12,7 +12,7 @@ final class FeatureRolloutTests: XCTestCase {
     }
 
     override func tearDown() {
-        defaults.removePersistentDomain(forName: suite)
+        ScratchDefaults.remove(named: suite, from: defaults)
         super.tearDown()
     }
 

@@ -103,10 +103,15 @@ final class ChromiumDownloadBackend: DownloadBackend {
 
     /// The page a new download started on (Max › Tidy Downloads). An
     /// off-the-record profile's, or one whose profile is not known (closing),
-    /// reports nothing and is never tidied.
+    /// reports nothing and is never tidied. An off-the-record profile's says
+    /// which private session it is: a private window's downloads are that
+    /// session's alone (PD-01).
     private func origin(of download: ChromiumDownloadEvent) -> DownloadOrigin {
-        guard let key = runtime.profileKey(forEngineProfile: download.profileID), !key.isOffTheRecord else {
+        guard let key = runtime.profileKey(forEngineProfile: download.profileID) else {
             return DownloadOrigin(page: TidyDownloads.Origin(), isPrivate: true)
+        }
+        if case .offTheRecord(let session, _) = key {
+            return DownloadOrigin(page: TidyDownloads.Origin(), isPrivate: true, privateSession: session)
         }
         let engine = download.tabID == 0 ? nil : runtime.engine(forTab: download.tabID)
         return DownloadOrigin(page: TidyDownloads.Origin(pageTitle: engine?.pageTitle, pageHost: engine?.currentURL?.host()), isPrivate: false,

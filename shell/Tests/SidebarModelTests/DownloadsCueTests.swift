@@ -195,6 +195,10 @@ final class DownloadsCueTests: XCTestCase {
         XCTAssertEqual(cannot.map(\.isEnabled), [true, true, false])
         XCTAssertEqual(cannot.map(\.isChecked), [true, false, false])
         XCTAssertEqual(DownloadLocationMenu.buttonTitle(folderName: "Downloads", asks: true, canAsk: false), "Downloads")
+        // What a view draws and says of a row is the model's too: the folder's symbol, and why Ask is off.
+        XCTAssertEqual(saving.map(\.systemImage), [DownloadLocationMenu.folderSymbol, nil, nil])
+        XCTAssertEqual(saving.map(\.help), [nil, nil, nil])
+        XCTAssertEqual(cannot.map(\.help), [nil, nil, DownloadLocationMenu.cannotAskHelp])
         // A volume's root has no name.
         XCTAssertEqual(DownloadLocationMenu.rows(folderName: "", asks: false, canAsk: true)[0].title, DownloadLocationMenu.unnamedFolder)
     }

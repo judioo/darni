@@ -78,7 +78,7 @@ final class SiteControlsExtensionPinTests: XCTestCase {
     func testPreviewPinsAreNeverSaved() {
         let suite = "rearc-preview-pins-\(UUID())"
         let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { ScratchDefaults.remove(named: suite, from: defaults) }
         ExtensionPins(pinnedIDs: ["mine"]).save(to: defaults)
         let controller = ExtensionsController(defaults: defaults)
         controller.usePinsInMemory(ExtensionPins(pinnedIDs: ["aaaa"]))

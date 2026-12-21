@@ -10,6 +10,8 @@ import tempfile
 import time
 import unittest
 
+import git_isolation  # first: no GIT_DIR or the like reaches any git these tests run
+
 SCRIPTS = Path(__file__).resolve().parents[2]
 
 INDEX = [
@@ -83,7 +85,7 @@ class CheckWebKitTests(unittest.TestCase):
         self.env.pop("DARNI_HEAVY_JOB_HELD", None)
         for command in (["init", "-q"], ["add", "-A"],
                         ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "fixture"]):
-            subprocess.run(["git", "-C", str(self.repo), *command], check=True, capture_output=True)
+            git_isolation.run(["git", "-C", str(self.repo), *command], check=True, capture_output=True)
         self.report = Path(self.temp.name) / "report"
 
     def run_check(self, *arguments, **env):
@@ -209,7 +211,7 @@ class CheckWebKitTests(unittest.TestCase):
         result = self.run_check("--record", "HEAD")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         report_text = (self.record_folder() / "REPORT.md").read_text(encoding="utf-8")
-        commit = subprocess.run(["git", "-C", str(self.repo), "rev-parse", "--short=8", "HEAD"], capture_output=True, text=True).stdout.strip()
+        commit = git_isolation.run(["git", "-C", str(self.repo), "rev-parse", "--short=8", "HEAD"], capture_output=True, text=True).stdout.strip()
         self.assertIn("# Engine parity at Darni 2026.1122.1", report_text)
         self.assertIn(f"Release build 1, `main` at `{commit}`, 2026-11-22.", report_text)
         self.assertTrue((self.record_folder() / "NOTES.md").exists())
@@ -233,7 +235,7 @@ class CheckWebKitTests(unittest.TestCase):
 
     def test_record_refuses_a_commit_that_is_not_a_release(self):
         (self.repo / "RELEASES.md").write_text("# Releases\n", encoding="utf-8")
-        subprocess.run(["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+        git_isolation.run(["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
                         "commit", "-q", "-am", "no entry"], check=True, capture_output=True)
         result = self.run_check("--record", "HEAD")
         self.assertEqual(result.returncode, 64)
@@ -289,11 +291,11 @@ class CheckWebKitTests(unittest.TestCase):
     # --coverage: a merge range's commits, without a build.
 
     def test_coverage_lists_the_range_and_builds_nothing(self):
-        base = subprocess.run(["git", "-C", str(self.repo), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        base = git_isolation.run(["git", "-C", str(self.repo), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
         (self.repo / "shell" / "Sources" / "ReArc").mkdir(parents=True)
         (self.repo / "shell" / "Sources" / "ReArc" / "Popups.swift").write_text("// new tabs\n", encoding="utf-8")
-        subprocess.run(["git", "-C", str(self.repo), "add", "-A"], check=True)
-        subprocess.run(["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+        git_isolation.run(["git", "-C", str(self.repo), "add", "-A"], check=True)
+        git_isolation.run(["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
                         "commit", "-q", "-m", "new tabs from pages"], check=True)
         result = self.run_check("--coverage", f"{base}..HEAD")
         self.assertEqual(result.returncode, 0, result.stderr)

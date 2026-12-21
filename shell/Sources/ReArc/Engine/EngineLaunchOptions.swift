@@ -231,17 +231,14 @@ struct EngineLaunchOptions: Equatable {
 /// resolved first, so a link to the real profile is refused like the profile itself.
 enum ReleaseVerificationDataDir {
     static func refusal(_ path: String) -> String? {
-        refusal(path, protectedRoots: [ShellDataLocation.root(environment: [:]), ShellDataLocation.root])
+        refusal(path, protectedRoots: [ShellDataLocation.personRoot, ShellDataLocation.root(environment: [:]), ShellDataLocation.root])
     }
 
     static func refusal(_ path: String, protectedRoots: [URL], fileManager: FileManager = .default) -> String? {
         guard !path.isEmpty else { return "empty path" }
         let dir = resolved(URL(fileURLWithPath: (path as NSString).expandingTildeInPath, isDirectory: true))
-        for root in protectedRoots.map(resolved) {
-            let rootPath = root.path.hasSuffix("/") ? root.path : root.path + "/"
-            if dir.path == root.path || (dir.path + "/").hasPrefix(rootPath) || rootPath.hasPrefix(dir.path + "/") {
-                return "it overlaps the ReArc data directory \(root.path)"
-            }
+        for root in protectedRoots.map(resolved) where ShellDataLocation.overlaps(dir, root) {
+            return "it overlaps the ReArc data directory \(root.path)"
         }
         var isDirectory: ObjCBool = false
         guard fileManager.fileExists(atPath: dir.path, isDirectory: &isDirectory) else { return nil }

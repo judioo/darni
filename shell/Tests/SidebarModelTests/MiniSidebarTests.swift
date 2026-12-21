@@ -299,9 +299,9 @@ final class MiniSidebarTests: XCTestCase {
 
 final class MiniSidebarAddressBarTipTests: XCTestCase {
     private func defaults() -> UserDefaults {
-        let name = "mini-tip-\(UUID().uuidString)"
+        let name = "darni-mini-tip-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: name)!
-        addTeardownBlock { defaults.removePersistentDomain(forName: name) }
+        addTeardownBlock { ScratchDefaults.remove(named: name, from: defaults) }
         return defaults
     }
 
