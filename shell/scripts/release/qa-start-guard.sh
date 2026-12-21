@@ -50,7 +50,9 @@
 #    accepted on standard error, so the run's log says why such a copy ran. The bundle is the
 #    first word that names an .app or a program inside one. Any identifier other than the
 #    product's or the verify copy's is refused. A development bundle (no ReArcRelease in its
-#    Info.plist) is not judged here.
+#    Info.plist) is not judged here. A start through `open` whose words name no .app
+#    (`open -b com.rearc.browser`, `open -a Darni`) cannot be judged, so it is refused
+#    (security S2, MERGE-main..d8f55741b).
 #
 # Returns 0, or 64 with the reason on standard error. Nothing is started here.
 
@@ -102,6 +104,21 @@ qa_start_guard() {
       *.app|*.app/) bundle="${word%/}"; break ;;
     esac
   done
+  local command_word=""
+  for word in "$@"; do
+    if [[ $word == env || $word =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then continue; fi
+    command_word="$word"
+    break
+  done
+  if [[ -z $bundle && ${command_word##*/} == open ]]; then
+    {
+      echo "qa-start-guard: refused: this start goes through open and none of its words names an .app, so the copy it"
+      echo "qa-start-guard: starts cannot be judged (open -b or open -a with a name finds an app by its identifier or"
+      echo "qa-start-guard: name, the person's own Darni among them; security S2). Name the bundle's path:"
+      echo "qa-start-guard:   $*"
+    } >&2
+    return 64
+  fi
   plist="$bundle/Contents/Info.plist"
   if [[ -n $bundle && -f $plist && "$(plutil -extract ReArcRelease raw "$plist" 2>/dev/null || true)" == true ]]; then
     identifier="$(plutil -extract CFBundleIdentifier raw "$plist" 2>/dev/null || true)"

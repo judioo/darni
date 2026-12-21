@@ -167,6 +167,21 @@ class GuardTests(unittest.TestCase):
                 self.assertIn("security QD-05", result.stderr)
                 self.assertEqual(result.stdout, "")
 
+    def test_an_open_start_that_names_no_app_is_refused(self):
+        # Security S2: `open -b` or `open -a NAME` finds an app by identifier or name, the
+        # person's own Darni among them, and no bundle can be judged.
+        for shell in ["bash", "zsh"]:
+            for words in [["open", "-b", "com.rearc.browser", "--env", "REARC_DATA_DIR=/tmp/data"],
+                          ["open", "-n", "-a", "Darni", "--args", "--rearc-selftest"],
+                          ["env", "A=1", "/usr/bin/open", "-b", "com.rearc.browser.verify", "--args", "--rearc-bench"]]:
+                result = self.guard_for(words, shell=shell)
+                self.assertEqual(result.returncode, 64, f"{shell}: {words}")
+                self.assertIn("refused: this start goes through open and none of its words names an .app", result.stderr)
+            # A path is judged as before; a program started directly is not an open start.
+            verify = self.bundle(f"verify-{shell}", "com.rearc.browser.verify")
+            self.assertEqual(self.guard_for(["open", "-n", "-a", str(verify), "--env", "REARC_DATA_DIR=/tmp/d"], shell=shell).returncode, 0)
+            self.assertEqual(self.guard_for(["/tmp/somewhere/ReArc", "--rearc-selftest"], shell=shell).returncode, 0)
+
     def test_a_copy_with_the_products_identifier_starts_only_for_a_step_on_the_exceptions_list(self):
         real = self.bundle("real", "com.rearc.browser")
         names = [line.split()[0] for line in (SCRIPTS / "release" / "real-id-exceptions.txt").read_text().splitlines()
