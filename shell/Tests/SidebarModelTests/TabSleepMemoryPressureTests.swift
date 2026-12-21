@@ -71,6 +71,25 @@ final class TabSleepMemoryPressureTests: XCTestCase {
         XCTAssertEqual(plan(eleven, .critical).unload, [eleven[10].tabID])
     }
 
+    func testTheTenAreTheSameTabsWhateverTheOrderWhenTimesAreEqual() {
+        // Eleven tabs shown at the very same moment: one of them is past the ten. Which one
+        // must not depend on the order the tabs come in (consistency's should: one "shown
+        // last" order, `TabUnloadCandidate.isShownLater(than:)`, with its tab-id tie-break).
+        let tabs = (0..<11).map { _ in TabUnloadCandidate(tabID: UUID(), lastActive: ago(60)) }
+        let expected = tabs.max { $0.tabID.uuidString < $1.tabID.uuidString }!.tabID
+        for order in [tabs, Array(tabs.reversed()), Array(tabs[5...] + tabs[..<5])] {
+            XCTAssertEqual(plan(order, .critical).unload, [expected])
+        }
+        for (a, b) in zip(tabs, tabs.dropFirst()) {
+            XCTAssertNotEqual(a.isShownLater(than: b), b.isShownLater(than: a), "a strict order: one of the two is shown later")
+        }
+        var onScreen = tabs[0]
+        onScreen.isVisible = true
+        onScreen.lastActive = ago(600)
+        XCTAssertTrue(onScreen.isShownLater(than: tabs[1]), "on screen counts as shown now")
+        XCTAssertTrue(tabs[1].isShownLater(than: TabUnloadCandidate(tabID: UUID(), lastActive: ago(61))))
+    }
+
     func testTabsOnScreenCountAmongTheTenAndAreNeverTouched() {
         var tabs = hidden(12)
         // On screen in two windows, with an old last-shown time: still among the ten shown last.
