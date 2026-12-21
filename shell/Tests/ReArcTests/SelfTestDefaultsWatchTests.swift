@@ -1,5 +1,6 @@
 import XCTest
 @testable import ReArc
+import SidebarModel
 
 /// The self-test's watch on the person's defaults domain (security, 2026-12-01): a key changed at
 /// any moment of the run fails it, even when put back; scratch domains are counted, not judged.
@@ -17,8 +18,8 @@ final class SelfTestDefaultsWatchTests: XCTestCase {
     }
 
     override func tearDown() {
-        person.removePersistentDomain(forName: personDomain)
-        UserDefaults(suiteName: scratchDomain)?.removePersistentDomain(forName: scratchDomain)
+        ScratchDefaults.remove(named: personDomain, from: person)
+        ScratchDefaults.remove(named: scratchDomain)
     }
 
     private func watch() -> SelfTestDefaultsWatch { SelfTestDefaultsWatch(watched: person, domain: personDomain) }
@@ -148,5 +149,35 @@ final class SelfTestDefaultsWatchTests: XCTestCase {
         let judged = SelfTestDefaultsWatch(watched: person, domain: personDomain, ownDomain: "com.rearc.browser.verify")
         person.set(false, forKey: "AutomaticPictureInPicture")
         XCTAssertNotNil(judged.finish())
+    }
+
+    // Security QD-06 (12-19 RC, qa1219a): WebKit writes its content rule list's cache version into
+    // the app's own domain when the first WKWebView loads. It is WebKit's, not a setting Darni or
+    // a step writes, and no scratch domain can take it. Excused by its exact name only.
+    private let webKitRuleListVersion = "com.apple.WebPrivacy.DefaultContentRuleListVersion"
+
+    func testWebKitsContentRuleListVersionIsExcusedByName() {
+        let watch = watch()
+        person.set(Data(base64Encoded: "qrsAAAGhoX68gMF3DI0="), forKey: webKitRuleListVersion)
+        XCTAssertNil(watch.finish())
+        XCTAssertTrue(watch.summary.contains(webKitRuleListVersion), watch.summary)
+    }
+
+    func testAChangedContentRuleListVersionIsExcusedToo() {
+        person.set(Data([1, 2]), forKey: webKitRuleListVersion)
+        let watch = watch()
+        person.set(Data([3, 4]), forKey: webKitRuleListVersion)
+        XCTAssertNil(watch.finish())
+    }
+
+    func testOnlyThatOneWebKitKeyIsExcused() throws {
+        let watch = watch()
+        person.set(Data([1]), forKey: webKitRuleListVersion)
+        person.set(Data([1]), forKey: "com.apple.WebPrivacy.ResourceMonitorURLsVersion")
+        person.set(true, forKey: "com.apple.WebPrivacy.DefaultContentRuleListVersionX")
+        let problem = try XCTUnwrap(watch.finish())
+        XCTAssertTrue(problem.contains("com.apple.WebPrivacy.ResourceMonitorURLsVersion"), problem)
+        XCTAssertTrue(problem.contains("DefaultContentRuleListVersionX"), problem)
+        XCTAssertFalse(problem.contains(webKitRuleListVersion + ","), problem)
     }
 }

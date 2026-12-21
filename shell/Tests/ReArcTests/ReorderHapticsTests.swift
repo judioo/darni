@@ -1,5 +1,6 @@
 import XCTest
 @testable import ReArc
+import SidebarModel
 
 /// P3.11: haptics as a sidebar drag crosses drop positions and lands.
 final class ReorderHapticsTests: XCTestCase {
@@ -22,7 +23,7 @@ final class ReorderHapticsTests: XCTestCase {
     func testReorderHapticsAreOnUntilTurnedOff() throws {
         let suite = "rearc-haptics-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { ScratchDefaults.remove(named: suite, from: defaults) }
         XCTAssertTrue(ReorderHapticsPreference.isEnabled(defaults))
         defaults.set(false, forKey: ReorderHapticsPreference.key)
         XCTAssertFalse(ReorderHapticsPreference.isEnabled(defaults))

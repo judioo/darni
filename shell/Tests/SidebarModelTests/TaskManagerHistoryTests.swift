@@ -643,7 +643,7 @@ final class TaskManagerHistoryTests: XCTestCase {
     func testTheBackgroundHistoryIsOnByDefaultAndTheViewChoiceIsKept() throws {
         let suite = "darni-tm-history-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { ScratchDefaults.remove(named: suite, from: defaults) }
         XCTAssertEqual(TaskManagerHistoryPreference.defaultsKey, "rearc.taskManagerBackgroundHistory")
         XCTAssertTrue(TaskManagerHistoryPreference.isEnabled(in: defaults))
         defaults.set(false, forKey: TaskManagerHistoryPreference.defaultsKey)

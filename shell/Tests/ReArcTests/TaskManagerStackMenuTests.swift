@@ -66,7 +66,7 @@ final class TaskManagerStackMenuTests: XCTestCase {
 
     override func tearDown() async throws {
         controller.stopPolling()
-        defaults.removePersistentDomain(forName: suite)
+        ScratchDefaults.remove(named: suite, from: defaults)
     }
 
     private func read(at time: TimeInterval) {

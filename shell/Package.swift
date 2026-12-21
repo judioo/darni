@@ -11,7 +11,7 @@ let chromiumOut = Context.environment["REARC_CHROMIUM_OUT"]
 let engineInclude = Context.environment["REARC_ENGINE_INCLUDE"]
 
 var packageDependencies: [Package.Dependency] = []
-var reArcDependencies: [Target.Dependency] = ["SidebarModel", "Onboarding"]
+var reArcDependencies: [Target.Dependency] = ["SidebarModel", "Onboarding", "PasteboardStandIn"]
 
 var reArcSwiftSettings: [SwiftSetting] = []
 var reArcLinkerSettings: [LinkerSetting] = []
@@ -83,21 +83,38 @@ let package = Package(
             name: "SunrisePrototype",
             dependencies: ["Onboarding"]
         ),
+        // One private pasteboard in place of NSPasteboard.general for a whole process (owner
+        // bug 12-18): the app in a run that is not the person's (PersonalResource.clipboard),
+        // the test guard below, and the engine's C-ABI hosts (compiled by path).
+        .target(
+            name: "PasteboardStandIn",
+            cSettings: [.unsafeFlags(["-fobjc-arc"])],
+            linkerSettings: [.linkedFramework("AppKit")]
+        ),
+        // Test only: puts the stand-in in every test process and fails any test that touches
+        // the general pasteboard, so no test reaches the person's clipboard (owner bug 12-18).
+        // Every test target depends on it; the app never does (release.sh checks the bundle).
+        .target(
+            name: "PasteboardTestGuard",
+            dependencies: ["PasteboardStandIn"],
+            cSettings: [.unsafeFlags(["-fobjc-arc"])],
+            linkerSettings: [.linkedFramework("AppKit")]
+        ),
         .testTarget(
             name: "OnboardingTests",
-            dependencies: ["Onboarding"]
+            dependencies: ["Onboarding", "PasteboardTestGuard"]
         ),
         .testTarget(
             name: "ArcBenchCoreTests",
-            dependencies: ["ArcBenchCore"]
+            dependencies: ["ArcBenchCore", "PasteboardTestGuard"]
         ),
         .testTarget(
             name: "SidebarModelTests",
-            dependencies: ["SidebarModel"]
+            dependencies: ["SidebarModel", "PasteboardTestGuard"]
         ),
         .testTarget(
             name: "ReArcTests",
-            dependencies: ["ReArc", "SidebarModel", "Onboarding"]
+            dependencies: ["ReArc", "SidebarModel", "Onboarding", "PasteboardTestGuard"]
         ),
     ]
 )

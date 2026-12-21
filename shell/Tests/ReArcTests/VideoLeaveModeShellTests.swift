@@ -209,7 +209,7 @@ final class VideoLeaveModeShellTests: XCTestCase {
     func testOnlyTheAppsOwnModelMigratesAndSelfTestWritesGoToTheScratchDomain() throws {
         let personDomain = "darni-test-person-\(UUID().uuidString)"
         let person = try XCTUnwrap(UserDefaults(suiteName: personDomain))
-        defer { person.removePersistentDomain(forName: personDomain) }
+        defer { ScratchDefaults.remove(named: personDomain, from: person) }
         person.set(false, forKey: VideoLeaveMode.legacyAutomaticPictureInPictureKey)
         let watch = SelfTestDefaultsWatch(watched: person, domain: personDomain)
 
@@ -226,7 +226,7 @@ final class VideoLeaveModeShellTests: XCTestCase {
         // Then the scratch domain, and a step that changes the setting and puts it back.
         let scratchDomain = "darni-selftest-settings-\(UUID().uuidString)"
         let scratch = try XCTUnwrap(UserDefaults(suiteName: scratchDomain))
-        defer { scratch.removePersistentDomain(forName: scratchDomain) }
+        defer { ScratchDefaults.remove(named: scratchDomain, from: scratch) }
         model.externalLinkDefaults = scratch
         let before = model.videoLeaveMode
         model.videoLeaveMode = .sidebar

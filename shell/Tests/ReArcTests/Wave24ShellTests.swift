@@ -74,6 +74,13 @@ private final class FakeDraggingInfo: NSObject, NSDraggingInfo {
 /// Wave 24: ABI 1.28–1.30 gating, PiP media mapping, the shared printer,
 /// sidebar drag payloads, link drops on the sidebar and automatic PiP.
 final class Wave24ShellTests: XCTestCase {
+    private var pasteboards: [NSPasteboard] = []
+
+    override func tearDown() {
+        pasteboards.forEach { $0.releaseGlobally() }
+        pasteboards = []
+        super.tearDown()
+    }
 
     private func makeModel(_ configure: (SidebarStore) -> Void = { _ in }) -> BrowserViewModel {
         let store = SidebarStore(spaces: [Space(name: "Main", sortRank: "a")])
@@ -91,8 +98,8 @@ final class Wave24ShellTests: XCTestCase {
     }
 
     private func pasteboard() -> NSPasteboard {
-        let board = NSPasteboard(name: NSPasteboard.Name("rearc-w24-\(UUID().uuidString)"))
-        board.clearContents()
+        let board = NSPasteboard.withUniqueName()
+        pasteboards.append(board)
         return board
     }
 

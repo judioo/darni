@@ -1,0 +1,45 @@
+# Defaults domain names and whether a whole-domain removal of each is allowed (security QD-06).
+# One table for every implementation of the rule (consistency REVIEW-2541d0b9e-6af1b151d Should 1):
+#   scripts  defaults_guard.py and defaults_guard.sh (delete_domain, import_domain), tests/test_defaults_guard.py
+#   swift    ScratchDefaults.refusal (shell/Sources/SidebarModel/ScratchDefaults.swift), ScratchDefaultsTests
+# Columns, tab-separated: the name as a JSON string, scripts, swift (allow or refuse), why the two
+# differ (empty when they agree). Swift also refuses the running app's own bundle ID; that rule
+# needs no row because the scripts have no running app.
+# Where they differ, it is on purpose: scripts also clean up QA and verify copies (release.sh,
+# engine_probe.py), while Swift removes only the scratch domains a test or the self-test made, and
+# only Swift tests name a scratch domain after a test class.
+"com.rearc.browser"	refuse	refuse	
+"com.rearc.browser.preview"	refuse	refuse	
+"com.rearc.browser.verify"	allow	refuse	a verify copy's domain: removed by release.sh's cleanup after the copy quits; no Darni code in the app or a test removes it
+"com.rearc.browser.verify2"	refuse	refuse	
+"com.rearc.browser.other"	refuse	refuse	
+"com.rearc.browserx"	refuse	refuse	
+" com.rearc.browser"	refuse	refuse	
+"com.rearc.browser "	refuse	refuse	
+"../com.rearc.browser"	refuse	refuse	
+"darni-x/../com.rearc.browser"	refuse	refuse	
+""	refuse	refuse	
+"NSGlobalDomain"	refuse	refuse	
+"-g"	refuse	refuse	
+"-globalDomain"	refuse	refuse	
+"com.apple.Safari"	refuse	refuse	
+"company.thebrowser.Browser"	refuse	refuse	
+"dev.serafim.fast"	refuse	refuse	
+"com.rearc.qa.noai"	allow	refuse	a QA copy's domain: removed by engine_probe.py after the copy quits; no Darni code in the app or a test removes it
+"com.rearc.qa.noai.helper"	allow	refuse	a QA copy's helper domain, as above
+"com.rearc.qa."	refuse	refuse	
+"com.rearc.qa"	refuse	refuse	
+"darni-selftest-settings-0F1E"	allow	allow	
+"rearc-bench-suggestions-123"	allow	allow	
+"rearc.tests.shortcut-user-chord-wins.0F1E"	allow	allow	
+"darni.scratch.0F1E"	allow	allow	
+"rearc-a b"	refuse	refuse	
+"rearc-.."	refuse	refuse	
+"darni-"	allow	allow	
+"PageToolbarColorTests"	refuse	allow	a test class's name: only Swift tests make such scratch domains
+"WindowFrameIsolationTests.0F1E"	refuse	allow	a test class's name, as above
+"FeatureRolloutTests-0F1E"	refuse	allow	a test class's name, as above
+"lowercaseTests"	refuse	refuse	
+"FooTest"	refuse	refuse	
+"Work"	refuse	refuse	
+"mini-tip-0F1E"	refuse	refuse	

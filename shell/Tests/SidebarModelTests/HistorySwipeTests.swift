@@ -1,3 +1,4 @@
+import CoreGraphics
 import Testing
 @testable import SidebarModel
 
@@ -153,5 +154,31 @@ struct HistorySwipeTests {
             #expect(still.opacity == HistorySwipe.indicator(progress: p, reduceMotion: false).opacity)
         }
         #expect(HistorySwipe.indicator(progress: 1, reduceMotion: true) == HistorySwipe.indicator(progress: 1, reduceMotion: false))
+    }
+
+    /// The arrow drawn on the Mac and on iOS (consistency, REVIEW-9310fa942-5084acb75 should 1):
+    /// a line with its head, `arrowWidth` by `arrowHeight` overall once stroked, its tip on the
+    /// side it points to.
+    @Test func theArrowPathIsOneShapeForBothApps() {
+        let centre = CGPoint(x: 100, y: 50)
+        let back = HistorySwipe.arrowPath(pointing: .back, at: centre).boundingBoxOfPath
+        let stroke = HistorySwipe.arrowStroke
+        #expect(abs(back.width - (HistorySwipe.arrowWidth - stroke)) < 1e-9)
+        #expect(abs(back.height - (HistorySwipe.arrowHeight - stroke)) < 1e-9)
+        #expect(abs(back.midX - 100) < 1e-9 && abs(back.midY - 50) < 1e-9)
+        let forward = HistorySwipe.arrowPath(pointing: .forward, at: centre).boundingBoxOfPath
+        #expect(forward == back, "mirrored about its centre")
+        // The line and the head meet at the tip: on the left for back, on the right for forward.
+        #expect(Self.points(of: HistorySwipe.arrowPath(pointing: .back, at: centre)).filter { abs($0.x - back.minX) < 1e-9 && abs($0.y - 50) < 1e-9 }.count == 2)
+        #expect(Self.points(of: HistorySwipe.arrowPath(pointing: .forward, at: centre)).filter { abs($0.x - forward.maxX) < 1e-9 && abs($0.y - 50) < 1e-9 }.count == 2)
+    }
+
+    private static func points(of path: CGPath) -> [CGPoint] {
+        var points: [CGPoint] = []
+        path.applyWithBlock { element in
+            let e = element.pointee
+            if e.type == .moveToPoint || e.type == .addLineToPoint { points.append(e.points[0]) }
+        }
+        return points
     }
 }

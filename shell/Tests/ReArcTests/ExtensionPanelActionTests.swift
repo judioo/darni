@@ -8,7 +8,7 @@ struct ExtensionPanelActionTests {
     @Test func panelHighlightsOnlyItsWindowAndPinningPersistsWithoutClosing() throws {
         let name = "rearc-panel-pins-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: name))
-        defer { defaults.removePersistentDomain(forName: name) }
+        defer { ScratchDefaults.remove(named: name, from: defaults) }
         let extensions = ExtensionsController(defaults: defaults)
         let first = SidebarWindowID(), second = SidebarWindowID()
         let engine = WKEngine(context: EngineProfileContext(profileID: UUID()))

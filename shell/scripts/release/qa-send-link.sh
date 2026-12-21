@@ -72,15 +72,14 @@ name="$(plutil -extract CFBundleExecutable raw "$plist" 2>/dev/null || true)"
 [[ -n $name ]] || die "$APP names no CFBundleExecutable"
 PROGRAM="$APP/Contents/MacOS/$name"
 
-# The program process $1 runs, by libproc (never `ps`, which prints the path as it was typed).
-# Empty when the process has gone.
+# The program process $1 runs, as the system says it (never `ps`, which prints the path as it was
+# typed): running_program.py, the one reader of a process's program for the release scripts,
+# then its real path. Empty when the process has gone or its program cannot be read.
+RUNNING_PROGRAM="$(cd "$(dirname "$0")" && pwd)/running_program.py"
 program_of() {
-  python3 -I -c '
-import ctypes, os, sys
-buffer = ctypes.create_string_buffer(4096)
-length = ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidpath(int(sys.argv[1]), buffer, 4096)
-print(os.path.realpath(buffer.value.decode()) if length > 0 else "")
-' "$1"
+  local path
+  path="$(python3 -I "$RUNNING_PROGRAM" program "$1" 2>/dev/null)" || return 0
+  real "$path"
 }
 
 # The bundle LaunchServices lists process $1 as running from. Empty when it lists none.

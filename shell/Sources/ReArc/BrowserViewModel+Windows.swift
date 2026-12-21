@@ -35,10 +35,12 @@ extension BrowserViewModel {
     /// A browser window closed: its Peek goes, and everything the model keeps
     /// per window is forgotten. The one list: a new per-window store is
     /// forgotten here, not in the view.
-    func forgetBrowserWindow(_ window: SidebarWindowID) {
+    func forgetBrowserWindow(_ window: SidebarWindowID, at date: Date = Date()) {
         if peekSession?.windowID == window { dismissPeek(animated: false) }
         // Before the store forgets which window is the key one.
         withdrawQuestions(closing: window)
+        // And before it forgets what the window shows: the tabs it leaves behind unload sooner.
+        noteTabsLeft(byClosing: window, at: date)
         store.unregisterWindow(window)
         pinnedSectionCollapse.forgetWindow(window)
         splitMaximize.forgetWindow(window)

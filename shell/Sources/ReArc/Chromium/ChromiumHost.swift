@@ -326,7 +326,8 @@ final class ChromiumShell: NSObject, BrowserWindowPresenting, NSWindowDelegate {
         self.runtime = runtime
         self.autosavesFrames = autosavesFrames
         self.sessionFileURL = sessionFile ?? (autosavesFrames ? WindowSessionFile.defaultFileURL : nil)
-        self.littleArcFrames = LittleArcFrameMemory(defaults: autosavesFrames ? .standard : nil)
+        // A launch that isn't the person's keeps it in the scratch domain (QD-06).
+        self.littleArcFrames = LittleArcFrameMemory(defaults: autosavesFrames ? WindowFrameIsolation.frameDefaults : nil)
     }
 
     /// Loads the sidebar and names its first profile the owner of the startup
@@ -414,6 +415,12 @@ final class ChromiumShell: NSObject, BrowserWindowPresenting, NSWindowDelegate {
             model.taskManager.source = ChromiumTaskManagerSource(runtime: runtime, model: model)
             // The history's 60 s reading while the window is closed (Settings › Advanced; on by default).
             model.taskManager.engineDidAttach()
+        }
+        // The five-minute check closes pages nothing of Darni's holds any more (owner, 12-18:
+        // "Leftover page" rows kept about 3 GB). The engine's own tools and the extensions'
+        // pages are theirs, never leftovers (docs/releases/next/leftover-pages.md).
+        model.livePages = { [runtime, weak model] in
+            runtime.openPagesOutsideToolsAndExtensions(model?.extensions.backend as? ChromiumExtensionHost)
         }
         // Built-in ad and tracker blocking, when the engine has its calls (CONTENT-BLOCKING.md §5).
         ChromiumContentBlockingEngine.attach(to: model, runtime: runtime)
@@ -1098,7 +1105,7 @@ final class ChromiumShell: NSObject, BrowserWindowPresenting, NSWindowDelegate {
         if let saved = WindowSessionFile.load(from: sessionFileURL) {
             launchSession = saved
         } else if sessionFileURL == WindowSessionFile.defaultFileURL,
-                  let string = UserDefaults.standard.string(forKey: "NSWindow Frame \(Self.mainWindowFrameName)"),
+                  let string = WindowFrameIsolation.frameDefaults.string(forKey: WindowFrameIsolation.frameKey(Self.mainWindowFrameName)),
                   let legacy = SavedBrowserWindow(appKitFrameString: string) {
             launchSession = WindowSessionSnapshot(windows: [legacy])
         }
@@ -1713,8 +1720,19 @@ extension BrowserViewModel {
         if event.disposition == 1 || event.disposition == 2, takeLittleArcClick() {
             return adoptChromiumLittleArc(event, profileKey: profileKey, url: url)
         }
+        let openerEngine = ChromiumRuntime.shared.engine(forTab: event.openerTabID)
+        // A Little Darni's page made it (target=_blank, window.open, a popup): the window
+        // expands into the browser window and the new page opens there, selected (owner 12-15).
+        if let little = littleArcWindowOpening(opener: openerEngine, namesOpener: event.openerTabID != 0, profileKey: profileKey),
+           let expansion = expandLittleArc(little, forNewPage: { space, opener in
+               adoptChromiumContents(event, profileKey: profileKey, url: url, in: space, opener: opener)
+           }) {
+            ChromiumLog.info("tab \(event.tabID) from Little Darni \(little.uuidString.prefix(8)) (disposition \(event.disposition)): "
+                + "the window expanded, new tab \(expansion.newTab != nil)")
+            return expansion.newTab != nil
+        }
         // The tab whose page opened this one by script, when the engine names it.
-        let opener = engineHost.tabID(showing: ChromiumRuntime.shared.engine(forTab: event.openerTabID))
+        let opener = engineHost.tabID(showing: openerEngine)
         var space: Space.ID?
         if case .persistent(let owner) = profileKey {
             guard let target = store.space(forNewTabIn: owner, preferring: opener.flatMap(store.spaceContaining(tabID:))) else {
@@ -1726,14 +1744,34 @@ extension BrowserViewModel {
         // A target=_blank link is noopener, so the engine names no opener for it; it came
         // from the page on screen, the tab selected when the new one arrives.
         let shownTab = store.selectedEaselRef == nil ? store.selectedTab : nil
-        // Its row goes where new tabs open, by the tab whose page opened it, and never into a
-        // tab group: the event does not say whether a page or an extension made the contents.
+        guard let tab = adoptChromiumContents(event, profileKey: profileKey, url: url, in: space, opener: opener) else { return false }
+        let profileID = profileID(for: tab)
+        // Back with nothing behind it returns to the tab whose link opened this one.
+        let linkSource = event.disposition == 1 ? shownTab.flatMap { shown in
+            self.profileID(for: shown) == profileID ? shown.id : nil
+        } : nil
+        if let opener = opener ?? linkSource {
+            tabOpeners.record(tab.id, openedBy: opener)
+        }
+        // Background-tab disposition stays unselected; the rest take focus in the sidebar,
+        // in their own space (as link opens do), which comes on screen unless pages and
+        // extensions have been passing the window between them (`ExtensionFocusGate`).
+        if event.disposition != 2 { selectPageOpenedTab(tab.id, in: space) }
+        return true
+    }
+
+    /// A Today tab of `space` for the contents the engine made. Its row goes where new tabs
+    /// open, by `opener`, and never into a tab group: the event does not say whether a page or
+    /// an extension made the contents. Nil, and no tab, when the tab's profile is not the
+    /// contents' (their storage and the tab's badge would disagree).
+    func adoptChromiumContents(_ event: ChromiumTabEvent, profileKey: ChromiumProfileKey?, url: URL,
+                               in space: Space.ID?, opener: Tab.ID?) -> Tab? {
         let tab = addPageOpenedTab(title: event.title.flatMap { $0.isEmpty ? nil : $0 } ?? "New Tab", url: url, in: space, opener: opener)
         let profileID = profileID(for: tab)
         if case .persistent(let owner) = profileKey, owner != profileID {
             assertionFailure("adopted tab labelled \(profileID), engine profile \(owner)")
             store.closeTab(tab.id)
-            return false
+            return nil
         }
         // The contents already live in the opener's BrowserContext; keep it.
         let engine = ChromiumEngine(
@@ -1749,18 +1787,7 @@ extension BrowserViewModel {
         }
         engineHost.adopt(engine, for: tab, profileID: profileID)
         observeFavicon(of: engine, tabID: tab.id)
-        // Back with nothing behind it returns to the tab whose link opened this one.
-        let linkSource = event.disposition == 1 ? shownTab.flatMap { shown in
-            self.profileID(for: shown) == profileID ? shown.id : nil
-        } : nil
-        if let opener = opener ?? linkSource {
-            tabOpeners.record(tab.id, openedBy: opener)
-        }
-        // Background-tab disposition stays unselected; the rest take focus in the sidebar,
-        // in their own space (as link opens do), which comes on screen unless pages and
-        // extensions have been passing the window between them (`ExtensionFocusGate`).
-        if event.disposition != 2 { selectPageOpenedTab(tab.id, in: space) }
-        return true
+        return tab
     }
 
     /// The profile a Little Arc for contents of `profileKey` takes.

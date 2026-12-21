@@ -23,6 +23,10 @@ public enum TaskManagerPage: Equatable, Sendable {
     case devTools
     /// An extension's popup or side panel.
     case extensionPage
+    /// A page a visible window shows that no tab, Peek or window of Darni's
+    /// holds: the leftover check leaves it open (`LeftoverPageSweep`), so it is
+    /// never listed as a leftover.
+    case inAWindow
 
     /// The row's title before the page's own: "Peek: Wikipedia".
     public var label: String {
@@ -32,6 +36,7 @@ public enum TaskManagerPage: Equatable, Sendable {
         case .privateWindow: return "Private tab"
         case .devTools: return "Tab"
         case .extensionPage: return "Extension page"
+        case .inAWindow: return "Page in a window"
         }
     }
 
@@ -43,6 +48,7 @@ public enum TaskManagerPage: Equatable, Sendable {
         case .privateWindow: return "A private window's page: runs while the window is open. Tab sleep doesn't put it to sleep."
         case .devTools: return "Developer Tools: run while they're open. Tab sleep doesn't put them to sleep."
         case .extensionPage: return "An extension's popup or side panel: runs while it's open. Tab sleep doesn't put it to sleep."
+        case .inAWindow: return "A page a window shows that no tab holds: \(Brand.name) leaves it open while it's shown. Tab sleep doesn't put it to sleep."
         }
     }
 }
@@ -145,12 +151,45 @@ public struct TaskManagerTabSleep: Equatable, Sendable {
     /// False: the only date the tab has is when it was imported or made, so
     /// Idle says "Not opened in Darni" instead of a time.
     public var openedInDarni: Bool
+    /// Why the automatic unload leaves the tab in memory, as the checks say
+    /// it (`TabUnloadCandidate.unloadHold`); nil when it doesn't.
+    public var unloadHold: TabUnloadHold?
 
-    public init(state: TaskManagerTabState, idle: TimeInterval? = nil, isOnScreen: Bool = false, openedInDarni: Bool = true) {
+    public init(state: TaskManagerTabState, idle: TimeInterval? = nil, isOnScreen: Bool = false, openedInDarni: Bool = true,
+                unloadHold: TabUnloadHold? = nil) {
         self.state = state
         self.idle = idle
         self.isOnScreen = isOnScreen
         self.openedInDarni = openedInDarni
+        self.unloadHold = unloadHold
+    }
+
+    /// The hold as the State cell tells it: only for a hidden tab that is
+    /// running, falling asleep or asleep. A tab kept awake already says why,
+    /// and a tab on screen is not waiting for the unload.
+    public var shownUnloadHold: TabUnloadHold? {
+        guard !isOnScreen else { return nil }
+        switch state {
+        case .active, .fallingAsleep, .sleeping: return unloadHold
+        case .keptAwake, .unloaded, .notLoaded, .inUse: return nil
+        }
+    }
+
+    /// The State cell: "Sleeping: unsaved changes" for a tab the automatic unload leaves in memory.
+    public var title: String {
+        shownUnloadHold.map { "\(state.title): \($0.title)" } ?? state.title
+    }
+
+    /// The State cell's tooltip and the inspector's line under the state.
+    public var explanation: String {
+        shownUnloadHold.map { "\(state.explanation) \($0.explanation)" } ?? state.explanation
+    }
+
+    /// Unload's tooltip when it applies (`help`, the menu's or the
+    /// inspector's own), with what the person's Unload costs a page the
+    /// automatic unload leaves alone for its unsaved input.
+    public func unloadHelp(_ help: String) -> String {
+        shownUnloadHold == .unsavedChanges ? "\(help) The page has something unsaved: unloading it here loses it." : help
     }
 
     /// No page in memory: unloaded, or not loaded since Darni started. Dimmed
@@ -566,6 +605,8 @@ public struct TaskManagerRow: Equatable, Identifiable, Sendable {
     public var summary: String = ""
     /// The "Not loaded" group's Idle cell.
     public var idleRange: String = ""
+    /// The figure cells' tooltip when it says more than "≈" does (Darni's row: what it adds up).
+    public var figureHelp: String?
 
     /// The engine tab a tab's or a frame's row belongs to.
     public var engineTabID: UInt64? {
@@ -599,7 +640,7 @@ public struct TaskManagerRow: Equatable, Identifiable, Sendable {
         let hasProcess = memoryFootprint != nil
         switch column {
         case .task: return title
-        case .state: return sleep?.state.title ?? ""
+        case .state: return sleep?.title ?? ""
         case .idle: return sleep?.idleText ?? idleRange
         case .profile: return profile
         case .memoryFootprint: return memoryFootprint.map { estimated(TaskManagerFormat.memory($0)) } ?? ""
@@ -652,10 +693,14 @@ extension TaskManagerRows {
                 case .browserExtension:
                     var extensionID: String?
                     if case .browserExtension(let id) = task.icon { extensionID = id }
-                    let id = "extension/\(extensionID ?? String(group.pid))"
+                    // One stack per extension and engine profile: a space's
+                    // container is a profile of its own, with its own process.
+                    let id = extensionStackID(extensionID: extensionID, profileID: group.profileID, pid: group.pid)
                     member.task.id = "\(id)/\(group.pid)"
+                    let title = directory.containers[group.profileID].flatMap { $0.isEmpty ? nil : $0 }
+                        .map { "\(task.title) (\(containerLabel($0)))" } ?? task.title
                     add(id, {
-                        TaskManagerStack(id: id, kind: .browserExtension, title: task.title, name: task.title, icon: task.icon,
+                        TaskManagerStack(id: id, kind: .browserExtension, title: title, name: title, icon: task.icon,
                                          profile: group.profile, members: [])
                     }, member)
                 case .closedTab:
@@ -851,7 +896,10 @@ extension TaskManagerRows {
             profile: stack.profile, memoryFootprint: stack.memoryFootprint, usage: stack.usage, isEstimate: stack.isEstimate,
             sharedBy: alone?.sharedBy ?? 1, sleep: stack.sleep, context: nil,
             isKillable: !stack.endablePIDs.isEmpty, tab: stack.tab,
-            historyKey: stack.kind == .notLoaded ? "" : stack.historyKey, summary: stack.summary, idleRange: stack.idleRange
+            historyKey: stack.kind == .notLoaded ? "" : stack.historyKey,
+            // Darni's row says what it adds up, in its grey words and its figures' tooltip.
+            summary: stack.kind == .browser ? TaskManagerHelp.browserNote : stack.summary, idleRange: stack.idleRange,
+            figureHelp: TaskManagerHelp.browserCell(stack)
         )
     }
 

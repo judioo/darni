@@ -94,9 +94,11 @@ extension SidebarStore {
     /// (a space of the window's profile). With none, or with a space of
     /// another session, the page stays in its own session: the active space
     /// when it shares the window's profile, else that profile's last space.
-    /// A space of another session is `reopenLittleArcAsTab`'s.
+    /// A space of another session is `reopenLittleArcAsTab`'s. `tabID`: the
+    /// tab's id; the window's own id when its live page moves with it, since
+    /// that is the page's shell identity (`expandLittleArc`).
     @discardableResult
-    public func promoteLittleArcToTab(id: LittleArcWindow.ID, into spaceID: Space.ID? = nil) -> Tab? {
+    public func promoteLittleArcToTab(id: LittleArcWindow.ID, into spaceID: Space.ID? = nil, tabID: Tab.ID = UUID()) -> Tab? {
         let window: LittleArcWindow
         if let live = littleArcWindows.first(where: { $0.id == id }) {
             window = live
@@ -112,7 +114,7 @@ extension SidebarStore {
         if let spaceID, space(withID: spaceID)?.profileID == window.profileID {
             selectSpace(spaceID)
         }
-        let tab = addTab(kind: .today, title: window.title, url: window.url, in: activeSpaceID)
+        let tab = addTab(kind: .today, title: window.title, url: window.url, in: activeSpaceID, tabID: tabID)
         selectTab(tab.id)
         notifyMutation()
         return tab

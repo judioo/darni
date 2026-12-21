@@ -18,8 +18,9 @@ final class BrowserImportWindowController: NSWindowController, NSWindowDelegate 
         window.contentMinSize = NSSize(width: 640, height: 420)
         window.isReleasedWhenClosed = false
         window.tabbingMode = .disallowed
-        if !window.setFrameUsingName("ReArcImport") { window.center() }
-        window.setFrameAutosaveName("ReArcImport")
+        // A launch that isn't the person's keeps it apart, as every other frame (QD-06).
+        if !WindowFrameIsolation.restoreFrame(of: window, base: "ReArcImport") { window.center() }
+        WindowFrameIsolation.autosaveFrame(of: window, base: "ReArcImport")
         super.init(window: window)
         window.delegate = self
         // Back from System Settings: a browser allowed there opens without a restart.

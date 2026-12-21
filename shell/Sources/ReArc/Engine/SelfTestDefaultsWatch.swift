@@ -87,6 +87,15 @@ final class SelfTestDefaultsWatch {
     /// The AppKit panel keys excused at the end of the run, by name.
     private(set) var excusedKeys: [String] = []
 
+    /// System frameworks' own keys that land in the app's domain and are no setting of Darni's,
+    /// excused by exact name whatever their value (security QD-06, 12-19 RC qa1219a: the next-RC
+    /// must, "excused by name"). WebKit writes its content rule list's cache version when the
+    /// first WKWebView loads, in any app (other apps' domains hold the same value); no scratch
+    /// domain can take it. Any other `com.apple.WebPrivacy.*` key still fails the run.
+    static let systemKeys: Set<String> = ["com.apple.WebPrivacy.DefaultContentRuleListVersion"]
+    /// The system keys this run changed and that were excused, by name.
+    private(set) var excusedSystemKeys: [String] = []
+
     /// Nil when the watched domain was never changed; else why the run fails. Looks once more at
     /// the end, so a change no notification reported is caught too. `excusing` names the keys put
     /// back before this call (`AppKitWindowFrames.restore()`); of those, only AppKit's own panel
@@ -98,6 +107,10 @@ final class SelfTestDefaultsWatch {
         lock.lock()
         defer { lock.unlock() }
         changedKeys.formUnion(Self.differing(start, now))
+        for key in changedKeys.sorted() where Self.systemKeys.contains(key) {
+            changedKeys.remove(key)
+            excusedSystemKeys.append(key)
+        }
         for key in putBack where key.hasPrefix(Self.excusablePrefix) && changedKeys.contains(key) && Self.same(start[key], now[key]) {
             changedKeys.remove(key)
             excusedKeys.append(key)
@@ -113,6 +126,7 @@ final class SelfTestDefaultsWatch {
             + "\(otherWrites) write(s) to other stores (scratch domains"
             + (ownDomain.map { ", and this copy's own domain \($0), which is not judged and is removed after the run" } ?? "") + ")"
             + (excusedKeys.isEmpty ? "" : "; AppKit panel frames put back to their start value and excused: \(excusedKeys.joined(separator: ", "))")
+            + (excusedSystemKeys.isEmpty ? "" : "; system keys excused by name: \(excusedSystemKeys.joined(separator: ", "))")
     }
 
     /// Both absent, or both present and equal.

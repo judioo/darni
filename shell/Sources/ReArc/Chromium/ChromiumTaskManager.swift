@@ -28,12 +28,20 @@ final class ChromiumTaskManagerSource: TaskManagerSource {
         await sample(withDetails: false)
     }
 
+    /// Stamped with the engine's read (`ChromiumProcessReading.readAt`), and
+    /// with what naming the list cost the main thread (`TaskManagerSample.shellCost`).
     private func sample(withDetails: Bool) async -> TaskManagerSample {
-        let processes = await engineProcesses(withDetails: withDetails)
+        let reading = await engineReading(withDetails: withDetails)
+        let processes = reading.processes
         // Before the engine answers (or as it stops) there is still ReArc itself.
-        guard !processes.isEmpty else { return TaskManagerSample(processes: [TaskManagerProcessControl.browserProcess()]) }
+        guard !processes.isEmpty else {
+            return TaskManagerSample(processes: [TaskManagerProcessControl.browserProcess()], readAt: ProcessInfo.processInfo.systemUptime)
+        }
+        let start = TaskManagerController.mainThreadCPUTime()
         favicons = favicons.filter { runtime.engine(forTab: $0.key) != nil }
-        return TaskManagerSample(processes: processes.map(Self.process), directory: directory(for: processes))
+        var sample = TaskManagerSample(processes: processes.map(Self.process), directory: directory(for: processes), readAt: reading.readAt)
+        sample.shellCost = reading.parseCost + TaskManagerController.mainThreadCPUTime() - start
+        return sample
     }
 
     func icon(for icon: TaskManagerTask.Icon) -> NSImage? {
@@ -68,8 +76,9 @@ final class ChromiumTaskManagerSource: TaskManagerSource {
     /// One reading for both checks, and nothing awaited between `allowed`
     /// and the signal: what `allowed` saw is what is ended.
     func endProcess(_ pid: Int32, ifStill allowed: (TaskManagerSample) -> Bool) async -> Bool {
-        let processes = await engineProcesses()
-        let sample = TaskManagerSample(processes: processes.map(Self.process), directory: directory(for: processes))
+        let reading = await engineReading()
+        let processes = reading.processes
+        let sample = TaskManagerSample(processes: processes.map(Self.process), directory: directory(for: processes), readAt: reading.readAt)
         guard allowed(sample), processes.contains(where: { $0.pid == pid && $0.kind != .browser }) else { return false }
         return TaskManagerProcessControl.terminate(pid)
     }
@@ -130,8 +139,12 @@ final class ChromiumTaskManagerSource: TaskManagerSource {
     }
 
     private func engineProcesses(withDetails: Bool? = nil) async -> [ChromiumProcessInfo] {
-        guard runtime.isReady, !runtime.isStopping else { return [] }
-        return await ChromiumPerfMetrics.shared.processes(withDetails: withDetails ?? runtime.capabilities.taskManager)
+        await engineReading(withDetails: withDetails).processes
+    }
+
+    private func engineReading(withDetails: Bool? = nil) async -> ChromiumProcessReading {
+        guard runtime.isReady, !runtime.isStopping else { return ChromiumProcessReading(processes: []) }
+        return await ChromiumPerfMetrics.shared.processReading(withDetails: withDetails ?? runtime.capabilities.taskManager)
     }
 
     private static func process(_ info: ChromiumProcessInfo) -> TaskManagerProcess {

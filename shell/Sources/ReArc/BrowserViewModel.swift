@@ -622,8 +622,8 @@ final class BrowserViewModel {
     var fullscreenEscapes: [Int: FullscreenEscape] = [:]
     var fullscreenHintID: UUID?
     @ObservationIgnored var lastCopiedLinkText: String?
-    /// Copy URL's pasteboard (tests use a private one).
-    @ObservationIgnored var linkPasteboard: NSPasteboard = .general
+    /// Copy URL's pasteboard: the person's clipboard, private in tests and the self-test (`AppPasteboard`).
+    @ObservationIgnored var linkPasteboard: NSPasteboard = AppPasteboard.general
     var isCommandBarPresented = false {
         didSet {
             if isCommandBarPresented { cancelTabSwitcher() }
@@ -917,8 +917,8 @@ final class BrowserViewModel {
     var pageCaptureSession: PageCaptureSession?
     /// An area or element capture on its page, with its menu beside it.
     var pageCaptureResult: PageCaptureResult?
-    /// Where the capture menu's Copy writes; tests use a named pasteboard.
-    @ObservationIgnored var capturePasteboard: NSPasteboard = .general
+    /// Where the capture menu's Copy writes (`AppPasteboard`: private in tests and the self-test).
+    @ObservationIgnored var capturePasteboard: NSPasteboard = AppPasteboard.general
     @ObservationIgnored var captureSharing: CaptureSharing = SystemCaptureSharing()
     @ObservationIgnored var captureDestinationChooser: CaptureDestinationChoosing = SavePanelCaptureChooser()
     /// Where copies for Messages and Markup go (`CaptureShareFolders`); tests use their own.
@@ -972,6 +972,19 @@ final class BrowserViewModel {
     var unloadedTabIDs: Set<Tab.ID> = []
     /// Last time each tab was on screen, for the automatic unload.
     @ObservationIgnored var tabLastShown: [Tab.ID: Date] = [:]
+    /// The browser window each tab was on screen in last (`noteVisibleTabsShown`).
+    @ObservationIgnored var tabLastShownWindow: [Tab.ID: SidebarWindowID] = [:]
+    /// When the window that showed a tab last closed, for the tabs no window has shown
+    /// since: they unload `closedWindowUnloadWait` after it (`noteTabsLeft(byClosing:)`).
+    @ObservationIgnored var tabWindowClosedAt: [Tab.ID: Date] = [:]
+    /// How long after its window closed a tab is unloaded.
+    @ObservationIgnored var closedWindowUnloadWait: TimeInterval = TabUnloadPolicy.closedWindowWait
+    /// Tabs whose page answered the automatic unload with "Leave site?": left loaded
+    /// until they have been shown again (`unloadAskingThePage`, `unloadThroughItsPage`).
+    @ObservationIgnored var tabsThatAskedToStay: Set<Tab.ID> = []
+    /// Tabs whose page the automatic unload has asked, to discard it or to close it, and that
+    /// have not answered yet: one question at a time.
+    @ObservationIgnored var tabsAskedToCloseForUnload: Set<Tab.ID> = []
     /// When each sidebar tab was first shown or loaded in Darni, kept in
     /// `TabOpened.json` beside the sidebar file, local only (`BrowserViewModel+TabOpenedMarks.swift`).
     @ObservationIgnored var tabOpenedMarks: TabOpenedMarks
@@ -987,6 +1000,14 @@ final class BrowserViewModel {
     /// for being "no longer due"; using or showing them does.
     @ObservationIgnored var tabsSleptByHand: Set<Tab.ID> = []
     @ObservationIgnored var tabSleepLog = TabSleepLog.standard
+    /// Every page the engine has open now, whoever holds it, less the engine's own
+    /// tools and extension pages (Chromium: `ChromiumRuntime.openPages`). nil: the
+    /// leftover page check has nothing to look at (WebKit, a test, the self-test's model).
+    @ObservationIgnored var livePages: (() -> [any WebEngine])?
+    /// The leftover page check's sightings (`closeLeftoverPages`).
+    @ObservationIgnored var leftoverPages = LeftoverPageSweep<LeftoverPageKey>()
+    /// Leftovers a window shows, logged once each.
+    @ObservationIgnored var leftoverPagesLoggedOnScreen: Set<UUID> = []
     /// Unload inactive tabs after this long unseen (remembered).
     var tabUnloadThreshold: TabUnloadThreshold = .load(from: .standard) {
         didSet { tabUnloadThreshold.save(to: tabUnloadDefaults) }
@@ -1063,9 +1084,10 @@ final class BrowserViewModel {
         engineHost.linkRouter = self
         installTidyDownloads()
         installDownloadStartNotes()
-        // A close or unload never hands the selection to a saved pin or
-        // favorite without a live page: selecting it would load it. A space
-        // coming back on screen asks the same of every row.
+        // A close or unload never hands the selection to a row without a
+        // live page (a saved pin, a favorite, an unloaded Today tab):
+        // selecting it would load it. A space coming back on screen asks the
+        // same of every row.
         self.store.isTabOpen = { [weak self] id in self?.canUnloadTab(id) ?? false }
         self.store.newTabPosition = newTabPosition
         shortcutRouter.binding = { [weak self] key, modifiers in
@@ -1383,6 +1405,8 @@ final class BrowserViewModel {
         if store.tab(withID: id) == nil { taskManager.noteTabControl(.closed, sidebarID: id.uuidString, cause: .closed) }
         reader.forget(tabID: id)
         endPageReturn(id)
+        // What tab sleep noted of the page that is going, and of the tab if it left the sidebar.
+        forgetTabSleepState(id)
         faviconObservedEngines[id] = nil
         titleObservedEngines[id] = nil
         observedPageTitles[id] = nil
@@ -2295,15 +2319,10 @@ final class BrowserViewModel {
             ?? store.archivedLittleArcWindows.first(where: { $0.id == id })?.window.profileID
         // The last focused browser window: Little Arc never becomes it.
         let target = store.keyWindowID
-        guard store.promoteLittleArcToTab(id: id, into: spaceID) != nil else { return }
-        if let originProfile {
-            engineHost.removeLittleArc(id, profileID: originProfile)
-        }
-        if focusedLittleArcID == id { focusedLittleArcID = nil }
-        loadSelectedIfNeeded()
-        // Otherwise AppKit keys whichever window is next when the Little Arc
-        // closes, and a browser window on another space would take over.
-        if let target { windowPresenter?.focusBrowserWindow(target) }
+        guard let originProfile, store.promoteLittleArcToTab(id: id, into: spaceID) != nil else { return }
+        // The browser window comes forward: otherwise AppKit keys whichever window is next
+        // when the Little Arc closes, and a browser window on another space would take over.
+        littleArcLeftForTab(id, profileID: originProfile, to: target)
     }
 
     func promoteFocusedLittleArcToTab() {

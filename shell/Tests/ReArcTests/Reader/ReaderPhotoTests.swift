@@ -33,7 +33,7 @@ final class ReaderPhotoTests: XCTestCase {
     override func tearDown() async throws {
         server.stop()
         server = nil
-        defaults.removePersistentDomain(forName: defaultsName)
+        ScratchDefaults.remove(named: defaultsName, from: defaults)
         defaults = nil
     }
 

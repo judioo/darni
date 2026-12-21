@@ -35,14 +35,26 @@ extension BrowserViewModel {
     func copyLink(_ url: URL, littleArc: LittleArcWindow.ID? = nil) {
         let (link, cleaned) = linkForCopying(url)
         writeCopiedLinks(link.absoluteString)
-        if cleaned { showCleanLinkToast(sharing: link, littleArc: littleArc) }
+        if cleaned { showCopiedToast(.plain, cleaned: true, sharing: link, at: littleArc.map { .littleArc($0) } ?? .browserWindow) }
     }
 
-    private func showCleanLinkToast(sharing url: URL?, littleArc: LittleArcWindow.ID? = nil) {
-        if let littleArc {
-            showLittleArcToast(PageLinkCopyFormat.cleanConfirmation, systemImage: "checkmark.shield.fill", in: littleArc)
-        } else {
-            showToast(PageLinkCopyFormat.cleanConfirmation, systemImage: "checkmark.shield.fill", action: url.map { .share($0) })
+    // MARK: - The copy toast
+
+    /// The one toast of every copy command: Arc's "Copied Current URL" (or Copied as Quote),
+    /// "Copied a clean link without trackers" with the shield when a link lost trackers
+    /// (not for a quote), in `place`. In a browser window a link's toast carries a share
+    /// button (§6); a quote's and a Little Darni's have none.
+    func showCopiedToast(_ format: PageLinkCopyFormat, cleaned: Bool, sharing url: URL?, at place: CopyToastPlace) {
+        let saysClean = cleaned && format != .quote
+        let message = saysClean ? PageLinkCopyFormat.cleanConfirmation : format.confirmation
+        let image = saysClean ? "checkmark.shield.fill" : format == .quote ? "quote.bubble.fill" : "link"
+        switch place {
+        case .nowhere:
+            return
+        case .littleArc(let id):
+            showLittleArcToast(message, systemImage: image, in: id)
+        case .browserWindow:
+            showToast(message, systemImage: image, action: format == .quote ? nil : url.map { .share($0) })
         }
     }
 
@@ -53,12 +65,13 @@ extension BrowserViewModel {
     func copyLinkAddress(_ link: String, from prompts: PagePromptCenter) -> Bool {
         guard let clean = cleanLinkText(link) else { return false }
         writeCopiedLinks(clean)
+        let place: CopyToastPlace
         switch prompts.role {
-        case .tab, .peek: showCleanLinkToast(sharing: URL(string: clean))
-        case .littleArc: if let id = keyLittleArcID { showCleanLinkToast(sharing: nil, littleArc: id) }
-        // A private window has no toast of its own; the browser window's would show behind it.
-        case .privateWindow: break
+        case .tab, .peek: place = .browserWindow
+        case .littleArc: place = keyLittleArcID.map { .littleArc($0) } ?? .nowhere
+        case .privateWindow: place = .nowhere
         }
+        showCopiedToast(.plain, cleaned: true, sharing: URL(string: clean), at: place)
         return true
     }
 
@@ -73,10 +86,19 @@ extension BrowserViewModel {
               let clean = AddressFieldCopy.cleanLink(for: event, firstResponder: (window ?? event.window)?.firstResponder)
         else { return false }
         writeCopiedLinks(clean)
-        let littleArc = keyLittleArcID
-        if littleArc != nil || keyPrivateWindow == nil { showCleanLinkToast(sharing: URL(string: clean), littleArc: littleArc) }
+        let place: CopyToastPlace = keyLittleArcID.map { .littleArc($0) } ?? (keyPrivateWindow == nil ? .browserWindow : .nowhere)
+        showCopiedToast(.plain, cleaned: true, sharing: URL(string: clean), at: place)
         return true
     }
+}
+
+/// Where a copy's toast shows: the browser window's corner, a Little Darni window's own,
+/// or nowhere (a private window has no toast of its own; the browser window's would show
+/// beside it). `BrowserViewModel.showCopiedToast`.
+enum CopyToastPlace: Equatable {
+    case browserWindow
+    case littleArc(LittleArcWindow.ID)
+    case nowhere
 }
 
 /// The shell's address fields and what ⌘C copies from them. A field is told

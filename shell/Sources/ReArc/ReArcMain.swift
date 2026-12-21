@@ -41,6 +41,9 @@ enum ReArcMain {
         let options = parsed.resolvingApplicationClass(requiresChromium: chromiumOwnsApplication)
         // Before any window: a run that isn't the person's saves no frame under the person's names.
         WindowFrameIsolation.decide(selfTest: options.selfTest, launchProbe: options.launchProbePath != nil, bench: options.bench != nil)
+        // Before the engine or any window: a run that isn't the person's (QA, verify and clip copies,
+        // the self-test) copies and pastes on a private board, the engine's own clipboard included.
+        AppPasteboard.installStandIn()
         if let refusal = options.verificationRefusal {
             StandardError.write("ReArc: \(refusal)\nSELFTEST FAIL: verification refused\n")
             exit(64)

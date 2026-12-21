@@ -101,6 +101,9 @@ struct ChromiumCapabilities: Equatable {
     /// tab/123: one site's cache or cookies cleared, and the page's certificate
     /// (`ReArcTabClearSiteData`, `ReArcTabGetConnectionInfo`).
     static let siteDataFeature = "site_data"
+    /// tab/125: a discard that asks a page with a handler for leaving it first
+    /// (`ReArcTabDiscardAskingPage`), so the automatic unload keeps its history.
+    static let tabDiscardAskingFeature = "tab_discard_asking"
     static let extensionCurrentWindowIncognitoFeature = "extension_current_window_incognito"
 
     /// ABI minor version that introduced each adopted feature (C-ABI.md).
@@ -184,6 +187,7 @@ struct ChromiumCapabilities: Equatable {
         extensionTabGroupsHostFeature: 81,
         extensionTabGroupAskFeature: 82,
         siteDataFeature: 83,
+        tabDiscardAskingFeature: 84,
         // Bridge 0.95.0 (tab/118): where the embedded video's layer sits, no new call or minor.
         // Only the feature's name says an engine has it.
         pipEmbeddedInViewFeature: 43,
@@ -392,6 +396,12 @@ struct ChromiumCapabilities: Equatable {
     /// it the site controls' Clear Cache and Clear Cookies are listed off and
     /// the Secure button shows no certificate.
     var siteData: Bool
+    /// `ReArcTabDiscardAskingPage` (ABI 1.84, engine patch `tab/125`): the
+    /// automatic unload discards a page with a handler for leaving it after
+    /// asking it, and the tab keeps its back and forward history; requires
+    /// `tabDiscard`. Without it such a page is asked to close instead
+    /// (`BrowserViewModel.unloadThroughItsPage`) and its history goes.
+    var tabDiscardAsking: Bool
     /// Dark mode for websites: a profile's pages are dark, with the hosts
     /// that differ, read by the engine at every navigation (ABI 1.73, engine
     /// patch `tab/105`). Without it the setting and the site controls row
@@ -489,6 +499,7 @@ struct ChromiumCapabilities: Equatable {
         extensionTabGroupsHost = extensionWindows && adopted(Self.extensionTabGroupsHostFeature)
         extensionTabGroupAsk = extensionTabGroupsHost && adopted(Self.extensionTabGroupAskFeature)
         siteData = adopted(Self.siteDataFeature)
+        tabDiscardAsking = tabDiscard && adopted(Self.tabDiscardAskingFeature)
     }
 
     /// Inspect in the page menu: the shell opens a hosted frontend itself

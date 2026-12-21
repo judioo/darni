@@ -9,13 +9,13 @@ final class SidebarPlacementTests: XCTestCase {
 
     func testTheSideIsSavedAndDefaultsToTheLeft() {
         let defaults = UserDefaults(suiteName: "SidebarPlacementTests")!
-        defaults.removePersistentDomain(forName: "SidebarPlacementTests")
+        ScratchDefaults.remove(named: "SidebarPlacementTests", from: defaults)
         XCTAssertEqual(SidebarSide.load(from: defaults), .left)
         SidebarSide.right.save(to: defaults)
         XCTAssertEqual(SidebarSide.load(from: defaults), .right)
         defaults.set("middle", forKey: SidebarSide.defaultsKey)
         XCTAssertEqual(SidebarSide.load(from: defaults), .left, "an unknown value falls back")
-        defaults.removePersistentDomain(forName: "SidebarPlacementTests")
+        ScratchDefaults.remove(named: "SidebarPlacementTests", from: defaults)
     }
 
     func testOppositeIsTheOtherSide() {

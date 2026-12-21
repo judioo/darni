@@ -235,3 +235,32 @@ class ShippedListKindsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PrivatePasteboardTests(unittest.TestCase):
+    """Owner bug 12-18: a host runs the engine in its own process and the engine's clipboard is the
+    general pasteboard, so every host is built with c_abi_private_pasteboard.mm, which stands a
+    private pasteboard in for it (context's Copy Link, Cut, Copy, Paste; permissions' clipboard read)."""
+    HERE = Path(__file__).resolve().parent
+
+    def test_every_host_is_built_with_the_private_pasteboard(self):
+        runner = (self.HERE / "run_c_abi.py").read_text()
+        build = runner[runner.index('"xcrun", "clang++"'):]
+        build = build[:build.index("check=True")]
+        self.assertIn('str(ENGINE / "tests/c_abi_private_pasteboard.mm")', build)
+        self.assertIn('str(ENGINE / "tests/c_abi_no_activation.mm")', build)
+
+    def test_hosts_use_the_shells_one_stand_in(self):
+        """One implementation (consistency Could 2): the host includes the shell's stand-in as
+        source and the runner gives it the header's folder."""
+        host = (self.HERE / "c_abi_private_pasteboard.mm").read_text()
+        self.assertIn('#include "../../shell/Sources/PasteboardStandIn/PasteboardStandIn.m"', host)
+        self.assertIn("PasteboardStandInInstall(hostBoard", host)
+        self.assertIn("pasteboardWithUniqueName", host)
+        self.assertIn("__attribute__((constructor))", host)
+        shared = (self.HERE.parents[1] / "shell/Sources/PasteboardStandIn/PasteboardStandIn.m").read_text()
+        self.assertIn("@selector(generalPasteboard)", shared)
+        self.assertIn("@selector(pasteboardWithName:)", shared)
+        self.assertIn("NSPasteboardNameGeneral", shared)
+        runner = (self.HERE / "run_c_abi.py").read_text()
+        self.assertIn("shell/Sources/PasteboardStandIn/include", runner)

@@ -3918,3 +3918,45 @@ the harness with exactly 2 cookies removed, one completion per call and only the
 requests, and the import check against the overlay commit. The release engine is not built with
 tab/123 yet. Without device-bound sessions the network service never binds their manager: the
 clear goes on to the cookies all the same (`mojo::WrapCallbackWithDefaultInvokeIfNotRun`).
+
+## A discard that asks the page first (ABI 1.84, bridge 0.98.0)
+
+Gate on minor >= 84 and `tab_discard_asking` (engine patch `tab/125-discard-asking-page`; security
+`PRE-tab-discard-asking-page.md`). For the automatic tab unload: a page with a handler for leaving
+it is discarded in place after it agrees, so the tab keeps its back and forward history.
+`ReArcTabDiscard` is unchanged and still refuses such a page.
+
+```c
+typedef void (*ReArcDiscardCallback)(void* context, ReArcStatus status);
+ReArcStatus ReArcTabDiscardAskingPage(uint64_t tab_id, ReArcDiscardCallback completion, void* context);
+```
+
+| | |
+|---|---|
+| Checks | `ReArcTabDiscard`'s, except the one for a handler of leaving the page: a hidden tab, not loading, with a committed entry, not captured, audible, in either PiP or fullscreen, its services idle. |
+| No beforeunload handler | Unload, pagehide or visibilitychange handlers only, or none (`NeedToFireBeforeUnload` false): discarded at once; the completion (`REARC_OK`) is posted. |
+| A beforeunload handler | The freeze vote is dropped (a frozen page answers nothing) and the page is asked with `DispatchBeforeUnload(auto_cancel=true)`, content's DISCARD type. A page that would ask "Leave site?" is answered stay inside `RenderFrameHostImpl::RunBeforeUnloadConfirm`: **no dialog request reaches the host**. A page without user activation is never shown a dialog by Chromium, so it agrees. |
+| Its answer | Stay: `REARC_CANCELLED`; the page stays loaded and the engine does not ask it again on its own. Leave: the checks again, the same content generation and committed entry, then `WebContents::Discard`: `REARC_OK`, or `REARC_INVALID_STATE` when the tab changed (shown, loading, another page). |
+| No answer | A "leave" that comes 500 ms or more after the ask is taken as no answer: content's beforeunload hang timer (`kUnloadTimeout`) answers "proceed" then for a page that has not answered, and the delegate cannot tell the two apart. No answer in 10 s: `REARC_CANCELLED`. Never a discard without the page's answer. |
+| A close | Always wins. `ReArcTabClose`, a page's `window.close`, engine shutdown and teardown end a pending ask with `REARC_INVALID_STATE`, posted before `tab.closed`. While the ask's beforeunload is still running content sends no second one; that answer (auto-cancelled) is not the close's, so the close asks the page again itself (TAB_CLOSE), and a page with activation shows the host its "Leave site?" as for any close. |
+| The completion | Exactly once, posted (never inside the call or a content callback), in order with the tab events. |
+| Refusals | `tab_not_found`; `invalid_argument` (null completion); `unsupported`, `invalid_state`, `busy` as `ReArcTabDiscard`; `busy` while an ask of the tab is pending. No completion follows. |
+| Handlers on the discard | The in-place discard runs the page's **pagehide** handlers (a beacon from one arrives); **unload** handlers never run in Chromium 160 (the permissions policy blocks them: "unload is not allowed in this document"). The close path runs pagehide too. |
+| Kept | The WebContents, its navigation entries with their page state (form control values and scroll come back when the page reloads), services, installed scripts and the attachment identity. Lost: script state, and input a page keeps only in script. Nothing persisted, no switch, no network request of its own. |
+
+The shell reaches it by `dlsym` (`ChromiumTabDiscardAsking.swift`), so it runs on an older engine,
+where the automatic unload asks such a page to close (`ReArcTabClose`) and its history goes.
+
+Tests: `engine/tests/c_abi_discard_asking_host.mm` (`run_c_abi.py discard_asking`), off screen on a
+release engine: (A) a pagehide-only page is discarded at once, `ReArcTabDiscard` still refuses it,
+and after the reload its three entries, index and typed value are back and Back works; (B) a
+beforeunload page without activation: a show during the ask gives `invalid_state` and no discard,
+asked again hidden it is discarded; (C) a page with activation that sets `returnValue`:
+`cancelled` twice, no dialog request reaches the host, it stays loaded and scriptable, and it is
+not asked again in 3 s; a second ask while one is pending is `busy`; (D) a close during the ask:
+`invalid_state` posted before `tab.closed`, the page asked again for the close, whose "Leave site?"
+does reach the host (the control of C's count), the host answers leave and the tab closes;
+(E) engine shutdown during an ask: `invalid_state` before shutdown completes; every completion once
+(checked 11 s after the last ask); beacon counts before and after each discard and the close.
+`engine/tests/check_abi184_imports.py`: the 1.83 layouts kept, one function and one callback type
+(returning void) added, no struct, the Swift adoption and the shell's symbol-lookup types.

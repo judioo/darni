@@ -57,7 +57,7 @@ extension BrowserViewModel {
 
     /// The address the window shows now, when it shows a page: its record can
     /// be a navigation behind. Nil for a blank window and for one with no engine.
-    private func liveLittleArcURL(_ id: LittleArcWindow.ID, profileID: Profile.ID) -> URL? {
+    func liveLittleArcURL(_ id: LittleArcWindow.ID, profileID: Profile.ID) -> URL? {
         // A link's error page is not the window's address (`IncomingLinkCommit`).
         guard !incomingLinkWaits(id), let url = engineHost.existingLittleArcEngine(id, profileID: profileID)?.currentURL,
               url.absoluteString != "about:blank" else { return nil }
@@ -65,14 +65,19 @@ extension BrowserViewModel {
     }
 
     /// The window's page lives on in a browser window, as a tab or a split's
-    /// pane: the window's engine goes, the window is no longer the focused or
-    /// key Little Darni, the browser window loads what it now shows and comes
-    /// forward. Without that last step AppKit keys whichever window is next
-    /// when the Little Darni closes.
-    private func littleArcWindowHandedOver(_ id: LittleArcWindow.ID, profileID: Profile.ID, to target: SidebarWindowID?) {
+    /// pane (Open in, its split, a new page's expansion): the window's engine
+    /// goes unless it moved with the page, the window is no longer the focused
+    /// or key Little Darni, nothing of it is left waiting (its Open in
+    /// question, the keyboard asks, a link's arrival), and the browser window
+    /// loads what it now shows and comes forward. Without that last step
+    /// AppKit keys whichever window is next when the Little Darni closes.
+    func littleArcLeftForTab(_ id: LittleArcWindow.ID, profileID: Profile.ID, to target: SidebarWindowID?) {
         engineHost.removeLittleArc(id, profileID: profileID)
         if focusedLittleArcID == id { focusedLittleArcID = nil }
         if keyLittleArcID == id { keyLittleArcID = nil }
+        cancelLittleArcOpenIn(for: id)
+        littleDarniKeyboardAsks[id] = nil
+        littleDarniLinkArrivals[id] = nil
         loadSelectedIfNeeded()
         if let target { windowPresenter?.focusBrowserWindow(target) }
     }
@@ -232,7 +237,7 @@ extension BrowserViewModel {
         // The last focused browser window: Little Arc never becomes it.
         let target = store.keyWindowID
         guard store.reopenLittleArcAsTab(id: id, in: question.spaceID, url: question.url) != nil else { return false }
-        littleArcWindowHandedOver(id, profileID: record.profileID, to: target)
+        littleArcLeftForTab(id, profileID: record.profileID, to: target)
         return true
     }
 
@@ -265,7 +270,7 @@ extension BrowserViewModel {
         }
         guard store.splitLittleArcToCurrentTab(id: id) != nil else { return false }
         closeLibrary(in: target)
-        littleArcWindowHandedOver(id, profileID: record.profileID, to: target)
+        littleArcLeftForTab(id, profileID: record.profileID, to: target)
         windowPresenter?.dismissLittleArcWindow(id)
         return true
     }

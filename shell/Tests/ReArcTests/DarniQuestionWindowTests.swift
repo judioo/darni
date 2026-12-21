@@ -659,7 +659,7 @@ final class DarniQuestionWindowTests: XCTestCase {
     private func makeGroup(_ shop: Shop) throws -> (group: TabGroup.ID, docs: Tab, news: Tab) {
         let suite = "darni-question-window-group-\(UUID().uuidString)"
         shop.model.externalLinkDefaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        addTeardownBlock { ScratchDefaults.remove(named: suite) }
         shop.model.tabGroupsEnabled = true
         shop.model.asksBeforeDeletingTabGroup = true
         shop.model.answerTabGroupDeletion = nil

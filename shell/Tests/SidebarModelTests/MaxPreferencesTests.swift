@@ -15,7 +15,7 @@ final class MaxPreferencesTests: XCTestCase {
     }
 
     override func tearDown() {
-        defaults.removePersistentDomain(forName: suiteName)
+        ScratchDefaults.remove(named: suiteName, from: defaults)
         super.tearDown()
     }
 

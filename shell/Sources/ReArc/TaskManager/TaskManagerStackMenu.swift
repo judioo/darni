@@ -89,7 +89,7 @@ enum TaskManagerStackMenu {
             })
             tabItems.append(Entry(
                 action: .unload, title: "Unload Tab", isEnabled: canUnload,
-                help: canUnload ? TabSleepUnavailable.unloadHelp : TaskManagerTabControlsCard.unavailable(stack, action: "unload")
+                help: canUnload ? (stack.sleep?.unloadHelp(TabSleepUnavailable.unloadHelp) ?? TabSleepUnavailable.unloadHelp) : TaskManagerTabControlsCard.unavailable(stack, action: "unload")
             ) { [weak controller] in
                 guard let controller, controller.endQuestion == nil else { return }
                 controller.focus(stack)

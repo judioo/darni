@@ -15,9 +15,16 @@ final class FakeTaskManagerSource: TaskManagerSource {
     var holdsSamples = false
     private var held: [CheckedContinuation<Void, Never>] = []
 
+    /// The time the next readings' CPU was read at, in order (`TaskManagerSample.readAt`); empty: not known.
+    var readTimes: [TimeInterval] = []
+    /// The main-thread time the source spends on each reading (`TaskManagerSample.shellCost`).
+    var shellCost: TimeInterval = 0
+
     func sample() async -> TaskManagerSample {
         samples += 1
-        let sample = TaskManagerSample(processes: processes, directory: directory)
+        var sample = TaskManagerSample(processes: processes, directory: directory)
+        if !readTimes.isEmpty { sample.readAt = readTimes.removeFirst() }
+        sample.shellCost = shellCost
         if holdsSamples { await withCheckedContinuation { held.append($0) } }
         return sample
     }
@@ -76,7 +83,7 @@ final class TaskManagerControllerTests: XCTestCase {
     }
 
     override func tearDown() async throws {
-        defaults.removePersistentDomain(forName: suite)
+        ScratchDefaults.remove(named: suite, from: defaults)
     }
 
     private func makeSource() -> FakeTaskManagerSource {

@@ -18,7 +18,7 @@ final class SpaceContainerTests: XCTestCase {
     func testNewSpacePolicyPersistsAndUnknownValuesUseSharedDefault() {
         let suite = "SpaceContainerTests.\(UUID())"
         let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { ScratchDefaults.remove(named: suite, from: defaults) }
         XCTAssertEqual(NewSpaceContainerPolicy.load(from: defaults), .sharedDefault)
         NewSpaceContainerPolicy.ownContainer.save(to: defaults)
         XCTAssertEqual(NewSpaceContainerPolicy.load(from: defaults), .ownContainer)

@@ -431,11 +431,13 @@ The sidebar, other tabs and other windows keep working.
   multiple, 4096 paths of 4096 bytes), because an invalid reply would
   leave the request pending. Engine cancellation closes the panel.
 - **Ask where to save.** Settings › Profiles › Download location is Arc's
-  pop-up: the folder, Other…, and Ask every time (since 2026-12-08; the
-  downloads tray's folder menu has the same switch as "Ask Where to Save
-  Each File", but the tray shows only while a download runs). Darni saves
-  to the folder without asking until it is chosen, as Arc does. The choice
-  is saved in `Downloads.json`. On Chromium it sets
+  pop-up: the folder, Other…, and Ask every time (since 2026-12-08). The
+  downloads tray's folder button opens the same rows under Show Download
+  Folder, as a Darni menu; both take them from `DownloadLocationMenu` and
+  act through `DownloadsController.chooseLocation`, so a folder chosen in
+  either place turns asking off. Darni saves to the folder without asking
+  until Ask every time is chosen, as Arc does. The choice is saved in
+  `Downloads.json`. On Chromium it sets
   `ReArcDownloadSetPolicy(profile, directory, 1)` for every open profile.
   Chromium then asks for the path through the file chooser (save mode),
   and the shell answers with a save panel on the downloading tab's window

@@ -151,7 +151,14 @@ python3 "$ENGINE_DIR/scripts/google-api-keys.py" append "$OUT_DIR/args.gn"
 gn gen "$OUT_DIR" --fail-on-unused-args
 [[ $GEN_ONLY == 0 ]] || exit 0
 # The build is a heavy job: one at a time on this Mac (shell/scripts/heavy-job.sh).
+# The overlay this engine is built from, for release.sh to check its stamp against: removed before
+# the build so a failed one leaves none, written after it only if the tree did not move meanwhile.
+BUILT_FROM="$(git rev-parse HEAD)"
+rm -f "$OUT_DIR/rearc-engine-overlay"
 "$SHELL_DIR/scripts/heavy-job.sh" engine-build -- "${BUILD_COMMAND[@]}" -C "$OUT_DIR" chrome_framework chrome
+[[ "$(git rev-parse HEAD)" == "$BUILT_FROM" ]] || die "chromium/src moved from $BUILT_FROM during the build; build again"
+git diff --quiet --ignore-submodules=none -- . ${SUBPROJECT_EXCLUDES[@]+"${SUBPROJECT_EXCLUDES[@]}"} \
+  || die "chromium/src changed during the build; build again"
 FRAMEWORK="$CHROMIUM_SRC/$OUT_DIR/Chromium Framework.framework"
 [[ -d "$FRAMEWORK/Versions/$PIN/Helpers" ]] || die 'expected pinned framework layout missing'
 [[ ! -e "$CHROMIUM_SRC/$OUT_DIR/libchrome_dll.dylib" ]] || die 'component output found; expected a monolithic framework'
@@ -166,4 +173,5 @@ abi_lists="$(mktemp -d "${TMPDIR:-/tmp}/rearc-release-abi.XXXXXX")"
 missing="$(comm -23 "$abi_lists/declared" "$abi_lists/exported")"
 rm -rf "$abi_lists"
 [[ -z "$missing" ]] || die "framework does not export these ABI functions (add them to chrome/app/framework.exports and framework.order): $(tr '\n' ' ' <<<"$missing")"
-printf '\nRelease engine built: %s/%s (overlay %s; sub-projects:%s)\n' "$CHROMIUM_SRC" "$OUT_DIR" "$(git rev-parse HEAD)" "${SUBPROJECT_HEADS:- none}"
+printf '%s\n' "$BUILT_FROM" > "$OUT_DIR/rearc-engine-overlay"
+printf '\nRelease engine built: %s/%s (overlay %s; sub-projects:%s)\n' "$CHROMIUM_SRC" "$OUT_DIR" "$BUILT_FROM" "${SUBPROJECT_HEADS:- none}"

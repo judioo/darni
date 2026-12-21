@@ -51,7 +51,9 @@ class OneReaderTests(unittest.TestCase):
 
     def test_the_scripts_that_launch_the_engine_use_it(self):
         for name in ("check-closed-tab-process.py", "check-no-apps-folder.py", "check-aim-eligibility-egress.py",
-                     "check-autofill-server-egress.py", "release/check-no-ai-components.py"):
+                     "check-autofill-server-egress.py", "check-search-preconnect-egress.py",
+                     "check-component-update-egress.py",
+                     "release/check-no-ai-components.py"):
             self.assertIn("launch_features", (SCRIPTS / name).read_text(), name)
 
 

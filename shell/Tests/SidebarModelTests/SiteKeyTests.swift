@@ -137,7 +137,7 @@ final class SiteKeyTests: XCTestCase {
     func testTheAppsLookAndASitesLookAreKeptAlike() throws {
         let name = "darni-reader-stored-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
-        defer { defaults.removePersistentDomain(forName: name) }
+        defer { ScratchDefaults.remove(named: name, from: defaults) }
         let look = ReaderAppearance(font: .sans, size: 2, width: .wide, theme: .light)
         let appStore = ReaderAppearanceStore(defaults: defaults)
         appStore.save(look, replacing: ReaderAppearance())

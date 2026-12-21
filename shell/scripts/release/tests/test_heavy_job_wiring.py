@@ -3,6 +3,7 @@ in a throwaway checkout where every tool it calls is a stub that notes whether t
 when it ran. No build, no measurement, no app, no signing; the lock is a temporary path.
 (check-webkit.sh's part is in test_check_webkit.py.)"""
 import json
+import re
 import os
 from pathlib import Path
 import plistlib
@@ -11,9 +12,13 @@ import subprocess
 import tempfile
 import unittest
 
+import git_isolation  # first: no GIT_DIR or the like reaches any git these tests run
+
 import window_fakes
 
 SCRIPTS = Path(__file__).resolve().parents[2]
+# release.sh's own default, read as SelfTestWatchdogTests reads it (consistency could 2).
+SELFTEST_TIMEOUT = int(re.search(r"^SELFTEST_TIMEOUT=(\d+)$", (SCRIPTS / "release.sh").read_text(), re.M).group(1))
 
 # A stub's first lines: "<what> held=<the nesting variable> owner=<who has the lock>".
 NOTE = '''echo "{what} held=${{DARNI_HEAVY_JOB_HELD-none}} owner=$(sed -n 's/^name=//p' "$DARNI_HEAVY_JOB_LOCK/owner" 2>/dev/null)" >> "$STUB_CALLS"\n'''
@@ -40,12 +45,12 @@ class Wiring(unittest.TestCase):
         self.calls.write_text("")
         self.lock = self.root / "heavy.lock"
         (self.root / "tmp").mkdir()
-        self.env = {**os.environ, "PATH": f"{self.bin}:{os.environ['PATH']}", "STUB_CALLS": str(self.calls),
-                    "DARNI_HEAVY_JOB_LOCK": str(self.lock), "DARNI_HEAVY_JOB_POLL": "0.05", "TMPDIR": str(self.root / "tmp")}
+        self.env = git_isolation.scrubbed({**os.environ, "PATH": f"{self.bin}:{os.environ['PATH']}", "STUB_CALLS": str(self.calls),
+                    "DARNI_HEAVY_JOB_LOCK": str(self.lock), "DARNI_HEAVY_JOB_POLL": "0.05", "TMPDIR": str(self.root / "tmp")})
         self.env.pop("DARNI_HEAVY_JOB_HELD", None)
 
     def git(self, *arguments, cwd=None):
-        subprocess.run(["git", "-C", str(cwd or self.repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *arguments],
+        git_isolation.run(["git", "-C", str(cwd or self.repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *arguments],
                        check=True, capture_output=True)
 
     def seen(self):
@@ -148,7 +153,8 @@ class PerfCheckTests(Wiring):
 
 # The app a bundle stub makes: a launch probe answers ready, anything else is the self-test.
 # Each notes the bundle identifier it ran under and the bundle's path ("probe-app ID PATH").
-BUNDLE = '''dist=""
+BUNDLE = '''echo "bundle-bridge ${REARC_ENGINE_BRIDGE:-}" >> "$STUB_CALLS"
+dist=""
 while [[ $# -gt 0 ]]; do [[ $1 == --dist ]] && dist="$2"; shift; done
 app="$dist/Darni.app/Contents"
 mkdir -p "$app/MacOS" "$app/Resources/Blocklists"
@@ -195,7 +201,7 @@ class ReleaseHarness(Wiring):
         # The start guard and the watch of the person's data folder (security QD-01), and the watch
         # of this Mac's windows (security PT-01), as they are. The window list is made up: the
         # person's Local Network prompt from before the run, and nothing else asking.
-        for name in ["qa-start-guard.sh", "owner-data-watch.py", "prompt-window-watch.py", "private_file.py"]:
+        for name in ["qa-start-guard.sh", "owner-data-watch.py", "prompt-window-watch.py", "private_file.py", "running_program.py"]:
             shutil.copy(SCRIPTS / "release" / name, self.scripts / "release" / name)
         self.windows = window_fakes.write_list(self.root / "windows.json", window_fakes.desktop() + [window_fakes.local_network_prompt()])
         self.env[window_fakes.ENVIRONMENT_LIST] = str(self.windows)
@@ -236,6 +242,8 @@ class ReleaseHarness(Wiring):
         # The keychain access group gate of the bundle as it ships (python3 -I, so a Python stub).
         (self.scripts / "release" / "check-keychain-groups.py").write_text(
             "import sys\nsys.argv[1:] = ['keychain-groups-' + sys.argv[1]]\n" + FAKE_PERF.replace("import os, sys\n", "import os\n"))
+        # The gate against the test-only pasteboard guard (test_check_no_test_guard covers it).
+        (self.scripts / "release" / "check-no-test-guard.py").write_text('print("no-test-guard")\n')
         blocklists = self.scripts / "blocklists" / "build-blocklists.py"
         blocklists.parent.mkdir()
         blocklists.write_text('print("packed")\n')
@@ -245,8 +253,19 @@ class ReleaseHarness(Wiring):
         self.git("init", "-q")
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "fixture")
-        self.engine = self.root / "engine-out"
+        # The engine out dir sits in its own source tree (out/<dir> under src), as a clone's does,
+        # with a commit of its own: release.sh reads that tree, not the repo's engine/chromium.
+        self.engine_src = self.root / "engine-src"
+        self.engine = self.engine_src / "out" / "ReArc-codecs-arm64"
         (self.engine / "Chromium.app" / "Contents").mkdir(parents=True)
+        (self.engine_src / "keep").touch()
+        self.git("init", "-q", cwd=self.engine_src)
+        self.git("add", "keep", cwd=self.engine_src)
+        self.git("commit", "-q", "-m", "engine fixture", cwd=self.engine_src)
+        # What build-engine-release.sh writes after a build: the overlay the engine was built from.
+        self.engine_head = git_isolation.run(["git", "-C", str(self.engine_src), "rev-parse", "HEAD"], capture_output=True,
+                                             text=True, check=True).stdout.strip()
+        (self.engine / "rearc-engine-overlay").write_text(self.engine_head + "\n")
         (self.engine / "Chromium.app" / "Contents" / "Info.plist").write_bytes(plistlib.dumps({"CFBundleShortVersionString": "156.0.1.2"}))
         self.dist = self.root / "dist"
 
@@ -406,6 +425,40 @@ class ReleaseTests(ReleaseHarness):
         home = next(line for line in self.seen_by("selftest-environment"))
         self.assertTrue(home.endswith("/fixture/home"), home)
 
+    def test_the_overlay_and_the_bridge_are_the_engine_out_dirs_tree(self):
+        # Consistency should 1 (REVIEW-561c4c611-3b4e4cb09-engine-1216.md): --engine-out naming
+        # another checkout stamps that checkout's overlay and builds against its bridge headers.
+        result = self.release()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        head = lambda tree: git_isolation.run(["git", "-C", str(tree), "rev-parse", "HEAD"], capture_output=True, text=True,
+                                              check=True).stdout.strip()
+        self.assertIn(f"overlay {head(self.engine_src)[:10]}", result.stdout)
+        self.assertNotIn(f"overlay {head(self.repo)[:10]}", result.stdout)
+        self.assertEqual(self.seen_by("bundle-bridge"), [str(self.engine_src / "chrome/browser/rearc_bridge")])
+        stamped = plistlib.loads((self.dist / "Darni.app" / "Contents" / "Info.plist").read_bytes())
+        self.assertEqual(stamped["ReArcEngineRevision"], head(self.engine_src))
+
+    def test_an_engine_built_from_another_overlay_is_refused(self):
+        # Security's should (MERGE-561c4c611..3b4e4cb09): the stamp is the overlay the engine was built from.
+        (self.engine / "rearc-engine-overlay").write_text("0" * 40 + "\n")
+        result = self.release()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"was built from overlay 0000000000, but its source tree {self.engine_src} is at {self.engine_head[:10]}",
+                      result.stdout + result.stderr)
+        self.assertEqual(self.seen_by("bundle"), [], "refused before the bundle is built")
+
+    def test_an_engine_without_its_overlay_record_is_refused(self):
+        (self.engine / "rearc-engine-overlay").unlink()
+        result = self.release()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("has no rearc-engine-overlay", result.stdout + result.stderr)
+        self.assertEqual(self.seen_by("bundle"), [])
+
+    def test_a_bridge_the_caller_names_is_kept(self):
+        result = self.release(REARC_ENGINE_BRIDGE="/somewhere/rearc_bridge")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.seen_by("bundle-bridge"), ["/somewhere/rearc_bridge"])
+
     def test_release_sh_reads_no_process_substitution(self):
         # Every shell script under shell/scripts (release.sh runs most of them with their output in
         # a pipe; the screen guard's probe runs every second for hours).
@@ -453,7 +506,7 @@ class ReleaseTests(ReleaseHarness):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn(self.LOOP_FLAG, self.seen_by("selftest-arguments")[0])
         self.assertNotIn("private Return loop", result.stdout)
-        self.assertIn("watchdog 480s", result.stdout)
+        self.assertIn(f"watchdog {SELFTEST_TIMEOUT}s", result.stdout)
 
     def test_the_private_return_loop_is_passed_on_and_its_count_said(self):
         result = self.release("--private-return-loop", "20", STUB_SELFTEST_SAYS="private Return loop: 20/20 passed")
@@ -462,7 +515,7 @@ class ReleaseTests(ReleaseHarness):
         self.assertIn(self.LOOP_FLAG + "20", arguments)
         self.assertIn("--rearc-selftest", arguments, "in the one start the guard checked")
         self.assertIn("==> private Return loop: 20/20 passed", result.stdout)
-        self.assertIn("watchdog 632s", result.stdout, "8 s more for each of the 19 times after the first")
+        self.assertIn(f"watchdog {SELFTEST_TIMEOUT + 19 * 8}s", result.stdout, "8 s more for each of the 19 times after the first")
 
     def test_a_private_return_loop_that_failed_says_its_count(self):
         result = self.release("--private-return-loop", "20", STUB_SELFTEST_SAYS="private Return loop: 18/20 passed", STUB_SELFTEST_STATUS="1")
@@ -543,7 +596,7 @@ class EngineBuildTests(Wiring):
         self.git("add", "-A", cwd=src)
         self.git("commit", "-q", "-m", "pin", cwd=src)
         self.git("tag", "1.2.3.4", cwd=src)
-        base = subprocess.run(["git", "-C", str(src), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        base = git_isolation.run(["git", "-C", str(src), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
         (engine / "chromium" / ".rearc-hooks-complete").write_text(base + "\n")
         for tool in ("xcodebuild", "xcrun", "nm"):
             stub(self.bin / tool, tool)
@@ -578,6 +631,27 @@ class EngineBuildTests(Wiring):
         self.assertNotIn("Release engine built", result.stdout)
         self.assertEqual(self.seen_by("autoninja"), ["held=engine-build owner=engine-build"])
         self.assertFalse(self.lock.exists())
+
+    def overlay_record(self):
+        src = self.repo / "engine" / "chromium" / "src"
+        outs = list(src.glob("out/ReArc-release-*/rearc-engine-overlay"))
+        head = git_isolation.run(["git", "-C", str(src), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        return outs, head
+
+    def test_the_build_records_the_overlay_it_was_built_from(self):
+        # release.sh checks ReArcEngineRevision against it (security's should, MERGE-561c4c611..3b4e4cb09).
+        result = self.build()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        outs, head = self.overlay_record()
+        self.assertEqual(len(outs), 1, outs)
+        self.assertEqual(outs[0].read_text(), head + "\n")
+
+    def test_a_failed_build_leaves_no_overlay_record(self):
+        self.assertEqual(self.build().returncode, 0)
+        result = self.build(STUB_BUILD_FAILS="1")
+        self.assertEqual(result.returncode, 1)
+        outs, _ = self.overlay_record()
+        self.assertEqual(outs, [], "the record of the earlier build is gone with the failed one")
 
     def test_the_job_count_reaches_the_build(self):
         stub(self.bin / "autoninja", "autoninja", 'echo "args $*" >> "$STUB_CALLS"\n' + AUTONINJA.replace("$2", "$4"))

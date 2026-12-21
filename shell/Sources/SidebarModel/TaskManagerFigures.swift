@@ -26,13 +26,15 @@ public enum TaskManagerViewMode: String, CaseIterable, Sendable {
 
 /// The inspector's Copy figures: the card as plain text, for a bug report.
 public enum TaskManagerFigures {
-    public static func text(stack: TaskManagerStack, history: TaskManagerHistory, timeline: TaskManagerTimeline) -> String {
+    /// `ownCost`: the window's own refresh, percent of one core (`TaskManagerOwnCost`), for Darni's stack.
+    public static func text(stack: TaskManagerStack, history: TaskManagerHistory, timeline: TaskManagerTimeline,
+                            ownCost: Double? = nil) -> String {
         let approx = stack.isEstimate ? "≈ " : ""
         // A private window's page: no title, site or address on the pasteboard (security N-1).
         var lines = ["\(Brand.name) Task Manager · \(stack.isPrivate ? "Private tab" : stack.title)"]
         if !stack.site.isEmpty, !stack.isPrivate { lines.append("Site: \(stack.site)") }
         if let sleep = stack.sleep {
-            lines.append("State: \(sleep.state.title) · idle \(sleep.idleText)")
+            lines.append("State: \(sleep.title) · idle \(sleep.idleText)")
         }
         if let memory = stack.memoryFootprint {
             lines.append("Memory footprint: \(approx)\(TaskManagerFormat.memory(memory))"
@@ -45,6 +47,16 @@ public enum TaskManagerFigures {
                 var line = "  \(name) · \(TaskManagerFormat.memory(member.memoryFootprint)) · pid \(member.pid)"
                 if member.sharedBy > 1 { line += " (shared by \(member.sharedBy), counted \(TaskManagerFormat.memory(UInt64(Double(member.memoryFootprint) * member.share))))" }
                 lines.append(line)
+            }
+            let parts = stack.browserParts
+            if !parts.isEmpty {
+                lines.append("Adds up:")
+                for part in parts {
+                    lines.append("  \(part.title) · \(TaskManagerFormat.cpu(part.cpuPercent)) % · \(TaskManagerFormat.memory(part.memoryFootprint))")
+                    if part.kind == .app, let ownCost {
+                        lines.append("    this window's own refresh · ≈ \(TaskManagerFormat.cpu(ownCost)) %")
+                    }
+                }
             }
         } else {
             lines.append("No process: nothing of the page is in memory.")

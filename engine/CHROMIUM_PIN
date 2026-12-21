@@ -24,4 +24,4 @@
 #
 # NOTE: the IPC contract version is versioned independently of this pin.
 # A Chromium bump does not imply an IPC contract bump.
-160.0.8195.20
+160.0.8195.45

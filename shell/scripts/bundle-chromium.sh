@@ -143,17 +143,14 @@ VERSION="$(plutil -extract CFBundleShortVersionString raw "$OUT/Chromium.app/Con
 FRAMEWORK_REL="Contents/Frameworks/Chromium Framework.framework"
 [[ -d "$OUT/Chromium.app/$FRAMEWORK_REL/Versions/$VERSION" ]] || die "framework version $VERSION missing"
 
-# 1. Public headers + module map in a private include dir (C-ABI.md: "Expose the two
-#    public headers and module map in an include directory").
-INCLUDE="$SCRATCH/include"
-mkdir -p "$INCLUDE"
-for header in rearc_engine_abi.h rearc_engine_entry_mac.h module.modulemap; do
-  cp "$BRIDGE/$header" "$INCLUDE/$header"
-done
+# 1. Public headers + module map in a private include dir, and the two variables
+#    (engine-build-env.sh, shared with chromium-compile-check.sh; both under the heavy-job lock).
+# shellcheck source=engine-build-env.sh
+. "$SHELL_DIR/scripts/engine-build-env.sh"
+engine_build_env "$BRIDGE" "$OUT" "$SCRATCH" || die "could not set up the engine headers in $SCRATCH/include"
 
 # 2. Build with the Chromium module enabled, in its own scratch path so the
 #    WebKit-only .build cache is never mixed with it.
-export REARC_CHROMIUM_OUT="$OUT" REARC_ENGINE_INCLUDE="$INCLUDE"
 SWIFT_ARGS=(--package-path "$SHELL_DIR" --scratch-path "$SCRATCH" -c "$CONFIG" --product rearc)
 if [[ $BUILD == 1 ]]; then
   echo "==> swift build (${CONFIG}, Chromium ${VERSION})"

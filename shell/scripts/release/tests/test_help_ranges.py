@@ -8,6 +8,8 @@ import re
 import subprocess
 import unittest
 
+import git_isolation  # first: no GIT_DIR or the like reaches any git these tests run
+
 SCRIPTS = Path(__file__).resolve().parents[2]
 RANGE = re.compile(r"""sed -n '2,(\d+)p' "(?:\$0|\$\{BASH_SOURCE\[0\]\})\"""")
 # A script that finds its header end itself (`sed -n '2,/^set -euo pipefail/…'`, perf-check.sh) cannot drift.
@@ -15,7 +17,7 @@ RANGE = re.compile(r"""sed -n '2,(\d+)p' "(?:\$0|\$\{BASH_SOURCE\[0\]\})\"""")
 
 def tracked_scripts():
     """The shell scripts git tracks: a stray local script is no one's header."""
-    listed = subprocess.run(["git", "-C", str(SCRIPTS), "ls-files", "-z", "--", "*.sh"],
+    listed = git_isolation.run(["git", "-C", str(SCRIPTS), "ls-files", "-z", "--", "*.sh"],
                             capture_output=True, text=True, check=True).stdout
     return sorted(SCRIPTS / path for path in listed.split("\0") if path)
 

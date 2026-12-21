@@ -1,0 +1,116 @@
+From: ReArc Authors
+Subject: [PATCH] P-TAB-001 three components are not registered: the on-device models manifest, Actor Safety Lists, WASM TTS Engine (NA-02, NA-05)
+
+Security NA-02 (raised to medium on 2026-12-14) and NA-05, addendum of 2026-12-14 in
+security/NA-01-no-ai-engine-features.md. Darni ships no AI. A shipped Darni (2565, 2606) still
+registered three components with the component updater, so every update check named them to
+Google (update.googleapis.com) and the updater downloaded them:
+
+- "Optimization Guide On DeviceModels Manifest" (ceofaddefefcbblgcgnibnonglccbfja), the list of
+  on-device AI models. ManifestProviderImpl::MaybeRegisterManifestComponent
+  (optimization_guide_on_device_model_installer.cc) registered it when the optimization guide's
+  global state was first made, whatever the features and the setting say. It now returns before
+  anything, behind a constant (kReArcRegistersModelsManifest, false), so both providers (the
+  asset manager's and the global state's second one) register nothing and ask for no on-demand
+  install. With no manifest the manifest monitor never has one to read and the asset manager
+  never chooses a model asset: the state every offline run was already in ("Update error").
+- "Actor Safety Lists" (ninodabcejpeglfjbkhdplaoglpcbffj). Its reader is
+  actor::SafetyListManager, for the actor of Gemini in Chrome (Glic, GlicActor: off in Darni).
+  The manager keeps its empty lists.
+- "WASM TTS Engine" (bjbcblmdcnggnibecjikpoljcgkbgphl), the voices of Chrome's Reading Mode
+  side panel (ReadAnythingService, the one caller). Darni has no Reading Mode panel and its own
+  Reader has no read-aloud; a page's speechSynthesis speaks with the Mac's voices
+  (content/browser/speech/tts_mac.mm) and does not use this component. An on-demand update of
+  the unregistered id answers with an error and installs nothing.
+
+The two calls leave RegisterComponentsForUpdate (registration.cc); the installers' code stays,
+unreferenced, so the next pin's diff stays small.
+
+What earlier builds downloaded is removed: DeleteOldComponents (the same file, a best-effort
+task at every start, as upstream does for components it drops) also deletes
+OptimizationGuideModelsManifest, ActorSafetyLists and WasmTtsEngine in the user data folder.
+Nothing reads them once the components are not registered. An older Darni run on the profile
+afterwards downloads them again, as on a new profile.
+
+No new call, switch, feature, ABI or network path; two fewer ids in every update check and one
+fewer fetch. Persisted: the three folders above are deleted; nothing is written.
+
+Touches: chrome/browser/component_updater/registration.cc (two calls replaced by comments, one
+loop added to DeleteOldComponents), chrome/browser/component_updater/
+optimization_guide_on_device_model_installer.cc (a constant and an early return). Written and
+type-checked 2026-12-14 with each object's own compile command; overlay 920012e61a
+(refs/rearc/overlay/tab-124-no-ai-components). Applies after tab/123.
+
+Last rebased: 2026-12-14 onto Chromium 160.0.8195.20 (898886e262).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+diff --git a/chrome/browser/component_updater/optimization_guide_on_device_model_installer.cc b/chrome/browser/component_updater/optimization_guide_on_device_model_installer.cc
+index c9358b72be..e7d58168a5 100644
+--- a/chrome/browser/component_updater/optimization_guide_on_device_model_installer.cc
++++ b/chrome/browser/component_updater/optimization_guide_on_device_model_installer.cc
+@@ -98,6 +98,11 @@ constexpr uint8_t kManifestPublicKeySHA256[32] = {
+     0xfa, 0x5d, 0xd4, 0x55, 0xf7, 0x95, 0x88, 0xff, 0xfd, 0x8a};
+ static_assert(std::size(kManifestPublicKeySHA256) == crypto::hash::kSha256Size);
+ 
++// ReArc tab/124 (security NA-02): Darni ships no AI and never registers the
++// on-device models manifest, so the component updater neither fetches it nor
++// names it in an update check. With no manifest, no model asset is chosen.
++constexpr bool kReArcRegistersModelsManifest = false;
++
+ BASE_FEATURE(kModelManifestChannelFeature,
+              "ModelManifestChannel",
+              base::FEATURE_DISABLED_BY_DEFAULT);
+@@ -443,6 +448,11 @@ class ManifestProviderImpl final : public optimization_guide::ManifestProvider {
+ 
+  private:
+   void MaybeRegisterManifestComponent() {
++    // ReArc tab/124 (security NA-02).
++    if (!kReArcRegistersModelsManifest) {
++      return;
++    }
++
+     if (manifest_registered_ || !g_browser_process) {
+       return;
+     }
+diff --git a/chrome/browser/component_updater/registration.cc b/chrome/browser/component_updater/registration.cc
+index 2e1d3741b7..ad08d625cd 100644
+--- a/chrome/browser/component_updater/registration.cc
++++ b/chrome/browser/component_updater/registration.cc
+@@ -139,6 +139,16 @@ void DeleteOldComponents(const base::FilePath& user_data_dir) {
+        }) {
+     base::DeletePathRecursively(user_data_dir.Append(dir));
+   }
++
++  // ReArc tab/124 (security NA-02, NA-05): what a Darni up to build 2606
++  // downloaded for the three components that are no longer registered.
++  for (const base::FilePath::StringType& dir : {
++           FILE_PATH_LITERAL("OptimizationGuideModelsManifest"),
++           FILE_PATH_LITERAL("ActorSafetyLists"),
++           FILE_PATH_LITERAL("WasmTtsEngine"),
++       }) {
++    base::DeletePathRecursively(user_data_dir.Append(dir));
++  }
+ }
+ 
+ }  // namespace
+@@ -160,7 +170,8 @@ void RegisterComponentsForUpdate() {
+   RegisterOptimizationHintsComponent(cus);
+   RegisterTrustTokenKeyCommitmentsComponentIfTrustTokensEnabled(cus);
+   RegisterPrivateVerificationTokensComponentIfEnabled(cus);
+-  RegisterActorSafetyListsComponent(cus, base::OnceClosure());
++  // ReArc tab/124 (security NA-05): "Actor Safety Lists" is not registered.
++  // Its one reader is the actor of Gemini in Chrome, which Darni turns off.
+   RegisterSSLErrorAssistantComponent(cus);
+ 
+   RegisterIndigoComponent(cus);
+@@ -225,7 +236,9 @@ void RegisterComponentsForUpdate() {
+         // BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
+ 
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+-  RegisterWasmTtsEngineComponent(cus, g_browser_process->local_state());
++  // ReArc tab/124 (security NA-05): "WASM TTS Engine" is not registered. Its
++  // one reader is Chrome's Reading Mode panel, which Darni does not have; a
++  // page's speechSynthesis speaks with the Mac's own voices.
+ #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+ 
+   RegisterCaptchaProviderComponent(cus);

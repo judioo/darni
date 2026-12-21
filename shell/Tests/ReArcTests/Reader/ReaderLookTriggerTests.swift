@@ -126,7 +126,7 @@ final class ReaderLookTriggerTests: XCTestCase {
         addTeardownBlock { @MainActor in
             // A browser window's app-wide key monitor goes with the test (TabSwitcherRecoveryTests).
             model.tabSwitcherMonitor = nil
-            UserDefaults().removePersistentDomain(forName: domain)
+            ScratchDefaults.remove(named: domain)
         }
         return (model, domain)
     }

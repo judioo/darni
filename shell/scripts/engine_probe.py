@@ -343,11 +343,21 @@ def forget_defaults(identifier):
     why the copy needs its own identifier, and why its domain is removed here."""
     if not is_qa_id(identifier) or not re.fullmatch(r"[A-Za-z0-9.-]+", identifier):
         raise Refused(f"{identifier} is not a QA copy's identifier")
-    subprocess.run(["defaults", "delete", identifier], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    # `defaults delete` leaves the emptied file behind.
-    leftover = Path.home() / "Library/Preferences" / f"{identifier}.plist"
-    if leftover.is_file():
-        leftover.unlink()
+    # Through the one defaults guard (QD-06), which also removes the emptied file `defaults
+    # delete` leaves behind.
+    guard = _defaults_guard()
+    try:
+        guard.delete_domain(identifier, run=subprocess.run, preferences=Path.home() / "Library/Preferences")
+    except guard.Refused as refused:
+        raise Refused(str(refused)) from None
+
+
+def _defaults_guard():
+    path = Path(__file__).resolve().parent / "release/defaults_guard.py"
+    spec = importlib.util.spec_from_file_location("defaults_guard", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def cleanup(folder, keep=False):

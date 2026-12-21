@@ -1,0 +1,1554 @@
+From: ReArc Authors
+Subject: [PATCH] security backport: [webapps] Type-validate copied launch extras
+
+Upstream 7cd60a5ad ("[M160] [webapps] Type-validate copied launch extras", refs/branch-heads/8195@{#1824}), the M160 pick of
+main bb1f9e3c8 (refs/heads/main@{#1772456}); Google merged it to the 8195 branch after 160.0.8195.45
+(8195@{#1756}), so the pin lacks it.
+Upstream-Commit: 7cd60a5ad2ce599652aa908048c7487a924245e5
+Bugs: 597422559, 595879738
+Found by the rule-2 fix check of 160.0.8195.45 (docs/engine/BUMP-160.0.8195.45): its
+M159/M156 picks shipped in Chrome 159.0.8154.107-.113 or 156.0.8078.157/.159 (2026-12-15 to 12-17).
+
+Upstream change unchanged, tests included: the same hunks (patch-id identical).
+Drop this patch when the pin moves to a build that has the fix.
+
+Last rebased: 2026-12-19 onto Chromium 160.0.8195.45.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/customtabs/BaseCustomTabActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/customtabs/BaseCustomTabActivity.java
+index d6a36af711eea040b331e2c79670126173b8d45d..7736340f4dafb2f0e24e0cfbb24c997bd5e63aa7 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/customtabs/BaseCustomTabActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/customtabs/BaseCustomTabActivity.java
+@@ -404,7 +404,10 @@ public abstract class BaseCustomTabActivity extends ChromeActivity {
+ 
+         // Color scheme doesn't matter here: currently we don't support updating UI using Intents.
+         BrowserServicesIntentDataProvider dataProvider =
+-                assertNonNull(buildIntentDataProvider(newIntent, COLOR_SCHEME_LIGHT));
++                buildIntentDataProvider(newIntent, COLOR_SCHEME_LIGHT);
++        if (dataProvider == null) {
++            return;
++        }
+ 
+         assumeNonNull(mCustomTabIntentHandler);
+         mCustomTabIntentHandler.onNewIntent(dataProvider);
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/customtabs/content/WebAppLaunchHandler.java b/chrome/android/java/src/org/chromium/chrome/browser/customtabs/content/WebAppLaunchHandler.java
+index 44112d1ad3dbca6922bf17263dc6a4514bdf0828..ebfd9243462029d65e88781b1a79c28bf5e438d6 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/customtabs/content/WebAppLaunchHandler.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/customtabs/content/WebAppLaunchHandler.java
+@@ -50,6 +50,7 @@ import org.chromium.build.annotations.Nullable;
+ import org.chromium.chrome.browser.ShortcutHelper;
+ import org.chromium.chrome.browser.browserservices.intents.BrowserServicesIntentDataProvider;
+ import org.chromium.chrome.browser.browserservices.intents.SessionHolder;
++import org.chromium.chrome.browser.browserservices.intents.WebappIntentUtils;
+ import org.chromium.chrome.browser.browserservices.ui.controller.CurrentPageVerifier;
+ import org.chromium.chrome.browser.browserservices.ui.controller.Verifier;
+ import org.chromium.chrome.browser.customtabs.CustomTabsConnection;
+@@ -1117,10 +1118,12 @@ public class WebAppLaunchHandler {
+ 
+     /**
+      * Checks caller permissions for any file URIs in a WebAPK share intent and stashes a
+-     * verified-data token in targetIntent, keeping the verified ShareData in process memory.
++     * verified-data token in targetIntent, keeping the verified ShareData in process memory. {@code
++     * sourceIntent} and {@code targetIntent} may refer to the same {@link Intent} instance.
+      *
+      * @param activity The launcher activity.
+-     * @param sourceIntent The incoming intent containing client extras.
++     * @param sourceIntent The intent containing client share extras (may alias {@code
++     *     targetIntent}).
+      * @param targetIntent The launch intent being prepared for WebappActivity.
+      * @param webApkPackageName The package name of the WebAPK.
+      */
+@@ -1130,11 +1133,13 @@ public class WebAppLaunchHandler {
+             Intent sourceIntent,
+             Intent targetIntent,
+             @Nullable String webApkPackageName) {
++        // Extract share data before stripping targetIntent so sourceIntent == targetIntent is safe.
++        ShareData shareData = extractWebApkShareData(sourceIntent);
++
+         // Strip EXTRA_VERIFIED_SHARE_DATA_TOKEN if present on targetIntent so that it cannot be set
+         // by external client apps.
+         IntentUtils.safeRemoveExtra(targetIntent, EXTRA_VERIFIED_SHARE_DATA_TOKEN);
+ 
+-        ShareData shareData = extractWebApkShareData(sourceIntent);
+         // TwaSharingController skips filterShareData() when there are no URIs, so skip stashing
+         // text-only shares to avoid leaving an unconsumed entry in sVerifiedShareData.
+         if (shareData == null || shareData.uris == null || shareData.uris.isEmpty()) {
+@@ -1185,14 +1190,7 @@ public class WebAppLaunchHandler {
+     private static @Nullable ShareData extractWebApkShareData(Intent intent) {
+         String subject = IntentUtils.safeGetStringExtra(intent, Intent.EXTRA_SUBJECT);
+         String text = IntentUtils.safeGetStringExtra(intent, Intent.EXTRA_TEXT);
+-        List<Uri> files = IntentUtils.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM);
+-        if (files == null) {
+-            Uri file = IntentUtils.safeGetParcelableExtra(intent, Intent.EXTRA_STREAM);
+-            if (file != null) {
+-                files = new ArrayList<>();
+-                files.add(file);
+-            }
+-        }
++        List<Uri> files = WebappIntentUtils.safeGetStreamUris(intent);
+         if (subject == null && text == null && files == null) {
+             return null;
+         }
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/webapps/WebApkIntentDataProviderFactory.java b/chrome/android/java/src/org/chromium/chrome/browser/webapps/WebApkIntentDataProviderFactory.java
+index 92adc0b5f89f863ed5694a63bd07f6e1d0dcdcec..16868668c10e96d5b5f67f8467c77109e1419fc2 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/webapps/WebApkIntentDataProviderFactory.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/webapps/WebApkIntentDataProviderFactory.java
+@@ -113,14 +113,7 @@ public class WebApkIntentDataProviderFactory {
+         if (!TextUtils.isEmpty(shareDataActivityClassName)) {
+             String subject = IntentUtils.safeGetStringExtra(intent, Intent.EXTRA_SUBJECT);
+             String text = IntentUtils.safeGetStringExtra(intent, Intent.EXTRA_TEXT);
+-            List<Uri> files = IntentUtils.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM);
+-            if (files == null) {
+-                Uri file = IntentUtils.safeGetParcelableExtra(intent, Intent.EXTRA_STREAM);
+-                if (file != null) {
+-                    files = new ArrayList<>();
+-                    files.add(file);
+-                }
+-            }
++            List<Uri> files = WebappIntentUtils.safeGetStreamUris(intent);
+             shareData = new ShareData(subject, text, files);
+         }
+ 
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/webapps/WebappActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/webapps/WebappActivity.java
+index 6a5241cdeff6c820bd88340c75a815f9e6dc2a25..ef85599b765d29a8b1eee445222e9e4b2a90924f 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/webapps/WebappActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/webapps/WebappActivity.java
+@@ -6,10 +6,12 @@ package org.chromium.chrome.browser.webapps;
+ 
+ import static org.chromium.components.webapk.lib.common.WebApkConstants.WEBAPK_PACKAGE_PREFIX;
+ import static org.chromium.webapk.lib.common.WebApkConstants.EXTRA_WEBAPK_PACKAGE_NAME;
++import static org.chromium.webapk.lib.common.WebApkConstants.WEBAPK_ID_PREFIX;
+ 
+ import android.content.Intent;
+ import android.graphics.drawable.ColorDrawable;
+ import android.graphics.drawable.Drawable;
++import android.net.Uri;
+ import android.os.Bundle;
+ import android.text.TextUtils;
+ 
+@@ -56,6 +58,12 @@ public class WebappActivity extends BaseCustomTabActivity {
+             }
+         }
+ 
++        // Fail closed when a WebAPK-targeted launch is missing EXTRA_WEBAPK_PACKAGE_NAME rather
++        // than falling back to the homescreen-shortcut provider factory.
++        if (TextUtils.isEmpty(webApkPackageName) && isWebApkTarget(intent)) {
++            return null;
++        }
++
+         if (TextUtils.isEmpty(IntentUtils.safeGetStringExtra(intent, WebappConstants.EXTRA_URL))
+                 && intent.getData() != null) {
+             intent.putExtra(WebappConstants.EXTRA_URL, intent.getDataString());
+@@ -66,6 +74,22 @@ public class WebappActivity extends BaseCustomTabActivity {
+                 : WebApkIntentDataProviderFactory.create(intent);
+     }
+ 
++    private boolean isWebApkTarget(Intent intent) {
++        if (this instanceof SameTaskWebApkActivity) {
++            return true;
++        }
++        String id = WebappIntentUtils.getIdForHomescreenShortcut(intent);
++        if (id != null && id.startsWith(WEBAPK_ID_PREFIX)) {
++            return true;
++        }
++        Uri data = intent.getData();
++        if (data == null || !WEBAPP_SCHEME.equalsIgnoreCase(data.getScheme())) {
++            return false;
++        }
++        String authority = data.getAuthority();
++        return authority != null && authority.startsWith(WEBAPK_ID_PREFIX);
++    }
++
+     public static void setIntentDataProviderForTesting(
+             BrowserServicesIntentDataProvider intentDataProvider) {
+         sIntentDataProviderForTesting = intentDataProvider;
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/webapps/WebappLauncherActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/webapps/WebappLauncherActivity.java
+index 263aa79b18b28d3f64e446a4714e51cd09bafc10..0160f91b6e0a334dfc8c8ff6953b41c60e28bc4d 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/webapps/WebappLauncherActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/webapps/WebappLauncherActivity.java
+@@ -152,7 +152,12 @@ public class WebappLauncherActivity extends Activity {
+         super.onCreate(savedInstanceState);
+ 
+         // Triggers UnsafeIntentLaunch lint warning. https://crbug.com/40255207
+-        Intent intent = getIntent();
++        Intent intent = IntentUtils.sanitizeIntent(getIntent());
++        if (intent == null) {
++            finish();
++            return;
++        }
++        setIntent(intent);
+         BrowserIntentUtils.addLauncherTimestampsToIntent(intent);
+ 
+         if (WebappActionsNotificationManager.handleNotificationAction(intent)) {
+@@ -169,12 +174,12 @@ public class WebappLauncherActivity extends Activity {
+         ChromeWebApkHost.init();
+ 
+         LaunchData launchData = extractLaunchData(intent);
+-        if (!shouldLaunchWebapp(intent, launchData)) {
++        if (launchData == null || !shouldLaunchWebapp(intent, launchData)) {
+             launchData = null;
+ 
+             // This is not a valid WebAPK. Modify the intent so that WebApkInfo#create() (in the
+             // first run logic) returns null.
+-            intent.removeExtra(EXTRA_WEBAPK_PACKAGE_NAME);
++            IntentUtils.safeRemoveExtra(intent, EXTRA_WEBAPK_PACKAGE_NAME);
+         }
+ 
+         if (shouldRelaunchWebApk(intent, launchData)) {
+@@ -203,11 +208,12 @@ public class WebappLauncherActivity extends Activity {
+      * Extracts {@link LaunchData} from the passed-in intent. Does not validate whether the intent
+      * is a valid webapp or WebAPK launch intent.
+      */
+-    private static LaunchData extractLaunchData(Intent intent) {
+-        String webApkPackageName = WebappIntentUtils.getWebApkPackageName(intent);
+-
++    private static @Nullable LaunchData extractLaunchData(Intent intent) {
+         String url = WebappIntentUtils.getUrl(intent);
+-        assert url != null;
++        if (url == null) {
++            return null;
++        }
++        String webApkPackageName = WebappIntentUtils.getWebApkPackageName(intent);
+         if (!TextUtils.isEmpty(webApkPackageName)) {
+             boolean isSplashProvidedByWebApk =
+                     IntentUtils.safeGetBooleanExtra(intent, EXTRA_SPLASH_PROVIDED_BY_WEBAPK, false);
+@@ -300,10 +306,10 @@ public class WebappLauncherActivity extends Activity {
+         // Strip internal verified-data tokens so external callers cannot supply or replay them.
+         WebAppLaunchHandler.stripVerifiedDataTokens(launchIntent);
+ 
+-        // Stash verified share data if present
++        // Stash verified share data from the sanitized launch intent if present.
+         if (launchData.isForWebApk && isShareIntent(intent)) {
+             WebAppLaunchHandler.copyShareDataPermissionsForWebApk(
+-                    launchingActivity, intent, launchIntent, launchData.webApkPackageName);
++                    launchingActivity, launchIntent, launchIntent, launchData.webApkPackageName);
+         }
+ 
+         WarmupManager.getInstance()
+@@ -339,7 +345,7 @@ public class WebappLauncherActivity extends Activity {
+             Intent sourceIntent, @Nullable LaunchData launchData) {
+         return launchData != null
+                 && launchData.isForWebApk
+-                && sourceIntent.hasExtra(EXTRA_RELAUNCH);
++                && IntentUtils.safeHasExtra(sourceIntent, EXTRA_RELAUNCH);
+     }
+ 
+     /** Relaunches WebAPK. */
+@@ -428,6 +434,9 @@ public class WebappLauncherActivity extends Activity {
+             }
+         } else {
+             WebappIntentUtils.copyWebappLaunchIntentExtras(intent, launchIntent);
++            if (!launchData.isIconTrusted) {
++                launchIntent.removeExtra(WebappConstants.EXTRA_ICON);
++            }
+             launchIntent.putExtra(WebappConstants.EXTRA_IS_ICON_TRUSTED, launchData.isIconTrusted);
+         }
+ 
+diff --git a/chrome/android/junit/src/org/chromium/chrome/browser/webapps/WebappActivityTest.java b/chrome/android/junit/src/org/chromium/chrome/browser/webapps/WebappActivityTest.java
+index 7c1def6bc01cb6d97c9ed129b36e76cca5551430..882f2d02f2bae4783ad47f1c38a73cd83516cacf 100644
+--- a/chrome/android/junit/src/org/chromium/chrome/browser/webapps/WebappActivityTest.java
++++ b/chrome/android/junit/src/org/chromium/chrome/browser/webapps/WebappActivityTest.java
+@@ -7,10 +7,13 @@ package org.chromium.chrome.browser.webapps;
+ import static org.junit.Assert.assertEquals;
+ import static org.junit.Assert.assertFalse;
+ import static org.junit.Assert.assertNotNull;
++import static org.junit.Assert.assertNull;
++import static org.junit.Assert.assertSame;
+ import static org.junit.Assert.assertTrue;
+ import static org.mockito.Mockito.mock;
+ import static org.mockito.Mockito.times;
+ import static org.mockito.Mockito.verify;
++import static org.mockito.Mockito.verifyNoInteractions;
+ import static org.mockito.Mockito.when;
+ 
+ import android.app.Activity;
+@@ -28,6 +31,7 @@ import androidx.browser.customtabs.CustomTabsIntent;
+ 
+ import org.junit.Test;
+ import org.junit.runner.RunWith;
++import org.mockito.ArgumentCaptor;
+ import org.robolectric.Robolectric;
+ import org.robolectric.annotation.Config;
+ import org.robolectric.util.ReflectionHelpers;
+@@ -41,9 +45,11 @@ import org.chromium.build.annotations.Nullable;
+ import org.chromium.chrome.R;
+ import org.chromium.chrome.browser.browserservices.intents.BrowserServicesIntentDataProvider;
+ import org.chromium.chrome.browser.browserservices.intents.ColorProvider;
++import org.chromium.chrome.browser.browserservices.intents.WebappConstants;
+ import org.chromium.chrome.browser.browserservices.intents.WebappExtras;
+ import org.chromium.chrome.browser.browserservices.intents.WebappIcon;
+ import org.chromium.chrome.browser.customtabs.BaseCustomTabActivity;
++import org.chromium.chrome.browser.customtabs.content.CustomTabIntentHandler;
+ import org.chromium.chrome.browser.customtabs.features.WebappInsetsConsumer;
+ import org.chromium.chrome.browser.customtabs.features.toolbar.BrowserServicesThemeColorProvider;
+ import org.chromium.chrome.browser.flags.ChromeFeatureList;
+@@ -119,6 +125,10 @@ public class WebappActivityTest {
+                     : super.getIntentDataProvider();
+         }
+ 
++        BrowserServicesIntentDataProvider callBuildIntentDataProvider(Intent intent) {
++            return buildIntentDataProvider(intent, CustomTabsIntent.COLOR_SCHEME_LIGHT);
++        }
++
+         @Nullable Drawable callGetBackgroundDrawable() {
+             return getBackgroundDrawable();
+         }
+@@ -415,4 +425,116 @@ public class WebappActivityTest {
+         assertTrue(drawable instanceof ColorDrawable);
+         assertEquals(Color.RED, ((ColorDrawable) drawable).getColor());
+     }
++
++    @Test
++    public void testBuildIntentDataProvider_webApkTargetWithoutPackageNameReturnsNull() {
++        TestWebappActivity webappActivity = new TestWebappActivity();
++
++        // WebAPK data URI without EXTRA_WEBAPK_PACKAGE_NAME.
++        Intent webApkDataIntent =
++                new Intent(Intent.ACTION_VIEW, Uri.parse("webapp://webapk-org.chromium.webapk.a"));
++        webApkDataIntent.putExtra(WebappConstants.EXTRA_ID, "forged_id");
++        webApkDataIntent.putExtra(WebappConstants.EXTRA_URL, "https://example.com/forged");
++        webApkDataIntent.putExtra(WebappConstants.EXTRA_ICON, "forged_icon");
++        webApkDataIntent.putExtra(WebappConstants.EXTRA_IS_ICON_TRUSTED, true);
++        webApkDataIntent.putExtra(WebappConstants.EXTRA_DISPLAY_MODE, DisplayMode.FULLSCREEN);
++        assertNull(webappActivity.callBuildIntentDataProvider(webApkDataIntent));
++
++        // WebAPK EXTRA_ID prefix without EXTRA_WEBAPK_PACKAGE_NAME.
++        Intent webApkIdIntent = new Intent(Intent.ACTION_VIEW);
++        webApkIdIntent.putExtra(WebappConstants.EXTRA_ID, "webapk-org.chromium.webapk.a");
++        webApkIdIntent.putExtra(WebappConstants.EXTRA_URL, "https://example.com/forged");
++        webApkIdIntent.putExtra(WebappConstants.EXTRA_IS_ICON_TRUSTED, true);
++        assertNull(webappActivity.callBuildIntentDataProvider(webApkIdIntent));
++
++        // SameTaskWebApkActivity without EXTRA_WEBAPK_PACKAGE_NAME.
++        Intent shortcutLikeIntent = new Intent(Intent.ACTION_VIEW, Uri.parse("webapp://shortcut"));
++        shortcutLikeIntent.putExtra(WebappConstants.EXTRA_ID, "shortcut");
++        shortcutLikeIntent.putExtra(WebappConstants.EXTRA_URL, "https://example.com/forged");
++        shortcutLikeIntent.putExtra(WebappConstants.EXTRA_IS_ICON_TRUSTED, true);
++        assertNull(
++                new TestSameTaskWebApkActivity().callBuildIntentDataProvider(shortcutLikeIntent));
++    }
++
++    @Test
++    public void testBuildIntentDataProvider_sameTaskWebApkActivityInheritsPackageNameForDeepLink() {
++        WebApkValidator.setDisableValidationForTesting(true);
++
++        String webApkPackage = "org.chromium.webapk.test_package";
++        String startUrl = "https://www.google.com/scope/start";
++        String deepLinkUrl = "https://www.google.com/scope/deeplink";
++
++        Bundle bundle = new Bundle();
++        bundle.putString(WebApkMetaDataKeys.START_URL, startUrl);
++        bundle.putString(WebApkMetaDataKeys.SCOPE, "https://www.google.com/scope/");
++        WebApkTestHelper.registerWebApkWithMetaData(
++                webApkPackage, bundle, /* shareTargetMetaData= */ null);
++
++        BrowserServicesIntentDataProvider existingProvider =
++                WebApkIntentDataProviderFactory.create(
++                        WebApkTestHelper.createMinimalWebApkIntent(webApkPackage, startUrl));
++        assertNotNull(existingProvider);
++
++        TestSameTaskWebApkActivity activity = new TestSameTaskWebApkActivity();
++        activity.setMockIntentDataProvider(existingProvider);
++
++        BrowserServicesIntentDataProvider result =
++                activity.callBuildIntentDataProvider(
++                        new Intent(Intent.ACTION_VIEW, Uri.parse(deepLinkUrl)));
++        assertNotNull(result);
++        assertTrue(result.isWebApkActivity());
++        assertEquals(webApkPackage, result.getWebApkExtras().webApkPackageName);
++        assertEquals(deepLinkUrl, result.getUrlToLoad());
++    }
++
++    @Test
++    public void testBuildIntentDataProvider_legitimateHomescreenShortcutSucceeds() {
++        Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse("webapp://shortcut_id"));
++        intent.putExtra(WebappConstants.EXTRA_ID, "shortcut_id");
++        intent.putExtra(WebappConstants.EXTRA_URL, "https://example.com/");
++
++        BrowserServicesIntentDataProvider result =
++                new TestWebappActivity().callBuildIntentDataProvider(intent);
++        assertNotNull(result);
++        assertFalse(result.isWebApkActivity());
++        assertEquals("shortcut_id", result.getWebappExtras().id);
++        assertEquals("https://example.com/", result.getUrlToLoad());
++    }
++
++    @Test
++    public void testOnNewIntent_nullIntentDataProviderIsIgnoredWithoutCrash() {
++        TestWebappActivity activity = new TestWebappActivity();
++        CustomTabIntentHandler intentHandler = mock(CustomTabIntentHandler.class);
++        ReflectionHelpers.setField(activity, "mCustomTabIntentHandler", intentHandler);
++
++        Intent oldIntent = new Intent(Intent.ACTION_VIEW, Uri.parse("webapp://shortcut_id"));
++        Intent invalidNewIntent =
++                new Intent(Intent.ACTION_VIEW, Uri.parse("webapp://webapk-org.chromium.webapk.a"));
++        invalidNewIntent.putExtra(WebappConstants.EXTRA_URL, "https://example.com/forged");
++
++        activity.onNewIntent(invalidNewIntent, oldIntent);
++
++        assertSame(oldIntent, activity.getIntent());
++        verifyNoInteractions(intentHandler);
++    }
++
++    @Test
++    public void testOnNewIntent_validIntentDataProviderForwardsToIntentHandler() {
++        TestWebappActivity activity = new TestWebappActivity();
++        CustomTabIntentHandler intentHandler = mock(CustomTabIntentHandler.class);
++        ReflectionHelpers.setField(activity, "mCustomTabIntentHandler", intentHandler);
++
++        Intent oldIntent = new Intent(Intent.ACTION_VIEW, Uri.parse("webapp://old_shortcut"));
++        Intent newIntent = new Intent(Intent.ACTION_VIEW, Uri.parse("webapp://shortcut_id"));
++        newIntent.putExtra(WebappConstants.EXTRA_ID, "shortcut_id");
++        newIntent.putExtra(WebappConstants.EXTRA_URL, "https://example.com/updated");
++
++        activity.onNewIntent(newIntent, oldIntent);
++
++        assertSame(oldIntent, activity.getIntent());
++        ArgumentCaptor<BrowserServicesIntentDataProvider> captor =
++                ArgumentCaptor.forClass(BrowserServicesIntentDataProvider.class);
++        verify(intentHandler).onNewIntent(captor.capture());
++        assertEquals("https://example.com/updated", captor.getValue().getUrlToLoad());
++    }
+ }
+diff --git a/chrome/android/junit/src/org/chromium/chrome/browser/webapps/WebappLauncherActivityTest.java b/chrome/android/junit/src/org/chromium/chrome/browser/webapps/WebappLauncherActivityTest.java
+index 17082cbc0befc24e3cff3d4e7de9906b54925b46..755e4b4e1759d1a3e42cb4e059192563a3b47eb1 100644
+--- a/chrome/android/junit/src/org/chromium/chrome/browser/webapps/WebappLauncherActivityTest.java
++++ b/chrome/android/junit/src/org/chromium/chrome/browser/webapps/WebappLauncherActivityTest.java
+@@ -21,9 +21,14 @@ import static org.robolectric.Shadows.shadowOf;
+ import android.app.Activity;
+ import android.app.Application;
+ import android.content.ActivityNotFoundException;
++import android.content.ComponentName;
+ import android.content.Intent;
+ import android.net.Uri;
++import android.os.BadParcelableException;
++import android.os.Build;
+ import android.os.Bundle;
++import android.os.Parcel;
++import android.os.Parcelable;
+ import android.util.Base64;
+ 
+ import androidx.browser.trusted.sharing.ShareData;
+@@ -38,6 +43,7 @@ import org.mockito.InOrder;
+ import org.robolectric.Robolectric;
+ import org.robolectric.RuntimeEnvironment;
+ import org.robolectric.Shadows;
++import org.robolectric.annotation.Config;
+ 
+ import org.chromium.base.ActivityState;
+ import org.chromium.base.ApplicationStatus;
+@@ -45,11 +51,13 @@ import org.chromium.base.IntentUtils;
+ import org.chromium.base.UserDataHost;
+ import org.chromium.base.test.BaseRobolectricTestRunner;
+ import org.chromium.base.test.util.CommandLineFlags;
++import org.chromium.blink.mojom.DisplayMode;
+ import org.chromium.chrome.browser.IntentHandler;
+ import org.chromium.chrome.browser.app.tabmodel.AsyncTabParamsManagerSingleton;
+ import org.chromium.chrome.browser.app.tabwindow.TabWindowManagerSingleton;
+ import org.chromium.chrome.browser.browserservices.intents.BrowserServicesIntentDataProvider;
+ import org.chromium.chrome.browser.browserservices.intents.WebappConstants;
++import org.chromium.chrome.browser.browserservices.intents.WebappIntentUtils;
+ import org.chromium.chrome.browser.customtabs.content.WebAppLaunchHandler;
+ import org.chromium.chrome.browser.flags.ChromeSwitches;
+ import org.chromium.chrome.browser.tab.SadTab;
+@@ -71,6 +79,7 @@ import org.chromium.webapk.test.WebApkTestHelper;
+ 
+ import java.util.ArrayList;
+ import java.util.Arrays;
++import java.util.Collections;
+ import java.util.List;
+ import java.util.function.BiConsumer;
+ import java.util.function.Consumer;
+@@ -798,4 +807,224 @@ public class WebappLauncherActivityTest {
+         assertEquals(1, verifiedData.uris.size());
+         assertEquals(validContentUri, verifiedData.uris.get(0));
+     }
++
++    private String registerWebApkWithShareTarget() {
++        Bundle shareActivityBundle = new Bundle();
++        shareActivityBundle.putString(WebApkMetaDataKeys.SHARE_ACTION, "/share.html");
++        Bundle metaData = new Bundle();
++        metaData.putString(WebApkMetaDataKeys.START_URL, START_URL);
++        WebApkTestHelper.registerWebApkWithMetaData(
++                WEBAPK_PACKAGE_NAME, metaData, new Bundle[] {shareActivityBundle});
++        WebApkTestHelper.addIntentFilterForUrl(WEBAPK_PACKAGE_NAME, START_URL);
++        return WebApkTestHelper.getGeneratedShareTargetActivityClassName(0);
++    }
++
++    private void assertInvalidStreamShareDropped(
++            Intent incomingIntent, String expectedTitle, String expectedText) {
++        Activity launcherActivity =
++                Robolectric.buildActivity(WebappLauncherActivity.class, incomingIntent)
++                        .create()
++                        .get();
++
++        Intent launchIntent = getNextStartedActivity();
++        assertNotNull(launchIntent);
++        assertFalse(launchIntent.hasExtra(Intent.EXTRA_STREAM));
++        assertEquals(expectedTitle, launchIntent.getStringExtra(Intent.EXTRA_SUBJECT));
++        assertEquals(expectedText, launchIntent.getStringExtra(Intent.EXTRA_TEXT));
++        assertNull(WebAppLaunchHandler.getVerifiedShareDataForTesting(launchIntent));
++
++        for (Intent intent : new Intent[] {launchIntent, incomingIntent}) {
++            BrowserServicesIntentDataProvider provider =
++                    WebApkIntentDataProviderFactory.create(intent);
++            assertNotNull(provider);
++            assertNotNull(provider.getShareData());
++            assertEquals(expectedTitle, provider.getShareData().title);
++            assertEquals(expectedText, provider.getShareData().text);
++            assertNull(provider.getShareData().uris);
++        }
++        Intent targetIntent = new Intent();
++        WebAppLaunchHandler.copyShareDataPermissionsForWebApk(
++                launcherActivity, incomingIntent, targetIntent, WEBAPK_PACKAGE_NAME);
++        assertNull(WebAppLaunchHandler.getVerifiedShareDataForTesting(targetIntent));
++    }
++
++    @Test
++    public void testWebApkLaunch_DropsMismatchedTypeExtrasAndNonAllowlistedExtras() {
++        registerWebApk(WEBAPK_PACKAGE_NAME, START_URL);
++
++        Intent intent = WebApkTestHelper.createMinimalWebApkIntent(WEBAPK_PACKAGE_NAME, START_URL);
++        intent.putParcelableArrayListExtra(
++                WebApkConstants.EXTRA_WEBAPK_SELECTED_SHARE_TARGET_ACTIVITY_CLASS_NAME,
++                new ArrayList<>(
++                        Collections.singletonList(new ComponentName("com.example", "Target"))));
++        intent.putExtra(WebApkConstants.EXTRA_WEBAPK_LAUNCH_TIME, new int[] {1, 2, 3, 4});
++        intent.putExtra(WebappConstants.EXTRA_IS_ICON_TRUSTED, true);
++        intent.putExtra(WebappConstants.EXTRA_ICON, "forged_icon");
++        intent.putExtra(WebappConstants.EXTRA_DISPLAY_MODE, DisplayMode.FULLSCREEN);
++
++        Robolectric.buildActivity(WebappLauncherActivity.class, intent).create();
++
++        Intent launchIntent = getNextStartedActivity();
++        assertNotNull(launchIntent);
++        assertEquals(WebappActivity.class.getName(), launchIntent.getComponent().getClassName());
++        assertEquals(WEBAPK_PACKAGE_NAME, WebappIntentUtils.getWebApkPackageName(launchIntent));
++        assertEquals(START_URL, WebappIntentUtils.getUrl(launchIntent));
++        assertFalse(
++                launchIntent.hasExtra(
++                        WebApkConstants.EXTRA_WEBAPK_SELECTED_SHARE_TARGET_ACTIVITY_CLASS_NAME));
++        assertFalse(launchIntent.hasExtra(WebApkConstants.EXTRA_WEBAPK_LAUNCH_TIME));
++        assertFalse(launchIntent.hasExtra(WebappConstants.EXTRA_IS_ICON_TRUSTED));
++        assertFalse(launchIntent.hasExtra(WebappConstants.EXTRA_ICON));
++        assertFalse(launchIntent.hasExtra(WebappConstants.EXTRA_DISPLAY_MODE));
++
++        BrowserServicesIntentDataProvider provider =
++                WebApkIntentDataProviderFactory.create(launchIntent);
++        assertNotNull(provider);
++        assertTrue(provider.isWebApkActivity());
++    }
++
++    @Test
++    public void testWebApkShareIntent_DropsInvalidStreamExtrasWithoutCrash() {
++        String shareActivityClassName = registerWebApkWithShareTarget();
++
++        Intent singleNonUriIntent =
++                WebApkTestHelper.createMinimalWebApkIntent(WEBAPK_PACKAGE_NAME, START_URL);
++        singleNonUriIntent.setAction(Intent.ACTION_SEND);
++        singleNonUriIntent.putExtra(
++                WebApkConstants.EXTRA_WEBAPK_SELECTED_SHARE_TARGET_ACTIVITY_CLASS_NAME,
++                shareActivityClassName);
++        singleNonUriIntent.putExtra(
++                Intent.EXTRA_STREAM, new ComponentName("com.example", "NotAUri"));
++        singleNonUriIntent.putExtra(Intent.EXTRA_SUBJECT, "title");
++        assertInvalidStreamShareDropped(singleNonUriIntent, "title", null);
++
++        Intent mixedStreamIntent =
++                WebApkTestHelper.createMinimalWebApkIntent(WEBAPK_PACKAGE_NAME, START_URL);
++        mixedStreamIntent.setAction(Intent.ACTION_SEND_MULTIPLE);
++        mixedStreamIntent.putExtra(
++                WebApkConstants.EXTRA_WEBAPK_SELECTED_SHARE_TARGET_ACTIVITY_CLASS_NAME,
++                shareActivityClassName);
++        mixedStreamIntent.putParcelableArrayListExtra(
++                Intent.EXTRA_STREAM,
++                new ArrayList<>(
++                        Arrays.asList(
++                                Uri.parse("content://org.chromium.webapk.test/file.jpg"),
++                                new ComponentName("com.example", "NotAUri"))));
++        mixedStreamIntent.putExtra(Intent.EXTRA_TEXT, "text");
++        assertInvalidStreamShareDropped(mixedStreamIntent, null, "text");
++    }
++
++    @Test
++    public void testWebApkShareIntent_SingleUriStream_StashesVerifiedShareData() {
++        String shareActivityClassName = registerWebApkWithShareTarget();
++
++        Uri uri = Uri.parse("content://org.chromium.webapk.test/single.jpg");
++        Intent intent = WebApkTestHelper.createMinimalWebApkIntent(WEBAPK_PACKAGE_NAME, START_URL);
++        intent.setAction(Intent.ACTION_SEND);
++        intent.putExtra(
++                WebApkConstants.EXTRA_WEBAPK_SELECTED_SHARE_TARGET_ACTIVITY_CLASS_NAME,
++                shareActivityClassName);
++        intent.putExtra(Intent.EXTRA_STREAM, uri);
++        intent.putExtra(Intent.EXTRA_SUBJECT, "title");
++        intent.putExtra(Intent.EXTRA_TEXT, "text");
++
++        Robolectric.buildActivity(WebappLauncherActivity.class, intent).create();
++
++        Intent launchIntent = getNextStartedActivity();
++        assertNotNull(launchIntent);
++        assertEquals(
++                Collections.singletonList(uri), WebappIntentUtils.safeGetStreamUris(launchIntent));
++
++        ShareData verifiedData = WebAppLaunchHandler.getVerifiedShareDataForTesting(launchIntent);
++        assertNotNull(verifiedData);
++        assertEquals("title", verifiedData.title);
++        assertEquals("text", verifiedData.text);
++        assertEquals(Collections.singletonList(uri), verifiedData.uris);
++
++        BrowserServicesIntentDataProvider provider =
++                WebApkIntentDataProviderFactory.create(launchIntent);
++        assertNotNull(provider);
++        assertNotNull(provider.getShareData());
++        assertEquals(Collections.singletonList(uri), provider.getShareData().uris);
++    }
++
++    @Test
++    public void testWebappLaunchWithLegacyMac_DropsMismatchedTypeExtrasAndKeepsIconUntrusted() {
++        byte[] legacyMac = WebappAuthenticator.getMacForUrl(START_URL);
++        assertNotNull(legacyMac);
++
++        Intent intent = new Intent(WebappLauncherActivity.ACTION_START_WEBAPP);
++        intent.setPackage(RuntimeEnvironment.getApplication().getPackageName());
++        intent.putExtra(WebappConstants.EXTRA_ID, "webapp_id_legacy_mismatch");
++        intent.putExtra(WebappConstants.EXTRA_URL, START_URL);
++        intent.putExtra(WebappConstants.EXTRA_ICON, "sample_base64_icon");
++        intent.putExtra(
++                WebappConstants.EXTRA_MAC, Base64.encodeToString(legacyMac, Base64.DEFAULT));
++        intent.putExtra(WebappConstants.EXTRA_IS_ICON_TRUSTED, true);
++        intent.putParcelableArrayListExtra(
++                WebappConstants.EXTRA_NAME,
++                new ArrayList<>(
++                        Collections.singletonList(new ComponentName("com.example", "NotAString"))));
++        intent.putExtra(WebappConstants.EXTRA_THEME_COLOR, new int[] {1, 2, 3, 4});
++
++        Robolectric.buildActivity(WebappLauncherActivity.class, intent).create();
++
++        Intent launchIntent = getNextStartedActivity();
++        assertNotNull(launchIntent);
++        assertEquals(WebappActivity.class.getName(), launchIntent.getComponent().getClassName());
++        assertEquals(START_URL, WebappIntentUtils.getUrl(launchIntent));
++        assertFalse(launchIntent.hasExtra(WebappConstants.EXTRA_NAME));
++        assertFalse(launchIntent.hasExtra(WebappConstants.EXTRA_THEME_COLOR));
++        assertFalse(launchIntent.hasExtra(WebappConstants.EXTRA_ICON));
++        assertFalse(
++                IntentUtils.safeGetBooleanExtra(
++                        launchIntent, WebappConstants.EXTRA_IS_ICON_TRUSTED, true));
++    }
++
++    /** Parcelable that throws during unparceling to test intent sanitization in onCreate. */
++    public static class ThrowingParcelable implements Parcelable {
++        @Override
++        public int describeContents() {
++            return 0;
++        }
++
++        @Override
++        public void writeToParcel(Parcel dest, int flags) {}
++
++        public static final Creator<ThrowingParcelable> CREATOR =
++                new Creator<>() {
++                    @Override
++                    public ThrowingParcelable createFromParcel(Parcel in) {
++                        throw new BadParcelableException("Simulated unparcel failure");
++                    }
++
++                    @Override
++                    public ThrowingParcelable[] newArray(int size) {
++                        return new ThrowingParcelable[size];
++                    }
++                };
++    }
++
++    @Test
++    @Config(sdk = Build.VERSION_CODES.S_V2)
++    public void testOnCreate_SanitizesMalformedIncomingIntentWithoutCrash() {
++        Intent raw = new Intent(WebappLauncherActivity.ACTION_START_WEBAPP);
++        raw.putExtra(WebappConstants.EXTRA_URL, START_URL);
++        raw.putExtra("malformed", new ThrowingParcelable());
++        Parcel parcel = Parcel.obtain();
++        Intent parceled;
++        try {
++            raw.writeToParcel(parcel, 0);
++            parcel.setDataPosition(0);
++            parceled = Intent.CREATOR.createFromParcel(parcel);
++            parceled.setExtrasClassLoader(WebappLauncherActivityTest.class.getClassLoader());
++        } finally {
++            parcel.recycle();
++        }
++
++        Activity activity =
++                Robolectric.buildActivity(WebappLauncherActivity.class, parceled).create().get();
++        assertTrue(activity.isFinishing());
++        assertNull(getNextStartedActivity());
++    }
+ }
+diff --git a/chrome/browser/android/browserservices/intents/java/src/org/chromium/chrome/browser/browserservices/intents/WebappIntentUtils.java b/chrome/browser/android/browserservices/intents/java/src/org/chromium/chrome/browser/browserservices/intents/WebappIntentUtils.java
+index 0efefbbb5db3c0da87bb5e6cb3bc069fb7f438c1..8d24c08dcb53bb45afc5d27485bf330039038062 100644
+--- a/chrome/browser/android/browserservices/intents/java/src/org/chromium/chrome/browser/browserservices/intents/WebappIntentUtils.java
++++ b/chrome/browser/android/browserservices/intents/java/src/org/chromium/chrome/browser/browserservices/intents/WebappIntentUtils.java
+@@ -5,67 +5,88 @@
+ package org.chromium.chrome.browser.browserservices.intents;
+ 
+ import android.content.Intent;
+-import android.os.Bundle;
++import android.net.Uri;
++import android.os.Build;
++import android.os.Parcelable;
+ import android.provider.Browser;
+ 
+ import org.chromium.base.IntentUtils;
++import org.chromium.base.Log;
+ import org.chromium.build.annotations.NullMarked;
+ import org.chromium.build.annotations.Nullable;
+ import org.chromium.chrome.browser.intents.BrowserIntentUtils;
+ import org.chromium.ui.util.ColorUtils;
+ import org.chromium.webapk.lib.common.WebApkConstants;
+ 
+-import java.util.HashSet;
++import java.util.ArrayList;
++import java.util.List;
+ 
+ /** Utility methods for extracting data from Homescreen-shortcut/WebAPK launch intent. */
+ @NullMarked
+ public class WebappIntentUtils {
+-    /**
+-     * PWA homescreen shortcut intent extras. Used for copying intent extras for
+-     * {@link WebappActivity} launch intent.
+-     */
+-    private static final String[] WEBAPP_INTENT_EXTRAS =
++    private static final String TAG = "WebappIntentUtils";
++
++    // PWA homescreen shortcut intent extras grouped by expected runtime type.
++    private static final String[] WEBAPP_STRING_EXTRAS =
+             new String[] {
+                 WebappConstants.EXTRA_ID,
+                 WebappConstants.EXTRA_URL,
+-                WebappConstants.EXTRA_FORCE_NAVIGATION,
+-                WebappConstants.EXTRA_SOURCE,
+                 WebappConstants.EXTRA_SCOPE,
+                 WebappConstants.EXTRA_ICON,
+-                WebappConstants.EXTRA_VERSION,
+                 WebappConstants.EXTRA_NAME,
+-                WebappConstants.EXTRA_SHORT_NAME,
++                WebappConstants.EXTRA_SHORT_NAME
++            };
++
++    private static final String[] WEBAPP_BOOLEAN_EXTRAS =
++            new String[] {
++                WebappConstants.EXTRA_FORCE_NAVIGATION,
++                WebappConstants.EXTRA_IS_ICON_GENERATED,
++                WebappConstants.EXTRA_IS_ICON_ADAPTIVE
++            };
++
++    private static final String[] WEBAPP_INT_EXTRAS =
++            new String[] {
++                WebappConstants.EXTRA_SOURCE,
++                WebappConstants.EXTRA_VERSION,
+                 WebappConstants.EXTRA_DISPLAY_MODE,
+-                WebappConstants.EXTRA_ORIENTATION,
++                WebappConstants.EXTRA_ORIENTATION
++            };
++
++    private static final String[] WEBAPP_LONG_EXTRAS =
++            new String[] {
+                 WebappConstants.EXTRA_THEME_COLOR,
+                 WebappConstants.EXTRA_BACKGROUND_COLOR,
+-                WebappConstants.EXTRA_IS_ICON_GENERATED,
+-                WebappConstants.EXTRA_IS_ICON_ADAPTIVE,
+                 WebappConstants.EXTRA_DARK_THEME_COLOR,
+                 WebappConstants.EXTRA_DARK_BACKGROUND_COLOR,
+                 BrowserIntentUtils.EXTRA_STARTUP_UPTIME_MS,
+                 BrowserIntentUtils.EXTRA_STARTUP_REALTIME_MS
+             };
+ 
+-    /**
+-     * WebAPK intent extras. Used for copying intent extras for {@link WebappActivity} launch
+-     * intent.
+-     */
+-    private static final String[] WEBAPK_INTENT_EXTRAS =
++    // WebAPK intent extras grouped by expected runtime type (Intent.EXTRA_STREAM is validated
++    // separately).
++    private static final String[] WEBAPK_STRING_EXTRAS =
+             new String[] {
+                 WebappConstants.EXTRA_ID,
+                 WebappConstants.EXTRA_URL,
+-                WebappConstants.EXTRA_FORCE_NAVIGATION,
+-                WebappConstants.EXTRA_SOURCE,
+                 WebApkConstants.EXTRA_WEBAPK_PACKAGE_NAME,
+-                WebApkConstants.EXTRA_SPLASH_PROVIDED_BY_WEBAPK,
+-                WebApkConstants.EXTRA_WEBAPK_LAUNCH_TIME,
+-                WebApkConstants.EXTRA_NEW_STYLE_SPLASH_SHOWN_TIME,
+                 WebApkConstants.EXTRA_WEBAPK_SELECTED_SHARE_TARGET_ACTIVITY_CLASS_NAME,
+                 Intent.EXTRA_SUBJECT,
+                 Intent.EXTRA_TEXT,
+-                Intent.EXTRA_STREAM,
+-                Browser.EXTRA_APPLICATION_ID,
++                Browser.EXTRA_APPLICATION_ID
++            };
++
++    private static final String[] WEBAPK_BOOLEAN_EXTRAS =
++            new String[] {
++                WebappConstants.EXTRA_FORCE_NAVIGATION,
++                WebApkConstants.EXTRA_SPLASH_PROVIDED_BY_WEBAPK
++            };
++
++    private static final String[] WEBAPK_INT_EXTRAS = new String[] {WebappConstants.EXTRA_SOURCE};
++
++    private static final String[] WEBAPK_LONG_EXTRAS =
++            new String[] {
++                WebApkConstants.EXTRA_WEBAPK_LAUNCH_TIME,
++                WebApkConstants.EXTRA_NEW_STYLE_SPLASH_SHOWN_TIME,
+                 BrowserIntentUtils.EXTRA_STARTUP_UPTIME_MS,
+                 BrowserIntentUtils.EXTRA_STARTUP_REALTIME_MS
+             };
+@@ -114,7 +135,7 @@ public class WebappIntentUtils {
+ 
+     /** Returns the WebAPK's shell launch timestamp associated with the passed-in intent, or -1. */
+     public static long getWebApkShellLaunchTime(Intent intent) {
+-        return intent.getLongExtra(WebApkConstants.EXTRA_WEBAPK_LAUNCH_TIME, -1);
++        return IntentUtils.safeGetLongExtra(intent, WebApkConstants.EXTRA_WEBAPK_LAUNCH_TIME, -1L);
+     }
+ 
+     /**
+@@ -122,38 +143,170 @@ public class WebappIntentUtils {
+      * WebAPK shell did not show the splash screen.
+      */
+     public static long getNewStyleWebApkSplashShownTime(Intent intent) {
+-        return intent.getLongExtra(WebApkConstants.EXTRA_NEW_STYLE_SPLASH_SHOWN_TIME, -1);
++        return IntentUtils.safeGetLongExtra(
++                intent, WebApkConstants.EXTRA_NEW_STYLE_SPLASH_SHOWN_TIME, -1L);
+     }
+ 
+-    public static void copyWebappLaunchIntentExtras(Intent fromIntent, Intent toIntent) {
+-        copyIntentExtras(fromIntent, toIntent, WEBAPP_INTENT_EXTRAS);
++    /**
++     * Safely extracts {@link Intent#EXTRA_STREAM} as a validated list of {@link Uri}s, supporting
++     * both single-{@link Uri} and {@link ArrayList} forms. Any {@code null} entries inside a list
++     * are filtered out, an empty {@link ArrayList} is returned as empty, and a non-empty list
++     * containing exclusively {@code null} entries returns {@code null}. Also returns {@code null}
++     * if the extra is missing, malformed, or contains any non-{@link Uri} element.
++     */
++    public static @Nullable ArrayList<Uri> safeGetStreamUris(Intent intent) {
++        if (!IntentUtils.safeHasExtra(intent, Intent.EXTRA_STREAM)) {
++            return null;
++        }
++        Uri singleUri = safeGetUriExtra(intent, Intent.EXTRA_STREAM);
++        if (singleUri != null) {
++            ArrayList<Uri> uris = new ArrayList<>(1);
++            uris.add(singleUri);
++            return uris;
++        }
++        return extractValidatedUriList(intent, Intent.EXTRA_STREAM);
+     }
+ 
+-    public static void copyWebApkLaunchIntentExtras(Intent fromIntent, Intent toIntent) {
+-        copyIntentExtras(fromIntent, toIntent, WEBAPK_INTENT_EXTRAS);
++    /**
++     * Copies allowlisted homescreen-shortcut extras from {@code fromIntent} to {@code toIntent},
++     * validating each extra's runtime type and dropping missing or mismatched entries. {@code
++     * toIntent} must be a fresh intent distinct from {@code fromIntent}, as unmatched extras are
++     * omitted rather than removed from {@code toIntent}.
++     */
++    public static void copyWebappLaunchIntentExtras(Intent fromIntent, Intent toIntent) {
++        assert fromIntent != toIntent;
++        copyStringExtras(fromIntent, toIntent, WEBAPP_STRING_EXTRAS);
++        copyBooleanExtras(fromIntent, toIntent, WEBAPP_BOOLEAN_EXTRAS);
++        copyIntExtras(fromIntent, toIntent, WEBAPP_INT_EXTRAS);
++        copyLongExtras(fromIntent, toIntent, WEBAPP_LONG_EXTRAS);
+     }
+ 
+     /**
+-     * Copies intent extras.
+-     * @param fromIntent Intent to copy extras from.
+-     * @param toIntent Intent to copy extras to.
+-     * @param key Keys to be copied.
++     * Copies allowlisted WebAPK extras from {@code fromIntent} to {@code toIntent}, validating each
++     * extra's runtime type and dropping missing or mismatched entries. {@code toIntent} must be a
++     * fresh intent distinct from {@code fromIntent}, as unmatched extras are omitted rather than
++     * removed from {@code toIntent}.
+      */
+-    private static void copyIntentExtras(Intent fromIntent, Intent toIntent, String[] keys) {
+-        Bundle extras = fromIntent.getExtras();
+-        if (extras == null) return;
++    public static void copyWebApkLaunchIntentExtras(Intent fromIntent, Intent toIntent) {
++        assert fromIntent != toIntent;
++        copyStringExtras(fromIntent, toIntent, WEBAPK_STRING_EXTRAS);
++        copyBooleanExtras(fromIntent, toIntent, WEBAPK_BOOLEAN_EXTRAS);
++        copyIntExtras(fromIntent, toIntent, WEBAPK_INT_EXTRAS);
++        copyLongExtras(fromIntent, toIntent, WEBAPK_LONG_EXTRAS);
++        copyStreamExtra(fromIntent, toIntent, Intent.EXTRA_STREAM);
++    }
+ 
+-        // Make a copy of all of the intent extras and remove the ones we do not want to copy to
+-        // avoid dealing with the types of the extras.
++    private static void copyStringExtras(Intent fromIntent, Intent toIntent, String[] keys) {
++        for (String key : keys) {
++            String value = IntentUtils.safeGetStringExtra(fromIntent, key);
++            if (value != null) {
++                toIntent.putExtra(key, value);
++            }
++        }
++    }
++
++    private static void copyBooleanExtras(Intent fromIntent, Intent toIntent, String[] keys) {
++        for (String key : keys) {
++            if (!IntentUtils.safeHasExtra(fromIntent, key)) continue;
++            // Probe with opposite defaults so valid false values are copied while mismatched types
++            // (which return the default on both reads) are omitted.
++            boolean value = IntentUtils.safeGetBooleanExtra(fromIntent, key, false);
++            if (value || !IntentUtils.safeGetBooleanExtra(fromIntent, key, true)) {
++                toIntent.putExtra(key, value);
++            }
++        }
++    }
++
++    private static void copyIntExtras(Intent fromIntent, Intent toIntent, String[] keys) {
++        for (String key : keys) {
++            if (!IntentUtils.safeHasExtra(fromIntent, key)) continue;
++            int value = IntentUtils.safeGetIntExtra(fromIntent, key, 0);
++            if (value != 0 || IntentUtils.safeGetIntExtra(fromIntent, key, 1) == 0) {
++                toIntent.putExtra(key, value);
++            }
++        }
++    }
+ 
+-        // Make a copy of Intent#keySet() to avoid modifying |fromIntent|.
+-        HashSet<String> extraKeysToRemove = new HashSet<>(extras.keySet());
++    private static void copyLongExtras(Intent fromIntent, Intent toIntent, String[] keys) {
+         for (String key : keys) {
+-            extraKeysToRemove.remove(key);
++            if (!IntentUtils.safeHasExtra(fromIntent, key)) continue;
++            long value = IntentUtils.safeGetLongExtra(fromIntent, key, 0L);
++            if (value != 0L || IntentUtils.safeGetLongExtra(fromIntent, key, 1L) == 0L) {
++                toIntent.putExtra(key, value);
++            }
++        }
++    }
++
++    private static void copyStreamExtra(Intent fromIntent, Intent toIntent, String key) {
++        if (!IntentUtils.safeHasExtra(fromIntent, key)) return;
++        Uri uri = safeGetUriExtra(fromIntent, key);
++        if (uri != null) {
++            toIntent.putExtra(key, uri);
++            return;
++        }
++        ArrayList<Uri> uris = extractValidatedUriList(fromIntent, key);
++        if (uris != null) {
++            toIntent.putParcelableArrayListExtra(key, uris);
++        }
++    }
++
++    // Gating on TIRAMISU (API 33) is safe specifically for Uri.class because Uri.CREATOR
++    // (android.net.Uri$1) is enclosed by android.net.Uri (avoiding Android 13's top-level CREATOR
++    // NPE), while retaining API 33 lazy-deserialization rejection.
++    private static @Nullable Uri safeGetUriExtra(Intent intent, String key) {
++        try {
++            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
++                return intent.getParcelableExtra(key, Uri.class);
++            }
++            Parcelable value = getParcelableExtraLegacy(intent, key);
++            return value instanceof Uri ? (Uri) value : null;
++        } catch (Throwable t) {
++            Log.e(TAG, "getParcelableExtra failed for key: %s", key);
++            return null;
++        }
++    }
++
++    @SuppressWarnings("deprecation")
++    private static @Nullable Parcelable getParcelableExtraLegacy(Intent intent, String key) {
++        return intent.getParcelableExtra(key);
++    }
++
++    // See safeGetUriExtra() for why gating on TIRAMISU is safe specifically for Uri.class.
++    private static @Nullable List<?> safeGetUriArrayListExtra(Intent intent, String key) {
++        try {
++            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
++                return intent.getParcelableArrayListExtra(key, Uri.class);
++            }
++            return getParcelableArrayListExtraLegacy(intent, key);
++        } catch (Throwable t) {
++            Log.e(TAG, "getParcelableArrayListExtra failed for key: %s", key);
++            return null;
++        }
++    }
++
++    @SuppressWarnings("deprecation")
++    private static @Nullable List<?> getParcelableArrayListExtraLegacy(Intent intent, String key) {
++        return intent.getParcelableArrayListExtra(key);
++    }
++
++    private static @Nullable ArrayList<Uri> extractValidatedUriList(Intent intent, String key) {
++        List<?> rawList = safeGetUriArrayListExtra(intent, key);
++        if (rawList == null) {
++            return null;
++        }
++        ArrayList<Uri> uris = new ArrayList<>(rawList.size());
++        for (Object element : rawList) {
++            if (element == null) {
++                continue;
++            }
++            if (!(element instanceof Uri)) {
++                return null;
++            }
++            uris.add((Uri) element);
+         }
+-        for (String key : extraKeysToRemove) {
+-            extras.remove(key);
++        if (!rawList.isEmpty() && uris.isEmpty()) {
++            return null;
+         }
+-        toIntent.putExtras(extras);
++        return uris;
+     }
+ }
+diff --git a/chrome/browser/android/browserservices/intents/java/src/org/chromium/chrome/browser/browserservices/intents/WebappIntentUtilsTest.java b/chrome/browser/android/browserservices/intents/java/src/org/chromium/chrome/browser/browserservices/intents/WebappIntentUtilsTest.java
+index fa5e1bdba131ded2fea47cc8294177a17bd2f7f2..5a38868405462ea42032fd209e0c4483dce552da 100644
+--- a/chrome/browser/android/browserservices/intents/java/src/org/chromium/chrome/browser/browserservices/intents/WebappIntentUtilsTest.java
++++ b/chrome/browser/android/browserservices/intents/java/src/org/chromium/chrome/browser/browserservices/intents/WebappIntentUtilsTest.java
+@@ -7,30 +7,126 @@ package org.chromium.chrome.browser.browserservices.intents;
+ import static org.junit.Assert.assertEquals;
+ import static org.junit.Assert.assertFalse;
+ import static org.junit.Assert.assertNotEquals;
++import static org.junit.Assert.assertNotNull;
++import static org.junit.Assert.assertNotSame;
+ import static org.junit.Assert.assertNull;
++import static org.junit.Assert.assertThrows;
++import static org.junit.Assert.assertTrue;
+ 
++import android.annotation.SuppressLint;
+ import android.content.Intent;
+ import android.net.Uri;
++import android.os.BadParcelableException;
++import android.os.Build;
++import android.os.Bundle;
++import android.os.Parcel;
++import android.os.Parcelable;
++import android.provider.Browser;
+ 
+ import org.junit.Test;
+ import org.junit.runner.RunWith;
++import org.robolectric.annotation.Config;
+ 
+ import org.chromium.base.test.BaseRobolectricTestRunner;
+ import org.chromium.chrome.browser.intents.BrowserIntentUtils;
++import org.chromium.webapk.lib.common.WebApkConstants;
+ 
+ import java.util.ArrayList;
++import java.util.Arrays;
++import java.util.Collections;
++import java.util.List;
+ 
+ /** Tests for {@link WebappIntentUtils}. */
+ @RunWith(BaseRobolectricTestRunner.class)
+ public class WebappIntentUtilsTest {
++    /** Parcelable that counts {@link Creator#createFromParcel(Parcel)} invocations. */
++    public static class CountingParcelable implements Parcelable {
++        static int sCreateCount;
++
++        @Override
++        public int describeContents() {
++            return 0;
++        }
++
++        @Override
++        public void writeToParcel(Parcel dest, int flags) {}
++
++        public static final Creator<CountingParcelable> CREATOR =
++                new Creator<>() {
++                    @Override
++                    public CountingParcelable createFromParcel(Parcel in) {
++                        sCreateCount++;
++                        return new CountingParcelable();
++                    }
++
++                    @Override
++                    public CountingParcelable[] newArray(int size) {
++                        return new CountingParcelable[size];
++                    }
++                };
++    }
++
++    /** Parcelable that always throws during unparceling. */
++    public static class ThrowingParcelable implements Parcelable {
++        @Override
++        public int describeContents() {
++            return 0;
++        }
++
++        @Override
++        public void writeToParcel(Parcel dest, int flags) {}
++
++        public static final Creator<ThrowingParcelable> CREATOR =
++                new Creator<>() {
++                    @Override
++                    public ThrowingParcelable createFromParcel(Parcel in) {
++                        throw new BadParcelableException("Simulated unparcel failure");
++                    }
++
++                    @Override
++                    public ThrowingParcelable[] newArray(int size) {
++                        return new ThrowingParcelable[size];
++                    }
++                };
++    }
++
++    private static Intent roundTripThroughParcel(Intent intent) {
++        Parcel parcel = Parcel.obtain();
++        try {
++            intent.writeToParcel(parcel, 0);
++            parcel.setDataPosition(0);
++            Intent result = Intent.CREATOR.createFromParcel(parcel);
++            result.setExtrasClassLoader(WebappIntentUtilsTest.class.getClassLoader());
++            return result;
++        } finally {
++            parcel.recycle();
++        }
++    }
++
++    private static Intent copyWebappExtras(Intent fromIntent) {
++        Intent toIntent = new Intent();
++        WebappIntentUtils.copyWebappLaunchIntentExtras(fromIntent, toIntent);
++        return toIntent;
++    }
++
++    private static Intent copyWebApkExtras(Intent fromIntent) {
++        Intent toIntent = new Intent();
++        WebappIntentUtils.copyWebApkLaunchIntentExtras(fromIntent, toIntent);
++        return toIntent;
++    }
++
++    private static void assertStreamExtraRejected(Intent intent) {
++        assertNull(WebappIntentUtils.safeGetStreamUris(intent));
++        assertFalse(copyWebApkExtras(intent).hasExtra(Intent.EXTRA_STREAM));
++    }
++
+     /**
+      * Test that {@link WebappIntentUtils#copyWebappLaunchIntentExtras()} does not set intent extras
+      * on the destination intent if they are not present in the source intent.
+      */
+     @Test
+     public void testCopyWebappLaunchIntentExtrasMissingKeys() {
+-        Intent toIntent = new Intent();
+-        WebappIntentUtils.copyWebappLaunchIntentExtras(new Intent(), toIntent);
++        Intent toIntent = copyWebappExtras(new Intent());
+         assertFalse(toIntent.hasExtra(WebappConstants.EXTRA_NAME));
+         assertFalse(toIntent.hasExtra(WebappConstants.EXTRA_IS_ICON_ADAPTIVE));
+         assertFalse(toIntent.hasExtra(WebappConstants.EXTRA_DISPLAY_MODE));
+@@ -41,28 +137,46 @@ public class WebappIntentUtilsTest {
+     }
+ 
+     /**
+-     * Test that {@link WebappIntentUtils#copyWebappLaunchIntentExtras()} properly copies intent
+-     * extras of each type.
++     * Test that {@link WebappIntentUtils#copyWebappLaunchIntentExtras()} properly copies all
++     * allowlisted intent extras of each type, including falsy and zero edge values.
+      */
+     @Test
+     public void testCopyWebappLaunchIntentExtras() {
+         Intent fromIntent = new Intent();
++        fromIntent.putExtra(WebappConstants.EXTRA_ID, "webapp-id");
++        fromIntent.putExtra(WebappConstants.EXTRA_URL, "https://example.com/");
++        fromIntent.putExtra(WebappConstants.EXTRA_SCOPE, "https://example.com/");
++        fromIntent.putExtra(WebappConstants.EXTRA_ICON, "encoded-icon");
+         fromIntent.putExtra(WebappConstants.EXTRA_NAME, "name");
++        fromIntent.putExtra(WebappConstants.EXTRA_SHORT_NAME, "");
++        fromIntent.putExtra(WebappConstants.EXTRA_FORCE_NAVIGATION, false);
+         fromIntent.putExtra(WebappConstants.EXTRA_IS_ICON_ADAPTIVE, false);
+         fromIntent.putExtra(WebappConstants.EXTRA_IS_ICON_GENERATED, true);
++        fromIntent.putExtra(WebappConstants.EXTRA_SOURCE, 0);
++        fromIntent.putExtra(WebappConstants.EXTRA_VERSION, 3);
+         fromIntent.putExtra(WebappConstants.EXTRA_DISPLAY_MODE, 1);
++        fromIntent.putExtra(WebappConstants.EXTRA_ORIENTATION, 0);
++        fromIntent.putExtra(WebappConstants.EXTRA_THEME_COLOR, 0L);
+         fromIntent.putExtra(WebappConstants.EXTRA_BACKGROUND_COLOR, 1L);
+         fromIntent.putExtra(WebappConstants.EXTRA_DARK_THEME_COLOR, 2L);
+         fromIntent.putExtra(WebappConstants.EXTRA_DARK_BACKGROUND_COLOR, 3L);
+         BrowserIntentUtils.addLauncherTimestampsToIntent(fromIntent);
+ 
+-        Intent toIntent = new Intent();
+-        WebappIntentUtils.copyWebappLaunchIntentExtras(fromIntent, toIntent);
++        Intent toIntent = copyWebappExtras(fromIntent);
++        assertEquals("webapp-id", toIntent.getStringExtra(WebappConstants.EXTRA_ID));
++        assertEquals("https://example.com/", toIntent.getStringExtra(WebappConstants.EXTRA_URL));
++        assertEquals("https://example.com/", toIntent.getStringExtra(WebappConstants.EXTRA_SCOPE));
++        assertEquals("encoded-icon", toIntent.getStringExtra(WebappConstants.EXTRA_ICON));
+         assertEquals("name", toIntent.getStringExtra(WebappConstants.EXTRA_NAME));
+-        assertEquals(false, toIntent.getBooleanExtra(WebappConstants.EXTRA_IS_ICON_ADAPTIVE, true));
+-        assertEquals(
+-                true, toIntent.getBooleanExtra(WebappConstants.EXTRA_IS_ICON_GENERATED, false));
++        assertEquals("", toIntent.getStringExtra(WebappConstants.EXTRA_SHORT_NAME));
++        assertFalse(toIntent.getBooleanExtra(WebappConstants.EXTRA_FORCE_NAVIGATION, true));
++        assertFalse(toIntent.getBooleanExtra(WebappConstants.EXTRA_IS_ICON_ADAPTIVE, true));
++        assertTrue(toIntent.getBooleanExtra(WebappConstants.EXTRA_IS_ICON_GENERATED, false));
++        assertEquals(0, toIntent.getIntExtra(WebappConstants.EXTRA_SOURCE, -1));
++        assertEquals(3, toIntent.getIntExtra(WebappConstants.EXTRA_VERSION, -1));
+         assertEquals(1, toIntent.getIntExtra(WebappConstants.EXTRA_DISPLAY_MODE, 0));
++        assertEquals(0, toIntent.getIntExtra(WebappConstants.EXTRA_ORIENTATION, -1));
++        assertEquals(0L, toIntent.getLongExtra(WebappConstants.EXTRA_THEME_COLOR, -1L));
+         assertEquals(1L, toIntent.getLongExtra(WebappConstants.EXTRA_BACKGROUND_COLOR, 0L));
+         assertEquals(2L, toIntent.getLongExtra(WebappConstants.EXTRA_DARK_THEME_COLOR, 0L));
+         assertEquals(3L, toIntent.getLongExtra(WebappConstants.EXTRA_DARK_BACKGROUND_COLOR, 0L));
+@@ -71,32 +185,91 @@ public class WebappIntentUtilsTest {
+     }
+ 
+     /**
+-     * Test that {@link WebappIntentUtils#copyWebApkLaunchIntentExtras()} properly copies both of
+-     * the data types which can be used for Intent.EXTRA_STREAM.
++     * Test that {@link WebappIntentUtils#copyWebApkLaunchIntentExtras()} properly copies all
++     * allowlisted WebAPK extras of each type, including falsy and zero edge values.
++     */
++    @Test
++    public void testCopyWebApkLaunchIntentExtrasAllKeys() {
++        Uri streamUri = Uri.parse("content://example/file.png");
++        Intent fromIntent = new Intent();
++        fromIntent.putExtra(WebappConstants.EXTRA_ID, "webapk-org.chromium.webapk.test");
++        fromIntent.putExtra(WebappConstants.EXTRA_URL, "https://example.com/start");
++        fromIntent.putExtra(WebApkConstants.EXTRA_WEBAPK_PACKAGE_NAME, "org.chromium.webapk.test");
++        fromIntent.putExtra(
++                WebApkConstants.EXTRA_WEBAPK_SELECTED_SHARE_TARGET_ACTIVITY_CLASS_NAME,
++                "ShareActivity");
++        fromIntent.putExtra(Intent.EXTRA_SUBJECT, "subject");
++        fromIntent.putExtra(Intent.EXTRA_TEXT, "");
++        fromIntent.putExtra(Browser.EXTRA_APPLICATION_ID, "org.chromium.webapk.test");
++        fromIntent.putExtra(WebappConstants.EXTRA_FORCE_NAVIGATION, false);
++        fromIntent.putExtra(WebApkConstants.EXTRA_SPLASH_PROVIDED_BY_WEBAPK, true);
++        fromIntent.putExtra(WebappConstants.EXTRA_SOURCE, 0);
++        fromIntent.putExtra(WebApkConstants.EXTRA_WEBAPK_LAUNCH_TIME, 0L);
++        fromIntent.putExtra(WebApkConstants.EXTRA_NEW_STYLE_SPLASH_SHOWN_TIME, 42L);
++        fromIntent.putExtra(BrowserIntentUtils.EXTRA_STARTUP_UPTIME_MS, 100L);
++        fromIntent.putExtra(BrowserIntentUtils.EXTRA_STARTUP_REALTIME_MS, 200L);
++        fromIntent.putExtra(Intent.EXTRA_STREAM, streamUri);
++
++        Intent toIntent = copyWebApkExtras(fromIntent);
++        assertEquals(
++                "webapk-org.chromium.webapk.test",
++                toIntent.getStringExtra(WebappConstants.EXTRA_ID));
++        assertEquals(
++                "https://example.com/start", toIntent.getStringExtra(WebappConstants.EXTRA_URL));
++        assertEquals(
++                "org.chromium.webapk.test",
++                toIntent.getStringExtra(WebApkConstants.EXTRA_WEBAPK_PACKAGE_NAME));
++        assertEquals(
++                "ShareActivity",
++                toIntent.getStringExtra(
++                        WebApkConstants.EXTRA_WEBAPK_SELECTED_SHARE_TARGET_ACTIVITY_CLASS_NAME));
++        assertEquals("subject", toIntent.getStringExtra(Intent.EXTRA_SUBJECT));
++        assertEquals("", toIntent.getStringExtra(Intent.EXTRA_TEXT));
++        assertEquals(
++                "org.chromium.webapk.test", toIntent.getStringExtra(Browser.EXTRA_APPLICATION_ID));
++        assertFalse(toIntent.getBooleanExtra(WebappConstants.EXTRA_FORCE_NAVIGATION, true));
++        assertTrue(
++                toIntent.getBooleanExtra(WebApkConstants.EXTRA_SPLASH_PROVIDED_BY_WEBAPK, false));
++        assertEquals(0, toIntent.getIntExtra(WebappConstants.EXTRA_SOURCE, -1));
++        assertEquals(0L, WebappIntentUtils.getWebApkShellLaunchTime(toIntent));
++        assertEquals(42L, WebappIntentUtils.getNewStyleWebApkSplashShownTime(toIntent));
++        assertEquals(100L, BrowserIntentUtils.getLaunchedUptimeMillis(toIntent));
++        assertEquals(200L, BrowserIntentUtils.getLaunchedRealtimeMillis(toIntent));
++        assertEquals(
++                Collections.singletonList(streamUri),
++                WebappIntentUtils.safeGetStreamUris(toIntent));
++    }
++
++    /**
++     * Test that {@link WebappIntentUtils#copyWebApkLaunchIntentExtras()} properly copies all valid
++     * forms of {@link Intent#EXTRA_STREAM}, including empty lists.
+      */
+     @Test
+     public void testCopyStream() {
+-        {
+-            ArrayList<Uri> fromList = new ArrayList<>();
+-            fromList.add(Uri.parse("https://www.google.com/"));
+-            fromList.add(Uri.parse("https://www.blogspot.com/"));
+-            Intent fromIntent = new Intent();
+-            fromIntent.putExtra(Intent.EXTRA_STREAM, fromList);
+-
+-            Intent toIntent = new Intent();
+-            WebappIntentUtils.copyWebApkLaunchIntentExtras(fromIntent, toIntent);
+-            assertEquals(fromList, toIntent.getParcelableArrayListExtra(Intent.EXTRA_STREAM));
+-        }
++        Uri uri1 = Uri.parse("https://www.google.com/");
++        Uri uri2 = Uri.parse("https://www.blogspot.com/");
+ 
+-        {
+-            Uri fromUri = Uri.parse("https://www.google.com/");
+-            Intent fromIntent = new Intent();
+-            fromIntent.putExtra(Intent.EXTRA_STREAM, fromUri);
++        ArrayList<Uri> fromList = new ArrayList<>(Arrays.asList(uri1, uri2));
++        Intent copiedListIntent =
++                copyWebApkExtras(new Intent().putExtra(Intent.EXTRA_STREAM, fromList));
++        ArrayList<Uri> copiedList =
++                copiedListIntent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
++        assertEquals(fromList, copiedList);
++        assertNotSame(fromList, copiedList);
+ 
+-            Intent toIntent = new Intent();
+-            WebappIntentUtils.copyWebApkLaunchIntentExtras(fromIntent, toIntent);
+-            assertEquals(fromUri, toIntent.getParcelableExtra(Intent.EXTRA_STREAM));
+-        }
++        ArrayList<Uri> emptyList = new ArrayList<>();
++        Intent copiedEmptyIntent =
++                copyWebApkExtras(
++                        new Intent().putParcelableArrayListExtra(Intent.EXTRA_STREAM, emptyList));
++        ArrayList<Uri> copiedEmpty =
++                copiedEmptyIntent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
++        assertNotNull(copiedEmpty);
++        assertTrue(copiedEmpty.isEmpty());
++        assertNotSame(emptyList, copiedEmpty);
++
++        Intent copiedSingleIntent =
++                copyWebApkExtras(new Intent().putExtra(Intent.EXTRA_STREAM, uri1));
++        assertEquals(uri1, copiedSingleIntent.getParcelableExtra(Intent.EXTRA_STREAM));
+     }
+ 
+     /**
+@@ -106,10 +279,8 @@ public class WebappIntentUtilsTest {
+     @Test
+     public void testCopyWebappLaunchIntentExtrasAllowlist() {
+         final String extraKey = "not_in_allowlist";
+-        Intent fromIntent = new Intent();
+-        fromIntent.putExtra(extraKey, "random");
+-        Intent toIntent = new Intent();
+-        WebappIntentUtils.copyWebappLaunchIntentExtras(fromIntent, toIntent);
++        Intent fromIntent = new Intent().putExtra(extraKey, "random");
++        Intent toIntent = copyWebappExtras(fromIntent);
+         assertNull(toIntent.getStringExtra(extraKey));
+     }
+ 
+@@ -123,10 +294,232 @@ public class WebappIntentUtilsTest {
+         Intent fromIntent = new Intent();
+         fromIntent.putExtra(WebappConstants.EXTRA_NAME, "name");
+         fromIntent.putExtra(notInAllowlistKey, "random");
+-        Intent toIntent = new Intent();
+-        WebappIntentUtils.copyWebappLaunchIntentExtras(fromIntent, toIntent);
++        Intent toIntent = copyWebappExtras(fromIntent);
+         assertEquals("name", fromIntent.getStringExtra(WebappConstants.EXTRA_NAME));
+         assertEquals("random", fromIntent.getStringExtra(notInAllowlistKey));
+         assertEquals("name", toIntent.getStringExtra(WebappConstants.EXTRA_NAME));
+     }
++
++    /**
++     * Test that {@link WebappIntentUtils#copyWebappLaunchIntentExtras()} and {@link
++     * WebappIntentUtils#copyWebApkLaunchIntentExtras()} drop allowlisted keys with mismatched types
++     * and non-allowlisted extras.
++     */
++    @Test
++    public void testCopyExtrasDropsMismatchedTypes() {
++        Intent webappFrom = new Intent();
++        webappFrom.putExtra(WebappConstants.EXTRA_URL, "https://example.com/");
++        webappFrom.putParcelableArrayListExtra(
++                WebappConstants.EXTRA_NAME,
++                new ArrayList<>(Collections.singletonList(new CountingParcelable())));
++        webappFrom.putExtra(WebappConstants.EXTRA_SCOPE, new Bundle());
++        webappFrom.putExtra(WebappConstants.EXTRA_THEME_COLOR, new int[] {1, 2, 3});
++        webappFrom.putExtra(WebappConstants.EXTRA_BACKGROUND_COLOR, "not_a_long");
++        webappFrom.putExtra(WebappConstants.EXTRA_IS_ICON_ADAPTIVE, "true");
++        webappFrom.putExtra(WebappConstants.EXTRA_DISPLAY_MODE, "fullscreen");
++        webappFrom.putExtra(WebappConstants.EXTRA_VERSION, 1L);
++        webappFrom.putExtra(WebappConstants.EXTRA_IS_ICON_TRUSTED, true);
++
++        Intent webappTo = copyWebappExtras(webappFrom);
++        assertEquals("https://example.com/", webappTo.getStringExtra(WebappConstants.EXTRA_URL));
++        assertEquals(
++                Collections.singleton(WebappConstants.EXTRA_URL), webappTo.getExtras().keySet());
++
++        Intent webApkFrom = new Intent();
++        webApkFrom.putExtra(WebApkConstants.EXTRA_WEBAPK_PACKAGE_NAME, "org.chromium.webapk.test");
++        webApkFrom.putParcelableArrayListExtra(
++                WebApkConstants.EXTRA_WEBAPK_SELECTED_SHARE_TARGET_ACTIVITY_CLASS_NAME,
++                new ArrayList<>(Collections.singletonList(new CountingParcelable())));
++        webApkFrom.putExtra(WebApkConstants.EXTRA_WEBAPK_LAUNCH_TIME, new int[] {1, 2, 3});
++        webApkFrom.putExtra(WebApkConstants.EXTRA_SPLASH_PROVIDED_BY_WEBAPK, "true");
++        webApkFrom.putExtra(WebappConstants.EXTRA_SOURCE, "invalid_int");
++        webApkFrom.putExtra(WebappConstants.EXTRA_IS_ICON_TRUSTED, true);
++        webApkFrom.putExtra(WebappConstants.EXTRA_ICON, "forged_icon");
++
++        Intent webApkTo = copyWebApkExtras(webApkFrom);
++        assertEquals(
++                "org.chromium.webapk.test",
++                webApkTo.getStringExtra(WebApkConstants.EXTRA_WEBAPK_PACKAGE_NAME));
++        assertEquals(
++                Collections.singleton(WebApkConstants.EXTRA_WEBAPK_PACKAGE_NAME),
++                webApkTo.getExtras().keySet());
++
++        Intent aliased = new Intent();
++        assertThrows(
++                AssertionError.class,
++                () -> WebappIntentUtils.copyWebappLaunchIntentExtras(aliased, aliased));
++        assertThrows(
++                AssertionError.class,
++                () -> WebappIntentUtils.copyWebApkLaunchIntentExtras(aliased, aliased));
++    }
++
++    /** Test {@link Intent#EXTRA_STREAM} validation on the default SDK. */
++    @Test
++    public void testCopyStreamAndSafeGetStreamUrisEdgeCases() {
++        verifyStreamEdgeCases();
++    }
++
++    /**
++     * Test {@link Intent#EXTRA_STREAM} validation on pre-Tiramisu SDKs (legacy untyped getters).
++     */
++    @Test
++    @Config(sdk = Build.VERSION_CODES.S_V2)
++    public void testCopyStreamAndSafeGetStreamUrisEdgeCases_PreTiramisu() {
++        verifyStreamEdgeCases();
++    }
++
++    private void verifyStreamEdgeCases() {
++        Uri uri1 = Uri.parse("content://example/a.png");
++        Uri uri2 = Uri.parse("content://example/b.png");
++
++        assertNull(WebappIntentUtils.safeGetStreamUris(new Intent()));
++        assertEquals(
++                Collections.singletonList(uri1),
++                WebappIntentUtils.safeGetStreamUris(
++                        new Intent().putExtra(Intent.EXTRA_STREAM, uri1)));
++
++        ArrayList<Uri> validList = new ArrayList<>(Arrays.asList(uri1, uri2));
++        ArrayList<Uri> extracted =
++                WebappIntentUtils.safeGetStreamUris(
++                        new Intent().putParcelableArrayListExtra(Intent.EXTRA_STREAM, validList));
++        assertEquals(validList, extracted);
++        assertNotSame(validList, extracted);
++
++        ArrayList<Uri> extractedEmpty =
++                WebappIntentUtils.safeGetStreamUris(
++                        new Intent()
++                                .putParcelableArrayListExtra(
++                                        Intent.EXTRA_STREAM, new ArrayList<>()));
++        assertNotNull(extractedEmpty);
++        assertTrue(extractedEmpty.isEmpty());
++
++        assertEquals(
++                Arrays.asList(uri1, uri2),
++                WebappIntentUtils.safeGetStreamUris(
++                        new Intent()
++                                .putParcelableArrayListExtra(
++                                        Intent.EXTRA_STREAM,
++                                        new ArrayList<>(Arrays.asList(uri1, null, uri2)))));
++
++        // Reject non-Uri Parcelables, mixed lists, String lists, null-only lists, and Strings.
++        assertStreamExtraRejected(
++                new Intent().putExtra(Intent.EXTRA_STREAM, new CountingParcelable()));
++        assertStreamExtraRejected(
++                new Intent()
++                        .putParcelableArrayListExtra(
++                                Intent.EXTRA_STREAM,
++                                new ArrayList<>(Arrays.asList(uri1, new CountingParcelable()))));
++        assertStreamExtraRejected(
++                new Intent()
++                        .putStringArrayListExtra(
++                                Intent.EXTRA_STREAM,
++                                new ArrayList<>(
++                                        Collections.singletonList("https://example.com/"))));
++        assertStreamExtraRejected(
++                new Intent()
++                        .putParcelableArrayListExtra(
++                                Intent.EXTRA_STREAM,
++                                new ArrayList<>(Collections.singletonList((Uri) null))));
++        assertStreamExtraRejected(new Intent().putExtra(Intent.EXTRA_STREAM, "not_a_uri"));
++    }
++
++    /**
++     * Test that on API 33+, mismatched Parcelables under allowlisted keys and inside {@link
++     * Intent#EXTRA_STREAM} lists are rejected without instantiating them.
++     */
++    @Test
++    @Config(sdk = Build.VERSION_CODES.TIRAMISU)
++    @SuppressLint("NewApi")
++    public void testCopyWebApkLaunchIntentExtrasDoesNotInstantiateMismatchedParcelablesOnApi33() {
++        Intent fromIntent = new Intent();
++        fromIntent.putExtra(WebApkConstants.EXTRA_WEBAPK_PACKAGE_NAME, "org.chromium.webapk.test");
++        fromIntent.putExtra(
++                WebApkConstants.EXTRA_WEBAPK_SELECTED_SHARE_TARGET_ACTIVITY_CLASS_NAME,
++                new CountingParcelable());
++        fromIntent.putExtra(
++                WebApkConstants.EXTRA_SPLASH_PROVIDED_BY_WEBAPK, new CountingParcelable());
++        fromIntent.putExtra(WebappConstants.EXTRA_SOURCE, new CountingParcelable());
++        fromIntent.putExtra(WebApkConstants.EXTRA_WEBAPK_LAUNCH_TIME, new CountingParcelable());
++        fromIntent.putExtra(Intent.EXTRA_STREAM, new CountingParcelable());
++
++        Intent parceledIntent = roundTripThroughParcel(fromIntent);
++        CountingParcelable.sCreateCount = 0;
++
++        Intent toIntent = copyWebApkExtras(parceledIntent);
++        assertNull(WebappIntentUtils.safeGetStreamUris(parceledIntent));
++        assertEquals(0, CountingParcelable.sCreateCount);
++        assertEquals(
++                Collections.singleton(WebApkConstants.EXTRA_WEBAPK_PACKAGE_NAME),
++                toIntent.getExtras().keySet());
++
++        // Mismatched Parcelables inside an EXTRA_STREAM ArrayList are also never instantiated.
++        Uri validUri = Uri.parse("content://example/valid.png");
++        Intent parceledListIntent =
++                roundTripThroughParcel(
++                        new Intent()
++                                .putParcelableArrayListExtra(
++                                        Intent.EXTRA_STREAM,
++                                        new ArrayList<>(
++                                                Arrays.asList(
++                                                        validUri, new CountingParcelable()))));
++        CountingParcelable.sCreateCount = 0;
++        assertStreamExtraRejected(parceledListIntent);
++        assertEquals(0, CountingParcelable.sCreateCount);
++
++        // Valid single Uri and ArrayList<Uri> survive Parcel roundtrip on API 33+.
++        assertEquals(
++                Collections.singletonList(validUri),
++                WebappIntentUtils.safeGetStreamUris(
++                        copyWebApkExtras(
++                                roundTripThroughParcel(
++                                        new Intent().putExtra(Intent.EXTRA_STREAM, validUri)))));
++        List<Uri> validUris = Arrays.asList(validUri, Uri.parse("content://example/valid2.png"));
++        assertEquals(
++                validUris,
++                WebappIntentUtils.safeGetStreamUris(
++                        copyWebApkExtras(
++                                roundTripThroughParcel(
++                                        new Intent()
++                                                .putParcelableArrayListExtra(
++                                                        Intent.EXTRA_STREAM,
++                                                        new ArrayList<>(validUris))))));
++
++        // Confidence check that explicitly reading CountingParcelable invokes its CREATOR.
++        assertNotNull(
++                parceledIntent.getParcelableExtra(
++                        WebApkConstants.EXTRA_WEBAPK_SELECTED_SHARE_TARGET_ACTIVITY_CLASS_NAME,
++                        CountingParcelable.class));
++        assertEquals(1, CountingParcelable.sCreateCount);
++    }
++
++    /** Test that unparcel errors are caught safely on the default SDK. */
++    @Test
++    public void testUnparcelErrorSafety() {
++        verifyUnparcelErrorSafety();
++    }
++
++    /** Test that eager unparcel errors on pre-Tiramisu SDKs are caught safely. */
++    @Test
++    @Config(sdk = Build.VERSION_CODES.S_V2)
++    public void testUnparcelErrorSafety_PreTiramisu() {
++        verifyUnparcelErrorSafety();
++    }
++
++    private void verifyUnparcelErrorSafety() {
++        Intent fromIntent = new Intent();
++        fromIntent.putExtra("malformed_extra", new ThrowingParcelable());
++        fromIntent.putExtra(WebApkConstants.EXTRA_WEBAPK_LAUNCH_TIME, new ThrowingParcelable());
++        fromIntent.putExtra(
++                WebApkConstants.EXTRA_NEW_STYLE_SPLASH_SHOWN_TIME, new ThrowingParcelable());
++        fromIntent.putExtra(Intent.EXTRA_STREAM, new ThrowingParcelable());
++        Intent parceledIntent = roundTripThroughParcel(fromIntent);
++
++        assertFalse(copyWebappExtras(parceledIntent).hasExtra("malformed_extra"));
++        Intent webApkTarget = copyWebApkExtras(parceledIntent);
++        assertFalse(webApkTarget.hasExtra("malformed_extra"));
++        assertFalse(webApkTarget.hasExtra(Intent.EXTRA_STREAM));
++        assertEquals(-1L, WebappIntentUtils.getWebApkShellLaunchTime(parceledIntent));
++        assertEquals(-1L, WebappIntentUtils.getNewStyleWebApkSplashShownTime(parceledIntent));
++        assertNull(WebappIntentUtils.safeGetStreamUris(parceledIntent));
++    }
+ }

@@ -80,7 +80,7 @@ struct SpaceIconPicker: View {
     }
 
     private func pasteImage() {
-        guard let source = ProfileAvatarImageIntake.source(from: .general) else {
+        guard let source = ProfileAvatarImageIntake.source(from: AppPasteboard.general) else {
             problem = ProfileAvatarImageIntake.nothingToPaste
             return
         }

@@ -343,9 +343,20 @@ class RouteGuardTests(unittest.TestCase):
         self.assertEqual(stop.exception.code, 3)
 
     def test_the_probes_use_the_launchers_guard(self):
-        for name in ("check-closed-tab-process.py", "check-no-apps-folder.py", "check-autofill-server-egress.py"):
+        for name in ("check-closed-tab-process.py", "check-no-apps-folder.py", "check-component-update-egress.py"):
             text = (Path(PROBE).parent / name).read_text()
             self.assertIn("engine_probe.route_guard(NAME", text, name)
+            self.assertNotIn('"route", "-n", "get"', text, f"{name} asks route itself")
+        # The Autofill check's launch is check-search-preconnect-egress.py's too (security EG-04):
+        # the guard is asked in the name of the check that launches, the Autofill check's by default.
+        autofill = (Path(PROBE).parent / "check-autofill-server-egress.py").read_text()
+        self.assertIn("    engine_probe.route_guard(check, name)\n", autofill)
+        self.assertIn('drop_disabled=(), check=NAME, page="/form", read=None):', autofill)
+        self.assertLess(autofill.index("engine_probe.route_guard(check, name)"), autofill.index("subprocess.Popen("), "before the launch")
+        preconnect = (Path(PROBE).parent / "check-search-preconnect-egress.py").read_text()
+        self.assertIn("check=NAME, page=PAGE_PATH, read=analyse)", preconnect)
+        self.assertNotIn("Popen", preconnect, "its launch is the Autofill check's run, guard and all")
+        for name, text in (("check-autofill-server-egress.py", autofill), ("check-search-preconnect-egress.py", preconnect)):
             self.assertNotIn('"route", "-n", "get"', text, f"{name} asks route itself")
         aim = (Path(PROBE).parent / "check-aim-eligibility-egress.sh").read_text()
         self.assertIn('"$ENGINE_PROBE" route-guard --name check-aim-eligibility-egress', aim)
@@ -425,6 +436,7 @@ ON_THE_LAUNCHER = {
     "shell/scripts/check-no-apps-folder.py",
     "shell/scripts/check-aim-eligibility-egress.sh",
     "shell/scripts/check-autofill-server-egress.py",
+    "shell/scripts/check-component-update-egress.py",
     "shell/scripts/check-reader-engine.sh",
     "shell/scripts/check-reader-engine.mjs",
     "shell/scripts/probe-reader-live.sh",
@@ -498,7 +510,10 @@ class GuardTests(unittest.TestCase):
 
     def test_no_script_names_a_bundle_identifier_of_its_own(self):
         # The launcher's QA_ID is the only one; a script with its own would make macOS ask again.
-        own = {name for name, text in scanned_files() if re.search(r"com\.rearc\.qa\.", text)}
+        # The defaults guard (QD-06) names the QA prefix as a class of domains it may delete, not
+        # as an identifier for a copy.
+        guard = {"shell/scripts/release/defaults_guard.py", "shell/scripts/release/defaults_guard.sh"}
+        own = {name for name, text in scanned_files() if re.search(r"com\.rearc\.qa\.", text) and name not in guard}
         self.assertEqual(own, set(), "QA copies get engine_probe.QA_ID only")
 
     def test_every_network_opt_out_is_listed_with_its_reason(self):

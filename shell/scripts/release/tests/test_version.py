@@ -10,6 +10,8 @@ import tempfile
 import unittest
 from unittest import mock
 
+import git_isolation  # first: no GIT_DIR or the like reaches any git these tests run
+
 SCRIPT = Path(__file__).resolve().parents[1] / "version.py"
 spec = importlib.util.spec_from_file_location("version", SCRIPT)
 version = importlib.util.module_from_spec(spec)
@@ -168,7 +170,7 @@ class GitTests(unittest.TestCase):
     def repo(self, root, date):
         env = dict(os.environ, GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date, GIT_CONFIG_GLOBAL="/dev/null",
                    GIT_CONFIG_NOSYSTEM="1")
-        git = lambda *args: subprocess.run(["git", "-C", root, *args], check=True, capture_output=True, env=env)
+        git = lambda *args: git_isolation.run(["git", "-C", root, *args], check=True, capture_output=True, env=env)
         git("init", "-q")
         git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "one")
         return git, env

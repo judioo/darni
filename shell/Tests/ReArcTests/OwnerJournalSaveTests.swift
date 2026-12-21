@@ -358,6 +358,7 @@ final class OwnerJournalSaveTests: XCTestCase {
     private final class World {
         var owner: Watch.OwnerProcess?
         var notThePersonsApp: String?
+        var personsAppNote: String?
         var now = Date(timeIntervalSince1970: OwnerJournalSaveTests.began)
         init(owner: Watch.OwnerProcess?) { self.owner = owner }
     }
@@ -366,7 +367,8 @@ final class OwnerJournalSaveTests: XCTestCase {
     private static let darni = Watch.OwnerProcess(pid: 5374, started: 1_796_643_393_000_000, executable: personsExecutable)
 
     private func watch(_ folder: URL, _ world: World) -> Watch {
-        Watch(folder: folder, owner: { _ in world.owner }, personsApp: { _ in world.notThePersonsApp }, clock: { world.now })
+        Watch(folder: folder, owner: { _ in world.owner }, personsApp: { _ in (world.notThePersonsApp, world.personsAppNote) },
+              reads: SelfTestOwnerDataWatchTests.nothingRead, clock: { world.now })
     }
 
     /// As Darni saves: a new file moved into place.
@@ -525,7 +527,8 @@ final class OwnerJournalSaveTests: XCTestCase {
     func testThePersonsAppIsTheOneInApplicationsAndNotThisCopy() {
         let isDarni: (String) -> String? = { $0 == "/Applications/ReArc.app" ? "com.rearc.browser" : nil }
         func why(_ process: Watch.OwnerProcess?, own: String = "/tmp/qa/Darni.app") -> String? {
-            Watch.whyNotThePersonsApp(process, ownBundle: own, bundleIdentifier: isDarni)
+            Watch.whyNotThePersonsApp(process, ownBundle: own, bundleIdentifier: isDarni, mainExecutable: { $0 + "/Contents/MacOS/ReArc" },
+                                      fileIdentity: { $0 == Self.personsExecutable ? Self.appFile : nil }, cdhashesOnDisk: { _ in [] })
         }
         XCTAssertNil(why(Self.darni))
         XCTAssertEqual(why(nil), "no process holds the person's engine profile")
@@ -567,6 +570,165 @@ final class OwnerJournalSaveTests: XCTestCase {
         try rewrite("sidebar.json", in: folder, try Self.after())
         let problem = try XCTUnwrap(watch.finish())
         XCTAssertTrue(problem.contains("(pid \(getppid())) does not run from /Applications/ReArc.app"), problem)
+    }
+
+    // MARK: The person's Darni on its code-sign clone (the 2819 nightly, GATE-FIX-BRIEF.md)
+
+    private static let clone = SelfTestOwnerDataWatchTests.clone
+    private static let cdhash = SelfTestOwnerDataWatchTests.cdhash
+    private static let otherCDHash = SelfTestOwnerDataWatchTests.otherCDHash
+    private static let appFile = Watch.FileIdentity(device: 16_777_234, number: 4242)
+    private static let signed = Watch.OwnerProcess(pid: 5374, started: darni.started, executable: personsExecutable, cdhash: cdhash)
+    private static let onClone = Watch.OwnerProcess(pid: 5374, started: darni.started, executable: clone, cdhash: cdhash)
+
+    /// The rule with the files faked: /Applications/ReArc.app's program and its clone are one
+    /// file unless `files` says otherwise, and `onDisk` is the CDHash signed into it.
+    private func check(_ process: Watch.OwnerProcess?, onDisk: String? = OwnerJournalSaveTests.cdhash,
+                       files: [String: Watch.FileIdentity]? = nil, identifier: String? = "com.rearc.browser",
+                       own: String = "/tmp/qa/Darni.app") -> (why: String?, note: String?) {
+        let files = files ?? [Self.personsExecutable: Self.appFile, Self.clone: Self.appFile]
+        return Watch.personsAppCheck(process, ownBundle: own, bundleIdentifier: { _ in identifier },
+                                     mainExecutable: { $0 + "/Contents/MacOS/ReArc" }, fileIdentity: { files[$0] },
+                                     cdhashesOnDisk: { path in
+                                         XCTAssertEqual(path, Self.personsExecutable, "only the app's own program is read")
+                                         return onDisk.map { [$0] } ?? []
+                                     })
+    }
+
+    func testACloneWithTheMatchingCDHashIsThePersonsAppAndSaysSo() throws {
+        let (why, note) = check(Self.onClone)
+        XCTAssertNil(why)
+        let said = try XCTUnwrap(note)
+        XCTAssertTrue(said.contains(Self.clone) && said.contains("/Applications/ReArc.app") && said.contains("the same file")
+            && said.contains("12021a67…"), said)
+        XCTAssertTrue(check(Self.signed) == (nil, nil), "from /Applications itself: nothing to say")
+        XCTAssertNil(Watch.whyNotThePersonsApp(Self.onClone, ownBundle: "/tmp/qa/Darni.app", bundleIdentifier: { _ in "com.rearc.browser" },
+                                               mainExecutable: { $0 + "/Contents/MacOS/ReArc" }, fileIdentity: { _ in Self.appFile },
+                                               cdhashesOnDisk: { _ in [Self.cdhash] }))
+    }
+
+    func testACloneWithAnotherCDHashIsRefused() {
+        var otherRunning = Self.onClone
+        otherRunning.cdhash = Self.otherCDHash
+        var noneRunning = Self.onClone
+        noneRunning.cdhash = nil
+        for (process, onDisk) in [(otherRunning, Self.cdhash), (Self.onClone, Self.otherCDHash), (Self.onClone, nil), (noneRunning, Self.cdhash)] {
+            let (why, note) = check(process, onDisk: onDisk)
+            XCTAssertTrue(why?.contains("(pid 5374) does not run from /Applications/ReArc.app") == true, why ?? "accepted")
+            XCTAssertNil(note)
+        }
+    }
+
+    /// A copy of the same build (the RC the person updated to) has the same CDHash, and is not
+    /// the person's app: the file must be /Applications/ReArc.app's own.
+    func testTheSameCodeInAnotherFileIsRefused() {
+        let copy = Watch.OwnerProcess(pid: 5374, started: Self.darni.started, executable: "/tmp/qa/Darni.app/Contents/MacOS/ReArc", cdhash: Self.cdhash)
+        let elsewhere = Watch.FileIdentity(device: 16_777_234, number: 9)
+        XCTAssertTrue(check(copy, files: [Self.personsExecutable: Self.appFile, copy.executable!: elsewhere], own: "/tmp/other.app")
+            .why?.contains("does not run from /Applications/ReArc.app") == true)
+        XCTAssertTrue(check(Self.onClone, files: [Self.personsExecutable: Self.appFile]).why?.contains("does not run from /Applications/ReArc.app") == true,
+                      "a path that names no file")
+        XCTAssertTrue(check(Self.onClone, files: [Self.clone: Self.appFile]).why?.contains("does not run from /Applications/ReArc.app") == true,
+                      "an app whose program is no file")
+        XCTAssertTrue(Watch.personsAppCheck(Self.onClone, bundleIdentifier: { _ in "com.rearc.browser" }, mainExecutable: { _ in nil },
+                                            fileIdentity: { _ in Self.appFile }, cdhashesOnDisk: { _ in [Self.cdhash] })
+            .why?.contains("does not run from /Applications/ReArc.app") == true, "an app that names no program")
+    }
+
+    /// Never by the bundle identifier alone, and never a process of this copy.
+    func testTheCopyAndTheBundleIdentifierStillCount() {
+        XCTAssertEqual(check(Self.onClone, identifier: "com.example.other").why, "/Applications/ReArc.app does not call itself com.rearc.browser")
+        let cloneFolder = "/private/var/folders/77/gm57ynl17sjf45q91d238kk40000gn/X/com.rearc.browser.code_sign_clone/code_sign_clone.dSYpdM"
+        XCTAssertTrue(check(Self.onClone, own: cloneFolder).why?.contains("is one of this copy's") == true)
+        XCTAssertTrue(check(Self.signed, own: "/Applications/ReArc.app").why?.contains("is one of this copy's") == true)
+        XCTAssertTrue(check(Self.onClone, identifier: "com.rearc.browser").why == nil)
+    }
+
+    /// The journal save beside the person's Darni that ran from its clone between the looks:
+    /// reported, with the clone said in the log; with another CDHash on disk, it fails.
+    func testTheJournalSaveBesideThePersonsDarniOnItsClone() throws {
+        for (onDisk, passes) in [(Self.cdhash, true), (Self.otherCDHash, false)] {
+            let folder = try folder()
+            let history = try Data(contentsOf: folder.appendingPathComponent("History.json"))
+            try Self.before().write(to: folder.appendingPathComponent("sidebar.json"))
+            var owner: Watch.OwnerProcess? = Self.signed
+            var now = Date(timeIntervalSince1970: Self.began)
+            let reads = Watch.ProcessReads(started: { _ in Self.darni.started }, executable: { _ in Self.clone }, cdhash: { _ in Self.cdhash }, pause: { _ in })
+            let watch = Watch(folder: folder, owner: { _ in owner }, personsApp: { self.check($0, onDisk: onDisk) }, reads: reads, clock: { now })
+            try rewrite("sidebar.json", in: folder, try Self.after())
+            try rewrite("History.json", in: folder, history)
+            owner = Self.onClone
+            now = Date(timeIntervalSince1970: Self.ended)
+            let problem = watch.finish()
+            if passes {
+                XCTAssertNil(problem)
+                XCTAssertEqual(watch.reported.count, 2)
+                guard watch.reported.count == 2 else { continue }
+                let line = watch.reported[1]
+                XCTAssertTrue(line.contains("in its journal's numbers only (\(Self.movedFields))"), line)
+                XCTAssertTrue(line.contains("the person's Darni (pid 5374) ran from before the run to after it, running /Applications/ReArc.app's program "
+                    + "under another name (\(Self.clone)"), line)
+            } else {
+                let problem = try XCTUnwrap(problem)
+                XCTAssertTrue(problem.contains("not the journal save of the person's Darni: the process that holds the person's engine profile (pid 5374) "
+                    + "does not run from /Applications/ReArc.app"), problem)
+                XCTAssertTrue(problem.contains("the person's Darni (pid 5374) ran from before the run to after it"), problem)
+            }
+        }
+    }
+
+    /// Real files and a real process: an app whose program is a signed copy of /bin/sleep, run
+    /// under a second name that is a hard link of it (as Chromium's code-sign clone is), is that
+    /// app; a copy of the same bytes (the same CDHash, another file) run the same way is not.
+    func testARealHardLinkOfTheAppsProgramIsTheAppAndACopyIsNot() throws {
+        let folder = try folder()
+        let app = folder.appendingPathComponent("Fake.app")
+        try FileManager.default.createDirectory(at: app.appendingPathComponent("Contents/MacOS"), withIntermediateDirectories: true)
+        try PropertyListSerialization.data(fromPropertyList: ["CFBundleExecutable": "sleep", "CFBundleIdentifier": "com.example.fake"],
+                                           format: .xml, options: 0).write(to: app.appendingPathComponent("Contents/Info.plist"))
+        let program = app.appendingPathComponent("Contents/MacOS/sleep").path
+        try FileManager.default.copyItem(atPath: "/bin/sleep", toPath: program)
+        let cloneFolder = folder.appendingPathComponent("X/code_sign_clone.abc/Fake.app.bundle/Contents/MacOS")
+        try FileManager.default.createDirectory(at: cloneFolder, withIntermediateDirectories: true)
+        let clone = cloneFolder.appendingPathComponent("sleep").path
+        try FileManager.default.linkItem(atPath: program, toPath: clone)
+        let copy = folder.appendingPathComponent("copy-of-sleep").path
+        try FileManager.default.copyItem(atPath: program, toPath: copy)
+
+        func running(_ path: String) throws -> (Process, Watch.OwnerProcess) {
+            let child = Process()
+            child.executableURL = URL(fileURLWithPath: path)
+            child.arguments = ["30"]
+            try child.run()
+            let pid = child.processIdentifier
+            return (child, Watch.OwnerProcess(pid: pid, started: try XCTUnwrap(Watch.startTime(of: pid)),
+                                              executable: Watch.executable(of: pid), cdhash: Watch.runningCDHash(of: pid)))
+        }
+        func check(_ process: Watch.OwnerProcess) -> (why: String?, note: String?) {
+            Watch.personsAppCheck(process, app: app.path, identifier: "com.example.fake", ownBundle: "/tmp/qa/Darni.app")
+        }
+
+        let (fromClone, onClone) = try running(clone)
+        defer { fromClone.terminate(); fromClone.waitUntilExit() }
+        let (fromCopy, onCopy) = try running(copy)
+        defer { fromCopy.terminate(); fromCopy.waitUntilExit() }
+        XCTAssertNotNil(onClone.cdhash)
+        XCTAssertEqual(onClone.cdhash, onCopy.cdhash, "the same code")
+        XCTAssertEqual(Watch.fileIdentity(of: clone), Watch.fileIdentity(of: program))
+        XCTAssertNotEqual(Watch.fileIdentity(of: copy), Watch.fileIdentity(of: program))
+
+        let accepted = check(onClone)
+        XCTAssertNil(accepted.why)
+        XCTAssertTrue(check(onCopy).why?.contains("does not run from \(app.path)") == true, check(onCopy).why ?? "accepted")
+        // The system names the program by either name; under the clone's, the CDHash decides.
+        let resolved = { (path: String?) in path.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path } }
+        XCTAssertTrue([clone, program].map(resolved).contains(resolved(onClone.executable)), onClone.executable ?? "no path")
+        let onTheCloneName = Watch.OwnerProcess(pid: onClone.pid, started: onClone.started, executable: clone, cdhash: onClone.cdhash)
+        XCTAssertNil(check(onTheCloneName).why)
+        XCTAssertTrue(check(onTheCloneName).note?.contains("under another name (\(clone): the same file") == true, check(onTheCloneName).note ?? "no note")
+        var otherCode = onTheCloneName
+        otherCode.cdhash = SelfTestOwnerDataWatchTests.otherCDHash
+        XCTAssertTrue(check(otherCode).why?.contains("does not run from \(app.path)") == true, check(otherCode).why ?? "accepted")
     }
 
     /// A save between the watch's read of the file and this rule's read of the same look.

@@ -241,7 +241,7 @@ private final class HistorySwipeIndicator: NSView {
         let midY = height / 2, r = shape.radius
         content.frame = bounds
         disc.path = CGPath(ellipseIn: CGRect(x: x(shape.centre) - r, y: midY - r, width: 2 * r, height: 2 * r), transform: nil)
-        arrow.path = Self.arrow(pointing: direction == .back ? -1 : 1, at: CGPoint(x: x(shape.arrowCentre), y: midY))
+        arrow.path = HistorySwipe.arrowPath(pointing: direction, at: CGPoint(x: x(shape.arrowCentre), y: midY))
         let from = disc.presentation()?.opacity ?? disc.opacity
         disc.opacity = Float(shape.opacity)
         guard !reduceMotion, !appearing, from != disc.opacity else {
@@ -274,19 +274,6 @@ private final class HistorySwipeIndicator: NSView {
         content.opacity = 0
         content.add(out, forKey: "fade")
         CATransaction.commit()
-    }
-
-    private static func arrow(pointing sign: CGFloat, at centre: CGPoint) -> CGPath {
-        let half = (HistorySwipe.arrowWidth - HistorySwipe.arrowStroke) / 2
-        let head = (HistorySwipe.arrowHeight - HistorySwipe.arrowStroke) / 2
-        let tip = CGPoint(x: centre.x + sign * half, y: centre.y)
-        let path = CGMutablePath()
-        path.move(to: CGPoint(x: centre.x - sign * half, y: centre.y))
-        path.addLine(to: tip)
-        path.move(to: CGPoint(x: tip.x - sign * head, y: centre.y - head))
-        path.addLine(to: tip)
-        path.addLine(to: CGPoint(x: tip.x - sign * head, y: centre.y + head))
-        return path
     }
 }
 #endif

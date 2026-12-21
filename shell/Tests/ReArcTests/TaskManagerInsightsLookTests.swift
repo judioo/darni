@@ -91,7 +91,7 @@ final class TaskManagerInsightsLookTests: XCTestCase {
     private func makeController(closingMail: Bool = false) -> (TaskManagerController, LookSource) {
         let suite = "darni-tm-look-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
-        defaults.removePersistentDomain(forName: suite)
+        ScratchDefaults.remove(named: suite, from: defaults)
         let source = LookSource()
         let controller = TaskManagerController(source: source, defaults: defaults)
         controller.schedule = { _, _ in }

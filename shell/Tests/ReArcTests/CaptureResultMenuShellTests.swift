@@ -136,9 +136,9 @@ final class CaptureResultMenuShellTests: XCTestCase {
         )
         model.tabUnloadDefaults = UserDefaults(suiteName: "darni-capture-menu-\(UUID().uuidString)")!
         model.externalLinkDefaults = UserDefaults(suiteName: "darni-capture-menu-links-\(UUID().uuidString)")!
-        let pasteboard = NSPasteboard(name: NSPasteboard.Name("darni-capture-menu-\(UUID().uuidString)"))
-        model.linkPasteboard = pasteboard
-        model.capturePasteboard = pasteboard
+        // Copy URL and the capture menu share this test's private board (AppPasteboard).
+        let pasteboard = model.capturePasteboard
+        XCTAssertTrue(pasteboard === model.linkPasteboard)
         let sharing = FakeCaptureSharing()
         model.captureSharing = sharing
         let chooser = FakeDestinationChooser()
@@ -552,7 +552,6 @@ final class CaptureResultMenuShellTests: XCTestCase {
                                      syncEngine: LocalSyncEngine(), faviconStore: FaviconStore(directory: nil), deferStartup: true)
         model.tabUnloadDefaults = UserDefaults(suiteName: "darni-capture-launch-\(UUID().uuidString)")!
         model.externalLinkDefaults = UserDefaults(suiteName: "darni-capture-launch-links-\(UUID().uuidString)")!
-        model.linkPasteboard = NSPasteboard(name: NSPasteboard.Name("darni-capture-launch-\(UUID().uuidString)"))
         model.captureShareRoot = scratch.appendingPathComponent("launch-shares", isDirectory: true)
         let now = Date(timeIntervalSince1970: 1_796_639_732)
         model.captureClock = { now }

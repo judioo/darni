@@ -43,7 +43,10 @@
 #   were already there, and the hours of a build, with no copy running, are not watched. The
 #   windows of the run's own copies are no prompt, for the title rule only: a program inside the
 #   attempt's folder, and a program inside one of the copies of the previous release that the
-#   upgrade checks make. Those copies are named one by one, never by the folder they are in
+#   upgrade checks make. The program is the one the system says the process runs, never the
+#   name `ps` prints; a copy's main program named by its code-sign clone counts when it is the
+#   same file with that file's CDHash (the watch's rule, GATE-FIX-BRIEF.md of the 2819 nightly).
+#   Those copies are named one by one, never by the folder they are in
 #   (security MERGE-eae75a852..4dbef5db2-pt-01-prompt-window-guard.md, addendum 2 (a)): attempt
 #   N runs with SCREEN_RUN_PROMPT_OWN_APPS=DIR/attempt-N.prompt-own-apps, release.sh hands that
 #   file to its upgrade checks, and upgrade-bundles.sh writes the path of each copy it makes
@@ -63,7 +66,11 @@
 # Input is (a) an event of any type in PERSON_TYPES, whatever is in front, by the HID system's
 # per-type idle times (CGEventSourceSecondsSinceLastEventType(.hidSystemState, type)), or (b) a
 # reset of IOHIDSystem's HIDIdleTime while the app in front is not the run's own bundle; a Little
-# Snitch alert in front is no exception (that input is the owner answering it).
+# Snitch alert in front is no exception (that input is the owner answering it). The app in front
+# is the run's own by the program the system says its process runs (running_program.py runs-own:
+# inside the attempt folder, or the same file as a bundle's main program there with that file's
+# CDHash, as its code-sign clone is), never by the name `ps` prints, argv[0], which the process
+# chooses (consistency REVIEW-f338f3b81-e0517acaa should 1).
 #
 # Measured 12-02 (scripts/release/screen-guard-measure.swift and screen-guard-sample.py, the owner
 # away, about 0.5 s resolution), what pointer events posted the self-test's ways do:
@@ -102,6 +109,7 @@ PROMPT_POLL="${SCREEN_GUARD_PROMPT_POLL:-5}"
 PERSON_TYPES="${SCREEN_GUARD_PERSON_TYPES:-1 2 3 4 5 6 7 10 11 12 22 25 26 27}"
 SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 PROMPT_WATCH="$(dirname "$SELF")/prompt-window-watch.py"
+RUNNING_PROGRAM="$(dirname "$SELF")/running_program.py"
 
 now() { date +%T; }
 
@@ -127,7 +135,22 @@ print(*min((int(f(1, int(t)) * 1000), t) for t in sys.argv[1:]))' $PERSON_TYPES)
   echo "${hid:-0} ${person:-0 ?} $locked ${fpid:-0} ${fname:-?}"
 }
 
-exe_of() { ps -o comm= -p "$1" 2>/dev/null; }
+# The program process $1 runs, as the system says it (proc_pidpath, read again while empty), never
+# `ps`'s name. Empty when it cannot be read.
+exe_of() { python3 -I "$RUNNING_PROGRAM" program "$1" 2>/dev/null; }
+
+# Whether process $1 runs one of the run's own apps ($2…, absolute): running_program.py runs-own.
+# Anything but its yes (no such process, an unread program, the script not run) is a no.
+runs_own() { python3 -I "$RUNNING_PROGRAM" runs-own "$@" >/dev/null 2>&1; }
+
+# `ps`'s name for process $1 as a program's file name ("(name)" or a path). Only ever to
+# name a prompt owner, which is stricter; it never excuses.
+ps_name_of() {
+  local name
+  name=$(ps -o comm= -p "$1" 2>/dev/null)
+  name=${name#(}; name=${name%)}
+  echo "${name##*/}"
+}
 
 # The owner away, now: "ok" or why not. $1 = whether to require AWAY_SECS of idle (1), or only
 # no input within INPUT_MS (0, while the run is going).
@@ -148,8 +171,10 @@ away_reason() {
     loginwindow|ScreenSaverEngine)
       echo "$fname is in front"; return ;;
   esac
-  local asked=0
-  python3 -I "$PROMPT_WATCH" is-prompt-owner "$fname" "$(basename "$(exe_of "$fpid")" 2>/dev/null)" >/dev/null 2>&1 || asked=$?
+  # The names are the watch's (prompt_owner): the app's, its program's, and `ps`'s.
+  local asked=0 program
+  program=$(exe_of "$fpid")
+  python3 -I "$PROMPT_WATCH" is-prompt-owner "$fname" "${program##*/}" "$(ps_name_of "$fpid")" >/dev/null 2>&1 || asked=$?
   case "$asked" in
     0) echo "$fname is in front"; return ;;
     1) ;;
@@ -195,9 +220,10 @@ input_seen() {
   [[ -e $GATE ]] || { echo "the gate file is gone"; return; }
   [[ $locked == 0 ]] || { echo "the screen locked"; return; }
   (( person < INPUT_MS )) && { echo "event type $ftype ${person} ms ago (the self-test moves none), $fname in front"; return; }
-  # Any other HID event counts unless the run's own app is in front (the self-test's own clicks).
+  # Any other HID event counts unless the run's own app is in front (the self-test's own clicks),
+  # known by its verified program (runs_own), never by a name.
   # A Little Snitch alert in front is no exception: input then is the owner answering it.
-  if (( hid < INPUT_MS )) && [[ $(exe_of "$fpid") != "$1/"* ]]; then
+  if (( hid < INPUT_MS )) && ! runs_own "$fpid" "$1"; then
     echo "input ${hid} ms ago with $fname in front"
   fi
 }

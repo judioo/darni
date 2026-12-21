@@ -481,7 +481,7 @@ final class AutoArchiveKeepTests: XCTestCase {
     func testLittleDarniNeverIsSavedAndAnUnknownValueIsTheDefault() throws {
         let suite = "rearc-keep-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { ScratchDefaults.remove(named: suite, from: defaults) }
         XCTAssertEqual(LittleArcArchivePreference.load(from: defaults), .oneDay)
         LittleArcArchivePreference.save(.never, to: defaults)
         XCTAssertEqual(defaults.string(forKey: LittleArcArchivePreference.defaultsKey), "never")

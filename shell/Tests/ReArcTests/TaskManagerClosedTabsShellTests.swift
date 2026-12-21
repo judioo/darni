@@ -22,7 +22,7 @@ final class TaskManagerClosedTabsShellTests: XCTestCase {
     }
 
     override func tearDown() async throws {
-        defaults.removePersistentDomain(forName: suite)
+        ScratchDefaults.remove(named: suite, from: defaults)
     }
 
     /// Mail (S1, on screen), News (S2) and Bank (S3, 300 MB), each in a process of its own.

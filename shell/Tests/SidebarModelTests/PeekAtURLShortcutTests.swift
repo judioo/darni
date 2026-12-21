@@ -50,7 +50,7 @@ final class PeekAtURLShortcutTests: XCTestCase {
         let shiftP = ShortcutChord(.character("p"), [.shift, .command])
         let suite = "rearc.tests.shortcut-user-chord-wins.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { ScratchDefaults.remove(named: suite, from: defaults) }
         var earlier = ShortcutOverrides()
         earlier.set(shiftP, for: "newTab")
         earlier.save(to: defaults)
