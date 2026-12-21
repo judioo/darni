@@ -1734,10 +1734,29 @@ final class ChromiumSelfTest {
         let tabsBefore = store.displayTabs(in: activeSpace).map(\.id)
         let deliverable = inputDeliverable(littleWindow)
         if deliverable {
-            model.noteMouseDown(modifiers: [])
-            click(littleWindow, engine: little, at: try await cssCenter(of: "#plain", in: little))
-            try await wait("new page from Little Darni: the plain link loaded in Little Darni", timeout: 20) {
-                little.currentURL?.path == "/a" && !little.isLoading
+            // The window opens at its default size and then takes the remembered frame (the
+            // placement step's), so the page may still be laid out for the old size when the link
+            // is first read: a click there misses it (the 2026-12-21 verify-ID runs a and c, 2 of 3).
+            // The link is read again before each click, up to 3 clicks, and each miss is said.
+            var missed: [String] = []
+            var loaded = false
+            for attempt in 1...3 where !loaded {
+                let plain = try await cssCenter(of: "#plain", in: little)
+                let aim = hitReport(littleWindow, engine: little, at: plain)
+                model.noteMouseDown(modifiers: [])
+                click(littleWindow, engine: little, at: plain)
+                loaded = await eventually(timeout: 6) { little.currentURL?.path == "/a" && !little.isLoading }
+                if !loaded {
+                    missed.append("click \(attempt) at \(plain) (window \(littleWindow.frame), key \(littleWindow.isKeyWindow), "
+                                  + "active \(NSApp.isActive)): \(aim.text)")
+                    focus(littleWindow)
+                }
+            }
+            try check(loaded, "new page from Little Darni: the plain link did not load in Little Darni after 3 clicks: "
+                      + missed.joined(separator: "; "))
+            if !missed.isEmpty {
+                log("NOTE new page from Little Darni: the plain link loaded at click \(missed.count + 1); missed: "
+                    + missed.joined(separator: "; "))
             }
             try check(store.littleArcWindow(withID: record.id) != nil && shell.window(forLittleArc: record.id) === littleWindow
                       && store.displayTabs(in: activeSpace).map(\.id) == tabsBefore && otherSpacesTabs() == othersBefore
