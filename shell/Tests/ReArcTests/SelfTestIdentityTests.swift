@@ -98,8 +98,51 @@ final class SelfTestIdentityTests: XCTestCase {
     func testPermissionsAreReadOnceFromThePreflightsGiven() {
         var screenReads = 0, inputReads = 0
         let found = SelfTestPermissions.current(screenRecording: { screenReads += 1; return false }, postsInput: { inputReads += 1; return true })
-        XCTAssertEqual(found, SelfTestPermissions(screenRecording: false, postsInput: true))
+        // A test process is not the person's run: the notifications grant is skipped.
+        XCTAssertEqual(found, SelfTestPermissions(screenRecording: false, postsInput: true, notificationsSkipReason: "not the person's run"))
         XCTAssertEqual([screenReads, inputReads], [1, 1])
+    }
+
+    /// Security N1 (the verify copy's on-screen run of 2026-12-21): the permission step grants
+    /// notifications only in the person's own run, so in a verify copy the engine never asks
+    /// macOS for notification authorization, the step says "skipped: verify copy", the skipped
+    /// step is named under "TCC steps skipped", and "No step asks macOS for a permission" holds.
+    func testTheNotificationsGrantIsSkippedOutsideThePersonsRun() {
+        XCTAssertEqual(SelfTestPermissions.notificationsSkipReason(bundleIdentifier: BundleIdentity.verifyIdentifier, personsRun: false),
+                       "verify copy")
+        XCTAssertEqual(SelfTestPermissions.notificationsSkipReason(bundleIdentifier: BundleIdentity.productIdentifier, personsRun: false),
+                       "not the person's run")
+        XCTAssertEqual(SelfTestPermissions.notificationsSkipReason(bundleIdentifier: "com.rearc.qa.noai", personsRun: false), "not the person's run")
+        XCTAssertNil(SelfTestPermissions.notificationsSkipReason(bundleIdentifier: BundleIdentity.productIdentifier, personsRun: true))
+        let verify = SelfTestPermissions(screenRecording: false, postsInput: true, notificationsSkipReason: "verify copy")
+        let named = "the notifications grant in the permission prompts step (skipped: verify copy; no notifications grant reaches the "
+            + "engine, so macOS is never asked for notification authorization)"
+        XCTAssertEqual(verify.skippedSteps.last, named)
+        let line = SelfTestIdentity.permissionsLine(verify)
+        XCTAssertTrue(line.hasPrefix("TCC steps skipped: the screen read of the live video"), line)
+        XCTAssertTrue(line.contains("; " + named + ". No step asks macOS for a permission:"), line)
+        XCTAssertTrue(line.contains("notifications are never granted"), line)
+        // In the person's own run the line does not claim it.
+        let persons = SelfTestIdentity.permissionsLine(all)
+        XCTAssertFalse(persons.contains("No step asks macOS for a permission"), persons)
+        XCTAssertTrue(persons.contains("the engine may ask macOS for notification authorization"), persons)
+    }
+
+    /// The step and the engine's reply follow the rule: the self-test skips by
+    /// `permissions.notificationsSkipReason`, and ChromiumEngine (compiled only with the engine,
+    /// so its source is read) sends every permission answer through `EnginePermissionReply`.
+    func testTheStepAndTheEngineReplyFollowTheRule() throws {
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/ReArc")
+        let selfTest = try String(contentsOf: sources.appendingPathComponent("Chromium/ChromiumSelfTest.swift"), encoding: .utf8)
+        let skip = try XCTUnwrap(selfTest.range(of: "let notificationsSkip = permissions.notificationsSkipReason"))
+        let said = try XCTUnwrap(selfTest.range(of: "log(\"SKIP permission prompts, notifications: skipped: \\(notificationsSkip)"))
+        let asked = try XCTUnwrap(selfTest.range(of: "_ = try await engine.evaluate(\"notify()\", in: .page)"))
+        XCTAssertTrue(skip.upperBound < said.lowerBound && said.upperBound < asked.lowerBound, "the skip comes before the page asks")
+        let engine = try String(contentsOf: sources.appendingPathComponent("Chromium/ChromiumEngine.swift"), encoding: .utf8)
+        XCTAssertTrue(engine.contains("let reply = EnginePermissionReply.reply(decision, persist: persist, types: types)"))
+        XCTAssertTrue(engine.contains("runtime?.respondPermission(id, reply.decision, persist: reply.persist)"))
+        XCTAssertEqual(engine.components(separatedBy: "respondPermission(").count, 2, "one permission reply in ChromiumEngine")
     }
 
     /// The self-test asks macOS for nothing: its two grants are read through

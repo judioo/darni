@@ -5413,26 +5413,35 @@ extension ChromiumSelfTest {
         }
         func reset() async throws { _ = try await engine.evaluate("(document.title = 'permissions', true)", in: .page) }
 
-        // This time only: the next request prompts again.
-        _ = try await engine.evaluate("notify()", in: .page)
-        let notify = try await waitRequest("notifications")
-        try check(notify.origin.hasPrefix("http://127.0.0.1") && notify.phrases == ["Show notifications"], "request \(notify)")
-        prompts.rememberPermission = false
-        prompts.answerPermission(.allow)
-        try await wait("granted this time") { engine.pageTitle == "notify:granted" }
-        try await reset()
-        _ = try await engine.evaluate("notify()", in: .page)
-        _ = try await waitRequest("notifications")
-        // Remembered: Chromium stores the block, and the next request gets no prompt.
-        prompts.rememberPermission = true
-        prompts.answerPermission(.deny)
-        try await wait("denied and remembered") { engine.pageTitle == "notify:denied" }
-        try await reset()
-        let eventsBefore = runtime.promptEvents["permission"] ?? 0
-        _ = try await engine.evaluate("notify()", in: .page)
-        try await wait("remembered block answers without a prompt") { engine.pageTitle == "notify:denied" }
-        try check(prompts.permission == nil && (runtime.promptEvents["permission"] ?? 0) == eventsBefore,
-                  "a remembered block prompted again")
+        // Security N1: notifications are granted only in the person's own run. Elsewhere (a
+        // verify copy, any run of the self-test) the page never asks, so no grant can reach the
+        // engine and macOS is never asked for notification authorization. The rule that withholds
+        // such a grant is EnginePermissionReply (EnginePermissionReplyTests).
+        let notificationsSkip = permissions.notificationsSkipReason
+        if let notificationsSkip {
+            log("SKIP permission prompts, notifications: skipped: \(notificationsSkip) (security N1: no notifications grant reaches "
+                + "the engine, so macOS is never asked for notification authorization)")
+        } else {
+            _ = try await engine.evaluate("notify()", in: .page)
+            let notify = try await waitRequest("notifications")
+            try check(notify.origin.hasPrefix("http://127.0.0.1") && notify.phrases == ["Show notifications"], "request \(notify)")
+            prompts.rememberPermission = false
+            prompts.answerPermission(.allow)
+            try await wait("granted this time") { engine.pageTitle == "notify:granted" }
+            try await reset()
+            _ = try await engine.evaluate("notify()", in: .page)
+            _ = try await waitRequest("notifications")
+            // Remembered: Chromium stores the block, and the next request gets no prompt.
+            prompts.rememberPermission = true
+            prompts.answerPermission(.deny)
+            try await wait("denied and remembered") { engine.pageTitle == "notify:denied" }
+            try await reset()
+            let eventsBefore = runtime.promptEvents["permission"] ?? 0
+            _ = try await engine.evaluate("notify()", in: .page)
+            try await wait("remembered block answers without a prompt") { engine.pageTitle == "notify:denied" }
+            try check(prompts.permission == nil && (runtime.promptEvents["permission"] ?? 0) == eventsBefore,
+                      "a remembered block prompted again")
+        }
 
         // Dismiss stores nothing; the page sees PERMISSION_DENIED.
         _ = try await engine.evaluate("geo()", in: .page)
@@ -5452,7 +5461,14 @@ extension ChromiumSelfTest {
         }
         let late = runtime.respondPermission(pending.id, .allow, persist: true)
         try check(late == ReArcStatus(REARC_NOT_FOUND), "a reply to the withdrawn request returned \(late.rearcName)")
-        let recorded = sites.entries(origin: notify.origin, scope: prompts.permissionScope)
+        let recorded = sites.entries(origin: geo.origin, scope: prompts.permissionScope)
+        if let notificationsSkip {
+            try check(recorded.isEmpty, "site record without the notifications part \(recorded.map { "\($0.type.key)=\($0.entry.decision)" })")
+            try await wait("page A after permissions") { engine.pageTitle == Self.titleA && !engine.isLoading }
+            log("PASS permission prompts (ABI 1.20): geolocation dismissed -> PERMISSION_DENIED, navigation withdrew a pending "
+                + "request (late reply -> \(late.rearcName)); no site record. Notifications: skipped: \(notificationsSkip)")
+            return
+        }
         try check(recorded.map(\.type.key) == ["notifications"] && recorded.first?.entry.decision == .deny && recorded.first?.entry.remembered == true,
                   "site record \(recorded.map { "\($0.type.key)=\($0.entry.decision)" })")
         try await wait("page A after permissions") { engine.pageTitle == Self.titleA && !engine.isLoading }

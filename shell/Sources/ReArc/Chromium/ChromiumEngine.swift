@@ -1716,8 +1716,16 @@ extension ChromiumEngine: PageClosing {
     func handlePermission(_ event: ChromiumPermissionEvent) {
         let id = event.identity.requestID
         if event.identity.isCancellation { return pagePrompts.cancelPermission(id: id) }
+        let types = event.request.types
         pagePrompts.presentPermission(event.request) { [weak runtime] decision, persist in
-            runtime?.respondPermission(id, decision, persist: persist)
+            // Security N1: a notifications Allow reaches the engine (which asks macOS) only in
+            // the person's own run.
+            let reply = EnginePermissionReply.reply(decision, persist: persist, types: types)
+            if reply.withheld {
+                ChromiumLog.info("permission \(id): notifications allowed in Darni's prompt, sent to the engine as dismiss: "
+                    + "this run is not the person's, so macOS is never asked for notification authorization")
+            }
+            runtime?.respondPermission(id, reply.decision, persist: reply.persist)
         }
     }
 

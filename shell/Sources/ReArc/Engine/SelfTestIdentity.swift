@@ -15,12 +15,24 @@ struct SelfTestPermissions: Equatable {
     var screenRecording: Bool
     /// Accessibility (posting input through the window server): the steps that click and drag.
     var postsInput: Bool
+    /// Why the permission step grants no notifications (nil: it does, in the person's own run).
+    /// A notifications grant reaches the engine only in the person's own run
+    /// (`EnginePermissionReply`, security N1), and the engine then asks macOS.
+    var notificationsSkipReason: String? = nil
+
+    /// "verify copy" or "not the person's run", or nil in the person's own run.
+    static func notificationsSkipReason(bundleIdentifier: String?, personsRun: Bool) -> String? {
+        if personsRun { return nil }
+        return BundleIdentity.isVerifyCopy(bundleIdentifier: bundleIdentifier) ? "verify copy" : "not the person's run"
+    }
 
     /// The screen is read only when the person running the self-test asked for it and the grant
     /// is there (`SelfTestScreenCapture`, which calls the preflight only after the opt-in).
     static func current(screenRecording: () -> Bool = { SelfTestScreenCapture.currentSkipReason() == nil },
                         postsInput: () -> Bool = { CGPreflightPostEventAccess() }) -> SelfTestPermissions {
-        SelfTestPermissions(screenRecording: screenRecording(), postsInput: postsInput())
+        SelfTestPermissions(screenRecording: screenRecording(), postsInput: postsInput(),
+                            notificationsSkipReason: notificationsSkipReason(bundleIdentifier: Bundle.main.bundleIdentifier,
+                                                                             personsRun: PersonalResource.systemNotifications.isPersons))
     }
 
     /// The steps this run skips, each with the grant it lacks.
@@ -28,6 +40,10 @@ struct SelfTestPermissions: Equatable {
         var skipped: [String] = []
         if !screenRecording { skipped.append("the screen read of the live video (not asked for with \(SelfTestScreenCapture.optInKey)=1, or no Screen Recording grant)") }
         if !postsInput { skipped.append("clicks and drags through the window server (no Accessibility grant)") }
+        if let reason = notificationsSkipReason {
+            skipped.append("the notifications grant in the permission prompts step (skipped: \(reason); no notifications grant "
+                + "reaches the engine, so macOS is never asked for notification authorization)")
+        }
         return skipped
     }
 }
@@ -90,8 +106,12 @@ enum SelfTestIdentity {
 
     static func permissionsLine(_ permissions: SelfTestPermissions) -> String {
         let skipped = permissions.skippedSteps
-        return "TCC steps skipped: " + (skipped.isEmpty ? "none" : skipped.joined(separator: "; "))
-            + ". No step asks macOS for a permission: a fixture on 127.0.0.1 asks for notifications and location in Darni's own "
-            + "prompts, and nothing sends an Apple Event"
+        let head = "TCC steps skipped: " + (skipped.isEmpty ? "none" : skipped.joined(separator: "; "))
+        guard permissions.notificationsSkipReason != nil else {
+            return head + ". Notifications are granted in the permission step, and the engine may ask macOS for notification "
+                + "authorization (the person's own run); location is dismissed in Darni's own prompt, and nothing sends an Apple Event"
+        }
+        return head + ". No step asks macOS for a permission: a fixture on 127.0.0.1 asks for location in Darni's own prompt, which "
+            + "is dismissed, notifications are never granted, and nothing sends an Apple Event"
     }
 }

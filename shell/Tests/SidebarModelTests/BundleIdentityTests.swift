@@ -97,6 +97,19 @@ final class BundleIdentityTests: XCTestCase {
                      "a test process is no verify copy")
     }
 
+    /// Consistency (REVIEW main..d8f55741b, should): PersonalResource reads the verify identifier
+    /// and the verify rule from BundleIdentity, and spells neither itself.
+    func testPersonalResourceReadsTheVerifyCopyFromBundleIdentity() throws {
+        XCTAssertEqual(PersonalResource.verifyBundleID, BundleIdentity.verifyIdentifier)
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/SidebarModel/PersonalResource.swift")
+        let source = try String(contentsOf: file, encoding: .utf8)
+        XCTAssertTrue(source.contains("public static let verifyBundleID = BundleIdentity.verifyIdentifier"))
+        XCTAssertTrue(source.contains("BundleIdentity.isVerifyCopy(bundleIdentifier: id) || id.hasPrefix(qaBundleIDPrefix)"))
+        let code = source.split(separator: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("///") }.joined(separator: "\n")
+        XCTAssertFalse(code.contains("\"com.rearc.browser.verify\""), "the verify identifier is BundleIdentity's")
+    }
+
     /// security/MERGE-verify-bundle-id.md, hardening: the verify identifier starts only with
     /// `ReArcReleaseVerification` in the signed Info.plist. Without it the bundle gets no mock
     /// keychain, and it must not ask the person for their real item, so it does not start.
