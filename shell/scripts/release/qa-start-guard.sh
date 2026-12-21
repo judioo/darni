@@ -113,8 +113,8 @@ qa_start_guard() {
   if [[ -z $bundle && ${command_word##*/} == open ]]; then
     {
       echo "qa-start-guard: refused: this start goes through open and none of its words names an .app, so the copy it"
-      echo "qa-start-guard: starts cannot be judged (open -b or open -a with a name finds an app by its identifier or"
-      echo "qa-start-guard: name, the person's own Darni among them; security S2). Name the bundle's path:"
+      echo "qa-start-guard: starts cannot be judged (a start by bundle identifier or by app name lets LaunchServices pick"
+      echo "qa-start-guard: the app, the person's own Darni among them; security S2). Name the bundle's path:"
       echo "qa-start-guard:   $*"
     } >&2
     return 64
