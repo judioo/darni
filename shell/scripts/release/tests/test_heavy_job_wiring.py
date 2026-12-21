@@ -212,7 +212,8 @@ class ReleaseHarness(Wiring):
         self.env["STUB_ADD_WINDOW"] = str(add)
         # The verify copy's own script (release/verify-bundle.sh) is the real one, with a stub
         # lsregister and defaults and a throwaway home: its cleanup removes folders under HOME.
-        for name in ("verify-bundle.sh", "real-id-exceptions.txt"):
+        # Its cleanup removes the domain through the defaults guard beside it (security QD-06).
+        for name in ("verify-bundle.sh", "defaults_guard.sh", "real-id-exceptions.txt"):
             shutil.copy(SCRIPTS / "release" / name, self.scripts / "release" / name)
         (self.scripts / "release" / "check-verify-bundle.py").write_text(
             "import os, sys\nopen(os.environ['STUB_CALLS'], 'a').write('verify-check ' + sys.argv[1] + '\\n')\n")
