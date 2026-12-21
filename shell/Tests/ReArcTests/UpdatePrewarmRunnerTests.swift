@@ -66,7 +66,7 @@ final class UpdatePrewarmRunnerTests: XCTestCase {
         let fd = open(held.path, O_RDONLY) // no O_CLOEXEC: as a profile file might be
         XCTAssertGreaterThan(fd, 2)
         defer { close(fd) }
-        let outcome = try run("/bin/sh", ["-c", "for n in 3 4 5 6 7 8 9 \(fd); do (: <&$n) 2>/dev/null && echo $n; done > fds.txt"])
+        let outcome = try run("/bin/sh", ["-c", "for n in 3 4 5 6 7 8 9 \(fd); do (: <&$n) 2>/dev/null && echo $n; done > fds.txt; exit 0"])
         guard case .exited(0, _) = outcome else { return XCTFail("\(outcome)") }
         let open = try String(contentsOf: folder.appendingPathComponent("fds.txt"), encoding: .utf8)
         XCTAssertEqual(open.trimmingCharacters(in: .whitespacesAndNewlines), "", "only standard input, output and error (/dev/null)")
@@ -76,7 +76,9 @@ final class UpdatePrewarmRunnerTests: XCTestCase {
         let outcome = try run("/bin/sh", ["-c", "/bin/pwd -P > where.txt"])
         guard case .exited(0, _) = outcome else { return XCTFail("\(outcome)") }
         let path = try String(contentsOf: folder.appendingPathComponent("where.txt"), encoding: .utf8)
-        XCTAssertEqual(path.trimmingCharacters(in: .whitespacesAndNewlines), folder.resolvingSymlinksInPath().path)
+        let real = try XCTUnwrap(realpath(folder.path, nil))
+        defer { free(real) }
+        XCTAssertEqual(path.trimmingCharacters(in: .whitespacesAndNewlines), String(cString: real), "/var is /private/var")
     }
 
     func testAProgramThatOutlivesItsTimeIsKilled() throws {

@@ -2,35 +2,188 @@ import Foundation
 import Security
 import SidebarModel
 
-/// Stub for the fail-first commit.
+/// Runs one program the way a prewarm needs it (docs/releases/next/update-prewarm.md):
+/// started suspended, checked while suspended, then let go or killed.
+///
+/// - The running process's signature must meet `requirement` (this app's own designated
+///   requirement: our Team ID and bundle ID). The check is of the process the kernel
+///   started, not of a file that could change after a look, so nothing else ever runs.
+/// - It gets only `environment`, standard input, output and error on /dev/null (every other
+///   descriptor of ours is closed by POSIX_SPAWN_CLOEXEC_DEFAULT: no profile file, socket or
+///   pipe), and `workingDirectory`.
+/// - It is killed after `timeout`.
 enum UpdatePrewarmRunner {
-    enum Outcome {
+    enum Outcome: Equatable {
         case exited(Int32, seconds: Double)
         case signalled(Int32, seconds: Double)
+        /// Its signature did not meet the requirement: killed before it ran.
         case refused(OSStatus)
         case spawnFailed(Int32)
         case timedOut
     }
 
-    static let defaultWorkingDirectory = URL(fileURLWithPath: "/", isDirectory: true)
+    /// Empty, and only root's to write.
+    static let defaultWorkingDirectory = URL(fileURLWithPath: "/var/empty", isDirectory: true)
 
     static func run(executable: URL, arguments: [String], environment: [String: String],
                     workingDirectory: URL = defaultWorkingDirectory, requirement: SecRequirement,
                     timeout: TimeInterval) -> Outcome {
-        .spawnFailed(0)
+        var attributes: posix_spawnattr_t?
+        posix_spawnattr_init(&attributes)
+        defer { posix_spawnattr_destroy(&attributes) }
+        posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_START_SUSPENDED | POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK))
+        var none = sigset_t()
+        sigemptyset(&none)
+        posix_spawnattr_setsigmask(&attributes, &none)
+        var all = sigset_t()
+        sigfillset(&all)
+        posix_spawnattr_setsigdefault(&attributes, &all)
+
+        var actions: posix_spawn_file_actions_t?
+        posix_spawn_file_actions_init(&actions)
+        defer { posix_spawn_file_actions_destroy(&actions) }
+        posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0)
+        posix_spawn_file_actions_addopen(&actions, 1, "/dev/null", O_WRONLY, 0)
+        posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0)
+        posix_spawn_file_actions_addchdir_np(&actions, workingDirectory.path)
+
+        var argv = ([executable.path] + arguments).map { strdup($0) } + [nil]
+        var envp = environment.sorted { $0.key < $1.key }.map { strdup("\($0.key)=\($0.value)") } + [nil]
+        defer { (argv + envp).forEach { free($0) } }
+
+        let start = Date()
+        var pid: pid_t = 0
+        let spawned = posix_spawn(&pid, executable.path, &actions, &attributes, &argv, &envp)
+        guard spawned == 0 else { return .spawnFailed(spawned) }
+
+        // Suspended: not one instruction of it has run. A process we have not reaped keeps its pid.
+        let check = checkSignature(pid: pid, requirement: requirement)
+        guard check == errSecSuccess else {
+            kill(pid, SIGKILL)
+            _ = reap(pid, until: .distantFuture)
+            return .refused(check)
+        }
+        kill(pid, SIGCONT)
+        guard let status = reap(pid, until: start.addingTimeInterval(timeout)) else {
+            kill(pid, SIGKILL)
+            _ = reap(pid, until: .distantFuture)
+            return .timedOut
+        }
+        let seconds = Date().timeIntervalSince(start)
+        let signal = status & 0x7f
+        return signal == 0 ? .exited((status >> 8) & 0xff, seconds: seconds) : .signalled(signal, seconds: seconds)
+    }
+
+    /// The running process's code, with default flags (the only ones allowed for a guest).
+    private static func checkSignature(pid: pid_t, requirement: SecRequirement) -> OSStatus {
+        var code: SecCode?
+        let found = SecCodeCopyGuestWithAttributes(nil, [kSecGuestAttributePid: NSNumber(value: pid)] as CFDictionary, [], &code)
+        guard found == errSecSuccess, let code else { return found == errSecSuccess ? errSecCSStaticCodeNotFound : found }
+        return SecCodeCheckValidity(code, [], requirement)
+    }
+
+    /// The wait status once it has ended, or nil at `deadline`.
+    private static func reap(_ pid: pid_t, until deadline: Date) -> Int32? {
+        var status: Int32 = 0
+        while true {
+            let reaped = waitpid(pid, &status, WNOHANG)
+            if reaped == pid { return status }
+            if reaped == -1 && errno != EINTR { return 0 }
+            if Date() >= deadline { return nil }
+            usleep(20_000)
+        }
+    }
+
+    /// This app's own designated requirement: the staged copy must be signed as we are.
+    static func ownRequirement() -> SecRequirement? {
+        var me: SecCode?
+        var staticMe: SecStaticCode?
+        var requirement: SecRequirement?
+        guard SecCodeCopySelf([], &me) == errSecSuccess, let me,
+              SecCodeCopyStaticCode(me, [], &staticMe) == errSecSuccess, let staticMe,
+              SecCodeCopyDesignatedRequirement(staticMe, [], &requirement) == errSecSuccess else { return nil }
+        return requirement
     }
 }
 
-/// Stub for the fail-first commit.
+/// When the prewarm runs and what waits for it. Sparkle reports a staged and verified
+/// update (Automatic Updates' install-on-quit, or Ready to Install); `prepare` runs the
+/// staged copy once per build on a background queue. Restart and Update waits for a
+/// prewarm still running (`whenReady`), never longer than `cap`.
 @MainActor
 final class UpdatePrewarmer {
-    static let shared = UpdatePrewarmer(cap: 15, log: { _ in }, work: { _ in "" })
+    static let shared = UpdatePrewarmer(cap: 15, log: { _ in }, work: { UpdatePrewarmer.prewarmStagedCopy(version: $0) })
 
+    private let cap: TimeInterval
+    /// Where its lines go (AppUpdater sends them to the updater's log).
+    var log: @MainActor (String) -> Void
+    private let work: @Sendable (String) -> String
+    private var prepared: Set<String> = []
+    private var waiting: [() -> Void] = []
     private(set) var isRunning = false
 
-    init(cap: TimeInterval, log: @escaping @MainActor (String) -> Void, work: @escaping @Sendable (String) -> String) {}
+    init(cap: TimeInterval, log: @escaping @MainActor (String) -> Void, work: @escaping @Sendable (String) -> String) {
+        self.cap = cap
+        self.log = log
+        self.work = work
+    }
 
-    func prepare(version: String) {}
+    func prepare(version: String) {
+        guard !isRunning, !prepared.contains(version) else { return }
+        prepared.insert(version)
+        isRunning = true
+        let work = self.work
+        DispatchQueue.global(qos: .utility).async {
+            let line = work(version)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self.finished(line) }
+            }
+        }
+    }
 
-    func whenReady(_ body: @escaping () -> Void) {}
+    func whenReady(_ body: @escaping () -> Void) {
+        guard isRunning else { return body() }
+        var done = false
+        let once = {
+            guard !done else { return }
+            done = true
+            body()
+        }
+        waiting.append(once)
+        DispatchQueue.main.asyncAfter(deadline: .now() + cap) {
+            MainActor.assumeIsolated { once() }
+        }
+    }
+
+    private func finished(_ line: String) {
+        isRunning = false
+        log(line)
+        let waiting = self.waiting
+        self.waiting = []
+        waiting.forEach { $0() }
+    }
+
+    /// The real work: find Sparkle's staged copy of `version` and run it once.
+    nonisolated static func prewarmStagedCopy(version: String) -> String {
+        guard let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first,
+              let identifier = Bundle.main.bundleIdentifier else { return "prewarm: no caches folder or bundle ID" }
+        let root = UpdatePrewarm.installationRoot(cachesDirectory: caches, bundleIdentifier: identifier)
+        guard let staged = UpdatePrewarm.stagedBundle(installationRoot: root, bundleIdentifier: identifier, version: version) else {
+            return "prewarm: no staged copy of that build"
+        }
+        guard let requirement = UpdatePrewarmRunner.ownRequirement() else { return "prewarm: this app has no designated requirement" }
+        switch UpdatePrewarmRunner.run(executable: staged.executable, arguments: UpdatePrewarm.arguments,
+                                       environment: UpdatePrewarm.environment, requirement: requirement, timeout: 30) {
+        case .exited(let status, let seconds):
+            return String(format: "prewarm: the staged copy ran and exited %d in %.2f s", status, seconds)
+        case .signalled(let signal, let seconds):
+            return String(format: "prewarm: the staged copy ended by signal %d in %.2f s", signal, seconds)
+        case .refused(let status):
+            return "prewarm: refused, the staged copy is not signed as this app (\(status))"
+        case .spawnFailed(let error):
+            return "prewarm: could not start the staged copy (errno \(error))"
+        case .timedOut:
+            return "prewarm: the staged copy did not exit in 30 s and was killed"
+        }
+    }
 }
