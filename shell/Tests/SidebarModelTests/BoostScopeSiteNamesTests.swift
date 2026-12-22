@@ -53,7 +53,8 @@ final class BoostScopeSiteNamesTests: XCTestCase {
         XCTAssertFalse(BoostScopeMatcher.validateRule(rule("www.example.com"), names: nil))
         XCTAssertTrue(BoostScopeMatcher.validateRule(rule("unknown.test"), names: names), "a name the engine has no answer for")
         XCTAssertTrue(BoostScopeMatcher.matches(rule: rule("unknown.test"), url: URL(string: "https://www.unknown.test/")!, names: names))
-        XCTAssertEqual(BoostScopeMatcher.defaultRule(forPage: URL(string: "https://www.unknown.test/")!, names: names), rule("unknown.test"))
+        // A new boost with no answer is for the page's own host (security 5b77aa3ff, BoostScopeFailNarrowTests).
+        XCTAssertEqual(BoostScopeMatcher.defaultRule(forPage: URL(string: "https://www.unknown.test/")!, names: names), rule("www.unknown.test", .exact))
     }
 
     // MARK: A new boost is for the page's site
@@ -66,9 +67,9 @@ final class BoostScopeSiteNamesTests: XCTestCase {
         XCTAssertEqual(scope("http://203.0.113.7/"), BoostHostRule(host: "203.0.113.7", hostMatch: .exact, schemes: ["http"]))
         XCTAssertNil(scope("https://github.io/"), "a page on a suffix itself: a suffix is never a scope")
         XCTAssertNil(scope("http://localhost/"), "no boost on a name with no suffix, as before")
-        // The guess: all of web.app, and all of edu.au.
-        XCTAssertEqual(BoostScopeMatcher.defaultRule(forPage: URL(string: "https://someone.web.app/x")!, names: nil), rule("web.app"))
-        XCTAssertEqual(BoostScopeMatcher.defaultRule(forPage: URL(string: "https://www.school.edu.au/")!, names: nil), rule("edu.au"))
+        // With no answer, no longer the guess (all of web.app, all of edu.au): the page's own host.
+        XCTAssertEqual(BoostScopeMatcher.defaultRule(forPage: URL(string: "https://someone.web.app/x")!, names: nil), rule("someone.web.app", .exact))
+        XCTAssertEqual(BoostScopeMatcher.defaultRule(forPage: URL(string: "https://www.school.edu.au/")!, names: nil), rule("www.school.edu.au", .exact))
         for page in ["https://someone.web.app/x", "https://www.school.edu.au/", "https://shop.example.co.uk/", "http://203.0.113.7/"] {
             let made = scope(page)
             XCTAssertTrue(made.map { BoostScopeMatcher.validateRule($0, names: names) } ?? false, "\(page): the scope a new boost gets is a valid one")
@@ -165,7 +166,7 @@ final class BoostScopeSiteNamesTests: XCTestCase {
         // The rule check takes both today, and a new boost on the page gets the ASCII form.
         XCTAssertTrue(BoostScopeMatcher.validateRule(unicode, names: nil))
         XCTAssertTrue(BoostScopeMatcher.validateRule(ascii, names: nil))
-        XCTAssertEqual(BoostScopeMatcher.defaultRule(forPage: page, names: nil)?.host, "xn--bcher-kva.example")
+        XCTAssertEqual(BoostScopeMatcher.defaultRule(forPage: page, names: nil)?.host, "www.xn--bcher-kva.example")
         XCTAssertEqual(ContentBlockingHost.normalized("b\u{FC}cher.example"), "xn--bcher-kva.example", "what a rule that comes in would be stored as")
     }
 
@@ -179,7 +180,9 @@ final class BoostScopeSiteNamesTests: XCTestCase {
         XCTAssertEqual(typed.absoluteString, "https://xn--bcher-kva.example/")
         let scope = try XCTUnwrap(BoostScopeMatcher.defaultRule(forPage: typed, names: nil))
         XCTAssertEqual(scope.host, "xn--bcher-kva.example")
-        XCTAssertTrue(BoostScopeMatcher.matches(rule: scope, url: try XCTUnwrap(URL(string: "https://www.xn--bcher-kva.example/a")), names: nil))
+        XCTAssertTrue(BoostScopeMatcher.matches(rule: scope, url: try XCTUnwrap(URL(string: "https://xn--bcher-kva.example/a")), names: nil))
+        // With no answer the scope is that host only; www. needs the engine's answer (BoostScopeFailNarrowTests).
+        XCTAssertEqual(scope.hostMatch, .exact)
         // What the library took before is still taken, and what it refused is still refused.
         XCTAssertEqual(BoostLibraryListing.siteURL(from: "github.com")?.absoluteString, "https://github.com/")
         XCTAssertEqual(BoostLibraryListing.siteURL(from: " https://X.com/a?b ")?.absoluteString, "https://x.com/")

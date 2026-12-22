@@ -1736,6 +1736,14 @@ final class BrowserViewModel {
         }
     }
 
+    /// The engine's site names have just arrived: every tab's engine may try a plan it gave
+    /// up on, and every plan is made again with the names (a saved scope the engine names no
+    /// site stays out, `BoostScopeMatcher.savedScopeRuns`; security, c4401b62d).
+    func siteNamesArrived() {
+        for (_, _, engine) in engineHost.allTabEngines() { engine.boostSiteNamesArrived() }
+        syncAllTabBoostsNow()
+    }
+
     private func syncAllTabBoostsNow() {
         for (tabID, profileID, engine) in engineHost.allTabEngines() {
             guard let tab = store.tab(withID: tabID) else { continue }

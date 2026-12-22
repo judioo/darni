@@ -83,9 +83,9 @@ public enum BoostScopeMatcher {
             // guess or brought by a file) is no page's site: it matches
             // nothing, whatever is known of the page.
             hostOk = false
-        } else if let site = names?.site(of: host) {
+        } else if let named = engineNamesOneSite(host, as: rule.host, names: names) {
             // The page's real site: a rule for example.co.uk holds on www.example.co.uk.
-            hostOk = site.isOneSite && site.name == rule.host.lowercased()
+            hostOk = named
         } else {
             hostOk = registrableDomain(host) == rule.host.lowercased()
                 && registrableDomain(rule.host.lowercased()) == rule.host.lowercased()
@@ -95,7 +95,8 @@ public enum BoostScopeMatcher {
         return pathHasPrefix(url.path, rule.pathPrefix)
     }
 
-    /// The scope of a boost made on `url`'s page: the page's site.
+    /// The scope of a boost made on `url`'s page: the page's site, as the
+    /// engine names it; with no answer, the page's exact host.
     public static func defaultRule(forPage url: URL, names: SiteNames? = .shared) -> BoostHostRule? {
         guard let host = url.host()?.lowercased(), urlIsEligibleForBoosts(url) else { return nil }
         if let site = names?.site(of: host) {
@@ -108,12 +109,14 @@ public enum BoostScopeMatcher {
             guard site.isOneSite else { return nil }
             return BoostHostRule(host: site.name, hostMatch: .registrable, schemes: [scheme])
         }
-        let registrable = registrableDomain(host)
-        guard registrable != host || host.split(separator: ".").count >= 2 else { return nil }
-        if BoostPublicSuffixList.isSharedHostingRegistrableDomain(registrable) {
-            return BoostHostRule(host: host, hostMatch: .exact, schemes: [(url.scheme ?? "https").lowercased()])
-        }
-        return BoostHostRule(host: registrable, hostMatch: .registrable, schemes: [(url.scheme ?? "https").lowercased()])
+        // No answer from the engine (WebKit, an engine not ready yet, a name
+        // it gives none for): the page's exact host. The guess can't tell a
+        // site from a shared suffix this build doesn't list (appspot.com) or
+        // an address ("1.5"), and www. and the bare host are not joined: under
+        // a suffix, www. is a tenant of its own (security, 5b77aa3ff). A name
+        // with one label gets no boost, as before.
+        guard host.split(separator: ".").count >= 2 else { return nil }
+        return BoostHostRule(host: host, hostMatch: .exact, schemes: [(url.scheme ?? "https").lowercased()])
     }
 
     /// A rule as it is taken in from outside the app (a boost file, a site
@@ -133,6 +136,42 @@ public enum BoostScopeMatcher {
         return taken
     }
 
+    /// What the engine's site names say of `host`: true when they name its
+    /// site one site called `name` (by default `host` itself, so `host` is
+    /// a registrable domain), false when they answer otherwise, nil with no
+    /// answer. Case does not matter. The one reading of that answer, for
+    /// matching (`matches`), the rule check (`validateRule`) and the Chromium
+    /// plan's retries (`ChromiumBoostPlan.confirmedByEngine`; consistency,
+    /// 5f26d079f).
+    public static func engineNamesOneSite(_ host: String, as name: String? = nil, names: SiteNames? = .shared) -> Bool? {
+        guard let site = names?.site(of: host) else { return nil }
+        return site.isOneSite && site.name == (name ?? host).lowercased()
+    }
+
+    /// Whether a saved rule runs: the one rule for the Chromium plan
+    /// (`ChromiumBoostPlan`), WebKit's matcher (`BoostInjectionScriptBuilder`)
+    /// and which boosts are active (`BoostActivation.activeEntries`), the
+    /// same as a new rule's check (`validateRule`). A saved `.registrable`
+    /// scope from the shell's old guess does not run when the engine says it
+    /// isn't one site (`appspot.com`), when it is a listed shared-hosting
+    /// domain, or when it isn't a registrable name ("1.5", from an address).
+    /// The engine refuses a whole plan holding such a scope with subdomains
+    /// (`ReArcTabSetScripts`), so it is left out before the plan is made
+    /// (security, 1561011a9). It is never widened or deleted: the boost
+    /// stays saved and its row says it doesn't run (`BoostLibraryListing.scopeNote`).
+    public static func savedScopeRuns(_ rule: BoostHostRule, names: SiteNames? = .shared) -> Bool {
+        validateRule(rule, names: names)
+    }
+
+    /// A name a site can have: two labels or more, and not an address or
+    /// anything the engine would read as one (a last label of digits: Chromium
+    /// takes "1.5" for 1.0.0.5).
+    static func isRegistrableName(_ host: String) -> Bool {
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard labels.count >= 2, labels.allSatisfy({ !$0.isEmpty }), !isIPLiteral(host) else { return false }
+        return !(labels.last?.allSatisfy(\.isNumber) ?? true)
+    }
+
     /// Whether a rule may be a boost's scope. Every boost passes through
     /// here, one from a file too (`BoostSecurity.validatePackage`).
     public static func validateRule(_ rule: BoostHostRule, names: SiteNames? = .shared) -> Bool {
@@ -147,9 +186,11 @@ public enum BoostScopeMatcher {
             if BoostPublicSuffixList.isSharedHostingRegistrableDomain(rule.host.lowercased()) {
                 return false
             }
-            if let site {
+            // "1.5", the old guess on an address, is no site's name (security, 1561011a9).
+            if !isRegistrableName(rule.host.lowercased()) { return false }
+            if let named = engineNamesOneSite(rule.host, names: names) {
                 // The rule must name a site: its host is its own registrable domain.
-                guard site.isOneSite, site.name == rule.host.lowercased(), !isIPLiteral(rule.host) else { return false }
+                guard named, !isIPLiteral(rule.host) else { return false }
             } else if registrableDomain(rule.host) != rule.host.lowercased() {
                 return false
             }

@@ -430,6 +430,8 @@ final class ChromiumShell: NSObject, BrowserWindowPresenting, NSWindowDelegate {
         ChromiumHostSites.attach(runtime: runtime)
         // With the engine's suffix list at hand: a file's script boost scoped to a public suffix goes off.
         model.switchOffFileScriptBoostsScopedToASuffix()
+        // And every tab's boost plan is made again with it (a plan refused before the names came).
+        model.siteNamesArrived()
         model.presentSettings = { [weak self] pane in MainActor.assumeIsolated { self?.presentSettings(pane) } }
         model.onShortcutOverridesChanged = { [weak self, weak model] in
             guard let self, let model, let menu = NSApp.mainMenu else { return }

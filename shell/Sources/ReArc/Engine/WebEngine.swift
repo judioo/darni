@@ -121,12 +121,17 @@ protocol WebEngine: AnyObject {
     func installBoosts(_ entries: [BoostRuntimeEntry])
     /// Re-apply boost CSS on the open document (SPA / pageshow path).
     func refreshBoostsOnPage()
+    /// The engine's site names have just arrived: a boost plan given up on
+    /// before is tried again with the next `installBoosts`.
+    func boostSiteNamesArrived()
 
     /// Page screenshot for capture (visible viewport or full scrollable page).
     func captureSnapshot(scope: CaptureScope) async throws -> Data
 }
 
 extension WebEngine {
+    /// Engines with no plan to try again (WebKit, test engines).
+    func boostSiteNamesArrived() {}
     /// Engines that do not track it (test engines): none pending.
     var hasPendingLoad: Bool { false }
     func loadPageLink(_ url: URL) { load(url) }

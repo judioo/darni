@@ -76,7 +76,8 @@ public enum BoostActivation {
 
     public static func activeEntries(
         library: ProfileBoostLibrary,
-        context: BoostTabContext
+        context: BoostTabContext,
+        names: SiteNames? = .shared
     ) -> [BoostRuntimeEntry] {
         guard library.profileID == context.profileID else { return [] }
         guard library.masterEnabled, context.spaceBoostsEnabled else { return [] }
@@ -86,6 +87,9 @@ public enum BoostActivation {
             guard effectiveEnabled(installation: install, library: library, context: context) else { continue }
             guard let package = library.package(id: install.packageID) else { continue }
             guard BoostSecurity.validatePackage(package).isEmpty else { continue }
+            // A saved scope the engine would refuse the whole plan for: this boost runs nowhere,
+            // the others run (`BoostScopeMatcher.savedScopeRuns`).
+            guard package.manifest.hostScope.allSatisfy({ BoostScopeMatcher.savedScopeRuns($0, names: names) }) else { continue }
             // CSS and script each need this Mac's approval of their current bytes and hosts
             // (security RC-0.1.0-544 N-02 and F-12); a flag in sidebar.json is not enough.
             let css = library.styleApproved(package) ? BoostLibraryOps.combinedCSS(package) : nil
