@@ -79,7 +79,7 @@ final class ExtensionUseKeepsAwakeShellTests: XCTestCase {
         XCTAssertEqual(model.store.tab(withID: idle.id)?.lastActiveAt, lastActiveAt, "and so is the sidebar's (auto-archive)")
         // The Task Manager says why it is awake.
         let sleep = model.taskManagerTabSleep(now: now).byTab[idle.id]
-        XCTAssertEqual(sleep?.title, "Awake: an extension used it 5 min ago")
+        XCTAssertEqual(sleep?.title, "Active: used by an extension 5 min ago")
     }
 
     func testATabWhoseExtensionDiedWithoutDetachingSleepsAfterOneIdlePeriod() {

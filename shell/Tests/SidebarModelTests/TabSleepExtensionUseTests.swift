@@ -68,9 +68,12 @@ final class TabSleepExtensionUseTests: XCTestCase {
 
     func testTheTaskManagerSaysAnExtensionUsedIt() {
         let awake = TaskManagerTabSleep(state: .active, idle: 2700, extensionUse: 180)
-        XCTAssertEqual(awake.title, "Awake: an extension used it 3 min ago")
-        XCTAssertTrue(awake.explanation.contains("extension"), awake.explanation)
-        XCTAssertEqual(TaskManagerTabSleep(state: .active, idle: 2700, extensionUse: 20).title, "Awake: an extension used it just now")
+        XCTAssertEqual(awake.title, "Active: used by an extension 3 min ago")
+        XCTAssertTrue(awake.explanation.hasPrefix("Running as usual. An extension used this tab"), awake.explanation)
+        XCTAssertEqual(TaskManagerTabSleep(state: .active, idle: 2700, extensionUse: 20).title, "Active: used by an extension just now")
+        // Other notes after a comma, as the other State titles have them.
+        XCTAssertEqual(TaskManagerTabSleep(state: .active, idle: 2700, unloadHold: .keptFromAutoArchive, extensionUse: 180).title,
+                       "Active: used by an extension 3 min ago, kept")
         XCTAssertEqual(TaskManagerTabSleep(state: .active, idle: 2700).title, "Active")
         XCTAssertEqual(TaskManagerTabSleep(state: .active, isOnScreen: true, extensionUse: 180).title, "Active", "on screen: in use by the person")
         XCTAssertEqual(TaskManagerTabSleep(state: .keptAwake(.playingSound), idle: 2700, extensionUse: 180).title, "Kept awake: sound",
