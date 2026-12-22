@@ -112,16 +112,15 @@ enum UpdatePrewarmRunner {
     }
 
     /// Waits for `pid` to end: its wait status, or `deadline` passed, or `stop` requested,
-    /// or `wait` failed (errno; EINTR is retried). Polls every 20 ms.
+    /// or `wait` failed (its errno). EINTR is tried again on the next pass. Every pass, EINTR
+    /// included, looks at `stop` and `deadline` and then pauses 20 ms, so neither limit can be
+    /// outrun and the loop never spins.
     static func reap(_ pid: pid_t, until deadline: Date, stop: Stop?, wait: Wait = systemWait) -> Reaped {
         var status: Int32 = 0
         while true {
             let (reaped, error) = wait(pid, &status)
             if reaped == pid { return .ended(status) }
-            if reaped == -1 {
-                if error != EINTR { return .failed(error) }
-                continue
-            }
+            if reaped == -1 && error != EINTR { return .failed(error) }
             if stop?.isRequested == true { return .stopped }
             if Date() >= deadline { return .deadline }
             usleep(20_000)
