@@ -136,9 +136,28 @@ public enum BoostScopeMatcher {
         return taken
     }
 
-    /// Whether a saved rule runs (the seam; the rule comes with the fix).
+    /// Whether a saved rule runs: the one rule for the Chromium plan
+    /// (`ChromiumBoostPlan`), WebKit's matcher (`BoostInjectionScriptBuilder`)
+    /// and which boosts are active (`BoostActivation.activeEntries`), the
+    /// same as a new rule's check (`validateRule`). A saved `.registrable`
+    /// scope from the shell's old guess does not run when the engine says it
+    /// isn't one site (`appspot.com`), when it is a listed shared-hosting
+    /// domain, or when it isn't a registrable name ("1.5", from an address).
+    /// The engine refuses a whole plan holding such a scope with subdomains
+    /// (`ReArcTabSetScripts`), so it is left out before the plan is made
+    /// (security, 1561011a9). It is never widened or deleted: the boost
+    /// stays saved and its row says it doesn't run (`BoostLibraryListing.scopeNote`).
     public static func savedScopeRuns(_ rule: BoostHostRule, names: SiteNames? = .shared) -> Bool {
         validateRule(rule, names: names)
+    }
+
+    /// A name a site can have: two labels or more, and not an address or
+    /// anything the engine would read as one (a last label of digits: Chromium
+    /// takes "1.5" for 1.0.0.5).
+    static func isRegistrableName(_ host: String) -> Bool {
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard labels.count >= 2, labels.allSatisfy({ !$0.isEmpty }), !isIPLiteral(host) else { return false }
+        return !(labels.last?.allSatisfy(\.isNumber) ?? true)
     }
 
     /// Whether a rule may be a boost's scope. Every boost passes through
@@ -155,6 +174,8 @@ public enum BoostScopeMatcher {
             if BoostPublicSuffixList.isSharedHostingRegistrableDomain(rule.host.lowercased()) {
                 return false
             }
+            // "1.5", the old guess on an address, is no site's name (security, 1561011a9).
+            if !isRegistrableName(rule.host.lowercased()) { return false }
             if let site {
                 // The rule must name a site: its host is its own registrable domain.
                 guard site.isOneSite, site.name == rule.host.lowercased(), !isIPLiteral(rule.host) else { return false }

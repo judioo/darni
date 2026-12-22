@@ -24,7 +24,13 @@ enum BoostInjectionScriptBuilder {
     }
 
     static func livePlanPayloadJSON(entries: [BoostRuntimeEntry]) -> String {
-        let payload = entries.map { entry -> String in
+        // The scopes that run, as the Chromium plan has them (`BoostScopeMatcher.savedScopeRuns`).
+        let runnable = entries.compactMap { entry -> BoostRuntimeEntry? in
+            var entry = entry
+            entry.hostScope = entry.hostScope.filter { BoostScopeMatcher.savedScopeRuns($0) }
+            return entry.hostScope.isEmpty ? nil : entry
+        }
+        let payload = runnable.map { entry -> String in
             let rules = entry.cssRules.map { rule -> String in
                 """
                 {"id":"\(escapeJS(rule.id))","css":"\(escapeJS(rule.css))"}
@@ -147,7 +153,7 @@ enum BoostInjectionScriptBuilder {
     }
 
     static func scriptSource(js: String, packageID: UUID, hostScope: [BoostHostRule]) -> String {
-        let hosts = hostScope.map { rule -> String in
+        let hosts = hostScope.filter { BoostScopeMatcher.savedScopeRuns($0) }.map { rule -> String in
             """
             {"host":"\(escapeJS(rule.host))","match":"\(rule.hostMatch.rawValue)","pathPrefix":"\(escapeJS(rule.pathPrefix))","schemes":\(jsonArray(rule.schemes))}
             """

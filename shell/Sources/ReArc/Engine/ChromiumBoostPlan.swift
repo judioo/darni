@@ -61,11 +61,10 @@ enum ChromiumBoostPlan {
         }
         guard mask != 0, !rule.host.isEmpty else { return nil }
         let includeSubdomains = rule.hostMatch == .registrable
-        // The engine rejects a whole plan containing a public/private suffix
-        // with include_subdomains; WKEngine never matches these either.
-        if includeSubdomains, BoostPublicSuffixList.isSharedHostingRegistrableDomain(rule.host) {
-            return nil
-        }
+        // The engine rejects a whole plan containing a public/private suffix, or a name
+        // that is no registrable domain, with include_subdomains: the one rule leaves
+        // such a scope out, and WebKit's matcher gets the same (`savedScopeRuns`).
+        guard BoostScopeMatcher.savedScopeRuns(rule) else { return nil }
         return Scope(
             host: rule.host.lowercased(),
             pathPrefix: rule.pathPrefix,
