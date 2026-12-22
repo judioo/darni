@@ -8,6 +8,9 @@ import SidebarModel
 enum ReArcMain {
     @MainActor
     static func main() {
+        // An update's prewarm run (UpdatePrewarm.swift): exits before anything else, so it opens no
+        // preference, profile, keychain item, window or connection. Only the loader runs before it.
+        UpdatePrewarm.exitIfPrewarmRun()
         // A log line to a closed pipe must not end ReArc: Chromium ignores SIGPIPE once the
         // engine is up, and this covers the lines written before that (security AG-02).
         signal(SIGPIPE, SIG_IGN)

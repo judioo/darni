@@ -507,20 +507,14 @@ final class SelfTestOwnerDataWatch {
     }
 
     /// The CDHash of the code a running process runs, as hex; nil when there is no such process,
-    /// or the system does not vouch for it. The Security framework finds the process's code by its
-    /// pid (`SecCodeCopyGuestWithAttributes`); `SecCodeCheckValidity` then holds only when the
-    /// kernel marks the process valid and the CDHash the kernel holds for it is that of the code
-    /// on disk the framework found; `kSecCodeInfoUnique` is that CDHash. For a running process the
-    /// check takes milliseconds and does not hash the bundle's sealed resources (checked
-    /// 2026-12-20: it passes for a process whose bundle has a sealed resource changed, where the
-    /// static check fails), so a code-sign clone, which holds few of them, still gives its CDHash.
-    /// The flags that skip those checks are refused for a running process (errSecCSInvalidFlags).
-    /// Nothing is opened for writing and the process is not signalled.
+    /// or the system does not vouch for it. `RunningCode` finds and checks the process's code
+    /// (default flags; its doc has the rule); `kSecCodeInfoUnique` is the CDHash the kernel holds
+    /// for it. The check does not hash the bundle's sealed resources (checked 2026-12-20: it
+    /// passes for a process whose bundle has a sealed resource changed, where the static check
+    /// fails), so a code-sign clone, which holds few of them, still gives its CDHash. Nothing is
+    /// opened for writing and the process is not signalled.
     static func runningCDHash(of pid: pid_t) -> String? {
-        var found: SecCode?
-        guard SecCodeCopyGuestWithAttributes(nil, [kSecGuestAttributePid: NSNumber(value: pid)] as CFDictionary, [], &found) == errSecSuccess,
-              let code = found,
-              SecCodeCheckValidity(code, [], nil) == errSecSuccess else { return nil }
+        guard let code = RunningCode.code(of: pid), RunningCode.check(code, requirement: nil) == errSecSuccess else { return nil }
         var onDisk: SecStaticCode?
         guard SecCodeCopyStaticCode(code, [], &onDisk) == errSecSuccess, let onDisk else { return nil }
         return uniqueHashes(of: onDisk).unique

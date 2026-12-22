@@ -48,6 +48,7 @@ final class AppUpdater: NSObject, SPUUpdaterDelegate, SPUStandardUserDriverDeleg
         self.updater = updater
         self.driver = driver
         center.driver = self
+        UpdatePrewarmer.shared.log = { UpdateLog.note($0) }
         automaticObservation = updater.observe(\.automaticallyDownloadsUpdates, options: [.new]) { [weak self] _, change in
             MainActor.assumeIsolated {
                 guard let value = change.newValue else { return }
@@ -163,6 +164,9 @@ final class AppUpdater: NSObject, SPUUpdaterDelegate, SPUStandardUserDriverDeleg
     func updater(_ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem,
                  immediateInstallationBlock immediateInstallHandler: @escaping () -> Void) -> Bool {
         guard let driver else { return false }
+        // Staged and verified: Sparkle asks this only after its installer's first stage, which
+        // follows the archive's EdDSA check and the extracted app's code-signature check.
+        UpdatePrewarmer.shared.prepare(version: item.versionString)
         driver.holdImmediateInstall(for: item, immediateInstallHandler)
         return true
     }
@@ -272,6 +276,8 @@ final class UpdateNoticeUserDriver: NSObject, SPUUserDriver {
     private var retryTermination: (() -> Void)?
     /// Restart and Update while Sparkle was busy with another session.
     private var installWhenPossible = false
+    /// The build of the update Sparkle last found: the one Ready to Install has staged.
+    private var stagedVersion: String?
     private(set) var isHandingOver = false
 
     init(center: UpdateNoticeCenter, standard: SPUStandardUserDriver) {
@@ -307,12 +313,13 @@ final class UpdateNoticeUserDriver: NSObject, SPUUserDriver {
     }
 
     func holdImmediateInstall(for item: SUAppcastItem, _ install: @escaping () -> Void) {
-        immediateInstall = install
+        // The relaunch waits for a prewarm still running (at most its cap).
+        immediateInstall = { UpdatePrewarmer.shared.whenReady(install) }
         center.send(.found(AppUpdater.availableUpdate(item), downloaded: true))
         if installWhenPossible || center.notice.installRequested {
             installWhenPossible = false
             center.send(.installing)
-            install()
+            immediateInstall?()
         }
     }
 
@@ -345,6 +352,7 @@ final class UpdateNoticeUserDriver: NSObject, SPUUserDriver {
     func showUpdateFound(with appcastItem: SUAppcastItem, state: SPUUserUpdateState, reply: @escaping (SPUUserUpdateChoice) -> Void) {
         let route = routing.updateFound(userInitiated: state.userInitiated, informationOnly: appcastItem.isInformationOnlyUpdate)
         if !appcastItem.isInformationOnlyUpdate {
+            stagedVersion = appcastItem.versionString
             center.send(.found(AppUpdater.availableUpdate(appcastItem), downloaded: state.stage != .notDownloaded))
         }
         switch route {
@@ -411,6 +419,9 @@ final class UpdateNoticeUserDriver: NSObject, SPUUserDriver {
     }
 
     func showReady(toInstallAndRelaunch reply: @escaping (SPUUserUpdateChoice) -> Void) {
+        // Staged and verified: Sparkle asks this only after its installer's first stage.
+        if let stagedVersion { UpdatePrewarmer.shared.prepare(version: stagedVersion) }
+        let reply = UpdatePrewarmer.gated(reply)
         guard isNotice else {
             standard.showReady(toInstallAndRelaunch: reply)
             return
@@ -454,6 +465,17 @@ final class UpdateNoticeUserDriver: NSObject, SPUUserDriver {
         standard.dismissUpdateInstallation()
         endSession()
         center.send(.sessionEnded)
+    }
+}
+
+extension UpdatePrewarmer {
+    /// Ready to Install's reply: Install waits for a prewarm still running (at most its cap);
+    /// Later and Skip go at once. Sparkle calls replies on the main thread.
+    static func gated(_ reply: @escaping (SPUUserUpdateChoice) -> Void) -> (SPUUserUpdateChoice) -> Void {
+        { choice in
+            guard choice == .install else { return reply(choice) }
+            MainActor.assumeIsolated { UpdatePrewarmer.shared.whenReady { reply(choice) } }
+        }
     }
 }
 
