@@ -102,6 +102,17 @@ final class ExtensionUseKeepsAwakeShellTests: XCTestCase {
         XCTAssertEqual(model.runAutoFreeze(now: now), [], "not due again until a wait from the attach")
     }
 
+    /// Security (5b77aa3ff): an attach time in the future counts as now, so
+    /// it can't hold a tab awake past one idle period from the real attach.
+    func testAnAttachTimeInTheFutureCountsAsNow() {
+        let (model, _, idle, engine) = makeModel()
+        attach(6, to: idle.id, minutesAgo: -120, in: model)
+        XCTAssertEqual(model.runAutoFreeze(now: now), [], "used just now")
+        XCTAssertEqual(model.runAutoFreeze(now: now.addingTimeInterval(31 * 60)), [idle.id],
+                       "one idle period after the real attach, not after the time it claimed")
+        XCTAssertEqual(engine.calls, ["freeze"])
+    }
+
     func testOnlyAnExtensionsAttachToTheTabCounts() {
         let (model, _, idle, engine) = makeModel()
         // A page's own doings on the hidden tab: a navigation and a title.
