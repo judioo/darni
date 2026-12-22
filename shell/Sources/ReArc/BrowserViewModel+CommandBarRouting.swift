@@ -9,10 +9,13 @@ extension BrowserViewModel {
 
     // MARK: - Row icons
 
-    /// The icon a command bar row draws; none for a search row.
+    /// The icon a command bar row draws: an open tab's row draws that tab's
+    /// own (`favicon(for:)`, as its sidebar row), any other row its site's,
+    /// a search row none.
     func commandBarIcon(for result: CommandBarSearch.Result) -> NSImage? {
-        guard result.kind != .search, let url = result.destinationURL else { return nil }
-        return faviconStore.image(for: url)
+        guard result.kind != .search else { return nil }
+        if let id = result.tabID, let tab = store.tab(withID: id) { return favicon(for: tab) }
+        return result.destinationURL.flatMap(faviconStore.image(for:))
     }
 
     // MARK: - Completion
