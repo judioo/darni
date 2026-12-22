@@ -20,8 +20,8 @@
 #                    touches nothing, needs no screen. The weekly scheduled task uses it.
 #   --arc-baseline   the one-off Arc run: Arc alone, saved as baselines/arc.json for good (needs
 #                    --arc-quit-allowed and a fair Arc profile: docs/PERFORMANCE-CHIP.md §5)
-#   --build NNNN     measures shell/dist/rcNNNN/Darni.app, through a QA copy made once at
-#                    shell/dist/perf-NNNN/Darni.app (ReArcReleaseVerification, re-signed), on a
+#   --build NNNN     measures shell/dist/rcNNNN/Darni.app, through a QA copy made for the run at
+#                    shell/dist/perf-NNNN/Darni.app (ReArcReleaseVerification, re-signed; removed after it), on a
 #                    fresh REARC_DATA_DIR per run
 #   --released       this build is published: it becomes the next build's baseline
 #   --compare        also measure the other browsers (default list below) in the same
@@ -220,9 +220,14 @@ if [[ -z $GATE_ONLY ]]; then
     [[ $RELEASED == 0 ]] || RELEASE_FLAG=(--released)
     RESULT="$OUT/build-$BUILD.json"
     set +e
+    # The QA copy keeps the product's identifier (security's "perf" exception, 2026-12-14): darni_perf
+    # starts it only through scripts/release/qa-start-guard.sh with DARNI_REAL_ID_FOR=perf, under the
+    # prompt watch (a prompt stops it with 77, unanswered), on a made-up home, inside the defaults
+    # export and restore. The copy is removed after the run, whatever its end.
     py measure --kind build --id "$BUILD" --browsers darni ${RELEASE_FLAG[@]+"${RELEASE_FLAG[@]}"} "${MEASURE[@]}" --out "$RESULT"
     STATUS=$?
     set -e
+    rm -rf "$(dirname "$QA")" && echo "perf-check: removed the QA copy $(dirname "$QA")"
     [[ $STATUS == 0 ]] || { echo "perf-check: the measurement ended with $STATUS; nothing gated or committed" >&2; exit "$STATUS"; }
   fi
   SESSION="" SESSION_ID=""
