@@ -60,8 +60,8 @@ struct CommandBarOverlay: View {
     var width: CGFloat = CommandBarOverlay.arcWidth
     /// The space a switch-to-tab row's tab lives in, when it is not the shown one.
     var spaceName: (Space.ID) -> String? = { _ in nil }
-    /// A row's site icon, when cached.
-    var favicon: (URL) -> NSImage? = { _ in nil }
+    /// A row's icon (`BrowserViewModel.commandBarIcon`); nil draws none.
+    var favicon: (CommandBarSearch.Result) -> NSImage? = { _ in nil }
     /// Max › Instant Links is on: ⇧↩ on a search row opens its top result.
     var instantLinks = false
     /// What sits between the field and the results: Tab Groups, while
@@ -155,7 +155,7 @@ struct CommandBarOverlay: View {
                                 dark: dark,
                                 commandStyle: result.kind == .command ? commandStyle : nil,
                                 spaceName: result.kind == .openTab ? result.spaceID.flatMap(spaceName) : nil,
-                                icon: result.destinationURL.flatMap { result.kind == .search ? nil : favicon($0) },
+                                icon: favicon(result),
                                 instantLinks: instantLinks,
                                 tabCompletes: result.id == tabCompletionRowID,
                                 onAction: { onRowAction($0, result) },

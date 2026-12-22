@@ -7,6 +7,14 @@ import SwiftUI
 /// §6.3; SIDEBAR-SPEC §4.7).
 extension BrowserViewModel {
 
+    // MARK: - Row icons
+
+    /// The icon a command bar row draws; none for a search row.
+    func commandBarIcon(for result: CommandBarSearch.Result) -> NSImage? {
+        guard result.kind != .search, let url = result.destinationURL else { return nil }
+        return faviconStore.image(for: url)
+    }
+
     // MARK: - Completion
 
     /// The site the typed text is the start of (visited hosts, then the

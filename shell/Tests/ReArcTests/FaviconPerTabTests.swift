@@ -197,6 +197,26 @@ final class FaviconPerTabTests: XCTestCase {
         wait(for: [aRedrawn, bRedrawn], timeout: 0.2)
     }
 
+    // MARK: The command bar
+
+    /// "Switch to tab" draws the same icon as that tab's sidebar row; a row
+    /// with no tab (history, an address) draws the site's; a search row none.
+    @MainActor
+    func testTheCommandBarsOpenTabRowDrawsThatTabsIcon() {
+        let f = Fixture(directory: nil)
+        f.show(Self.siteIcon, on: "a")
+        f.show(Self.siteIcon, on: "b")
+        f.show(Self.markIcon, on: "a", after: 60)
+        let a = f.tab("a")
+        let openTab = CommandBarSearch.Result(id: "tab-a", kind: .openTab, title: "a", tabID: a.id, destinationURL: a.url)
+        XCTAssertEqual(side(f.model.commandBarIcon(for: openTab)), 5, "the tab's own icon, as its row")
+        XCTAssertEqual(side(f.model.commandBarIcon(for: openTab)), side(f.icon("a")))
+        let history = CommandBarSearch.Result(id: "history-a", kind: .history, title: "a", destinationURL: a.url)
+        XCTAssertEqual(side(f.model.commandBarIcon(for: history)), 4, "no tab: the site's icon")
+        let search = CommandBarSearch.Result(id: "search", kind: .search, title: "a", destinationURL: a.url)
+        XCTAssertNil(f.model.commandBarIcon(for: search))
+    }
+
     // MARK: An extension controls the tab
 
     @MainActor
