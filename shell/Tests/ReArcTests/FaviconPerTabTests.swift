@@ -299,18 +299,42 @@ final class FaviconPerTabTests: XCTestCase {
 
     // MARK: A redirect to another host
 
+    /// Security (d83037db7): the site's icon goes under the page's host only.
+    /// A tab whose address names another host (a subdomain of the same site,
+    /// another github.io page, another IP address) never gets it; www. and the
+    /// bare host are one key.
     @MainActor
-    func testARedirectWithinASiteKeepsTheLoadTimeIconUnderBothHostsAndNeitherTakesASwap() {
+    func testARedirectKeepsTheLoadTimeIconUnderThePagesHostOnlyAndTakesNoSwap() {
         let f = Fixture(directory: nil, names: ["a": "https://azure.test/go"])
-        // The tab's address is on azure.test; its page landed on dev.azure.test, the same site.
+        // The tab's address is on azure.test; its page landed on dev.azure.test.
         f.engines["a"]!.currentURL = URL(string: "https://dev.azure.test/landed")!
         f.show(Self.siteIcon, on: "a")
-        XCTAssertEqual(side(f.icons.image(for: azure)), 4)
         XCTAssertEqual(side(f.icons.image(for: URL(string: "https://dev.azure.test/")!)), 4)
+        XCTAssertNil(f.icons.image(for: azure), "not under the address's host")
         f.show(Self.markIcon, on: "a", after: 60)
-        XCTAssertEqual(side(f.icons.image(for: azure)), 4)
         XCTAssertEqual(side(f.icons.image(for: URL(string: "https://dev.azure.test/")!)), 4)
         XCTAssertEqual(side(f.icon("a")), 5)
+    }
+
+    @MainActor
+    func testARedirectBetweenTwoPagesOfASharedSuffixOrTwoAddressesSetsOnlyThePagesIcon() {
+        for (address, landed) in [("https://alice.github.io/", "https://bob.github.io/x"),
+                                  ("http://192.168.1.5/", "http://10.0.1.5/x")] {
+            let f = Fixture(directory: nil, names: ["a": address])
+            f.engines["a"]!.currentURL = URL(string: landed)!
+            f.show(Self.siteIcon, on: "a")
+            XCTAssertEqual(side(f.icons.image(for: URL(string: landed)!)), 4, landed)
+            XCTAssertNil(f.icons.image(for: URL(string: address)!), "\(address) is another host than \(landed)")
+        }
+    }
+
+    @MainActor
+    func testWWWAndTheBareHostAreOneSiteIcon() {
+        let f = Fixture(directory: nil, names: ["a": "https://www.azure.test/go"])
+        f.engines["a"]!.currentURL = URL(string: "https://azure.test/landed")!
+        f.show(Self.siteIcon, on: "a")
+        XCTAssertEqual(side(f.icons.image(for: URL(string: "https://www.azure.test/")!)), 4)
+        XCTAssertEqual(side(f.icons.image(for: azure)), 4)
     }
 
     /// Security's should on the range: a page that landed on another site
