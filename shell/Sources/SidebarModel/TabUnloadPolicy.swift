@@ -171,11 +171,18 @@ public struct TabUnloadCandidate: Equatable, Sendable {
     }
 
     /// Where the idle checks count from: the later of when the tab was last
-    /// shown and when an extension last used it (`lastExtensionUse`).
-    public var idleSince: Date {
-        guard let used = lastExtensionUse, used > lastActive else { return lastActive }
+    /// shown and when an extension last used it.
+    public var idleSince: Date { idleSince(from: lastActive) }
+
+    /// The later of `start` and when an extension last used the tab: the one
+    /// reader of `lastExtensionUse`.
+    public func idleSince(from start: Date) -> Date {
+        guard let used = lastExtensionUse, used > start else { return start }
         return used
     }
+
+    /// An extension used the tab after the person last looked at it.
+    public var isUsedByExtensionSinceShown: Bool { idleSince > lastActive }
 
     /// In use: neither frozen nor unloaded, however long ago it was shown.
     public var isInUse: Bool {
@@ -284,8 +291,7 @@ public enum TabUnloadPolicy {
                 if now.timeIntervalSince(candidate.idleSince) >= interval { return true }
                 guard let closed = candidate.windowClosedAt else { return false }
                 // An extension's use since the close restarts this wait too.
-                let since = max(closed, candidate.lastExtensionUse ?? closed)
-                return now.timeIntervalSince(since) >= closedWindowWait
+                return now.timeIntervalSince(candidate.idleSince(from: closed)) >= closedWindowWait
             }
             .sorted { $0.lastActive < $1.lastActive }
             .map(\.tabID)

@@ -202,11 +202,9 @@ public struct TaskManagerTabSleep: Equatable, Sendable {
     /// early because the Mac was low on memory, both when both hold.
     public var title: String {
         let notes = (shownLowMemory ? ["low memory"] : []) + (shownUnloadHold.map { [$0.title] } ?? [])
-        if let use = shownExtensionUse {
-            let awake = "Awake: an extension used it \(Self.ago(use))"
-            return notes.isEmpty ? awake : "\(awake); \(notes.joined(separator: ", "))"
-        }
-        return notes.isEmpty ? state.title : "\(state.title): \(notes.joined(separator: ", "))"
+        let used = shownExtensionUse.map { ["used by an extension \(Self.ago($0))"] } ?? []
+        let all = used + notes
+        return all.isEmpty ? state.title : "\(state.title): \(all.joined(separator: ", "))"
     }
 
     /// An extension's use as the State cell tells it: only for a hidden tab
@@ -225,12 +223,10 @@ public struct TaskManagerTabSleep: Equatable, Sendable {
 
     /// The State cell's tooltip and the inspector's line under the state.
     public var explanation: String {
-        if shownExtensionUse != nil {
-            var text = "An extension used this tab (through its debugger), so tab sleep counts its idle time from then. It sleeps once neither you nor an extension has used it for the wait."
-            if let hold = shownUnloadHold { text += " \(hold.explanation)" }
-            return text
-        }
         var text = state.explanation
+        if shownExtensionUse != nil {
+            text += " An extension used this tab (through its debugger), so tab sleep counts its idle time from then. It sleeps once neither you nor an extension has used it for the wait."
+        }
         if shownLowMemory {
             text += state == .unloaded ? " Unloaded early: your Mac was low on memory." : " Put to sleep early: your Mac was low on memory."
         }

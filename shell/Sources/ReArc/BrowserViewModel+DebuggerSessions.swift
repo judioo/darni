@@ -23,7 +23,9 @@ extension BrowserViewModel {
     /// windows' tabs have no tab sleep, so nothing is noted for them.
     private func noteExtensionUse(_ session: DebuggerSession) {
         guard let tabID = session.tabID, !session.extensionID.isEmpty, store.tab(withID: tabID) != nil else { return }
-        tabExtensionUse[tabID] = max(tabExtensionUse[tabID] ?? session.startedAt, session.startedAt)
+        // A time in the future counts as now: it can't hold a tab awake (security, 5b77aa3ff).
+        let used = min(session.startedAt, Date())
+        tabExtensionUse[tabID] = max(tabExtensionUse[tabID] ?? used, used)
         if isTabFrozen(tabID) { thawTab(tabID, reason: .due) }
     }
 

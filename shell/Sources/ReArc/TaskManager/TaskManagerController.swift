@@ -764,7 +764,7 @@ extension BrowserViewModel {
             )
             let since = tabLastShown[id] ?? store.tab(withID: id)?.lastActiveAt
             // An extension's use later than the person's look: State says so (`shownExtensionUse`).
-            let used = candidate.lastExtensionUse.flatMap { $0 > candidate.lastActive ? idle(id, since: $0) : nil }
+            let used = candidate.isUsedByExtensionSinceShown ? idle(id, since: candidate.idleSince) : nil
             byTab[id] = TaskManagerTabSleep(state: state, idle: candidate.isVisible ? 0 : idle(id, since: since), isOnScreen: candidate.isVisible,
                                             lowMemory: tabsSleptForLowMemory.contains(id), unloadHold: candidate.unloadHold,
                                             extensionUse: used)
