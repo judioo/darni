@@ -8,6 +8,8 @@ enum TaskManagerMetrics {
     static let minimumSize = NSSize(width: 520, height: 280)
     static let barPadding: CGFloat = 12
     static let searchWidth: CGFloat = 200
+    /// The search beside the filter and view menus, in a window too narrow for their segments.
+    static let compactSearchWidth: CGFloat = 160
     static let rowHeight: CGFloat = 24
     static let iconSize: CGFloat = 16
     static let cellInset: CGFloat = 6
@@ -197,8 +199,8 @@ struct TaskManagerView: View {
                 .truncationMode(.tail)
                 .help(TaskManagerHelp.estimate)
             Spacer(minLength: 8)
-            // Here, not in the toolbar: the toolbar's pickers and search are already wider than
-            // the window's minimum width, and the bottom bar is the same in every view.
+            // Here, not in the toolbar: the toolbar has no room left at the window's minimum
+            // width, and the bottom bar is the same in every view.
             if let total = controller.memoryTotal {
                 TaskManagerTotalPill(total: total)
             }
@@ -211,25 +213,25 @@ struct TaskManagerView: View {
     }
 }
 
-/// The window's toolbar: the filter, the view, the inspector button and the search.
+/// The window's toolbar: the filter, the view, the inspector button and the
+/// search. As segmented controls it is about 1,000 pt wide; in a narrower
+/// window the filter and the view are menus ("All ⌄", "List ⌄"), so the
+/// toolbar never makes the window's layout wider than the window (it cut off
+/// the bottom bar's total and End task).
 struct TaskManagerToolbar: View {
     @Bindable var controller: TaskManagerController
 
     var body: some View {
+        ViewThatFits(in: .horizontal) {
+            row(compact: false)
+            row(compact: true)
+        }
+        .padding(TaskManagerMetrics.barPadding)
+    }
+
+    private func row(compact: Bool) -> some View {
         HStack(spacing: TaskManagerMetrics.barPadding) {
-            Picker("Show", selection: $controller.filter) {
-                ForEach(TaskManagerFilter.allCases, id: \.self) { Text($0.title).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .fixedSize()
-            Picker("View", selection: $controller.viewMode) {
-                ForEach(TaskManagerViewMode.allCases, id: \.self) { Text($0.title).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .fixedSize()
-            .accessibilityLabel("View")
+            pickers(compact: compact)
             Spacer(minLength: 0)
             Button {
                 controller.isInspectorCollapsed.toggle()
@@ -242,9 +244,24 @@ struct TaskManagerToolbar: View {
             .help(controller.isInspectorCollapsed ? "Show the inspector (⌥⌘I)" : "Hide the inspector (⌥⌘I)")
             .accessibilityLabel(controller.isInspectorCollapsed ? "Show the inspector" : "Hide the inspector")
             TaskManagerSearchField(text: $controller.search)
-                .frame(width: TaskManagerMetrics.searchWidth)
+                .frame(width: compact ? TaskManagerMetrics.compactSearchWidth : TaskManagerMetrics.searchWidth)
         }
-        .padding(TaskManagerMetrics.barPadding)
+    }
+
+    @ViewBuilder private func pickers(compact: Bool) -> some View {
+        let filter = Picker("Show", selection: $controller.filter) {
+            ForEach(TaskManagerFilter.allCases, id: \.self) { Text($0.title).tag($0) }
+        }
+        let view = Picker("View", selection: $controller.viewMode) {
+            ForEach(TaskManagerViewMode.allCases, id: \.self) { Text($0.title).tag($0) }
+        }
+        if compact {
+            filter.pickerStyle(.menu).labelsHidden().fixedSize().accessibilityLabel("Show")
+            view.pickerStyle(.menu).labelsHidden().fixedSize().accessibilityLabel("View")
+        } else {
+            filter.pickerStyle(.segmented).labelsHidden().fixedSize()
+            view.pickerStyle(.segmented).labelsHidden().fixedSize().accessibilityLabel("View")
+        }
     }
 }
 
