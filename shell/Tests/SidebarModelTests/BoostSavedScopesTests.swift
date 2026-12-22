@@ -37,22 +37,28 @@ final class BoostSavedScopesTests: XCTestCase {
         BoostTabContext(profileID: library.profileID, spaceID: UUID(), url: URL(string: page)!)
     }
 
+    /// A tab's plan holds the boosts whose scopes match its page
+    /// (`effectiveEnabled`): the good one on its site, the bad ones nowhere.
     func testTheBadScopesAreLeftOutAndTheOthersRun() {
         let (library, good, _, _) = library()
-        for page in ["https://www.example.com/", "https://bob.appspot.com/", "http://192.168.1.5/"] {
+        for (page, expected) in [("https://www.example.com/", [good]), ("https://bob.appspot.com/", []), ("http://192.168.1.5/", [])] {
             let ids = BoostActivation.activeEntries(library: library, context: context(library, page), names: names).map(\.packageID)
-            XCTAssertEqual(ids, [good], page)
+            XCTAssertEqual(ids, expected, page)
         }
     }
 
-    /// With no answer from the engine "1.5" is still left out (it is no
+    /// With no answer from the engine "1.5" still runs nowhere (it is no
     /// registrable name). appspot.com can't be told from example.com without
-    /// the engine's answer or a list, so it runs as before there.
+    /// the engine's answer or a list, so it runs on appspot.com pages as
+    /// before there (the recorded limit).
     func testWithNoAnswerTheAddressScopeIsLeftOut() {
         let (library, good, suffix, _) = library()
-        let ids = BoostActivation.activeEntries(library: library, context: context(library, "https://www.example.com/"), names: nil)
-            .map(\.packageID)
-        XCTAssertEqual(ids, [good, suffix])
+        func ids(_ page: String) -> [UUID] {
+            BoostActivation.activeEntries(library: library, context: context(library, page), names: nil).map(\.packageID)
+        }
+        XCTAssertEqual(ids("https://www.example.com/"), [good])
+        XCTAssertEqual(ids("https://bob.appspot.com/"), [suffix], "the recorded limit")
+        XCTAssertEqual(ids("http://192.168.1.5/"), [])
     }
 
     func testNothingIsDeletedOrWidened() {
