@@ -15,6 +15,8 @@ final class FaviconStore {
     @ObservationIgnored private var loadingFromDisk: Set<String> = []
     @ObservationIgnored private let directory: URL?
     @ObservationIgnored private let ioQueue: DispatchQueue
+    /// The clock a page's icons are timed by (tests set it).
+    @ObservationIgnored var now: () -> Date = Date.init
 
     /// `directory` nil keeps icons in memory only.
     init(directory: URL?, ioQueue: DispatchQueue = DispatchQueue(label: "net.rearc.favicons", qos: .utility)) {
