@@ -187,13 +187,14 @@ final class FaviconPerTabTests: XCTestCase {
         let f = Fixture(directory: nil)
         f.show(Self.siteIcon, on: "a")
         f.show(Self.siteIcon, on: "b")
-        var bRedrawn = false
-        var aRedrawn = false
-        withObservationTracking { _ = f.icon("b") } onChange: { bRedrawn = true }
-        withObservationTracking { _ = f.icon("a") } onChange: { aRedrawn = true }
+        let aRedrawn = XCTestExpectation(description: "tab a's row redrawn")
+        let bRedrawn = XCTestExpectation(description: "tab b's row redrawn")
+        bRedrawn.isInverted = true
+        withObservationTracking { _ = f.icon("b") } onChange: { bRedrawn.fulfill() }
+        withObservationTracking { _ = f.icon("a") } onChange: { aRedrawn.fulfill() }
         f.show(Self.markIcon, on: "a", after: 60)
-        XCTAssertTrue(aRedrawn, "the tab whose icon changed redraws")
-        XCTAssertFalse(bRedrawn, "the other tab of the site does not")
+        // The tab whose icon changed redraws; the other tab of the site does not.
+        wait(for: [aRedrawn, bRedrawn], timeout: 0.2)
     }
 
     // MARK: An extension controls the tab

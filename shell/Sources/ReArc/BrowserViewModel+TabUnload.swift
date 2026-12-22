@@ -311,6 +311,7 @@ extension BrowserViewModel {
                        cause: TaskManagerTabEvent.Cause, lowMemory level: MemoryPressureLevel? = nil) -> Bool {
         let outcome = byPerson ? freezing.freezeNow() : freezing.freeze()
         guard outcome == .requested else { return false }
+        faviconStore.tabPageStopped(id)
         tabSleepLog.write(tabFreezeJournal.freezeRequested(id, lowMemory: level))
         noteLowMemory(id, cause: cause)
         taskManager.noteTabControl(.fellAsleep, sidebarID: id.uuidString, cause: cause)
@@ -444,6 +445,7 @@ extension BrowserViewModel {
     /// forward history; its page reloads when it is shown.
     private func noteDiscarded(_ tabID: Tab.ID, cause: TaskManagerTabEvent.Cause) {
         unloadedTabIDs.remove(tabID)
+        faviconStore.tabPageStopped(tabID)
         // The page is gone: the reader's answer for it is asked again when the tab loads.
         reader.pageReloading(tabID: tabID)
         tabsSleptByHand.remove(tabID)
