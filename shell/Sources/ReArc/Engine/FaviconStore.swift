@@ -115,8 +115,8 @@ final class FaviconStore {
 
     /// The tab's page shows `data` now; nil: it has no icon, as right after a
     /// navigation, and the next icon is a new page's first. The tab draws it.
-    /// The site takes it, under the page's host and the tab's (they differ
-    /// after a redirect), only as the page's load-time icon: within
+    /// The site takes it, under the page's host (and the tab's address's
+    /// host within the same site, `siteKeys`), only as the page's load-time icon: within
     /// `loadTime` of the page's first icon, and not while an extension
     /// controls the tab (`controlled`; `tabControlled` ends the load time).
     /// So an icon a page's script swaps in later, or an extension's mark,
@@ -139,11 +139,24 @@ final class FaviconStore {
         if now.timeIntervalSince(first) > Self.loadTime { page.loadTimeEnded = true }
         if !page.loadTimeEnded, !controlled {
             page.siteImage = image
-            let keys = [pageURL, tabURL].compactMap { $0.flatMap(Self.hostKey(for:)) }
-            for key in Set(keys) { store(image, data: data, key: key, persist: persist) }
+            for key in Self.siteKeys(pageURL: pageURL, tabURL: tabURL) { store(image, data: data, key: key, persist: persist) }
         }
         tabPages[id] = page
         setTabImage(image, for: id)
+    }
+
+    /// The hosts a page's load-time icon is kept under: the page's, and the
+    /// tab's address's when it differs but is the same site (a redirect
+    /// within a site, before the tab's address follows the page). A page on
+    /// another site never sets the icon of the site the address names
+    /// (security, 0f44b521e). With no page address, the tab's.
+    static func siteKeys(pageURL: URL?, tabURL: URL?) -> Set<String> {
+        let page = pageURL.flatMap(hostKey(for:))
+        let tab = tabURL.flatMap(hostKey(for:))
+        guard let page else { return Set([tab].compactMap { $0 }) }
+        guard let tab, tab != page,
+              BoostScopeMatcher.registrableDomain(tab) == BoostScopeMatcher.registrableDomain(page) else { return [page] }
+        return [page, tab]
     }
 
     /// An extension started controlling the tab (a chrome.debugger session):
