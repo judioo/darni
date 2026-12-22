@@ -76,7 +76,8 @@ public enum BoostActivation {
 
     public static func activeEntries(
         library: ProfileBoostLibrary,
-        context: BoostTabContext
+        context: BoostTabContext,
+        names: SiteNames? = .shared
     ) -> [BoostRuntimeEntry] {
         guard library.profileID == context.profileID else { return [] }
         guard library.masterEnabled, context.spaceBoostsEnabled else { return [] }

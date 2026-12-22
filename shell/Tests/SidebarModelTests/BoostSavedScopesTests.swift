@@ -1,0 +1,97 @@
+import XCTest
+@testable import SidebarModel
+
+/// Security (1561011a9): a saved `.registrable` scope from the shell's old
+/// guess is left out of what runs when the engine says it isn't one site
+/// (`appspot.com`), when it is a shared-hosting domain this build lists, or
+/// when it isn't a registrable name at all ("1.5", from an address). The
+/// engine refuses a whole plan that holds such a scope with subdomains
+/// (`ReArcTabSetScripts`: INVALID_ARGUMENT for the call), so one such boost
+/// stopped every boost of its profile on Chromium. Now only it is left out;
+/// the others run. It is never widened or deleted: it stays saved, runs
+/// nowhere, and its row says so.
+final class BoostSavedScopesTests: XCTestCase {
+    private let names = SiteNames.standIn(suffixes: ["appspot.com"], sites: ["example.com"], addresses: true)
+
+    /// A library with a boost for example.com, one saved as appspot.com and one saved as "1.5".
+    private func library() -> (ProfileBoostLibrary, good: UUID, suffix: UUID, address: UUID) {
+        var library = ProfileBoostLibrary(profileID: UUID())
+        func add(_ name: String, _ host: String, order: Int) -> UUID {
+            let install = BoostInstallation(packageID: UUID(), enabled: true, order: order)
+            let package = BoostPackage(
+                manifest: BoostManifest(id: install.packageID, name: name,
+                                        hostScope: [BoostHostRule(host: host, hostMatch: .registrable, schemes: ["http", "https"])],
+                                        payloadKinds: [.style]),
+                styleBoost: BoostStylePayload(css: "body{color:red}"))
+            library.upsertPackage(package, installation: install)
+            _ = BoostLibraryOps.approveStyle(packageID: install.packageID, library: &library)
+            return install.packageID
+        }
+        let good = add("Good", "example.com", order: 0)
+        let suffix = add("Shared", "appspot.com", order: 1)
+        let address = add("Router", "1.5", order: 2)
+        return (library, good, suffix, address)
+    }
+
+    private func context(_ library: ProfileBoostLibrary, _ page: String) -> BoostTabContext {
+        BoostTabContext(profileID: library.profileID, spaceID: UUID(), url: URL(string: page)!)
+    }
+
+    func testTheBadScopesAreLeftOutAndTheOthersRun() {
+        let (library, good, _, _) = library()
+        for page in ["https://www.example.com/", "https://bob.appspot.com/", "http://192.168.1.5/"] {
+            let ids = BoostActivation.activeEntries(library: library, context: context(library, page), names: names).map(\.packageID)
+            XCTAssertEqual(ids, [good], page)
+        }
+    }
+
+    /// With no answer from the engine "1.5" is still left out (it is no
+    /// registrable name). appspot.com can't be told from example.com without
+    /// the engine's answer or a list, so it runs as before there.
+    func testWithNoAnswerTheAddressScopeIsLeftOut() {
+        let (library, good, suffix, _) = library()
+        let ids = BoostActivation.activeEntries(library: library, context: context(library, "https://www.example.com/"), names: nil)
+            .map(\.packageID)
+        XCTAssertEqual(ids, [good, suffix])
+    }
+
+    func testNothingIsDeletedOrWidened() {
+        let (library, _, suffix, address) = library()
+        _ = BoostActivation.activeEntries(library: library, context: context(library, "https://bob.appspot.com/"), names: names)
+        let rows = BoostLibraryListing.rows(library, names: names)
+        XCTAssertEqual(rows.count, 3, "every boost is still saved")
+        XCTAssertTrue(rows.allSatisfy(\.enabled), "and still switched on")
+        XCTAssertEqual(library.package(id: suffix)?.manifest.hostScope.first?.host, "appspot.com")
+        XCTAssertEqual(library.package(id: address)?.manifest.hostScope.first?.host, "1.5")
+        XCTAssertEqual(library.package(id: address)?.manifest.hostScope.first?.hostMatch, .registrable)
+    }
+
+    func testItsRowSaysItDoesNotRunAndWhatToDo() {
+        let (library, good, suffix, address) = library()
+        let rows = Dictionary(uniqueKeysWithValues: BoostLibraryListing.rows(library, names: names).map { ($0.id, $0) })
+        XCTAssertNil(rows[good]?.scopeNote)
+        XCTAssertEqual(rows[suffix]?.scopeNote,
+                       "Not running: appspot.com is shared by many unrelated sites. Make this boost again on the one site it is for.")
+        XCTAssertEqual(rows[address]?.scopeNote,
+                       "Not running: 1.5 is not a site a boost can be for. Make this boost again on the site it is for.")
+        // With no answer the address still says so.
+        XCTAssertEqual(BoostLibraryListing.scopeNote([BoostHostRule(host: "1.5", hostMatch: .registrable)], names: nil),
+                       "Not running: 1.5 is not a site a boost can be for. Make this boost again on the site it is for.")
+    }
+
+    func testTheOneRule() {
+        func runs(_ host: String, _ names: SiteNames?) -> Bool {
+            BoostScopeMatcher.savedScopeRuns(BoostHostRule(host: host, hostMatch: .registrable), names: names)
+        }
+        XCTAssertTrue(runs("example.com", names))
+        XCTAssertFalse(runs("appspot.com", names), "the engine: a suffix")
+        XCTAssertFalse(runs("github.io", nil), "listed shared hosting")
+        for address in ["1.5", "10.0.1.5", "192.168.1.5", "foo.5"] {
+            XCTAssertFalse(runs(address, nil), address)
+            XCTAssertFalse(runs(address, names), address)
+        }
+        XCTAssertTrue(runs("example.com", nil), "no answer: the guess, as before")
+        XCTAssertTrue(BoostScopeMatcher.savedScopeRuns(BoostHostRule(host: "192.168.1.5", hostMatch: .exact), names: nil),
+                      "an exact address is one host and runs")
+    }
+}

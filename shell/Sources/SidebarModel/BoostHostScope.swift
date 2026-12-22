@@ -136,6 +136,11 @@ public enum BoostScopeMatcher {
         return taken
     }
 
+    /// Whether a saved rule runs (the seam; the rule comes with the fix).
+    public static func savedScopeRuns(_ rule: BoostHostRule, names: SiteNames? = .shared) -> Bool {
+        validateRule(rule, names: names)
+    }
+
     /// Whether a rule may be a boost's scope. Every boost passes through
     /// here, one from a file too (`BoostSecurity.validatePackage`).
     public static func validateRule(_ rule: BoostHostRule, names: SiteNames? = .shared) -> Bool {
