@@ -95,7 +95,8 @@ public enum BoostScopeMatcher {
         return pathHasPrefix(url.path, rule.pathPrefix)
     }
 
-    /// The scope of a boost made on `url`'s page: the page's site.
+    /// The scope of a boost made on `url`'s page: the page's site, as the
+    /// engine names it; with no answer, the page's exact host.
     public static func defaultRule(forPage url: URL, names: SiteNames? = .shared) -> BoostHostRule? {
         guard let host = url.host()?.lowercased(), urlIsEligibleForBoosts(url) else { return nil }
         if let site = names?.site(of: host) {
@@ -108,12 +109,14 @@ public enum BoostScopeMatcher {
             guard site.isOneSite else { return nil }
             return BoostHostRule(host: site.name, hostMatch: .registrable, schemes: [scheme])
         }
-        let registrable = registrableDomain(host)
-        guard registrable != host || host.split(separator: ".").count >= 2 else { return nil }
-        if BoostPublicSuffixList.isSharedHostingRegistrableDomain(registrable) {
-            return BoostHostRule(host: host, hostMatch: .exact, schemes: [(url.scheme ?? "https").lowercased()])
-        }
-        return BoostHostRule(host: registrable, hostMatch: .registrable, schemes: [(url.scheme ?? "https").lowercased()])
+        // No answer from the engine (WebKit, an engine not ready yet, a name
+        // it gives none for): the page's exact host. The guess can't tell a
+        // site from a shared suffix this build doesn't list (appspot.com) or
+        // an address ("1.5"), and www. and the bare host are not joined: under
+        // a suffix, www. is a tenant of its own (security, 5b77aa3ff). A name
+        // with one label gets no boost, as before.
+        guard host.split(separator: ".").count >= 2 else { return nil }
+        return BoostHostRule(host: host, hostMatch: .exact, schemes: [(url.scheme ?? "https").lowercased()])
     }
 
     /// A rule as it is taken in from outside the app (a boost file, a site
