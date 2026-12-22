@@ -471,6 +471,100 @@ class TheRunsOwnCopy(Lists):
         self.assertIn("1 known prompt or Darni-titled window(s)", first.stdout)
 
 
+class AProcessThatEnded(Lists):
+    """Security fc8968773 (RC 2926, attempt 2): the run's own copy quit at the moment of a look, and its
+    windows outlived it by an instant, so its program could no longer be read. A window whose program
+    cannot be read is looked at again, at most twice; it passes only when its process answers ESRCH and
+    no window of it remains. A live process that cannot be read still fails; nothing is excused by a
+    name or a path; a prompt owner's window and a Notification Centre alert never are."""
+
+    def quitting(self, number, pid=38843, ps_name="(ReArc)"):
+        return {**fakes.window(number, "Darni", "Little Darni", pid=pid, exe=""), "ps_name": ps_name}
+
+    def setUp(self):
+        super().setUp()
+        self.windows(fakes.desktop())
+        self.snapshot()
+
+    def test_an_ended_process_whose_windows_left_with_it_passes(self):
+        # The 2926 attempt-2 case: both windows of pid 38843, program unread, ps "(ReArc)".
+        self.windows(fakes.desktop() + [self.quitting(81711), self.quitting(81710)])
+        fakes.gone(self.list, [38843])
+        fakes.then(self.list, fakes.desktop(), gone_pids=[38843])
+        result = self.compare("--own-app", COPY)
+        self.passes(result)
+        self.assertIn("NOTE: a window of a process that has ended", result.stdout)
+        self.assertIn("pid 38843", result.stdout)
+
+    def test_it_also_passes_when_the_windows_leave_at_the_second_look_again(self):
+        self.windows(fakes.desktop() + [self.quitting(81711)])
+        fakes.then(self.list, fakes.desktop() + [self.quitting(81711)], gone_pids=[38843])
+        fakes.then(self.list, fakes.desktop(), gone_pids=[38843])
+        self.passes(self.compare())
+
+    def test_an_ended_process_whose_window_remains_fails(self):
+        self.windows(fakes.desktop() + [self.quitting(81711)])
+        fakes.then(self.list, fakes.desktop() + [self.quitting(81711)], gone_pids=[38843])
+        self.fails(self.compare("--own-app", COPY), "its title names Darni", "program unread", "pid 38843")
+
+    def test_an_ended_process_with_another_window_left_fails(self):
+        self.windows(fakes.desktop() + [self.quitting(81711), self.quitting(81710)])
+        fakes.then(self.list, fakes.desktop() + [self.quitting(81799)], gone_pids=[38843])
+        self.fails(self.compare(), "its title names Darni")
+
+    def test_a_live_process_that_cannot_be_read_fails(self):
+        # Its windows even leave: the process does not answer ESRCH, so nothing is excused.
+        self.windows(fakes.desktop() + [self.quitting(81711)])
+        fakes.then(self.list, fakes.desktop(), gone_pids=[])
+        self.fails(self.compare("--own-app", COPY), "its title names Darni", "program unread")
+
+    def test_a_name_or_a_path_excuses_nothing(self):
+        # ps names the copy's own program, and the process lives on: it fails as before.
+        window = self.quitting(81711, ps_name=COPY_PROGRAM)
+        self.windows(fakes.desktop() + [window])
+        fakes.then(self.list, fakes.desktop() + [window])
+        self.fails(self.compare("--own-app", COPY), "its title names Darni")
+
+    def test_a_prompt_owners_window_is_never_looked_at_again(self):
+        prompt = {**fakes.window(81712, "UserNotificationCenter", "", pid=38844, exe="", layer=8), "ps_name": "(UserNotificationCenter)"}
+        self.windows(fakes.desktop() + [prompt])
+        fakes.gone(self.list, [38844])
+        fakes.then(self.list, fakes.desktop(), gone_pids=[38844])
+        self.fails(self.compare(), "owned by UserNotificationCenter")
+
+    def test_a_notification_centre_alert_is_never_excused(self):
+        nc = fakes.window(90, "Notification Center", "", pid=700, layer=23, bounds=(1368, 0, 360, 1117),
+                          exe="/System/Library/CoreServices/NotificationCenter.app/Contents/MacOS/NotificationCenter")
+        fakes.write_list(self.list, fakes.desktop() + [nc])
+        self.snapshot()
+        fakes.write_list(self.list, fakes.desktop() + [nc, self.quitting(81711)], alerts=[fakes.notification_alert("NCAlert-x")])
+        fakes.then(self.list, fakes.desktop() + [nc], gone_pids=[38843], alerts=[fakes.notification_alert("NCAlert-x")])
+        self.fails(self.compare(), "new alert in Notification Centre's window (identifier NCAlert-x)")
+
+    def test_the_guards_repeated_look_follows_the_same_rule(self):
+        twice = self.root / "seen-once.json"
+        self.windows(fakes.desktop() + [self.quitting(81711)])
+        fakes.then(self.list, fakes.desktop(), gone_pids=[38843])
+        self.passes(self.compare("--keep", "--twice", str(twice)))
+
+
+class ProcessGone(unittest.TestCase):
+    """The ESRCH test on real processes of this test: a reaped child is gone, a running one is not."""
+
+    def test_a_reaped_child_is_gone_and_a_running_one_is_not(self):
+        running = subprocess.Popen(["/bin/sleep", "30"])
+        try:
+            self.assertFalse(watch.process_gone(running.pid))
+        finally:
+            running.kill()
+            running.wait()
+        self.assertTrue(watch.process_gone(running.pid))
+
+    def test_a_process_of_another_user_is_not_gone(self):
+        # launchd (pid 1) answers EPERM, not ESRCH: it is there.
+        self.assertFalse(watch.process_gone(1))
+
+
 class WhatIsKept(Lists):
     def test_no_other_windows_title_is_kept_or_printed(self):
         self.windows(fakes.desktop() + [fakes.local_network_prompt()])

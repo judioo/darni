@@ -65,3 +65,21 @@ def first_look(path):
     Path(path).write_text(json.dumps({"what": "darni prompt window look", "version": 1, "time": 0, "fake": str(path),
                                       "titles_readable": True, "windows": [], "named": []}))
     return str(path)
+
+
+def then(path, windows, gone_pids=(), alerts=None):
+    """A later look in the same run of the watch: the second look takes the first of these, the next
+    the second, and so on (the last stays). `gone_pids`: processes that answer ESRCH at that look."""
+    data = json.loads(Path(path).read_text())
+    state = {"windows": windows, "gone_pids": list(gone_pids)}
+    if alerts is not None:
+        state["nc_alerts"] = list(alerts)
+    data.setdefault("then", []).append(state)
+    Path(path).write_text(json.dumps(data))
+
+
+def gone(path, pids):
+    """Processes that answer ESRCH at the first look of a run of the watch."""
+    data = json.loads(Path(path).read_text())
+    data["gone_pids"] = list(pids)
+    Path(path).write_text(json.dumps(data))
