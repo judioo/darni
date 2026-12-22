@@ -253,9 +253,9 @@ struct GeneralSettingsPane: View {
 /// menus set the same two values (`ArchiveView`).
 enum TabSleepSettings {
     static let freezeLabel = "Freeze inactive tabs"
-    static let freezeDetail = "A tab you have not looked at for this long stops running in the background. It stays loaded and goes on at once when you open it. A tab that plays, is in a call, is shared or has a download running is left alone."
+    static let freezeDetail = "A tab you have not looked at for this long stops running in the background. It stays loaded and goes on at once when you open it. A tab that plays, is in a call, is shared, uses a device or has a download running is left alone, and so is the tab you used last on a site that may send you notifications."
     static let unloadLabel = "Unload inactive tabs"
-    static let unloadDetail = "After this long a tab’s page is unloaded to free memory. The tab stays in the sidebar and loads again when you open it."
+    static let unloadDetail = "After this long a tab’s page is unloaded to free memory. The tab stays in the sidebar and loads again when you open it. When your Mac runs low on memory, this happens sooner, but never to the 10 you used last. Never turns that off too."
 }
 
 /// 1Password: the sidebar card's one-time step and buttons, kept here for as

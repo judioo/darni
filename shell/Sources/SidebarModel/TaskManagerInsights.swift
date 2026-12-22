@@ -232,8 +232,10 @@ public enum TaskManagerInsights {
         case .playingSound: return "playing sound"
         case .capturing: return "using the camera or microphone"
         case .shared: return "shared"
+        case .usingDevice: return "using a device"
         case .downloading: return "downloading"
         case .waitingForAnswer: return "waiting for your answer"
+        case .notifications: return "allowed to send notifications"
         }
     }
 

@@ -121,6 +121,8 @@ public struct TaskManagerTabEvent: Equatable, Identifiable, Sendable {
         case rule
         /// The tab was closed (`Kind.closed`).
         case closed
+        /// Tab sleep, early, because the Mac was low on memory (`BrowserViewModel+MemoryPressure`).
+        case lowMemory
 
         public var title: String {
             switch self {
@@ -131,6 +133,7 @@ public struct TaskManagerTabEvent: Equatable, Identifiable, Sendable {
             case .engine: return "by the page"
             case .rule: return "by tab sleep's rule"
             case .closed: return "when closed"
+            case .lowMemory: return "by tab sleep, as memory ran low"
             }
         }
     }

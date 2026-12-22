@@ -36,8 +36,10 @@ public enum TabBatchSkip: Hashable, Sendable {
             case .playingSound: return "playing sound"
             case .capturing: return "camera or mic"
             case .shared: return "shared"
+            case .usingDevice: return "using a device"
             case .downloading: return "downloading"
             case .waitingForAnswer: return "waiting for you"
+            case .notifications: return "notifications"
             }
         case .loading: return "loading"
         case .cannotFreeze: return "can't freeze"

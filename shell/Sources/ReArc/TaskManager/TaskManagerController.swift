@@ -764,7 +764,7 @@ extension BrowserViewModel {
             )
             let since = tabLastShown[id] ?? store.tab(withID: id)?.lastActiveAt
             byTab[id] = TaskManagerTabSleep(state: state, idle: candidate.isVisible ? 0 : idle(id, since: since), isOnScreen: candidate.isVisible,
-                                            unloadHold: candidate.unloadHold)
+                                            lowMemory: tabsSleptForLowMemory.contains(id), unloadHold: candidate.unloadHold)
         }
         var unloaded: [TaskManagerUnloadedTab] = []
         var listed: Set<Tab.ID> = []
@@ -788,7 +788,8 @@ extension BrowserViewModel {
                 id: tab.id.uuidString, title: tab.displayTitle, profile: profile,
                 idle: idle(tab.id, since: tabLastShown[tab.id] ?? tab.lastActiveAt),
                 // Unloaded by tab sleep or by hand this session, not merely never loaded.
-                wasUnloaded: isTabUnloaded(tab.id), openedInDarni: opened
+                wasUnloaded: isTabUnloaded(tab.id), openedInDarni: opened,
+                lowMemory: isTabUnloaded(tab.id) && tabsSleptForLowMemory.contains(tab.id)
             ))
         }
         return (byTab, unloaded)
