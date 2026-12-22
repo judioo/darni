@@ -71,8 +71,7 @@ enum ChromiumBoostPlan {
     /// Whether the engine's site names confirm `host` as one site (what the engine itself
     /// checks for a scope with subdomains); false with no answer.
     static func confirmedByEngine(_ host: String, names: SiteNames? = .shared) -> Bool {
-        guard let site = names?.site(of: host) else { return false }
-        return site.isOneSite && site.name == host
+        BoostScopeMatcher.engineNamesOneSite(host, names: names) == true
     }
 
     /// Sends `tries` in order until the engine takes one; the plan taken (nil when

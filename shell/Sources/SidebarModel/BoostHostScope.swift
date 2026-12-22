@@ -83,9 +83,9 @@ public enum BoostScopeMatcher {
             // guess or brought by a file) is no page's site: it matches
             // nothing, whatever is known of the page.
             hostOk = false
-        } else if let site = names?.site(of: host) {
+        } else if let named = engineNamesOneSite(host, as: rule.host, names: names) {
             // The page's real site: a rule for example.co.uk holds on www.example.co.uk.
-            hostOk = site.isOneSite && site.name == rule.host.lowercased()
+            hostOk = named
         } else {
             hostOk = registrableDomain(host) == rule.host.lowercased()
                 && registrableDomain(rule.host.lowercased()) == rule.host.lowercased()
@@ -136,6 +136,18 @@ public enum BoostScopeMatcher {
         return taken
     }
 
+    /// What the engine's site names say of `host`: true when they name its
+    /// site one site called `name` (by default `host` itself, so `host` is
+    /// a registrable domain), false when they answer otherwise, nil with no
+    /// answer. Case does not matter. The one reading of that answer, for
+    /// matching (`matches`), the rule check (`validateRule`) and the Chromium
+    /// plan's retries (`ChromiumBoostPlan.confirmedByEngine`; consistency,
+    /// 5f26d079f).
+    public static func engineNamesOneSite(_ host: String, as name: String? = nil, names: SiteNames? = .shared) -> Bool? {
+        guard let site = names?.site(of: host) else { return nil }
+        return site.isOneSite && site.name == (name ?? host).lowercased()
+    }
+
     /// Whether a saved rule runs: the one rule for the Chromium plan
     /// (`ChromiumBoostPlan`), WebKit's matcher (`BoostInjectionScriptBuilder`)
     /// and which boosts are active (`BoostActivation.activeEntries`), the
@@ -176,9 +188,9 @@ public enum BoostScopeMatcher {
             }
             // "1.5", the old guess on an address, is no site's name (security, 1561011a9).
             if !isRegistrableName(rule.host.lowercased()) { return false }
-            if let site {
+            if let named = engineNamesOneSite(rule.host, names: names) {
                 // The rule must name a site: its host is its own registrable domain.
-                guard site.isOneSite, site.name == rule.host.lowercased(), !isIPLiteral(rule.host) else { return false }
+                guard named, !isIPLiteral(rule.host) else { return false }
             } else if registrableDomain(rule.host) != rule.host.lowercased() {
                 return false
             }

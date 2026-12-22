@@ -100,4 +100,15 @@ final class BoostSavedScopesTests: XCTestCase {
         XCTAssertTrue(BoostScopeMatcher.savedScopeRuns(BoostHostRule(host: "192.168.1.5", hostMatch: .exact), names: nil),
                       "an exact address is one host and runs")
     }
+
+    /// Consistency (5f26d079f): one reading of the engine's "one site" answer.
+    func testTheEnginesOneSiteAnswerIsReadOneWay() {
+        XCTAssertEqual(BoostScopeMatcher.engineNamesOneSite("example.com", names: names), true)
+        XCTAssertEqual(BoostScopeMatcher.engineNamesOneSite("EXAMPLE.com", names: names), true, "case does not matter")
+        XCTAssertEqual(BoostScopeMatcher.engineNamesOneSite("www.example.com", names: names), false, "a host of a site is not the site")
+        XCTAssertEqual(BoostScopeMatcher.engineNamesOneSite("www.example.com", as: "Example.com", names: names), true, "its site is example.com")
+        XCTAssertEqual(BoostScopeMatcher.engineNamesOneSite("appspot.com", names: names), false, "a suffix")
+        XCTAssertNil(BoostScopeMatcher.engineNamesOneSite("unknown.test", names: names), "no answer")
+        XCTAssertNil(BoostScopeMatcher.engineNamesOneSite("example.com", names: nil))
+    }
 }
