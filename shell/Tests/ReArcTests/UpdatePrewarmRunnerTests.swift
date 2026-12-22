@@ -89,6 +89,53 @@ final class UpdatePrewarmRunnerTests: XCTestCase {
     }
 
     /// Security U1, the runner's side: a stop request kills the program.
+    /// Security's should on U2: after `.waitFailed` the killed program is reaped, never left a
+    /// zombie until Darni quits. The fake wait fails once, then is the real `waitpid`.
+    func testAProgramWhoseWaitFailedIsStillReaped() throws {
+        let lock = NSLock()
+        var seen: pid_t = 0
+        var calls = 0
+        let failsOnce: UpdatePrewarmRunner.Wait = { pid, status in
+            let first = lock.withLock { () -> Bool in
+                seen = pid
+                calls += 1
+                return calls == 1
+            }
+            return first ? (-1, EIO) : UpdatePrewarmRunner.systemWait(pid, status)
+        }
+        let outcome = UpdatePrewarmRunner.run(executable: URL(fileURLWithPath: "/bin/sleep"), arguments: ["30"], environment: [:],
+                                              workingDirectory: folder, requirement: try requirement("anchor apple"), timeout: 30, wait: failsOnce)
+        XCTAssertEqual(outcome, .waitFailed(EIO))
+        let pid = lock.withLock { seen }
+        XCTAssertGreaterThan(pid, 0)
+        XCTAssertEqual(kill(pid, 0), -1, "no process, not even a zombie, is left")
+        XCTAssertEqual(errno, ESRCH)
+    }
+
+    /// That reap is bounded: a wait that then answers EINTR forever cannot hold the run.
+    func testTheReapAfterAFailedWaitIsBounded() throws {
+        let lock = NSLock()
+        var seen: pid_t = 0
+        var calls = 0
+        let failsThenInterrupted: UpdatePrewarmRunner.Wait = { pid, _ in
+            let n = lock.withLock { () -> Int in
+                seen = pid
+                calls += 1
+                return calls
+            }
+            return n == 1 ? (-1, EIO) : (-1, EINTR)
+        }
+        let start = Date()
+        let outcome = UpdatePrewarmRunner.run(executable: URL(fileURLWithPath: "/bin/sleep"), arguments: ["30"], environment: [:],
+                                              workingDirectory: folder, requirement: try requirement("anchor apple"), timeout: 30,
+                                              wait: failsThenInterrupted)
+        XCTAssertEqual(outcome, .waitFailed(EIO))
+        XCTAssertLessThan(Date().timeIntervalSince(start), 10, "bounded by the reap's own deadline")
+        // Tidy up: this fake never reaps, so reap the killed sleep here.
+        var status: Int32 = 0
+        waitpid(lock.withLock { seen }, &status, 0)
+    }
+
     func testAStopRequestKillsTheProgram() throws {
         let stop = UpdatePrewarmRunner.Stop()
         DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) { stop.request() }

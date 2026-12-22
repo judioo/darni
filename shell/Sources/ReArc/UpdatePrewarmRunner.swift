@@ -55,7 +55,7 @@ enum UpdatePrewarmRunner {
 
     static func run(executable: URL, arguments: [String], environment: [String: String],
                     workingDirectory: URL = defaultWorkingDirectory, requirement: SecRequirement,
-                    timeout: TimeInterval, stop: Stop = Stop()) -> Outcome {
+                    timeout: TimeInterval, stop: Stop = Stop(), wait: Wait = systemWait) -> Outcome {
         var attributes: posix_spawnattr_t?
         posix_spawnattr_init(&attributes)
         defer { posix_spawnattr_destroy(&attributes) }
@@ -92,7 +92,7 @@ enum UpdatePrewarmRunner {
             return .refused(check)
         }
         kill(pid, SIGCONT)
-        switch reap(pid, until: start.addingTimeInterval(timeout), stop: stop) {
+        switch reap(pid, until: start.addingTimeInterval(timeout), stop: stop, wait: wait) {
         case .ended(let status):
             let seconds = Date().timeIntervalSince(start)
             let signal = status & 0x7f
