@@ -7,6 +7,17 @@ import SwiftUI
 /// §6.3; SIDEBAR-SPEC §4.7).
 extension BrowserViewModel {
 
+    // MARK: - Row icons
+
+    /// The icon a command bar row draws: an open tab's row draws that tab's
+    /// own (`favicon(for:)`, as its sidebar row), any other row its site's,
+    /// a search row none.
+    func commandBarIcon(for result: CommandBarSearch.Result) -> NSImage? {
+        guard result.kind != .search else { return nil }
+        if let id = result.tabID, let tab = store.tab(withID: id) { return favicon(for: tab) }
+        return result.destinationURL.flatMap(faviconStore.image(for:))
+    }
+
     // MARK: - Completion
 
     /// The site the typed text is the start of (visited hosts, then the

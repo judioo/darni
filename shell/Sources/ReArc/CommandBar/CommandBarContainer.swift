@@ -41,7 +41,7 @@ struct CommandBarContainer: View {
             focusRequest: model.commandBarFocusRequest,
             width: width,
             spaceName: { id in id == model.store.activeSpaceID ? nil : model.store.space(withID: id)?.name },
-            favicon: { model.faviconStore.image(for: $0) },
+            favicon: { model.commandBarIcon(for: $0) },
             instantLinks: model.isMaxFeatureOn(.instantLinks),
             // There while the setting is on, so its rows can fold away when typing begins.
             underField: model.tabGroupsEnabled

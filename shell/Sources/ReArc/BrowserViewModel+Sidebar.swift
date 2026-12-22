@@ -148,13 +148,16 @@ extension BrowserViewModel {
 
     // MARK: - Favicons
 
-    /// The cached icon for a tab's site (nil draws the letter token).
+    /// The icon a tab's rows draw: its live page's own, else its site's (nil
+    /// draws the letter token). Every sidebar reader comes here (rows, splits,
+    /// the mini sidebar, Favorites, hover preview, tab switcher, media strip,
+    /// Task Manager), so they agree.
     func favicon(for tab: Tab) -> NSImage? {
-        faviconStore.image(for: tab.url)
+        faviconStore.image(forTab: tab.id, url: tab.url)
     }
 
-    /// Copies an engine's icon into the cache whenever it changes, under the
-    /// page's host and the tab's host (they differ across redirects).
+    /// Hands an engine's icon to the store whenever it changes, with whether
+    /// an extension controls the tab (`FaviconStore.recordTabIcon`).
     func observeFavicon(of engine: any WebEngine, tabID: Tab.ID) {
         let identity = ObjectIdentifier(engine)
         guard faviconObservedEngines[tabID] != identity else { return }
@@ -166,6 +169,7 @@ extension BrowserViewModel {
     private func trackFavicon(of engine: any WebEngine, tabID: Tab.ID, identity: ObjectIdentifier) {
         withObservationTracking {
             _ = engine.faviconData
+            _ = (engine as? TabDiscarding)?.isDiscarded
         } onChange: { [weak self, weak engine] in
             DispatchQueue.main.async {
                 guard let self, let engine, self.faviconObservedEngines[tabID] == identity else { return }
@@ -175,14 +179,13 @@ extension BrowserViewModel {
         }
     }
 
-    /// Sidebar tab engines are never ephemeral, so their icons persist.
+    /// Sidebar tab engines are never ephemeral, so their site icons persist.
+    /// A discarded page keeps its last icon in the engine; the tab draws the
+    /// one it loaded with instead.
     private func recordFavicon(from engine: any WebEngine, tabID: Tab.ID) {
-        guard let data = engine.faviconData else { return }
-        if let page = engine.currentURL { faviconStore.store(data, for: page) }
-        if let tab = store.tab(withID: tabID),
-           FaviconStore.hostKey(for: tab.url) != engine.currentURL.flatMap(FaviconStore.hostKey(for:)) {
-            faviconStore.store(data, for: tab.url)
-        }
+        if (engine as? TabDiscarding)?.isDiscarded == true { return faviconStore.tabPageStopped(tabID) }
+        faviconStore.recordTabIcon(engine.faviconData, tab: tabID, pageURL: engine.currentURL,
+                                   controlled: debuggerSessions.isDebugged(tabID))
     }
 
     // MARK: - Close wording

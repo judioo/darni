@@ -9,6 +9,8 @@ import SidebarModel
 extension BrowserViewModel {
     func debuggerSessionAttached(_ session: DebuggerSession) {
         debuggerSessions.attached(session)
+        // What the page shows from now on (Claude's cursor) is the tab's, not its site's icon.
+        if let tabID = session.tabID { faviconStore.tabControlled(tabID) }
         debuggerLog?(DebuggerSessionText.logLine(.attach, session))
     }
 

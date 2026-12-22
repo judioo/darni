@@ -1424,6 +1424,7 @@ final class BrowserViewModel {
         // What tab sleep noted of the page that is going, and of the tab if it left the sidebar.
         forgetTabSleepState(id)
         faviconObservedEngines[id] = nil
+        faviconStore.forgetTab(id)
         titleObservedEngines[id] = nil
         observedPageTitles[id] = nil
         mediaSubscriptions[id] = nil
@@ -1883,6 +1884,7 @@ final class BrowserViewModel {
 
         let liveTabIDs = Set(tabKeys.map(\.tabID))
         faviconObservedEngines = faviconObservedEngines.filter { liveTabIDs.contains($0.key) }
+        faviconStore.forgetTabs(except: liveTabIDs)
         titleObservedEngines = titleObservedEngines.filter { liveTabIDs.contains($0.key) }
         for id in mediaSubscriptions.keys where !liveTabIDs.contains(id) {
             mediaSubscriptions[id] = nil
