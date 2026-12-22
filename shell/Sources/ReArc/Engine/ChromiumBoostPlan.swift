@@ -31,6 +31,49 @@ enum ChromiumBoostPlan {
             .compactMap(entry(from:))
     }
 
+    // MARK: A plan the engine refuses
+
+    /// What became of one send of a plan.
+    enum SendResult: Equatable {
+        /// The engine took it.
+        case accepted
+        /// The engine refused the whole plan for its content (invalid_argument, too_large):
+        /// the next try may get in.
+        case refused
+        /// Anything else (busy, no tab): no other try would do better.
+        case failed
+    }
+
+    /// The plans to send for `desired`, in order (seam: today's one try).
+    static func tries(for desired: [Entry], keep: Set<String>, confirmed: (String) -> Bool) -> [[Entry]] {
+        [desired]
+    }
+
+    /// Sends `tries` in order until the engine takes one; the plan taken (nil when
+    /// none was) and how many were sent.
+    static func send(_ tries: [[Entry]], _ send: ([Entry]) -> SendResult) -> (plan: [Entry]?, sent: Int) {
+        var sent = 0
+        for plan in tries {
+            sent += 1
+            switch send(plan) {
+            case .accepted: return (plan, sent)
+            case .refused: continue
+            case .failed: return (nil, sent)
+            }
+        }
+        return (nil, sent)
+    }
+
+    /// The desired plan a tab's engine is done trying (taken whole, taken in part, or
+    /// refused on every try): it is not sent again until it changes (seam).
+    struct Settled: Equatable {
+        private(set) var plan: [Entry]?
+        func needsSubmit(_ desired: [Entry]) -> Bool { desired != plan }
+        mutating func settle(_ desired: [Entry]) { plan = desired }
+        /// Seam: today nothing is tried again.
+        mutating func forget() {}
+    }
+
     static func scriptIDs(in plan: [Entry]) -> Set<String> {
         Set(plan.filter { !$0.source.isEmpty }.map(\.id))
     }

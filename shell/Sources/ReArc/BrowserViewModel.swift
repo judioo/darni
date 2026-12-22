@@ -1731,6 +1731,9 @@ final class BrowserViewModel {
         }
     }
 
+    /// The engine's site names have just arrived (seam).
+    func siteNamesArrived() {}
+
     private func syncAllTabBoostsNow() {
         for (tabID, profileID, engine) in engineHost.allTabEngines() {
             guard let tab = store.tab(withID: tabID) else { continue }
