@@ -126,14 +126,29 @@ final class BoostTests: XCTestCase {
     }
 
     func testPerHostMatchingList() {
+        // With the engine's site names: a boost made on www.example.com is for the site.
+        SiteNames.shared = SiteNames.standIn(suffixes: ["com"], sites: ["example.com"])
+        defer { SiteNames.shared = nil }
         let store = SidebarStore()
         _ = store.createBoostForCurrentSite(
             name: "Ex",
             css: "body{}",
             pageURL: URL(string: "https://www.example.com/a")!
         )
-        let matches = store.boostsMatchingPage(URL(string: "https://example.com/b")!)
-        XCTAssertEqual(matches.count, 1)
+        XCTAssertEqual(store.boostsMatchingPage(URL(string: "https://example.com/b")!).count, 1)
+    }
+
+    /// With no answer from the engine a new boost is for the page's exact host only
+    /// (security 5b77aa3ff, BoostScopeFailNarrowTests): what the person loses.
+    func testPerHostMatchingListWithNoSiteAnswerIsTheExactHost() {
+        let store = SidebarStore()
+        _ = store.createBoostForCurrentSite(
+            name: "Ex",
+            css: "body{}",
+            pageURL: URL(string: "https://www.example.com/a")!
+        )
+        XCTAssertEqual(store.boostsMatchingPage(URL(string: "https://www.example.com/b")!).count, 1)
+        XCTAssertEqual(store.boostsMatchingPage(URL(string: "https://example.com/b")!).count, 0)
     }
 
     func testSnapshotV5MigratesToV6WithBoostLibrary() throws {
