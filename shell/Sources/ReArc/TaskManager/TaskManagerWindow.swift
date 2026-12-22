@@ -168,37 +168,7 @@ struct TaskManagerView: View {
         .frame(minWidth: TaskManagerMetrics.minimumSize.width, minHeight: TaskManagerMetrics.minimumSize.height)
     }
 
-    private var toolbar: some View {
-        HStack(spacing: TaskManagerMetrics.barPadding) {
-            Picker("Show", selection: $controller.filter) {
-                ForEach(TaskManagerFilter.allCases, id: \.self) { Text($0.title).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .fixedSize()
-            Picker("View", selection: $controller.viewMode) {
-                ForEach(TaskManagerViewMode.allCases, id: \.self) { Text($0.title).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .fixedSize()
-            .accessibilityLabel("View")
-            Spacer(minLength: 0)
-            Button {
-                controller.isInspectorCollapsed.toggle()
-            } label: {
-                Image(systemName: "sidebar.trailing")
-            }
-            .buttonStyle(.borderless)
-            .keyboardShortcut("i", modifiers: [.option, .command])
-            .disabled(controller.focusedStack == nil)
-            .help(controller.isInspectorCollapsed ? "Show the inspector (⌥⌘I)" : "Hide the inspector (⌥⌘I)")
-            .accessibilityLabel(controller.isInspectorCollapsed ? "Show the inspector" : "Hide the inspector")
-            TaskManagerSearchField(text: $controller.search)
-                .frame(width: TaskManagerMetrics.searchWidth)
-        }
-        .padding(TaskManagerMetrics.barPadding)
-    }
+    private var toolbar: some View { TaskManagerToolbar(controller: controller) }
 
     @ViewBuilder private var content: some View {
         switch controller.viewMode {
@@ -236,6 +206,43 @@ struct TaskManagerView: View {
                 .disabled(!controller.canEndSelection)
                 .help("Ends the selected tabs' processes, leaving alone a frame's process another tab also uses. "
                       + "They stop until you reload them.")
+        }
+        .padding(TaskManagerMetrics.barPadding)
+    }
+}
+
+/// The window's toolbar: the filter, the view, the inspector button and the search.
+struct TaskManagerToolbar: View {
+    @Bindable var controller: TaskManagerController
+
+    var body: some View {
+        HStack(spacing: TaskManagerMetrics.barPadding) {
+            Picker("Show", selection: $controller.filter) {
+                ForEach(TaskManagerFilter.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+            Picker("View", selection: $controller.viewMode) {
+                ForEach(TaskManagerViewMode.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+            .accessibilityLabel("View")
+            Spacer(minLength: 0)
+            Button {
+                controller.isInspectorCollapsed.toggle()
+            } label: {
+                Image(systemName: "sidebar.trailing")
+            }
+            .buttonStyle(.borderless)
+            .keyboardShortcut("i", modifiers: [.option, .command])
+            .disabled(controller.focusedStack == nil)
+            .help(controller.isInspectorCollapsed ? "Show the inspector (⌥⌘I)" : "Hide the inspector (⌥⌘I)")
+            .accessibilityLabel(controller.isInspectorCollapsed ? "Show the inspector" : "Hide the inspector")
+            TaskManagerSearchField(text: $controller.search)
+                .frame(width: TaskManagerMetrics.searchWidth)
         }
         .padding(TaskManagerMetrics.barPadding)
     }

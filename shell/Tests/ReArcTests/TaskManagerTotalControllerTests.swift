@@ -1,3 +1,5 @@
+import AppKit
+import SwiftUI
 import XCTest
 @testable import ReArc
 @testable import SidebarModel
@@ -65,5 +67,21 @@ final class TaskManagerTotalControllerTests: XCTestCase {
         XCTAssertEqual(controller.memoryTotal?.shown, 624 * mb, "the map: the tabs with frames")
         XCTAssertEqual(controller.memoryTotal?.shown,
                        controller.visibleStacks.compactMap(\.memoryFootprint).reduce(0, +), "what the map's tiles add up to")
+    }
+
+    /// At the window's minimum width the toolbar is no wider than the window. Wider, it widened
+    /// the whole layout, which the window then cut on both sides: the bottom bar's total and End
+    /// task were off screen (found in the total's snapshots, 2026-12-22).
+    func testTheToolbarFitsTheWindowAtEveryWidth() {
+        let controller = TaskManagerController(source: FakeTaskManagerSource(), defaults: defaults)
+        controller.apply(reading(), at: 10)
+        let hosting = NSHostingController(rootView: TaskManagerToolbar(controller: controller))
+        for search in ["", "a search long enough to fill the field"] {
+            controller.search = search
+            for width in [TaskManagerMetrics.minimumSize.width, 700, TaskManagerMetrics.windowSize.width] {
+                let size = hosting.sizeThatFits(in: NSSize(width: width, height: 100))
+                XCTAssertLessThanOrEqual(size.width, width, "the toolbar at \(width) pt, search “\(search)”")
+            }
+        }
     }
 }

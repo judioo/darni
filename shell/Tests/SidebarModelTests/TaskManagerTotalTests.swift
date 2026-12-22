@@ -49,7 +49,7 @@ final class TaskManagerTotalTests: XCTestCase {
 
     func testUnfilteredTheTotalIsEveryProcessOnce() {
         let (groups, stacks) = fixture()
-        XCTAssertEqual(Set(stacks.map(\.kind)), [.browser, .tab, .browserExtension], "the fixture has every kind of stack")
+        XCTAssertEqual(Set(stacks.map(\.kind)), [.browser, .tab, .browserExtension, .notLoaded], "the fixture has every kind of stack but a closed tab's")
         for view in TaskManagerViewMode.allCases {
             let total = TaskManagerMemoryTotal.make(groups: groups, stacks: stacks, filter: .all, search: "", view: view)
             XCTAssertEqual(total.all, 1568 * mb, "\(view)")
