@@ -6,10 +6,10 @@ import XCTest
 /// (`appspot.com`), when it is a shared-hosting domain this build lists, or
 /// when it isn't a registrable name at all ("1.5", from an address). The
 /// engine refuses a whole plan that holds such a scope with subdomains
-/// (`ReArcTabSetScripts`: INVALID_ARGUMENT for the call), so one such boost
-/// stopped every boost of its profile on Chromium. Now only it is left out;
-/// the others run. It is never widened or deleted: it stays saved, runs
-/// nowhere, and its row says so.
+/// (`ReArcTabSetScripts`: INVALID_ARGUMENT for the call), so on a page it
+/// matched (appspot.com, before the engine's answer) it took that tab's other
+/// boosts down with it. Now it is left out; the others run. It is never
+/// widened or deleted: it stays saved, runs nowhere, and its row says so.
 final class BoostSavedScopesTests: XCTestCase {
     private let names = SiteNames.standIn(suffixes: ["appspot.com"], sites: ["example.com"], addresses: true)
 
