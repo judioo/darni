@@ -88,6 +88,24 @@ final class BoostPlanRetryTests: XCTestCase {
         XCTAssertEqual(sends, 1)
     }
 
+    /// Consistency (5f26d079f): the engine's "one site" answer is read one way
+    /// everywhere (`BoostScopeMatcher.engineNamesOneSite`), whatever the case
+    /// of the host it is asked about.
+    func testTheEnginesAnswerIsReadWhateverTheCase() {
+        let names = SiteNames { host in
+            switch host {
+            case "example.com": return #"{"host":"example.com","registrable":true,"suffix":false}"#
+            case "appspot.com": return #"{"host":"appspot.com","registrable":false,"suffix":true}"#
+            default: return nil
+            }
+        }
+        XCTAssertTrue(ChromiumBoostPlan.confirmedByEngine("example.com", names: names))
+        XCTAssertTrue(ChromiumBoostPlan.confirmedByEngine("Example.COM", names: names), "an upper-case host is the same host")
+        XCTAssertFalse(ChromiumBoostPlan.confirmedByEngine("appspot.com", names: names))
+        XCTAssertFalse(ChromiumBoostPlan.confirmedByEngine("unknown.test", names: names), "no answer is no confirmation")
+        XCTAssertFalse(ChromiumBoostPlan.confirmedByEngine("example.com", names: nil))
+    }
+
     // MARK: The model tells every tab's engine
 
     @MainActor
