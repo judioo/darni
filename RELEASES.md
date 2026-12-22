@@ -24,16 +24,36 @@ that adds the entry, so write it as the last commit before the release, with
 Merged since the last release and not yet in a build. The next release's entry takes these
 lines and this section starts empty again.
 
-## Darni 2026.1221.2855 — 2026-12-21
+## Darni 2026.1222.2926 — 2026-12-22
 
-This build has no new feature and nothing you should see change. It is reliability work behind
-the scenes.
+**New**
+- Tabs now sleep sooner when your Mac runs low on memory. Darni puts the tabs you haven't looked
+  at for a while to sleep and unloads the ones you looked at longest ago first, but it always
+  keeps the 10 tabs you used last. It stops as soon as memory is back to normal. A tab that plays
+  sound, is in a call, is shared or uses a device is left alone. When your Mac wakes, tabs that
+  became due to sleep while it slept go to sleep at once. The Task Manager says "low memory" next
+  to a tab that slept for this reason. Set Unload tabs to Never to turn this off too.
+- After Darni downloads an update, it now has macOS check the new version before you restart, so
+  Restart and Update opens it without waiting about 3 seconds for that check. The Darni you are
+  running does this, so you will first notice it on the update after this one.
 
 **Changed**
-- Darni's own test runs tell your running Darni apart from a test copy more reliably, also when
-  macOS runs your Darni from a temporary copy after an update. A test run no longer stops early
-  on this by mistake.
+- A tab that uses a USB, Bluetooth, HID or serial device is no longer unloaded after hours
+  unseen. The Task Manager shows it as "Kept awake: device".
+- Darni's test copies run under their own app identity, never ask macOS for notification
+  permission, and tell your running Darni apart from a test copy more reliably. Nothing changes
+  in the Darni you use.
 - Darni's engine is Chromium 160 (160.0.8195.45), as in the last release.
+
+**Known issues**
+- For a site you allowed to send notifications, only the tab of that site you used last stays
+  awake, so its notifications keep coming. The site's other tabs sleep and unload as usual, also
+  when memory runs low, and they show no notifications until you open them again. The Task Manager
+  shows the tab that stays awake as "Kept awake: notifications".
+- Some tabs may still be unloaded although Chrome itself would keep them awake: a call with no
+  camera, microphone or screen share (listening only, or a data connection), a tab that played
+  sound in the last 5 minutes, a page holding a Web Lock or an IndexedDB lock, and pages opened
+  from one another.
 
 ## Darni 2026.1220.2819 — 2026-12-20
 
