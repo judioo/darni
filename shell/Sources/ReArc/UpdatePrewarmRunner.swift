@@ -87,8 +87,7 @@ enum UpdatePrewarmRunner {
         // Suspended: not one instruction of it has run. A process we have not reaped keeps its pid.
         let check = RunningCode.check(pid: pid, requirement: requirement)
         guard check == errSecSuccess else {
-            kill(pid, SIGKILL)
-            _ = reap(pid, until: .distantFuture, stop: nil)
+            killAndReap(pid, wait: wait)
             return .refused(check)
         }
         kill(pid, SIGCONT)
@@ -98,17 +97,25 @@ enum UpdatePrewarmRunner {
             let signal = status & 0x7f
             return signal == 0 ? .exited((status >> 8) & 0xff, seconds: seconds) : .signalled(signal, seconds: seconds)
         case .deadline:
-            kill(pid, SIGKILL)
-            _ = reap(pid, until: .distantFuture, stop: nil)
+            killAndReap(pid, wait: wait)
             return .timedOut
         case .stopped:
-            kill(pid, SIGKILL)
-            _ = reap(pid, until: .distantFuture, stop: nil)
+            killAndReap(pid, wait: wait)
             return .stopped
         case .failed(let error):
-            kill(pid, SIGKILL)
+            killAndReap(pid, wait: wait)
             return .waitFailed(error)
         }
+    }
+
+    /// How long a killed program's reap may take: a SIGKILLed process ends at once, so this
+    /// only bounds a wait that keeps failing (EINTR), never a real one.
+    static let killReapLimit: TimeInterval = 2
+
+    /// SIGKILL, then reap it (bounded), so no zombie is left until Darni quits.
+    private static func killAndReap(_ pid: pid_t, wait: Wait) {
+        kill(pid, SIGKILL)
+        _ = reap(pid, until: Date().addingTimeInterval(killReapLimit), stop: nil, wait: wait)
     }
 
     /// Waits for `pid` to end: its wait status, or `deadline` passed, or `stop` requested,
