@@ -404,7 +404,18 @@ enum ChromiumLaunchArguments {
         isRelease ? releaseClearedEnvironment : []
     }
 
-    /// What every launch hands the engine: `browserArguments`, then the features ReArc turns on,
+    /// Switches every launch carries, release and development, whatever argv said.
+    /// - `--disable-stack-profiler`: Chromium runs its stack sampling profiler in every build
+    ///   without Chrome's branding, as if it were a developer's (Chrome itself samples 0.006 % of
+    ///   its stable users). It stops the main, graphics and network threads ten times a second for
+    ///   the first 30 seconds of each start, then again for 30 seconds in every 25 minutes, and
+    ///   collects reports Darni sends to nobody: about 60 of the 65 wakeups a second of an engine
+    ///   showing one still page. Off here, no process is sampled: the browser decides for all.
+    ///   `scripts/check-stack-profiler.py` checks it on the engine at every pin.
+    static let everyLaunchSwitches = ["--disable-stack-profiler"]
+
+    /// What every launch hands the engine: `browserArguments`, the switches every launch carries
+    /// (`everyLaunchSwitches`), then the features ReArc turns on,
     /// those each profile needs among them (`enabledEngineFeatures`), and the ones ReArc turns off
     /// (`disabledEngineFeatures(isShipped:)`),
     /// in release and development builds alike. Chromium keeps only the last `--enable-features`
@@ -417,7 +428,7 @@ enum ChromiumLaunchArguments {
         isShipped: Bool = ShippedBuild.current
     ) -> [String] {
         browserArguments(arguments, defaultUserDataDir: defaultUserDataDir, keychain: keychain, isRelease: isRelease, isShipped: isShipped)
-            + [enabledEngineFeatures, disabledEngineFeatures(isShipped: isShipped)]
+            + everyLaunchSwitches + [enabledEngineFeatures, disabledEngineFeatures(isShipped: isShipped)]
     }
 
     /// The Info.plist key Chromium reads for the folder, inside Application Support, that is

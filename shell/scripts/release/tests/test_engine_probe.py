@@ -186,6 +186,15 @@ class CommandTests(LauncherCase):
         with self.assertRaises(engine_probe.Refused):
             engine_probe.command(copy, scratch / "profile", drop_disabled=["NotInTheList"])
 
+    def test_every_launch_carries_the_shells_switches_and_only_a_control_leaves_one_out(self):
+        scratch, copy = self.copy()
+        off = "--disable-stack-profiler"
+        self.assertIn(off, engine_probe.command(copy, scratch / "profile"))
+        self.assertIn(off, engine_probe.command(copy, scratch / "profile", engine_lists_reason="harness"))
+        self.assertNotIn(off, engine_probe.command(copy, scratch / "profile", drop_switches=[off]))
+        with self.assertRaises(engine_probe.Refused):
+            engine_probe.command(copy, scratch / "profile", drop_switches=["--not-the-shells"])
+
     def test_the_harness_brings_its_own_lists_but_keeps_the_keychain_and_profile(self):
         scratch, copy = self.copy()
         line = engine_probe.command(copy, scratch / "profile", ["--disable-features=X", "--enable-features=E", "--disable-features=Y"],
@@ -343,7 +352,8 @@ class RouteGuardTests(unittest.TestCase):
         self.assertEqual(stop.exception.code, 3)
 
     def test_the_probes_use_the_launchers_guard(self):
-        for name in ("check-closed-tab-process.py", "check-no-apps-folder.py", "check-component-update-egress.py"):
+        for name in ("check-closed-tab-process.py", "check-no-apps-folder.py", "check-component-update-egress.py",
+                     "check-stack-profiler.py"):
             text = (Path(PROBE).parent / name).read_text()
             self.assertIn("engine_probe.route_guard(NAME", text, name)
             self.assertNotIn('"route", "-n", "get"', text, f"{name} asks route itself")
@@ -434,6 +444,7 @@ ON_THE_LAUNCHER = {
     "shell/scripts/release/check-no-ai-components.py",
     "shell/scripts/check-closed-tab-process.py",
     "shell/scripts/check-no-apps-folder.py",
+    "shell/scripts/check-stack-profiler.py",
     "shell/scripts/check-aim-eligibility-egress.sh",
     "shell/scripts/check-autofill-server-egress.py",
     "shell/scripts/check-component-update-egress.py",

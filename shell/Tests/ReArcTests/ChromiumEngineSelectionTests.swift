@@ -290,12 +290,33 @@ final class ReleaseLaunchSecurityTests: XCTestCase {
                 XCTAssertEqual(Array(arguments.suffix(2)), [feature, disabled], mode)
                 XCTAssertEqual(arguments.last { $0.hasPrefix("--disable-features=") }, disabled, "Chromium keeps the last one; \(mode)")
                 XCTAssertEqual(Array(arguments.dropLast(2)), ChromiumLaunchArguments.browserArguments(
-                    argv, defaultUserDataDir: { "/data" }, keychain: .system, isRelease: isRelease, isShipped: isShipped))
+                    argv, defaultUserDataDir: { "/data" }, keychain: .system, isRelease: isRelease, isShipped: isShipped)
+                    + ChromiumLaunchArguments.everyLaunchSwitches, mode)
             }
         }
         XCTAssertEqual(Array(ChromiumLaunchArguments.engineArguments(["ReArc"], defaultUserDataDir: { "/d" }, keychain: .devMock,
                                                                      isRelease: false, isShipped: false).suffix(2)),
                        [feature, ChromiumLaunchArguments.disabledEngineFeatures(isShipped: false)])
+    }
+
+    /// Chromium runs its stack sampling profiler in every build without Chrome's branding: it stops
+    /// the browser, graphics and network threads ten times a second for the first 30 seconds of
+    /// each start (and again in bursts), for reports nobody sends. Every launch turns it off:
+    /// shipped, verification and development, the bench and the self-test, whatever argv carried.
+    func testNoLaunchRunsTheStackSamplingProfiler() {
+        let off = "--disable-stack-profiler"
+        // The whole list: a new engine switch in every launch is security's to rule on.
+        XCTAssertEqual(ChromiumLaunchArguments.everyLaunchSwitches, [off])
+        for argv in [["ReArc"], ["ReArc", "--start-stack-profiler"], ["ReArc", off]] {
+            for (isRelease, isShipped) in [(false, false), (true, false), (true, true)] {
+                let launch = ChromiumLaunchArguments.engineArguments(argv, defaultUserDataDir: { "/data" },
+                                                                     keychain: .system, isRelease: isRelease, isShipped: isShipped)
+                for arguments in [launch, ChromiumLaunchArguments.benchArguments(launch), ChromiumLaunchArguments.selfTestArguments(launch)] {
+                    XCTAssertTrue(arguments.contains(off), "argv \(argv), release \(isRelease), shipped \(isShipped): \(arguments)")
+                }
+                if isRelease { XCTAssertFalse(launch.contains("--start-stack-profiler"), "\(launch)") }
+            }
+        }
     }
 
     /// Chromium 156's testing config kept tracked preferences from being healed through the old,
@@ -687,7 +708,7 @@ final class ReleaseLaunchSecurityTests: XCTestCase {
         let shippedLine = ChromiumLaunchArguments.launchLogLine(engineArguments: shipped)
         XCTAssertEqual(shippedLine, "engine launch: data folder the engine's default (not named); "
             + ChromiumLaunchArguments.enabledEngineFeatures + "; " + ChromiumLaunchArguments.disabledEngineFeatures(isShipped: true)
-            + "; other switches: none")
+            + "; other switches: --disable-stack-profiler")
         XCTAssertFalse(shippedLine.contains(name))
 
         // The bundle release.sh is verifying, on a throwaway folder: the disable is there and the log says so.
@@ -700,7 +721,7 @@ final class ReleaseLaunchSecurityTests: XCTestCase {
         XCTAssertTrue(verifyingLine.contains(name), verifyingLine)
         // A value never reaches the line: only the switch's name.
         XCTAssertFalse(verifyingLine.contains("/tmp/rearc-upgrade.1"), verifyingLine)
-        XCTAssertTrue(verifyingLine.hasSuffix("other switches: --user-data-dir"), verifyingLine)
+        XCTAssertTrue(verifyingLine.hasSuffix("other switches: --user-data-dir --disable-stack-profiler"), verifyingLine)
     }
 
     /// The engine's default data folder is Darni's own (the bundle's CrProductDirName), and the

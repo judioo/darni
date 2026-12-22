@@ -22,6 +22,8 @@ engine/tests starts it, or a copy of it, except through this file, which gives e
      off the engine never makes its macOS notification bridge, whose dispatchers start the
      notification service at browser start to ask for permission
      (NotificationDispatcherMojo's constructor);
+     and on every launch, the harness's too, the switches every Darni launch carries beside them
+     (launch_features.shell_switches);
   4a. no launch while this Mac has a route to the IPv6 probe's address (IPV6_PROBE_ADDRESS):
      resolver rules do not cover that probe, so with a route it leaves the Mac. On by default in
      every launch (security, option (a), 2026-12-05); a caller that must reach the network on
@@ -252,9 +254,19 @@ def owned(switch):
     return any(switch == name or switch.startswith(name + "=") for name in OWNED_SWITCHES)
 
 
+def every_launch_switches(source=None, drop=()):
+    """The switches every Darni launch carries. drop: names a control run leaves out."""
+    switches = launch_features.shell_switches(source if source is not None else launch_features.load())
+    missing = [name for name in drop if name not in switches]
+    if missing:
+        raise Refused(f"no switch of the shell's, so a control cannot leave it out: {', '.join(missing)}")
+    return [switch for switch in switches if switch not in drop]
+
+
 def command(app, profile, extra=(), source=None, drop_disabled=(), add_disabled=(), engine_lists_reason=None,
-            allows_network_reason=None):
-    """The command line of one launch of a QA copy on a scratch profile.
+            allows_network_reason=None, drop_switches=()):
+    """The command line of one launch of a QA copy on a scratch profile. drop_switches: a control
+    run's, left out of the switches every Darni launch carries.
 
     engine_lists_reason: only for the C ABI harness, which passes its own feature lists (the
     bridge as built). The launch then carries no shipped lists, and the caller's own
@@ -274,6 +286,7 @@ def command(app, profile, extra=(), source=None, drop_disabled=(), add_disabled=
     for switch in extra:
         if owned(switch) and not (engine_lists_reason and switch.split("=", 1)[0] in ("--enable-features", "--disable-features")):
             raise Refused(f"{switch.split('=', 1)[0]} is the launcher's to pass")
+    shells = every_launch_switches(source, drop_switches)
     if engine_lists_reason:
         _, shipped_off = launch_features.shipped_feature_lists(source if source is not None else launch_features.load())
         turned_on = [name for switch in extra if switch.startswith("--enable-features=")
@@ -288,10 +301,10 @@ def command(app, profile, extra=(), source=None, drop_disabled=(), add_disabled=
                    for name in switch.split("=", 1)[1].split(",") if name]
         extra = [switch for switch in extra if not switch.startswith("--disable-features=")]
         off = own_off + [name for name in NO_NOTIFICATION_FEATURES if name not in own_off]
-        return [str(program), f"--user-data-dir={Path(profile).resolve()}", *KEYCHAIN_SWITCHES, *extra,
+        return [str(program), f"--user-data-dir={Path(profile).resolve()}", *KEYCHAIN_SWITCHES, *shells, *extra,
                 "--disable-features=" + ",".join(off)]
     features = feature_switches(source, drop_disabled, add_disabled)
-    return [str(program), f"--user-data-dir={Path(profile).resolve()}", *KEYCHAIN_SWITCHES, *features, *extra]
+    return [str(program), f"--user-data-dir={Path(profile).resolve()}", *KEYCHAIN_SWITCHES, *shells, *features, *extra]
 
 
 def environment(folder, base=None, scratch_home=True):
