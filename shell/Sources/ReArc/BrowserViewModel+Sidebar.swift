@@ -911,6 +911,7 @@ extension BrowserViewModel {
             self?.runLittleArcAutoArchive()
             self?.runAutoUnload()
             self?.runAutoFreeze()
+            self?.continueMemoryPressureIfStillLow()
         }
         RunLoop.main.add(timer, forMode: .common)
         autoArchiveTimer?.invalidate()
