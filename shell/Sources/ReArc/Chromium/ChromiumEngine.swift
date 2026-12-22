@@ -199,6 +199,9 @@ final class ChromiumEngine: WebEngine, NavigationCommitReporting, FirstPaintRepo
     @ObservationIgnored private var tabWaiters: [CheckedContinuation<Bool, Never>] = []
     @ObservationIgnored private var desiredPlan: [ChromiumBoostPlan.Entry] = []
     @ObservationIgnored private var appliedPlan: [ChromiumBoostPlan.Entry] = []
+    /// The desired plan this tab is done trying (`ChromiumBoostPlan.Settled`): taken whole,
+    /// taken in part after a refusal, or refused on every try.
+    @ObservationIgnored private var settledPlan = ChromiumBoostPlan.Settled()
     @ObservationIgnored private var installInFlight = false
     /// Full replacements left after a failed install; reset by a success.
     @ObservationIgnored private var installRetriesLeft = ChromiumEngine.installRetryLimit
@@ -308,6 +311,7 @@ final class ChromiumEngine: WebEngine, NavigationCommitReporting, FirstPaintRepo
         tabID = id
         engineProfileID = runtime.engineProfileID(for: profileKey) ?? 0
         appliedPlan = []
+        settledPlan.forget()
         linkPeekApplied = false
         submitPlanIfNeeded()
         reconcileLinkPeek()
@@ -437,6 +441,7 @@ final class ChromiumEngine: WebEngine, NavigationCommitReporting, FirstPaintRepo
             installRetryPending = false
             linkPeekInFlight = false
             appliedPlan = []
+            settledPlan.forget()
             linkPeekApplied = false
             pickerDocument = nil
             contextMenuRequestID = nil
@@ -1068,6 +1073,10 @@ final class ChromiumEngine: WebEngine, NavigationCommitReporting, FirstPaintRepo
         submitPlanIfNeeded()
     }
 
+    func boostSiteNamesArrived() {
+        settledPlan.forget()
+    }
+
     func refreshBoostsOnPage() {
         guard tabID != 0, !installInFlight else { return }
         let status = ReArcTabRefreshStyles(tabID)
@@ -1078,24 +1087,37 @@ final class ChromiumEngine: WebEngine, NavigationCommitReporting, FirstPaintRepo
 
     private func submitPlanIfNeeded(force: Bool = false) {
         guard tabID != 0, !installInFlight else { return }
-        guard force || desiredPlan != appliedPlan else {
+        guard force || (desiredPlan != appliedPlan && settledPlan.needsSubmit(desiredPlan)) else {
             finishInstallCycle()
             return
         }
-        let plan = desiredPlan
+        let desired = desiredPlan
         let tab = tabID
         installInFlight = true
-        let status = ChromiumBoostPlan.withCScripts(plan) { scripts, count in
-            runtime.callAsync({ [weak self] status, _ in
-                self?.planInstalled(plan, tab: tab, status: status)
-            }) { ReArcTabSetScripts(tab, scripts, count, $1, $0) }
+        // A plan the engine refuses outright is tried smaller (`ChromiumBoostPlan.tries`), at
+        // most three sends; the refusal is logged with its status and try, no address and no
+        // boost content (security, c4401b62d).
+        let tries = ChromiumBoostPlan.tries(for: desired, keep: [AutomaticPeekScript.worldID],
+                                            confirmed: { ChromiumBoostPlan.confirmedByEngine($0) })
+        var lastStatus = ReArcStatus.rearcOK
+        let outcome = ChromiumBoostPlan.send(tries) { plan in
+            let status = ChromiumBoostPlan.withCScripts(plan) { scripts, count in
+                runtime.callAsync({ [weak self] status, _ in
+                    self?.planInstalled(plan, tab: tab, status: status)
+                }) { ReArcTabSetScripts(tab, scripts, count, $1, $0) }
+            }
+            lastStatus = status
+            if status == .rearcOK { return .accepted }
+            let next = status == ReArcStatus(REARC_INVALID_ARGUMENT) || status == ReArcStatus(REARC_TOO_LARGE)
+            ChromiumLog.info("tab \(tab) boost plan rejected: \(status.rearcName) (\(plan.count) of \(desired.count) entries)")
+            return next ? .refused : .failed
         }
-        if status != .rearcOK {
+        settledPlan.settle(desired)
+        if outcome.plan == nil {
             installInFlight = false
-            lastError = "boosts: \(status.rearcName)"
-            ChromiumLog.info("tab \(tab) boost plan rejected: \(status.rearcName)")
-            // Invalid input changes nothing; don't resubmit the same plan.
-            appliedPlan = plan
+            lastError = "boosts: \(lastStatus.rearcName)"
+            ChromiumLog.info("tab \(tab) boost plan refused on \(outcome.sent) tries: none sent again until it changes")
+            // Nothing was set: the engine keeps what it had (`appliedPlan`).
             finishInstallCycle()
         }
     }

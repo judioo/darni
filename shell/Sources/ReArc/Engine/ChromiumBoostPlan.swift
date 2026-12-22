@@ -44,9 +44,35 @@ enum ChromiumBoostPlan {
         case failed
     }
 
-    /// The plans to send for `desired`, in order (seam: today's one try).
+    /// The plans to send for `desired`, in order, when the engine refuses one outright
+    /// (`ReArcTabSetScripts` returns invalid_argument for the whole call and does not say
+    /// which scope; security, c4401b62d):
+    /// 1. the plan;
+    /// 2. the plan with only the scopes with subdomains the engine's site names confirm
+    ///    as one site (`confirmed`), an entry with no scope left dropped;
+    /// 3. the entries in `keep` alone (Automatic Peek's, so a bad boost never costs it).
+    /// A try the same as an earlier one is left out: at most three sends, none twice, so a
+    /// plan the engine always refuses can't loop. Asking the engine one scope at a time
+    /// would find the bad one exactly, but each send replaces the plan on the page; the
+    /// site names give the engine's own answer without a send.
     static func tries(for desired: [Entry], keep: Set<String>, confirmed: (String) -> Bool) -> [[Entry]] {
-        [desired]
+        let confirmedOnly = desired.compactMap { entry -> Entry? in
+            guard !keep.contains(entry.id) else { return entry }
+            var entry = entry
+            entry.scopes = entry.scopes.filter { !$0.includeSubdomains || confirmed($0.host) }
+            return entry.scopes.isEmpty ? nil : entry
+        }
+        let kept = desired.filter { keep.contains($0.id) }
+        var tries: [[Entry]] = []
+        for plan in [desired, confirmedOnly, kept] where !tries.contains(plan) { tries.append(plan) }
+        return tries
+    }
+
+    /// Whether the engine's site names confirm `host` as one site (what the engine itself
+    /// checks for a scope with subdomains); false with no answer.
+    static func confirmedByEngine(_ host: String, names: SiteNames? = .shared) -> Bool {
+        guard let site = names?.site(of: host) else { return false }
+        return site.isOneSite && site.name == host
     }
 
     /// Sends `tries` in order until the engine takes one; the plan taken (nil when
@@ -70,8 +96,8 @@ enum ChromiumBoostPlan {
         private(set) var plan: [Entry]?
         func needsSubmit(_ desired: [Entry]) -> Bool { desired != plan }
         mutating func settle(_ desired: [Entry]) { plan = desired }
-        /// Seam: today nothing is tried again.
-        mutating func forget() {}
+        /// The site names arrived, or the engine lost the tab's plan: try again.
+        mutating func forget() { plan = nil }
     }
 
     static func scriptIDs(in plan: [Entry]) -> Set<String> {
