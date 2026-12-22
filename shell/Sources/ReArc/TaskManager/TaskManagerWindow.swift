@@ -214,8 +214,8 @@ struct TaskManagerView: View {
 }
 
 /// The window's toolbar: the filter, the view, the inspector button and the
-/// search. As segmented controls it is about 1,000 pt wide; in a narrower
-/// window the filter and the view are menus ("All ⌄", "List ⌄"), so the
+/// search. As segmented controls it is about 1,050 pt wide; in a narrower
+/// window the filter and the view are Darni pop-ups ("All ⌃⌄", "List ⌃⌄"), so the
 /// toolbar never makes the window's layout wider than the window (it cut off
 /// the bottom bar's total and End task).
 struct TaskManagerToolbar: View {
@@ -249,18 +249,35 @@ struct TaskManagerToolbar: View {
     }
 
     @ViewBuilder private func pickers(compact: Bool) -> some View {
-        let filter = Picker("Show", selection: $controller.filter) {
-            ForEach(TaskManagerFilter.allCases, id: \.self) { Text($0.title).tag($0) }
+        if compact { compactPickers } else { widePickers }
+    }
+
+    /// The narrow row's filter and view: Darni's own pop-ups (the choice and ⌃⌄ on the flat
+    /// grey, a Darni menu with a check on the one in effect), never a stock pop-up.
+    private var compactPickers: some View {
+        HStack(spacing: TaskManagerMetrics.barPadding) {
+            SettingsPopUp(label: "Show", selection: $controller.filter,
+                          options: TaskManagerFilter.allCases.map { ($0, $0.title) }, minWidth: 0)
+            SettingsPopUp(label: "View", selection: $controller.viewMode,
+                          options: TaskManagerViewMode.allCases.map { ($0, $0.title) }, minWidth: 0)
         }
-        let view = Picker("View", selection: $controller.viewMode) {
-            ForEach(TaskManagerViewMode.allCases, id: \.self) { Text($0.title).tag($0) }
-        }
-        if compact {
-            filter.pickerStyle(.menu).labelsHidden().fixedSize().accessibilityLabel("Show")
-            view.pickerStyle(.menu).labelsHidden().fixedSize().accessibilityLabel("View")
-        } else {
-            filter.pickerStyle(.segmented).labelsHidden().fixedSize()
-            view.pickerStyle(.segmented).labelsHidden().fixedSize().accessibilityLabel("View")
+    }
+
+    private var widePickers: some View {
+        HStack(spacing: TaskManagerMetrics.barPadding) {
+            Picker("Show", selection: $controller.filter) {
+                ForEach(TaskManagerFilter.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+            Picker("View", selection: $controller.viewMode) {
+                ForEach(TaskManagerViewMode.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+            .accessibilityLabel("View")
         }
     }
 }
