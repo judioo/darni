@@ -258,6 +258,38 @@ class Reads(unittest.TestCase):
         self.assertIsNone(program.read_again(lambda: "/a", lambda value: value == "/b", sleep=sleeps.append))
         self.assertEqual(sleeps, [0.05, 0.05, 0.05], "3 times and no more")
 
+    def test_the_loop_takes_its_own_count_and_pause(self):
+        # Consistency 436f85ef6: the prompt watch's second looks (2, 0.25 s apart) go through the same loop.
+        reads, sleeps = [1, 2, 3], []
+        self.assertIsNone(program.read_again(lambda: reads.pop(0), lambda value: value == 9, sleep=sleeps.append,
+                                             times=2, pause=0.25))
+        self.assertEqual(sleeps, [0.25, 0.25], "2 times and no more, 0.25 s before each")
+        self.assertEqual(reads, [3])
+        sleeps.clear()
+        self.assertEqual(program.read_again(lambda: 9, lambda value: value == 9, sleep=sleeps.append, times=2, pause=0.25), 9)
+        self.assertEqual(sleeps, [0.25])
+
+
+class Gone(unittest.TestCase):
+    """running_program.gone: ESRCH from os.kill(pid, 0) only (security fc8968773). Signal 0 sends
+    nothing; EPERM, another user's process, is there."""
+
+    def test_a_reaped_child_is_gone_and_a_running_one_is_not(self):
+        running = subprocess.Popen(["/bin/sleep", "30"])
+        try:
+            self.assertFalse(program.gone(running.pid))
+        finally:
+            running.kill()
+            running.wait()
+        self.assertTrue(program.gone(running.pid))
+
+    def test_a_process_of_another_user_is_not_gone(self):
+        self.assertFalse(program.gone(1), "launchd answers EPERM: it is there")
+
+    def test_a_number_that_is_no_pid_is_not_gone(self):
+        self.assertFalse(program.gone(-1), "kill(-1, 0) names every process, not one that ended")
+        self.assertFalse(program.gone("38843"), "only a number is asked")
+
     def test_what_is_not_a_process_or_a_signed_file(self):
         self.assertIsNone(program.program_path(0x3FFFFFF0))
         self.assertIsNone(program.running_cdhash(0x3FFFFFF0))

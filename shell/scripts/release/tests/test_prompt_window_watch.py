@@ -548,21 +548,16 @@ class AProcessThatEnded(Lists):
         self.passes(self.compare("--keep", "--twice", str(twice)))
 
 
-class ProcessGone(unittest.TestCase):
-    """The ESRCH test on real processes of this test: a reaped child is gone, a running one is not."""
+class TheSecondLooks(unittest.TestCase):
+    """Consistency 436f85ef6: one read-again loop (running_program.read_again) and one ESRCH test
+    (running_program.gone) for every release watch."""
 
-    def test_a_reaped_child_is_gone_and_a_running_one_is_not(self):
-        running = subprocess.Popen(["/bin/sleep", "30"])
-        try:
-            self.assertFalse(watch.process_gone(running.pid))
-        finally:
-            running.kill()
-            running.wait()
-        self.assertTrue(watch.process_gone(running.pid))
-
-    def test_a_process_of_another_user_is_not_gone(self):
-        # launchd (pid 1) answers EPERM, not ESRCH: it is there.
-        self.assertFalse(watch.process_gone(1))
+    def test_the_watch_uses_the_shared_loop_and_the_shared_esrch_test(self):
+        code = fakes.WATCH.read_text()
+        self.assertIn("running_program.read_again(", code[code.index("def look_again("):])
+        self.assertIn("running_program.gone(", code)
+        self.assertNotIn("os.kill(", code)
+        self.assertFalse(hasattr(watch, "process_gone"))
 
 
 class WhatIsKept(Lists):
