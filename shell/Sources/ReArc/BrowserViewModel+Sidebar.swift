@@ -185,7 +185,7 @@ extension BrowserViewModel {
     private func recordFavicon(from engine: any WebEngine, tabID: Tab.ID) {
         if (engine as? TabDiscarding)?.isDiscarded == true { return faviconStore.tabPageStopped(tabID) }
         faviconStore.recordTabIcon(engine.faviconData, tab: tabID, pageURL: engine.currentURL,
-                                   tabURL: store.tab(withID: tabID)?.url, controlled: debuggerSessions.isDebugged(tabID))
+                                   controlled: debuggerSessions.isDebugged(tabID))
     }
 
     // MARK: - Close wording
