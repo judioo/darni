@@ -226,13 +226,42 @@ struct TaskManagerView: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .help(TaskManagerHelp.estimate)
-            Spacer()
+            Spacer(minLength: 8)
+            // Here, not in the toolbar: the toolbar's pickers and search are already wider than
+            // the window's minimum width, and the bottom bar is the same in every view.
+            if let total = controller.memoryTotal {
+                TaskManagerTotalPill(total: total)
+            }
             Button("End task", action: endTask)
                 .disabled(!controller.canEndSelection)
                 .help("Ends the selected tabs' processes, leaving alone a frame's process another tab also uses. "
                       + "They stop until you reload them.")
         }
         .padding(TaskManagerMetrics.barPadding)
+    }
+}
+
+/// The window's total (`TaskManagerMemoryTotal`), beside End task in every
+/// view: "Total 6.2 GB", or with a filter or a search, "1.9 GB of 6.2 GB".
+/// The space's accent on a wash of it, as the summary strip's icons.
+struct TaskManagerTotalPill: View {
+    let total: TaskManagerMemoryTotal
+    @Environment(\.taskManagerInk) private var ink
+
+    var body: some View {
+        Text(total.text)
+            .font(.callout.weight(.semibold).monospacedDigit())
+            .foregroundStyle(ink.accent)
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.horizontal, 10)
+            .padding(.vertical, 3)
+            .background(ink.accent.opacity(ink.isDark ? 0.18 : 0.12), in: Capsule())
+            .help(total.help)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(total.accessibilityLabel)
+            .accessibilityHint(total.help)
+            .accessibilityAddTraits(.updatesFrequently)
     }
 }
 

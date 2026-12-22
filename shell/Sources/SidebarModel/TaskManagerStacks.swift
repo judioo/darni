@@ -852,6 +852,27 @@ extension TaskManagerRows {
         (member.task.kind == own ? 0 : 1, rank(member.processKind), member.pid)
     }
 
+    // MARK: The heat grid's and the memory map's stacks
+
+    /// The stacks the filter and the search leave, for the heat grid and the
+    /// memory map: the folded "Not loaded" tabs have nothing to draw there,
+    /// and Subframes shows the tabs that have frames, whole.
+    public static func visibleStacks(_ stacks: [TaskManagerStack], filter: TaskManagerFilter, search: String) -> [TaskManagerStack] {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        func found(_ text: String) -> Bool {
+            query.isEmpty || text.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+        }
+        return stacks.filter { stack in
+            switch (filter, stack.kind) {
+            case (_, .notLoaded): return false
+            case (.all, _), (.tabs, .tab), (.extensions, .browserExtension), (.browser, .browser): break
+            case (.subframes, .tab) where stack.members.contains(where: { $0.task.kind == .subframe }): break
+            default: return false
+            }
+            return found(stack.title) || stack.members.contains { found($0.task.title) }
+        }
+    }
+
     // MARK: Rows
 
     /// The rows on screen. `.all`, `.tabs` and `.extensions` show stacks:

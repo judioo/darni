@@ -35,24 +35,14 @@ struct TaskManagerMemoryMapView: View {
 
     var body: some View {
         let entries = Self.entries(controller.visibleStacks, history: controller.history)
-        let total = entries.filter { $0.freed == nil }.reduce(0) { $0 + $1.value }
         VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Memory map").font(.title3.weight(.semibold))
-                    Text("Area is memory footprint; each tab is divided by process (its page, frames of other sites). "
-                         + "Dashed: memory an unload gave back, as measured.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Text("Total \(TaskManagerFormat.memory(UInt64(total)))")
-                    .font(.callout.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(ink.accent)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(ink.accent.opacity(0.12), in: Capsule())
-                    .help("The footprint of every process shown. Shared processes count once.")
+            // The total is the window's, in its bottom bar (`TaskManagerTotalPill`), the same in every view.
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Memory map").font(.title3.weight(.semibold))
+                Text("Area is memory footprint; each tab is divided by process (its page, frames of other sites). "
+                     + "Dashed: memory an unload gave back, as measured.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
             GeometryReader { proxy in
                 let tiles = TaskManagerTreemap.layout(entries.map { .init(id: $0.id, value: $0.value) },
