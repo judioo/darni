@@ -499,20 +499,15 @@ final class TaskManagerController {
 
     /// The stacks the filter and the search leave, for the heat grid and the memory map.
     var visibleStacks: [TaskManagerStack] {
-        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        func found(_ text: String) -> Bool {
-            query.isEmpty || text.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) != nil
-        }
-        return stacks.filter { stack in
-            // The folded "Not loaded" tabs have nothing to draw in a grid or a map.
-            switch (filter, stack.kind) {
-            case (_, .notLoaded): return false
-            case (.all, _), (.tabs, .tab), (.extensions, .browserExtension), (.browser, .browser): break
-            case (.subframes, .tab) where stack.members.contains(where: { $0.task.kind == .subframe }): break
-            default: return false
-            }
-            return found(stack.title) || stack.members.contains { found($0.task.title) }
-        }
+        TaskManagerRows.visibleStacks(stacks, filter: filter, search: search)
+    }
+
+    /// The bottom bar's total, the same in every view: all of Darni, and what
+    /// the filter and the search show of it (`TaskManagerMemoryTotal`). nil
+    /// until the first reading, so the window never says "Total 0 B".
+    var memoryTotal: TaskManagerMemoryTotal? {
+        guard hasReading else { return nil }
+        return .make(groups: groups, stacks: stacks, filter: filter, search: search, view: viewMode)
     }
 
     /// "Spotted" under the heat grid: up to three hints over the stacks shown.

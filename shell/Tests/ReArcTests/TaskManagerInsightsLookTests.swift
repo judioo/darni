@@ -370,6 +370,77 @@ final class TaskManagerInsightsLookTests: XCTestCase {
         }
     }
 
+    // MARK: The total (owner, 2026-12-22)
+
+    /// The window's one total agrees with the List's unfiltered rows and with
+    /// what the memory map's own pill said (its tiles without the ghosts), and
+    /// narrowed, with what each view shows.
+    func testTheTotalAgreesWithTheRowsAndTheMap() throws {
+        let (controller, _) = makeController()
+        controller.filter = .all
+        controller.search = ""
+        let total = try XCTUnwrap(controller.memoryTotal)
+        XCTAssertNil(total.shown)
+        // Each stack's figure is rounded to the byte: the rows may be off by one per stack.
+        let slack = UInt64(controller.stacks.count)
+        func near(_ a: UInt64, _ b: UInt64) -> Bool { (a > b ? a - b : b - a) <= slack }
+        controller.viewMode = .list
+        let rows = TaskManagerRows.rows(controller.stacks).filter { $0.level == 0 }.compactMap(\.memoryFootprint).reduce(0, +)
+        XCTAssertTrue(near(rows, total.all), "rows \(rows), total \(total.all)")
+        for mode in TaskManagerViewMode.allCases {
+            controller.viewMode = mode
+            XCTAssertEqual(controller.memoryTotal, total, "the same total in the \(mode)")
+        }
+        func mapSum() -> UInt64 {
+            let entries = TaskManagerMemoryMapView.entries(controller.visibleStacks, history: controller.history)
+            return UInt64(entries.filter { $0.freed == nil }.reduce(0) { $0 + $1.value })
+        }
+        controller.viewMode = .memoryMap
+        XCTAssertTrue(TaskManagerMemoryMapView.entries(controller.visibleStacks, history: controller.history).contains { $0.freed != nil },
+                      "the unloaded docs tab is a ghost tile, and is not counted")
+        XCTAssertTrue(near(mapSum(), total.all), "map \(mapSum()), total \(total.all)")
+        for filter in TaskManagerFilter.allCases where filter != .all {
+            controller.filter = filter
+            controller.viewMode = .memoryMap
+            let shown = try XCTUnwrap(controller.memoryTotal?.shown)
+            XCTAssertTrue(near(mapSum(), shown), "\(filter): map \(mapSum()), shown \(shown)")
+            controller.viewMode = .list
+            let listed = TaskManagerRows.rows(controller.stacks, filter: filter)
+            let pids = filter == .subframes || filter == .browser
+                ? Dictionary(listed.map { ($0.pids[0], $0.memoryFootprint ?? 0) }, uniquingKeysWith: { a, _ in a }).values.reduce(0, +)
+                : listed.filter { $0.level == 0 }.compactMap(\.memoryFootprint).reduce(0, +)
+            XCTAssertTrue(near(pids, try XCTUnwrap(controller.memoryTotal?.shown)), "\(filter): the List's rows")
+            XCTAssertEqual(controller.memoryTotal?.all, total.all)
+        }
+    }
+
+    /// The total in the bottom bar, in each view, at the window's default and
+    /// minimum sizes, light and dark; and narrowed by a filter and by a search.
+    func testTheTotalSnapshots() throws {
+        let directory = try outputDirectory()
+        let (controller, _) = makeController()
+        let sizes: [(name: String, size: NSSize)] = [("default", TaskManagerMetrics.windowSize), ("minimum", TaskManagerMetrics.minimumSize)]
+        var cases: [(name: String, mode: TaskManagerViewMode, filter: TaskManagerFilter, search: String, size: NSSize)] = []
+        for mode in TaskManagerViewMode.allCases {
+            for size in sizes { cases.append(("total-\(mode.rawValue)-\(size.name)", mode, .all, "", size.size)) }
+        }
+        cases.append(("total-list-tabs", .list, .tabs, "", TaskManagerMetrics.windowSize))
+        cases.append(("total-map-search", .memoryMap, .all, "example", TaskManagerMetrics.windowSize))
+        cases.append(("total-list-subframes-minimum", .list, .subframes, "", TaskManagerMetrics.minimumSize))
+        for item in cases {
+            for dark in [false, true] {
+                controller.viewMode = item.mode
+                controller.filter = item.filter
+                controller.search = item.search
+                controller.expanded = []
+                controller.focus(nil)
+                controller.selection = []
+                let rep = try render(TaskManagerView(controller: controller, endTask: {}), size: item.size, dark: dark)
+                try write(rep, to: directory.appendingPathComponent("\(item.name)\(dark ? "-dark" : "").png"))
+            }
+        }
+    }
+
     // MARK: The 60 s reading's cost
 
     /// What the shell spends on one background reading: the fold of a

@@ -8,6 +8,8 @@ enum TaskManagerMetrics {
     static let minimumSize = NSSize(width: 520, height: 280)
     static let barPadding: CGFloat = 12
     static let searchWidth: CGFloat = 200
+    /// The search beside the filter and view menus, in a window too narrow for their segments.
+    static let compactSearchWidth: CGFloat = 160
     static let rowHeight: CGFloat = 24
     static let iconSize: CGFloat = 16
     static let cellInset: CGFloat = 6
@@ -168,37 +170,7 @@ struct TaskManagerView: View {
         .frame(minWidth: TaskManagerMetrics.minimumSize.width, minHeight: TaskManagerMetrics.minimumSize.height)
     }
 
-    private var toolbar: some View {
-        HStack(spacing: TaskManagerMetrics.barPadding) {
-            Picker("Show", selection: $controller.filter) {
-                ForEach(TaskManagerFilter.allCases, id: \.self) { Text($0.title).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .fixedSize()
-            Picker("View", selection: $controller.viewMode) {
-                ForEach(TaskManagerViewMode.allCases, id: \.self) { Text($0.title).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .fixedSize()
-            .accessibilityLabel("View")
-            Spacer(minLength: 0)
-            Button {
-                controller.isInspectorCollapsed.toggle()
-            } label: {
-                Image(systemName: "sidebar.trailing")
-            }
-            .buttonStyle(.borderless)
-            .keyboardShortcut("i", modifiers: [.option, .command])
-            .disabled(controller.focusedStack == nil)
-            .help(controller.isInspectorCollapsed ? "Show the inspector (⌥⌘I)" : "Hide the inspector (⌥⌘I)")
-            .accessibilityLabel(controller.isInspectorCollapsed ? "Show the inspector" : "Hide the inspector")
-            TaskManagerSearchField(text: $controller.search)
-                .frame(width: TaskManagerMetrics.searchWidth)
-        }
-        .padding(TaskManagerMetrics.barPadding)
-    }
+    private var toolbar: some View { TaskManagerToolbar(controller: controller) }
 
     @ViewBuilder private var content: some View {
         switch controller.viewMode {
@@ -226,13 +198,111 @@ struct TaskManagerView: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .help(TaskManagerHelp.estimate)
-            Spacer()
+            Spacer(minLength: 8)
+            // Here, not in the toolbar: the toolbar has no room left at the window's minimum
+            // width, and the bottom bar is the same in every view.
+            if let total = controller.memoryTotal {
+                TaskManagerTotalPill(total: total)
+            }
             Button("End task", action: endTask)
                 .disabled(!controller.canEndSelection)
                 .help("Ends the selected tabs' processes, leaving alone a frame's process another tab also uses. "
                       + "They stop until you reload them.")
         }
         .padding(TaskManagerMetrics.barPadding)
+    }
+}
+
+/// The window's toolbar: the filter, the view, the inspector button and the
+/// search. As segmented controls it is about 1,050 pt wide; in a narrower
+/// window the filter and the view are Darni pop-ups ("All ⌃⌄", "List ⌃⌄"), so the
+/// toolbar never makes the window's layout wider than the window (it cut off
+/// the bottom bar's total and End task).
+struct TaskManagerToolbar: View {
+    @Bindable var controller: TaskManagerController
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            row(compact: false)
+            row(compact: true)
+        }
+        .padding(TaskManagerMetrics.barPadding)
+    }
+
+    private func row(compact: Bool) -> some View {
+        HStack(spacing: TaskManagerMetrics.barPadding) {
+            pickers(compact: compact)
+            Spacer(minLength: 0)
+            Button {
+                controller.isInspectorCollapsed.toggle()
+            } label: {
+                Image(systemName: "sidebar.trailing")
+            }
+            .buttonStyle(.borderless)
+            .keyboardShortcut("i", modifiers: [.option, .command])
+            .disabled(controller.focusedStack == nil)
+            .help(controller.isInspectorCollapsed ? "Show the inspector (⌥⌘I)" : "Hide the inspector (⌥⌘I)")
+            .accessibilityLabel(controller.isInspectorCollapsed ? "Show the inspector" : "Hide the inspector")
+            TaskManagerSearchField(text: $controller.search)
+                .frame(width: compact ? TaskManagerMetrics.compactSearchWidth : TaskManagerMetrics.searchWidth)
+        }
+    }
+
+    @ViewBuilder private func pickers(compact: Bool) -> some View {
+        if compact { compactPickers } else { widePickers }
+    }
+
+    /// The narrow row's filter and view: Darni's own pop-ups (the choice and ⌃⌄ on the flat
+    /// grey, a Darni menu with a check on the one in effect), never a stock pop-up.
+    private var compactPickers: some View {
+        HStack(spacing: TaskManagerMetrics.barPadding) {
+            SettingsPopUp(label: "Show", selection: $controller.filter,
+                          options: TaskManagerFilter.allCases.map { ($0, $0.title) }, minWidth: 0)
+            SettingsPopUp(label: "View", selection: $controller.viewMode,
+                          options: TaskManagerViewMode.allCases.map { ($0, $0.title) }, minWidth: 0)
+        }
+    }
+
+    private var widePickers: some View {
+        HStack(spacing: TaskManagerMetrics.barPadding) {
+            Picker("Show", selection: $controller.filter) {
+                ForEach(TaskManagerFilter.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+            Picker("View", selection: $controller.viewMode) {
+                ForEach(TaskManagerViewMode.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+            .accessibilityLabel("View")
+        }
+    }
+}
+
+/// The window's total (`TaskManagerMemoryTotal`), beside End task in every
+/// view: "Total 6.2 GB", or with a filter or a search, "1.9 GB of 6.2 GB".
+/// The space's accent on a wash of it, as the summary strip's icons.
+struct TaskManagerTotalPill: View {
+    let total: TaskManagerMemoryTotal
+    @Environment(\.taskManagerInk) private var ink
+
+    var body: some View {
+        Text(total.text)
+            .font(.callout.weight(.semibold).monospacedDigit())
+            .foregroundStyle(ink.accent)
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.horizontal, 10)
+            .padding(.vertical, 3)
+            .background(ink.accent.opacity(ink.isDark ? 0.18 : 0.12), in: Capsule())
+            .help(total.help)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(total.accessibilityLabel)
+            .accessibilityHint(total.help)
+            .accessibilityAddTraits(.updatesFrequently)
     }
 }
 
