@@ -2,11 +2,18 @@
 # Builds a release Darni.app end to end from an already-built release engine
 # (scripts/build-engine-release.sh): release shell build, bundle, version stamp, nested
 # hardened-runtime signing (scripts/sign-release.sh), dSYMs, then verification: a
-# LaunchServices launch to ready (scripts/check-launch.sh) and the self-test against the real
-# Keychain. Optionally a signed DMG (scripts/make-dmg.sh). Notarization is opt-in (--notarize).
-# The gates run on the bundle signed with ReArcReleaseVerification in its Info.plist, the only
+# LaunchServices launch to ready (scripts/check-launch.sh) and the self-test.
+# Optionally a signed DMG (scripts/make-dmg.sh). Notarization is opt-in (--notarize).
+# The gates run on a bundle signed with ReArcReleaseVerification in its Info.plist, the only
 # release bundle that takes a throwaway data dir, self-test or launch probe; the key is then
 # removed and the bundle signed again, so what ships has none of those (RC-0.1.0-602 T-04, F-03).
+# The launch check, the self-test and the Safe Browsing list check run on a verify copy,
+# <dist>/verify/Darni.app: the same code under the bundle identifier com.rearc.browser.verify,
+# with its own defaults domain and the mock keychain, so they never write the person's
+# com.rearc.browser defaults or read their Safe Storage item (scripts/release/verify-bundle.sh,
+# security/PRE-verify-bundle-identifier.md). The copies in scripts/release/real-id-exceptions.txt
+# keep com.rearc.browser: the bundle that ships and the launch probe of its signature, and the
+# upgrade checks, which open a profile of the previous release under the real key.
 # Docs: engine/docs/RELEASE.md.
 #
 # Usage: scripts/release.sh [--engine-out DIR] [--dist DIR] [--worktree] [--no-verify] [--dmg]
@@ -41,13 +48,24 @@
 #                     address field" N times (1 to 100), each in a new private window, counts
 #                     every time and fails if one did; 8 s a time is added to both watchdogs
 #                     (security RC-2026.1206.2299; docs/releases/next/private-return-focus.md)
-#   --screen-check CMD  run CMD just before the launch check and again just before the self-test,
-#                     the two steps that start Darni; when it fails, stop with status 76 before
-#                     that step starts anything (scripts/release/screen-run-guard.sh: the owner is
-#                     still away)
+#   --screen-check CMD  run CMD just before the launch probe of the signature that ships, just
+#                     before the launch check and just before the self-test, the steps that start
+#                     Darni; when it fails, stop with status 76 before that step starts anything
+#                     (scripts/release/screen-run-guard.sh: the owner is still away)
 #   --qa              keep the verification mode in the bundle, for test launches on a throwaway
 #                     REARC_DATA_DIR (a shipped bundle refuses them); never distributed, so no
-#                     --dmg, --appcast or --notarize
+#                     --dmg, --appcast or --notarize. The bundle is a verify copy: bundle
+#                     identifier com.rearc.browser.verify, no provisioning profile, no iCloud.
+#                     After each run of it: scripts/release/verify-bundle.sh cleanup APP
+#   --real-id-for NAME  with --qa: keep com.rearc.browser, for the step NAME of
+#                     scripts/release/real-id-exceptions.txt (onscreen-check, cloudkit-dev;
+#                     the other names are of copies other scripts make).
+#                     Such a bundle shares the person's defaults domain and reads the real
+#                     Safe Storage item
+#   --no-probe        with --qa --no-verify: do not start the bundle at all (a build made
+#                     while the screen is not ours); run scripts/check-launch.sh on it later.
+#                     Refused for any bundle that ships or could (no --qa, --dmg, --appcast,
+#                     --notarize)
 # Signing settings: see sign-release.sh (REARC_RELEASE_IDENTITY, REARC_TEAM_ID, iCloud, and the
 # keychain access group of "this Mac" passkeys, which no release may lose once it has shipped).
 set -euo pipefail
@@ -77,6 +95,13 @@ PRIVATE_RETURN_LOOP=1
 SCREEN_CHECK=""
 LAUNCH_RETRIED=0
 QA=0
+REAL_ID_FOR=""
+PROBE=1
+# The verify copy the launch check, the self-test and the list check run on ("" when none).
+VERIFY_APP=""
+VERIFY_APP_IS_COPY=0
+# The copy the group of starts now running is made on: the one the watches wait for.
+RUN_APP=""
 PROMPT_WATCH_LOOK=""
 die() { echo "release: $*" >&2; [[ -z $PROMPT_WATCH_LOOK ]] || rm -f "$PROMPT_WATCH_LOOK"; exit 1; }
 # --screen-check: the step named in $1 starts only when the check passes (status 76 otherwise).
@@ -112,7 +137,9 @@ while [[ $# -gt 0 ]]; do
       shift ;;
     --screen-check) SCREEN_CHECK="$2"; shift ;;
     --qa) QA=1 ;;
-    -h|--help) sed -n '2,52p' "$0"; exit 0 ;;
+    --real-id-for) REAL_ID_FOR="${2:?--real-id-for needs a name from scripts/release/real-id-exceptions.txt}"; shift ;;
+    --no-probe) PROBE=0 ;;
+    -h|--help) sed -n '2,70p' "$0"; exit 0 ;;
     *) die "unknown option: $1" ;;
   esac
   shift
@@ -120,9 +147,23 @@ done
 # --private-return-loop: each time more than one adds 8 s to the watchdog; the self-test adds the
 # same to its own limit (SelfTestPrivateReturnLoop.secondsPerRun), which so stays below this one.
 SELFTEST_TIMEOUT=$(( SELFTEST_TIMEOUT + (PRIVATE_RETURN_LOOP - 1) * 8 ))
+# --no-probe makes a bundle that was never started. Never one that ships or may ship: said
+# outright here, whatever the rules for --qa below become (security/MERGE-verify-bundle-id.md).
+[[ $PROBE == 1 || ( $DMG == 0 && $NOTARIZE == 0 && -z $APPCAST ) ]] \
+  || die "--no-probe is refused with --dmg, --appcast or --notarize: a bundle to ship is always started before it is distributed"
+[[ $PROBE == 1 || $QA == 1 ]] \
+  || die "--no-probe is refused for a bundle that could ship: only a --qa bundle (--qa --no-verify), which is never distributed, may go unstarted"
+[[ $PROBE == 1 || $VERIFY == 0 ]] || die "--no-probe is for --qa --no-verify"
 [[ -z $CHANNEL || -n $APPCAST ]] || die "--channel requires --appcast DIR"
 [[ $CRITICAL == 0 && -z $REQUIRED_BELOW || -n $APPCAST ]] || die "--critical and --required-below require --appcast DIR"
 [[ $QA == 0 || ( $DMG == 0 && $NOTARIZE == 0 ) ]] || die "--qa makes a test bundle that is never distributed: no --dmg, --appcast or --notarize"
+[[ -z $REAL_ID_FOR || $QA == 1 ]] || die "--real-id-for is for a --qa bundle; every other bundle already keeps com.rearc.browser"
+# Every start of that bundle in this run is for the step named: the start guard asks
+# (scripts/release/qa-start-guard.sh, rule 3). Only the option says so, never the caller's environment.
+unset DARNI_REAL_ID_FOR
+[[ -z $REAL_ID_FOR ]] || export DARNI_REAL_ID_FOR="$REAL_ID_FOR"
+[[ -z $REAL_ID_FOR ]] || "$SHELL_DIR/scripts/release/verify-bundle.sh" exception "$REAL_ID_FOR" \
+  || die "--real-id-for $REAL_ID_FOR: not on the exceptions list (scripts/release/real-id-exceptions.txt: $("$SHELL_DIR/scripts/release/verify-bundle.sh" exceptions | tr '\n' ' '))"
 # A feed is published only from a fully gated run (security RC-0.1.0-544 N-04).
 OVERRIDES=()
 [[ $ALLOW_OUTDATED_ENGINE == 0 ]] || OVERRIDES+=(allow-outdated-engine)
@@ -343,18 +384,20 @@ owner_watch_begin() {
 owner_watch_end() {
   local status
   set +e
-  owner_watch compare --before "$OWNER_WATCH_DIR/before.json" --gone "$APP" 2>&1 | sed "s/^/[$1] /" | tee -a "$DIST/owner-data-watch.log"
+  owner_watch compare --before "$OWNER_WATCH_DIR/before.json" --gone "${RUN_APP:-$APP}" 2>&1 | sed "s/^/[$1] /" | tee -a "$DIST/owner-data-watch.log"
   status=${PIPESTATUS[0]}
   set -e
   rm -rf "$OWNER_WATCH_DIR"
   return "$status"
 }
 owner_watch_failed() { die "the person's data folder changed during the $1, or the copy did not quit (log $DIST/owner-data-watch.log)"; }
-# This Mac's windows are looked at before the first start of the copy and after each group of
-# starts (security PT-01): the copy has the bundle identifier of the person's own Darni, so a
-# privacy prompt or a Little Snitch alert it raises asks about their app. The checks before this
-# one did not see the window of macOS's Local Network prompt. A new prompt window stops the run
-# and is named; nothing here answers, closes or pictures a window
+# This Mac's windows are looked at before the first start of a copy and after each group of
+# starts (security PT-01). The bundle that ships and the copies of the upgrade checks have the
+# bundle identifier of the person's own Darni, so a privacy prompt or a Little Snitch alert one
+# of them raises asks about their app. A verify copy's prompt asks about com.rearc.browser.verify
+# and decides nothing of theirs, but it is on their screen all the same, and no run answers one.
+# The checks before this one did not see the window of macOS's Local Network prompt. A new prompt
+# window stops the run and is named; nothing here answers, closes or pictures a window
 # (scripts/release/prompt-window-watch.py).
 prompt_watch() { python3 -I "$LIVE_SHELL/scripts/release/prompt-window-watch.py" "$@"; }
 # prompt_watch_begin WHAT: the first look, once, before anything of the copy runs. Every script
@@ -383,11 +426,14 @@ prompt_watch_begin() {
   export DARNI_PROMPT_WATCH="$look"
 }
 # prompt_watch_check WHAT: a later look, after a group of starts; its status is the watch's (77:
-# a new prompt window). The copy's own windows are no prompt (--own-app); a prompt owner's are.
+# a new prompt window). The windows of this run's own bundles, the one that ships and its verify
+# copy, are no prompt (--own-app); a prompt owner's are.
 prompt_watch_check() {
-  local status
+  local status own
   set +e
-  prompt_watch compare --before "$PROMPT_WATCH_LOOK" --keep --own-app "$APP" 2>&1 | sed "s/^/[$1] /" | tee -a "$DIST/prompt-window-watch.log"
+  own=(--own-app "$APP")
+  [[ -z $VERIFY_APP ]] || own+=(--own-app "$VERIFY_APP")
+  prompt_watch compare --before "$PROMPT_WATCH_LOOK" --keep "${own[@]}" 2>&1 | sed "s/^/[$1] /" | tee -a "$DIST/prompt-window-watch.log"
   status=${PIPESTATUS[0]}
   set -e
   return "$status"
@@ -408,6 +454,20 @@ prompt_watch_end() {
 if [[ $VERIFY == 1 || $QA == 1 || $DMG == 1 ]]; then
   prompt_watch list || die "this Mac's windows cannot be looked at (scripts/release/prompt-window-watch.py, security PT-01); nothing was built"
 fi
+VERIFY_BUNDLE="$LIVE_SHELL/scripts/release/verify-bundle.sh"
+# After every run of a verify copy, however the run ends: unregister it from LaunchServices
+# and remove the com.rearc.browser.verify defaults domain and folders (conditions 6 and 8).
+# The copy this run made for its own checks goes too; a --qa bundle stays.
+verify_cleanup() {
+  [[ -n $VERIFY_APP ]] || return 0
+  "$VERIFY_BUNDLE" cleanup "$VERIFY_APP" || true
+  [[ $VERIFY_APP_IS_COPY == 0 ]] || rm -rf "$(dirname "$VERIFY_APP")"
+  VERIFY_APP=""
+}
+# The run's own status goes into the heavy-job record (its .done file and history, which
+# `heavy-job.sh --await` reads): taken before the cleanup, whose own status is always 0
+# (security R1, MERGE-main..d8f55741b).
+trap 'rc=$?; verify_cleanup; heavy_job_end "$rc"' EXIT
 heavy_job_begin release
 START=$SECONDS
 REARC_ENGINE_BRIDGE="${REARC_ENGINE_BRIDGE:-$ENGINE_SRC/chrome/browser/rearc_bridge}" \
@@ -457,6 +517,15 @@ if [[ ${#OVERRIDES[@]} -gt 0 ]]; then
   echo "==> WARNING: gate overrides recorded in Info.plist ReArcReleaseGateOverrides: ${OVERRIDES[*]}" >&2
 fi
 echo "==> version $DISPLAY_VERSION (build $BUILD_NUMBER), engine Chromium $ENGINE_VERSION overlay ${OVERLAY:0:10}"
+# 3b. A --qa bundle is a verify copy itself: com.rearc.browser.verify, signed below without
+#     the profile and the entitlements tied to the App ID. --real-id-for keeps the product's
+#     identifier for a step on the exceptions list.
+if [[ $QA == 1 && -z $REAL_ID_FOR ]]; then
+  "$VERIFY_BUNDLE" stamp "$APP"
+  VERIFY_APP="$APP"
+elif [[ $QA == 1 ]]; then
+  echo "==> WARNING: --real-id-for $REAL_ID_FOR: this --qa bundle keeps com.rearc.browser; it shares the person's defaults domain and reads the real Safe Storage item. Only for that step." >&2
+fi
 
 # 4. Sign (inside-out, hardened runtime, timestamps), then keep the symbols.
 "$SHELL_DIR/scripts/sign-release.sh" "$APP" 2>&1 | tee "$DIST/sign-release.log"
@@ -472,38 +541,78 @@ SHELL_DSYM="$(swift build --package-path "$SHELL_DIR" --scratch-path "${REARC_SH
 echo "==> $(find "$DIST/symbols" -maxdepth 1 -name '*.dSYM' | wc -l | tr -d ' ') dSYMs in $DIST/symbols"
 echo "==> bundle ready in $((SECONDS - START))s: $APP ($(du -sh "$APP" | cut -f1))"
 
-# A --qa bundle without the verification below still has to start: macOS refuses a
-# signature its profile does not allow (968's QA bundle, signed for Development under the
-# Developer ID profile, never launched). Exec it once on a throwaway data dir; a refusal
-# kills it before main.
-if [[ $QA == 1 && $VERIFY == 0 ]]; then
-  PROBE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/rearc-qa-probe.XXXXXX")"
-  probe_status=0
+# launch_probe LOG LABEL WHAT [ready-only]: macOS refuses a signature its profile does not allow
+# (968's QA bundle, signed for Development under the Developer ID profile, never launched).
+# Exec the bundle once on a throwaway data dir; a refusal kills it before main. With
+# ready-only the probe passes once the engine is ready, whatever its shutdown did: the launch
+# check of step 5 judges the shutdown, with its retry.
+launch_probe() {
+  local log="$1" label="$2" what="$3" ready_only="${4:-}" probe_dir probe_status=0 probe_result start
+  probe_dir="$(mktemp -d "${TMPDIR:-/tmp}/rearc-qa-probe.XXXXXX")"
   # check-launch.sh's probe mode: no window, it quits by itself once the engine is ready.
   # Output to a file, never a pipe (security AG-02).
-  start=(env REARC_RELEASE_VERIFICATION=1 timeout 60 "$APP/Contents/MacOS/ReArc" --rearc-launch-probe="$PROBE_DIR/result"
-         --user-data-dir="$PROBE_DIR/profile")
-  prompt_watch_begin "qa launch probe"
-  qa_start_guard "${start[@]}" || die "the --qa launch probe was not started"
-  owner_watch_begin "qa launch probe"
-  "${start[@]}" >"$DIST/qa-launch-probe.log" 2>&1 || probe_status=$?
-  probe_result="$(cat "$PROBE_DIR/result" 2>/dev/null || true)"
+  start=(env REARC_RELEASE_VERIFICATION=1 timeout 60 "$APP/Contents/MacOS/ReArc" --rearc-launch-probe="$probe_dir/result"
+         --user-data-dir="$probe_dir/profile")
+  RUN_APP="$APP"
+  prompt_watch_begin "$label"
+  qa_start_guard "${start[@]}" || die "$what: the launch probe was not started"
+  owner_watch_begin "$label"
+  "${start[@]}" >"$log" 2>&1 || probe_status=$?
+  probe_result="$(cat "$probe_dir/result" 2>/dev/null || true)"
   # The engine's after-exit processes (its crash handler, the code-sign clone cleanup) can still
   # write in the profile for a moment after the app returns; an early rm -rf then failed with
   # "Directory not empty" and stopped the script (build 1675, 2026-12-01). Wait up to 10 s for
   # every process naming the probe folder to end, then remove it, retrying a few times.
-  for _ in $(seq 1 100); do pgrep -f "$PROBE_DIR" >/dev/null || break; sleep 0.1; done
-  for _ in 1 2 3 4 5; do rm -rf "$PROBE_DIR" 2>/dev/null && break; sleep 1; done
-  [[ ! -e $PROBE_DIR ]] || echo "==> NOTE: could not remove the probe folder $PROBE_DIR" >&2
-  owner_watch_end "qa launch probe" || owner_watch_failed "qa launch probe"
-  prompt_watch_check "qa launch probe" || prompt_watch_failed "qa launch probe"
+  for _ in $(seq 1 100); do pgrep -f "$probe_dir" >/dev/null || break; sleep 0.1; done
+  for _ in 1 2 3 4 5; do rm -rf "$probe_dir" 2>/dev/null && break; sleep 1; done
+  [[ ! -e $probe_dir ]] || echo "==> NOTE: could not remove the probe folder $probe_dir" >&2
+  owner_watch_end "$label" || owner_watch_failed "$label"
+  prompt_watch_check "$label" || prompt_watch_failed "$label"
+  if [[ -n $ready_only && $probe_status != 0 && $probe_result == *"ready=1"* ]]; then
+    echo "==> NOTE: the launch probe reached ready and then ended with status $probe_status (log $log); the launch check judges the shutdown" >&2
+    probe_status=0
+  fi
   [[ $probe_status == 0 && $probe_result == *"ready=1"* ]] \
-    || die "the --qa bundle does not start (status $probe_status, result '${probe_result}', log $DIST/qa-launch-probe.log); check REARC_ICLOUD_ENVIRONMENT against the profile"
-  echo "==> --qa bundle starts (launch probe passed)"
+    || die "$what does not start (status $probe_status, result '${probe_result}', log $log); check REARC_ICLOUD_ENVIRONMENT against the profile"
+  echo "==> $what starts (launch probe passed)"
+}
+# A --qa bundle without the verification below still has to start.
+if [[ $QA == 1 && $VERIFY == 0 ]]; then
+  if [[ $PROBE == 1 ]]; then
+    launch_probe "$DIST/qa-launch-probe.log" "qa launch probe" "the --qa bundle"
+  else
+    echo "==> NOTE: --no-probe: the --qa bundle was NOT started; run scripts/check-launch.sh on it" >&2
+  fi
+fi
+# The signature that ships, the product's identifier under its profile, is started once
+# too: every other launch below is the verify copy's, which has no profile to be refused.
+# The exception "shipped": real Keychain, the person's defaults domain, a throwaway profile.
+# It starts Darni, so --screen-check is asked first, as before the launch check and the self-test.
+if [[ $QA == 0 && $VERIFY == 1 ]]; then
+  screen_check "launch probe"
+  # The one start here of a copy with the product's identifier: said to the start guard.
+  DARNI_REAL_ID_FOR=shipped
+  launch_probe "$DIST/launch-probe.log" "launch probe" "the bundle signed as it ships (com.rearc.browser, with its profile)" ready-only
+  unset DARNI_REAL_ID_FOR
 fi
 
-# 5. Verification: LaunchServices launch to ready, then the self-test on the real Keychain
-#    (no --use-mock-keychain; release shells ignore the dev marker anyway).
+# 4b. The verify copy for the checks of steps 5 and 5b: a clone of the signed bundle with the
+#     identifier com.rearc.browser.verify, signed again without the profile. The bundle that
+#     ships is not touched by it.
+if [[ $QA == 0 ]] && [[ $VERIFY == 1 || ( $DMG == 1 && $ALLOW_NO_SAFE_BROWSING == 0 ) ]]; then
+  VERIFY_APP="$("$VERIFY_BUNDLE" copy "$APP" "$DIST/verify")"
+  VERIFY_APP_IS_COPY=1
+  "$SHELL_DIR/scripts/sign-release.sh" "$VERIFY_APP" 2>&1 | tee "$DIST/sign-release-verify.log"
+  echo "==> verify copy: $VERIFY_APP ($("$VERIFY_BUNDLE" id); removed when the checks end)"
+fi
+# The bundle the launch check and the self-test run on: the verify copy, or a --qa bundle
+# that keeps the product's identifier for a step on the exceptions list.
+CHECK_APP="${VERIFY_APP:-$APP}"
+
+# 5. Verification: LaunchServices launch to ready, then the self-test, both on the verify
+#    copy. The shell puts a verify copy on Chromium's mock keychain, so the person's Safe
+#    Storage item is never read; the real Keychain path is covered by the launch probe above,
+#    the upgrade checks and the keychain gate (5e), and by the update check on a fresh account.
 if [[ $VERIFY == 1 ]]; then
   # The first launch of a freshly signed copy can outlast the teardown watchdog while the
   # system assesses the new code; one retry tells that apart from a real failure. Only that
@@ -513,13 +622,14 @@ if [[ $VERIFY == 1 ]]; then
   rm -f "$CRASH_BASELINE"
   launch_check() {
     set +e
-    "$SHELL_DIR/scripts/check-launch.sh" --crash-baseline "$CRASH_BASELINE" "$APP" 2>&1 | tee -a "$DIST/check-launch.log"
+    "$SHELL_DIR/scripts/check-launch.sh" --crash-baseline "$CRASH_BASELINE" "$CHECK_APP" 2>&1 | tee -a "$DIST/check-launch.log"
     local status=${PIPESTATUS[0]}
     set -e
     return "$status"
   }
   : >"$DIST/check-launch.log"
   screen_check "launch check"
+  RUN_APP="$CHECK_APP"
   prompt_watch_begin "launch check"
   owner_watch_begin "launch check"
   launch_status=0
@@ -543,7 +653,11 @@ if [[ $VERIFY == 1 ]]; then
   RUN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/rearc-release-selftest.XXXXXX")"
   PROFILE="$RUN_DIR/profile"
   mkdir "$PROFILE" "$RUN_DIR/fixture"
-  echo "==> self-test, real Keychain (log: $LOG, watchdog ${SELFTEST_TIMEOUT}s)"
+  if [[ -n $VERIFY_APP ]]; then
+    echo "==> self-test on the verify copy, mock keychain (log: $LOG, watchdog ${SELFTEST_TIMEOUT}s)"
+  else
+    echo "==> self-test, real Keychain: --real-id-for $REAL_ID_FOR (log: $LOG, watchdog ${SELFTEST_TIMEOUT}s)"
+  fi
   t0=$SECONDS
   # Step 15b's fixture host, built and signed here and not by Darni (whose files are quarantined,
   # so Gatekeeper would ask a person). The self-test gets only its folder; it reads the cdhash
@@ -567,8 +681,9 @@ if [[ $VERIFY == 1 ]]; then
     echo "==> self-test: the private-window Return step $loop_times times"
   fi
   start=(env REARC_SELFTEST_OPENAI_HOST_HOME="$FIXTURE_HOME" REARC_RELEASE_VERIFICATION=1 MallocNanoZone=0
-         "$APP/Contents/MacOS/ReArc" ${loop_times:+"--rearc-selftest-private-return-loop=$loop_times"}
+         "$CHECK_APP/Contents/MacOS/ReArc" ${loop_times:+"--rearc-selftest-private-return-loop=$loop_times"}
          --rearc-selftest --user-data-dir="$PROFILE" --rearc-selftest-clear-of-notifications)
+  RUN_APP="$CHECK_APP"
   qa_start_guard "${start[@]}" || die "the self-test was not started"
   owner_watch_begin "self-test"
   t0=$SECONDS
@@ -576,7 +691,8 @@ if [[ $VERIFY == 1 ]]; then
   pid=$!
   while kill -0 "$pid" 2>/dev/null && (( SECONDS - t0 < SELFTEST_TIMEOUT )); do sleep 1; done
   if kill -0 "$pid" 2>/dev/null; then
-    # A stall here is most likely a Keychain authorization prompt for "ReArc Safe Storage".
+    # On a copy with the product's identifier a stall is most likely a Keychain authorization
+    # prompt for "ReArc Safe Storage"; a verify copy never asks for it.
     sample "$pid" 5 -file "$DIST/selftest-stall-sample.txt" >/dev/null 2>&1 || true
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
@@ -591,6 +707,9 @@ if [[ $VERIFY == 1 ]]; then
   prompt_status=0
   prompt_watch_check "self-test" || prompt_status=$?
   rm -rf "$RUN_DIR/fixture"
+  # Which copy ran, on which keychain, with or without an updater, and what it skipped: the
+  # log's first lines.
+  grep -E "^\[selftest[^]]*\] (bundle|keychain|updater|TCC steps skipped):" "$LOG" | head -n 4 || true
   grep -E "^\[selftest|SELFTEST|ABI-GAP" "$LOG" | tail -n 20 || true
   # A prompt window is judged before the self-test's own result: it explains a step that was
   # refused or stalled, and it is the owner's to answer.
@@ -619,15 +738,21 @@ if [[ $DMG == 1 ]]; then
   if [[ $ALLOW_NO_SAFE_BROWSING == 1 ]]; then
     echo "==> WARNING: --allow-no-safe-browsing: Safe Browsing list downloads were NOT checked" >&2
   else
+    # On the verify copy: the lists need the engine's API key, not the Keychain.
     prompt_watch_begin "Safe Browsing lists check"
-    "$SHELL_DIR/scripts/release/check-safe-browsing-lists.sh" "$APP" 2>&1 | tee "$DIST/check-safe-browsing-lists.log" \
+    "$SHELL_DIR/scripts/release/check-safe-browsing-lists.sh" "$VERIFY_APP" 2>&1 | tee "$DIST/check-safe-browsing-lists.log" \
       || die_after_look "Safe Browsing lists check" "Safe Browsing stored no phishing and malware lists (log $DIST/check-safe-browsing-lists.log); pass --allow-no-safe-browsing only for a build that is not distributed"
     prompt_watch_check "Safe Browsing lists check" || prompt_watch_failed "Safe Browsing lists check"
   fi
 fi
 
+# The verify copy has done its work: unregister it, remove its defaults domain and delete it.
+[[ $QA == 1 ]] || verify_cleanup
+
 # 5c. Upgrade check: a profile made by the previous release must open in this build. Build 602
-#     passed everything above and aborted at launch on every existing profile.
+#     passed everything above and aborted at launch on every existing profile. On the bundle
+#     with the product's identifier (the exception "upgrade"): the previous release's cookies
+#     are under the real Safe Storage key, and a verify copy could not read them.
 if [[ $DMG == 1 ]]; then
   if [[ $ALLOW_NO_UPGRADE_CHECK == 1 ]]; then
     echo "==> WARNING: --allow-no-upgrade-check: opening a previous release's profile was NOT checked" >&2
@@ -673,6 +798,11 @@ heavy_job_end
 #     --user-data-dir, self-test or launch probe (RC-0.1.0-602 T-04, F-03).
 if [[ $QA == 1 ]]; then
   echo "==> --qa: the bundle keeps its verification mode; it takes REARC_DATA_DIR and must never be distributed" >&2
+  if [[ -n $VERIFY_APP ]]; then
+    "$VERIFY_BUNDLE" check "$APP" || die "the --qa bundle is not a sound verify copy"
+    verify_cleanup
+    echo "==> --qa: a verify copy ($("$VERIFY_BUNDLE" id)). After each run of it: scripts/release/verify-bundle.sh cleanup \"$APP\"" >&2
+  fi
 elif [[ $VERIFICATION_BUNDLE == 1 ]]; then
   plutil -remove ReArcReleaseVerification "$PLIST"
   echo "==> removing verification mode and signing the shipped bundle again"

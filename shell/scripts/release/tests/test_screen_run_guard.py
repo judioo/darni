@@ -254,7 +254,9 @@ class ScreenRunGuardTests(unittest.TestCase):
         release = RELEASE.read_text()
         self.assertNotIn("--twice", release)
         self.assertNotIn("prompt-seen-once", release)
-        self.assertIn('prompt_watch compare --before "$PROMPT_WATCH_LOOK" --keep --own-app "$APP" 2>&1', release)
+        # (Both of the run's bundles are its own since the verify copy: `own` holds the --own-app words.)
+        self.assertIn('prompt_watch compare --before "$PROMPT_WATCH_LOOK" --keep "${own[@]}" 2>&1', release)
+        self.assertIn('own=(--own-app "$APP")\n  [[ -z $VERIFY_APP ]] || own+=(--own-app "$VERIFY_APP")\n', release)
 
     def test_no_window_is_watched_before_the_step_took_its_first_look(self):
         # The build: no copy is running, and a window that appears now is there at the step's first look.

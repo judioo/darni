@@ -110,8 +110,12 @@ struct DefaultBrowserStatus: Equatable {
 struct SystemDefaultBrowser: DefaultBrowserSetting {
     var bundle: Bundle = .main
 
+    /// Never a verify copy: macOS keeps the default browser by bundle identifier, so a copy
+    /// made to be checked would take the person's links, and leave them with no browser once
+    /// it is unregistered and deleted (security/PRE-verify-bundle-identifier.md, 6).
     var canBecomeDefault: Bool {
         bundle.bundleURL.pathExtension == "app" && bundle.bundleIdentifier != nil
+            && !BundleIdentity.isVerifyCopy(bundleIdentifier: bundle.bundleIdentifier)
     }
 
     var isDefault: Bool {
@@ -121,6 +125,10 @@ struct SystemDefaultBrowser: DefaultBrowserSetting {
     }
 
     func makeDefault(_ completion: @escaping (Error?) -> Void) {
+        guard canBecomeDefault else {
+            DispatchQueue.main.async { completion(CocoaError(.featureUnsupported)) }
+            return
+        }
         let app = bundle.bundleURL
         NSWorkspace.shared.setDefaultApplication(at: app, toOpenURLsWithScheme: "http") { error in
             if let error {

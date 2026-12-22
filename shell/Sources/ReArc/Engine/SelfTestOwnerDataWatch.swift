@@ -159,6 +159,11 @@ final class SelfTestOwnerDataWatch {
     static let digestLimit: Int64 = 256 * 1024 * 1024
     /// The engine profile's folder: never looked into, whatever it is.
     static let engineFolderName = ShellDataLocation.defaultEngineFolder.lastPathComponent
+    /// The folder that is watched: the person's own, named outright. Never "this copy's default
+    /// folder" (`ShellDataLocation.defaultRoot`), which in a verify copy is the copy's own: the
+    /// watch would have moved there without a word and the person's folder would have gone
+    /// unwatched (the same slip as the defaults watch, security/PRE-verify-bundle-identifier.md, 8).
+    static var personsFolder: URL { ShellDataLocation.personRoot }
     /// The engine's own link in its profile folder, to "<host>-<pid>" of the process that holds it.
     static let profileLockName = "SingletonLock"
     /// The files a running Darni saves by itself while another app's windows come and go.
@@ -169,7 +174,7 @@ final class SelfTestOwnerDataWatch {
     /// Where the person's own Darni is installed, and what it calls itself (the bundle kept its
     /// first name and identifier through the rename).
     static let personsApp = "/Applications/ReArc.app"
-    static let personsBundleIdentifier = "com.rearc.browser"
+    static let personsBundleIdentifier = BundleIdentity.productIdentifier
     /// How often a path that differs is read again, and how far apart: the script's `RE_READS`
     /// and `RE_READ_PAUSE` (running_program.py).
     static let reReads = 3
@@ -196,7 +201,7 @@ final class SelfTestOwnerDataWatch {
     /// (`owner`), whether that is the person's own app (`personsApp`: why not, or nil, and a
     /// note), what is read of that process again (`reads`) and the time (`clock`); tests give
     /// their own.
-    init(folder: URL = ShellDataLocation.defaultRoot, owner: @escaping (URL) -> OwnerProcess? = { SelfTestOwnerDataWatch.ownerProcess(of: $0) },
+    init(folder: URL = SelfTestOwnerDataWatch.personsFolder, owner: @escaping (URL) -> OwnerProcess? = { SelfTestOwnerDataWatch.ownerProcess(of: $0) },
          personsApp: @escaping (OwnerProcess?) -> (why: String?, note: String?) = { SelfTestOwnerDataWatch.personsAppCheck($0) },
          reads: ProcessReads = .system, clock: @escaping () -> Date = { Date() }) {
         self.folder = folder
@@ -216,7 +221,7 @@ final class SelfTestOwnerDataWatch {
     /// Why this launch must not run at all: its data root is the person's folder, or inside it.
     /// Nil for a launch on a folder of its own.
     static func rootProblem(root: URL = ShellDataLocation.root, place: ShellDataLocation.Place = ShellDataLocation.place,
-                            personRoot: URL = ShellDataLocation.defaultRoot) -> String? {
+                            personRoot: URL = SelfTestOwnerDataWatch.personsFolder) -> String? {
         let own = SelfTestDiskScan.canonicalPath(root)
         let person = SelfTestDiskScan.canonicalPath(personRoot)
         if place == .person || own == person || own.hasPrefix(person.hasSuffix("/") ? person : person + "/") {
@@ -233,6 +238,7 @@ final class SelfTestOwnerDataWatch {
         case .person: why = "the person's own"
         case .given: why = "\(ShellDataLocation.environmentKey)"
         case .throwaway(let reason): why = "made for \(reason.rawValue)"
+        case .verifyCopy: why = "a verify copy's own default folder"
         }
         return "\(root.path) (\(why)); the person's folder is not this launch's"
     }
