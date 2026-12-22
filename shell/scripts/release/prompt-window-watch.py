@@ -443,18 +443,12 @@ def look():
 _FAKE_LOOKS = 0
 
 
-def process_gone(pid, seen=None):
-    """True only when the process answers ESRCH: it has ended and been reaped. EPERM (another
-    user's) or a live process is there. A made-up look says which of its pids answer ESRCH."""
-    if seen is not None and seen.get("fake"):
+def ended(pid, seen):
+    """The process has ended: running_program.gone (ESRCH only). A made-up look says instead which
+    of its pids answer ESRCH (`gone_pids`), and no process of this Mac is asked."""
+    if seen.get("fake"):
         return pid in (seen.get("gone_pids") or [])
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return True
-    except PermissionError:
-        return False
-    return False
+    return running_program.gone(pid)
 
 
 # --- the rules ----------------------------------------------------------------------------
@@ -738,16 +732,18 @@ def look_again(unread, notes, allow_unread_titles):
     waiting = {window["pid"]: [] for window, _ in unread}
     for window, reason in unread:
         waiting[window["pid"]].append((window, reason))
-    for _ in range(RE_LOOKS):
-        if not waiting:
-            break
-        time.sleep(RE_LOOK_PAUSE)
+
+    def one_look():
         again = take(allow_unread_titles)
         left = {window["pid"] for window in again["windows"]}
-        for pid in [pid for pid in waiting if pid not in left and process_gone(pid, again)]:
+        for pid in [pid for pid in waiting if pid not in left and ended(pid, again)]:
             for window, reason in waiting.pop(pid):
                 notes.append(f"a window of a process that has ended (it answers ESRCH, and no window of it is left), "
                              f"its program unread, left with it: {describe(window)}: {reason}")
+        return waiting
+
+    if waiting:
+        running_program.read_again(one_look, lambda still: not still, sleep=time.sleep, times=RE_LOOKS, pause=RE_LOOK_PAUSE)
     return [f"new window: {describe(window)}: {reason}" for entries in waiting.values() for window, reason in entries]
 
 

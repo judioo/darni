@@ -38,7 +38,7 @@ Command line, for the shell scripts (one reader of a process's program):
                                          again, the APPs' real paths); 1 otherwise
   Wrong usage: status 64. A name `ps` prints is never asked for, and never passes.
 
-Read-only: no process is signalled, and no file is written or opened for writing.
+Read-only: no process is signalled (gone's kill(pid, 0) only asks whether it exists), and no file is written or opened for writing.
 """
 import ctypes
 import hashlib
@@ -71,15 +71,31 @@ def program_path(pid):
         return None
 
 
-def read_again(read, done, sleep=time.sleep):
-    """read() again up to RE_READS times, RE_READ_PAUSE before each, until done(value): that value,
-    or None when no read would do. The one read-again loop of the release watches."""
-    for _ in range(RE_READS):
-        sleep(RE_READ_PAUSE)
+def read_again(read, done, sleep=time.sleep, times=RE_READS, pause=RE_READ_PAUSE):
+    """read() again up to `times` times (RE_READS), `pause` (RE_READ_PAUSE) before each, until
+    done(value): that value, or None when no read would do. The one read-again loop of the release
+    watches; the prompt watch's second looks are 2, 0.25 s apart."""
+    for _ in range(times):
+        sleep(pause)
         value = read()
         if done(value):
             return value
     return None
+
+
+def gone(pid):
+    """True only when no process has this number: os.kill(pid, 0) answers ESRCH (security
+    fc8968773). Signal 0 is the kernel's check that the process exists and sends nothing. EPERM
+    (another user's process) is there, and so is anything that is not one process number."""
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except (PermissionError, OverflowError):
+        return False
+    return False
 
 
 def program_path_read_again(pid, read=program_path, sleep=time.sleep):
