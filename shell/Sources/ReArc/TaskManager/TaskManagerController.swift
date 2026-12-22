@@ -515,6 +515,9 @@ final class TaskManagerController {
         }
     }
 
+    /// The bottom bar's total. Stub: none yet.
+    var memoryTotal: TaskManagerMemoryTotal? { nil }
+
     /// "Spotted" under the heat grid: up to three hints over the stacks shown.
     var spotted: [TaskManagerInsight] {
         TaskManagerInsights.spotted(visibleStacks.map(\.historyKey), in: history, timeline: timeline)
