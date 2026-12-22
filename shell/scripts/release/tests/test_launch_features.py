@@ -28,6 +28,10 @@ class ListTests(unittest.TestCase):
         self.assertEqual(shipped_enabled, enabled + ["WebContentsDiscard", "UseSCContentSharingPicker"])
         self.assertEqual(shipped_disabled, disabled)
 
+    def test_the_switches_every_launch_carries(self):
+        self.assertEqual(launch_features.shell_switches(SWIFT.read_text()), ["--disable-stack-profiler"])
+        self.assertEqual(launch_features.shell_switches("enum ChromiumLaunchArguments {}"), [], "a shell from before the list")
+
     def test_a_missing_list_is_an_error(self):
         with self.assertRaises(ValueError):
             launch_features.shell_feature_lists('static let enabledEngineFeatureNames = ["A"]')
