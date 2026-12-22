@@ -300,17 +300,31 @@ final class FaviconPerTabTests: XCTestCase {
     // MARK: A redirect to another host
 
     @MainActor
-    func testARedirectKeepsTheLoadTimeIconUnderBothHostsAndNeitherTakesASwap() {
+    func testARedirectWithinASiteKeepsTheLoadTimeIconUnderBothHostsAndNeitherTakesASwap() {
+        let f = Fixture(directory: nil, names: ["a": "https://azure.test/go"])
+        // The tab's address is on azure.test; its page landed on dev.azure.test, the same site.
+        f.engines["a"]!.currentURL = URL(string: "https://dev.azure.test/landed")!
+        f.show(Self.siteIcon, on: "a")
+        XCTAssertEqual(side(f.icons.image(for: azure)), 4)
+        XCTAssertEqual(side(f.icons.image(for: URL(string: "https://dev.azure.test/")!)), 4)
+        f.show(Self.markIcon, on: "a", after: 60)
+        XCTAssertEqual(side(f.icons.image(for: azure)), 4)
+        XCTAssertEqual(side(f.icons.image(for: URL(string: "https://dev.azure.test/")!)), 4)
+        XCTAssertEqual(side(f.icon("a")), 5)
+    }
+
+    /// Security's should on the range: a page that landed on another site
+    /// never sets the icon of the site the tab's address names. The tab's
+    /// address normally follows the page at its commit, before the icon, so
+    /// this holds where it lags behind.
+    @MainActor
+    func testARedirectToAnotherSiteNeverSetsTheFirstSitesIcon() {
         let f = Fixture(directory: nil, names: ["a": "https://short.test/go"])
-        // The tab's address is on short.test; its page landed on azure.test.
         f.engines["a"]!.currentURL = URL(string: "https://azure.test/landed")!
         f.show(Self.siteIcon, on: "a")
-        XCTAssertEqual(side(f.icons.image(for: URL(string: "https://short.test/")!)), 4)
-        XCTAssertEqual(side(f.icons.image(for: azure)), 4)
-        f.show(Self.markIcon, on: "a", after: 60)
-        XCTAssertEqual(side(f.icons.image(for: URL(string: "https://short.test/")!)), 4)
-        XCTAssertEqual(side(f.icons.image(for: azure)), 4)
-        XCTAssertEqual(side(f.icon("a")), 5)
+        XCTAssertEqual(side(f.icons.image(for: azure)), 4, "the site the page is on takes it")
+        XCTAssertNil(f.icons.image(for: URL(string: "https://short.test/")!), "the site the address named does not")
+        XCTAssertEqual(side(f.icon("a")), 4, "the tab draws its page's icon")
     }
 
     // MARK: Relaunch from disk
