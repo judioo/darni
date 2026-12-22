@@ -12,6 +12,23 @@ extension BrowserViewModel {
         // What the page shows from now on (Claude's cursor) is the tab's, not its site's icon.
         if let tabID = session.tabID { faviconStore.tabControlled(tabID) }
         debuggerLog?(DebuggerSessionText.logLine(.attach, session))
+        noteExtensionUse(session)
+    }
+
+    /// Security's ruling of 2026-12-22 (d83037db7): an installed extension's
+    /// attach is use of the tab for tab sleep. Its idle time restarts
+    /// (`tabExtensionUse`); it is no hold and needs no detach, so a tab whose
+    /// extension died sleeps after one idle period. Only the engine's
+    /// debugger_sessions event comes here, with the extension's ID: a page
+    /// cannot attach chrome.debugger. A tab asleep is woken, as any use
+    /// wakes it: the extension's commands need a running page. Private
+    /// windows' tabs have no tab sleep, so nothing is noted for them.
+    private func noteExtensionUse(_ session: DebuggerSession) {
+        guard let tabID = session.tabID, !session.extensionID.isEmpty, store.tab(withID: tabID) != nil else { return }
+        // A time in the future counts as now: it can't hold a tab awake (security, 5b77aa3ff).
+        let used = min(session.startedAt, Date())
+        tabExtensionUse[tabID] = max(tabExtensionUse[tabID] ?? used, used)
+        if isTabFrozen(tabID) { thawTab(tabID, reason: .due) }
     }
 
     /// `reason`: the engine's (0 ended, 1 stopped).

@@ -384,7 +384,8 @@ extension BrowserViewModel {
                 isKeptFromAutoArchive: store.isKeptFromAutoArchive(id),
                 isUsingDevice: site?.usesDevice ?? false,
                 allowsNotifications: site?.allowsNotifications ?? false,
-                notificationSite: site?.notificationSite(profile: profile.uuidString)
+                notificationSite: site?.notificationSite(profile: profile.uuidString),
+                lastExtensionUse: tabExtensionUse[id]
             ))
         }
         return TabUnloadPolicy.keepingNotificationsOnTheLastShown(candidates)
@@ -435,6 +436,8 @@ extension BrowserViewModel {
         tabsThatAskedToStay.remove(id)
         tabsAskedToCloseForUnload.remove(id)
         tabWindowClosedAt[id] = nil
+        // The page that an extension used is gone.
+        tabExtensionUse[id] = nil
         guard store.tab(withID: id) == nil else { return }
         tabLastShown[id] = nil
         tabLastShownWindow[id] = nil

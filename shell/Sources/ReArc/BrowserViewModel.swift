@@ -972,6 +972,10 @@ final class BrowserViewModel {
     var unloadedTabIDs: Set<Tab.ID> = []
     /// Last time each tab was on screen, for the automatic unload.
     @ObservationIgnored var tabLastShown: [Tab.ID: Date] = [:]
+    /// Last time an installed extension attached chrome.debugger to each
+    /// sidebar tab (`noteExtensionUse`): tab sleep's idle checks count from
+    /// it too (`TabUnloadCandidate.lastExtensionUse`). Never the shown time.
+    @ObservationIgnored var tabExtensionUse: [Tab.ID: Date] = [:]
     /// The browser window each tab was on screen in last (`noteVisibleTabsShown`).
     @ObservationIgnored var tabLastShownWindow: [Tab.ID: SidebarWindowID] = [:]
     /// When the window that showed a tab last closed, for the tabs no window has shown

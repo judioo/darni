@@ -108,7 +108,9 @@ extension TabUnloadPolicy {
     }
 
     /// One step of a memory pressure pass. The loaded tabs of the sidebar
-    /// past the `keepRecent` shown last, hidden for the level's minimum, not
+    /// past the `keepRecent` shown last (by the person: an extension's use
+    /// never makes a tab one of them), hidden and unused for the level's
+    /// minimum (`idleSince`: an extension's attach restarts it), not
     /// in use (every hold of the clock's checks applies, Chromium's reasons
     /// not to freeze among them): up to `unloadsLeft` of them, least recently
     /// shown first, are unloaded, unless they have an `unloadHold`; the
@@ -121,7 +123,7 @@ extension TabUnloadPolicy {
         let loaded = candidates.filter { !$0.isUnloaded && !$0.isTransient }
         let recent = Set(loaded.sorted { $0.isShownLater(than: $1) }.prefix(max(0, keepRecent)).map(\.tabID))
         let eligible = loaded
-            .filter { !recent.contains($0.tabID) && !$0.isInUse && now.timeIntervalSince($0.lastActive) >= limits.minimumUnseen }
+            .filter { !recent.contains($0.tabID) && !$0.isInUse && now.timeIntervalSince($0.idleSince) >= limits.minimumUnseen }
             .sorted { $0.lastActive < $1.lastActive }
         var plan = TabPressurePlan()
         if unload.interval != nil, unloadsLeft > 0 {

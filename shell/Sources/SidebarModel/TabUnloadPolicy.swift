@@ -138,12 +138,19 @@ public struct TabUnloadCandidate: Equatable, Sendable {
     /// origin, `SiteAccess.notificationSite(profile:)`); nil when the site
     /// may not notify or the engine doesn't say.
     public var notificationSite: String?
+    /// When an installed extension last attached chrome.debugger to the tab
+    /// (`BrowserViewModel.tabExtensionUse`); nil when none has this session.
+    /// Read only by the idle checks (`idleSince`): never `lastActive`, the
+    /// "shown last" order, auto-archive, or the ten a pressure pass keeps.
+    public var lastExtensionUse: Date?
 
     public init(tabID: Tab.ID, lastActive: Date, isVisible: Bool = false, isAudible: Bool = false,
                 isUnloaded: Bool = false, hasPendingPrompt: Bool = false, isCapturing: Bool = false,
                 isShared: Bool = false, hasDownload: Bool = false, isTransient: Bool = false, isFrozen: Bool = false,
                 askedToStay: Bool = false, windowClosedAt: Date? = nil, isKeptFromAutoArchive: Bool = false,
-                isUsingDevice: Bool = false, allowsNotifications: Bool = false, notificationSite: String? = nil) {
+                isUsingDevice: Bool = false, allowsNotifications: Bool = false, notificationSite: String? = nil,
+                lastExtensionUse: Date? = nil) {
+        self.lastExtensionUse = lastExtensionUse
         self.tabID = tabID
         self.lastActive = lastActive
         self.isVisible = isVisible
@@ -162,6 +169,20 @@ public struct TabUnloadCandidate: Equatable, Sendable {
         self.allowsNotifications = allowsNotifications
         self.notificationSite = notificationSite
     }
+
+    /// Where the idle checks count from: the later of when the tab was last
+    /// shown and when an extension last used it.
+    public var idleSince: Date { idleSince(from: lastActive) }
+
+    /// The later of `start` and when an extension last used the tab: the one
+    /// reader of `lastExtensionUse`.
+    public func idleSince(from start: Date) -> Date {
+        guard let used = lastExtensionUse, used > start else { return start }
+        return used
+    }
+
+    /// An extension used the tab after the person last looked at it.
+    public var isUsedByExtensionSinceShown: Bool { idleSince > lastActive }
 
     /// In use: neither frozen nor unloaded, however long ago it was shown.
     public var isInUse: Bool {
@@ -267,9 +288,10 @@ public enum TabUnloadPolicy {
         return candidates
             .filter { !$0.isUnloaded && !$0.isInUse && $0.unloadHold == nil }
             .filter { candidate in
-                if now.timeIntervalSince(candidate.lastActive) >= interval { return true }
+                if now.timeIntervalSince(candidate.idleSince) >= interval { return true }
                 guard let closed = candidate.windowClosedAt else { return false }
-                return now.timeIntervalSince(closed) >= closedWindowWait
+                // An extension's use since the close restarts this wait too.
+                return now.timeIntervalSince(candidate.idleSince(from: closed)) >= closedWindowWait
             }
             .sorted { $0.lastActive < $1.lastActive }
             .map(\.tabID)
@@ -289,7 +311,7 @@ public enum TabUnloadPolicy {
             .filter(\.isFrozen)
             .filter { candidate in
                 guard let interval = threshold.interval, !candidate.isInUse else { return true }
-                return now.timeIntervalSince(candidate.lastActive) < interval
+                return now.timeIntervalSince(candidate.idleSince) < interval
             }
             .sorted { $0.lastActive < $1.lastActive }
             .map(\.tabID)
@@ -298,7 +320,7 @@ public enum TabUnloadPolicy {
     private static func due(_ candidates: [TabUnloadCandidate], after interval: TimeInterval?, now: Date) -> [Tab.ID] {
         guard let interval else { return [] }
         return candidates
-            .filter { !$0.isInUse && now.timeIntervalSince($0.lastActive) >= interval }
+            .filter { !$0.isInUse && now.timeIntervalSince($0.idleSince) >= interval }
             .sorted { $0.lastActive < $1.lastActive }
             .map(\.tabID)
     }
