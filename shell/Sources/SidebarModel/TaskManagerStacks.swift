@@ -161,9 +161,13 @@ public struct TaskManagerTabSleep: Equatable, Sendable {
     /// Tab sleep put it to sleep or unloaded it early because the Mac was low
     /// on memory (`BrowserViewModel.tabsSleptForLowMemory`).
     public var lowMemory: Bool
+    /// Seconds since an extension last used the tab (a chrome.debugger
+    /// attach), when that is later than it was last shown; nil otherwise.
+    public var extensionUse: TimeInterval?
 
     public init(state: TaskManagerTabState, idle: TimeInterval? = nil, isOnScreen: Bool = false, openedInDarni: Bool = true,
-                lowMemory: Bool = false, unloadHold: TabUnloadHold? = nil) {
+                lowMemory: Bool = false, unloadHold: TabUnloadHold? = nil, extensionUse: TimeInterval? = nil) {
+        self.extensionUse = extensionUse
         self.state = state
         self.idle = idle
         self.isOnScreen = isOnScreen

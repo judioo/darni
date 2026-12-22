@@ -138,12 +138,19 @@ public struct TabUnloadCandidate: Equatable, Sendable {
     /// origin, `SiteAccess.notificationSite(profile:)`); nil when the site
     /// may not notify or the engine doesn't say.
     public var notificationSite: String?
+    /// When an installed extension last attached chrome.debugger to the tab
+    /// (`BrowserViewModel.tabExtensionUse`); nil when none has this session.
+    /// Read only by the idle checks (`idleSince`): never `lastActive`, the
+    /// "shown last" order, auto-archive, or the ten a pressure pass keeps.
+    public var lastExtensionUse: Date?
 
     public init(tabID: Tab.ID, lastActive: Date, isVisible: Bool = false, isAudible: Bool = false,
                 isUnloaded: Bool = false, hasPendingPrompt: Bool = false, isCapturing: Bool = false,
                 isShared: Bool = false, hasDownload: Bool = false, isTransient: Bool = false, isFrozen: Bool = false,
                 askedToStay: Bool = false, windowClosedAt: Date? = nil, isKeptFromAutoArchive: Bool = false,
-                isUsingDevice: Bool = false, allowsNotifications: Bool = false, notificationSite: String? = nil) {
+                isUsingDevice: Bool = false, allowsNotifications: Bool = false, notificationSite: String? = nil,
+                lastExtensionUse: Date? = nil) {
+        self.lastExtensionUse = lastExtensionUse
         self.tabID = tabID
         self.lastActive = lastActive
         self.isVisible = isVisible
