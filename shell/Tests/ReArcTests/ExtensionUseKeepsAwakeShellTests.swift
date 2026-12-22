@@ -11,13 +11,16 @@ private typealias Tab = SidebarModel.Tab
 /// sleep. Nothing a page does can, and the person's own "shown last" time
 /// is left as it was.
 final class ExtensionUseKeepsAwakeShellTests: XCTestCase {
-    private let now = Date()
+    /// Taken in setUp: XCTest makes every test object when the bundle loads, minutes before the
+    /// test runs in a full suite, and the code under test compares with the real clock.
+    private var now = Date()
     private func ago(_ minutes: Double) -> Date { now.addingTimeInterval(-minutes * 60) }
 
     private static let domain = "darni-extension-use-shell-tests"
 
     override func setUp() {
         super.setUp()
+        now = Date()
         ScratchDefaults.remove(named: Self.domain)
     }
 
