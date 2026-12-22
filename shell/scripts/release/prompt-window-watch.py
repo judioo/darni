@@ -151,6 +151,10 @@ PROMPT_OWNER_PREFIXES = ("Little Snitch",)
 TITLE_WORDS = ("Darni", "ReArc")
 TITLE_LIMIT = 120
 STATUS_PROMPT = 77
+# A window whose program cannot be read is looked at again this many times, this far apart (security
+# fc8968773, RC 2926 attempt 2): it passes only when its process answers ESRCH and no window of it remains.
+RE_LOOKS = 2
+RE_LOOK_PAUSE = 0.25
 STATUS_UNREAD = 2
 STATUS_TITLES = 3
 STATUS_ALERTS = 4
@@ -397,8 +401,15 @@ def look():
     fake = os.environ.get(ENVIRONMENT_FAKE)
     if fake:
         try:
+            global _FAKE_LOOKS
             with open(fake, encoding="utf-8") as handle:
-                data = json.load(handle)
+                first = json.load(handle)
+            # A made-up list may hold later looks ("then", window_fakes.then): the n-th look of this run
+            # of the watch takes the n-th state, and the last one stays.
+            states = [first] + list(first.get("then", []))
+            data = {**first, **states[min(_FAKE_LOOKS, len(states) - 1)]}
+            _FAKE_LOOKS += 1
+            gone_pids = [int(pid) for pid in data.get("gone_pids", [])]
             windows = [{"id": int(w["id"]), "pid": int(w.get("pid", 0)), "owner": str(w.get("owner", "")),
                         "exe": str(w.get("exe", "")), "ps_name": str(w.get("ps_name", "")),
                         "cdhash": str(w["cdhash"]) if w.get("cdhash") else None,
@@ -426,7 +437,18 @@ def look():
         # A session with a screen always has windows (the Dock's, the menu bar's): none is no look.
         raise Unreadable("the window list is empty: nothing was looked at")
     return {"fake": fake or None, "titles_readable": readable, "windows": windows,
-            "alerts": alerts, "alerts_readable": alerts_readable}
+            "alerts": alerts, "alerts_readable": alerts_readable, "gone_pids": gone_pids if fake else None}
+
+
+_FAKE_LOOKS = 0
+
+
+def ended(pid, seen):
+    """The process has ended: running_program.gone (ESRCH only). A made-up look says instead which
+    of its pids answer ESRCH (`gone_pids`), and no process of this Mac is asked."""
+    if seen.get("fake"):
+        return pid in (seen.get("gone_pids") or [])
+    return running_program.gone(pid)
 
 
 # --- the rules ----------------------------------------------------------------------------
@@ -517,7 +539,7 @@ def first_look(seen):
             "alerts": list(seen.get("alerts", []))}
 
 
-def judge(before, seen, own_apps=(), twice=None):
+def judge(before, seen, own_apps=(), twice=None, unread=None):
     """(failures, notes, known): lists of lines. `before` is a first look, `seen` a later look.
 
     `twice` is None for a look that fails at the first sight of a new prompt owner's window
@@ -543,6 +565,10 @@ def judge(before, seen, own_apps=(), twice=None):
                 twice["once"].append(f"new window: {describe(window)}: {reason}")
                 continue
             reason += f", seen at two looks in a row ({twice.get('apart', 0):.0f} s apart)"
+        if reason and unread is not None and not window["exe"] and not prompt_owner(window) and reason.startswith("its title names"):
+            # Its program could not be read: owed another look (compare), not yet a failure.
+            unread.append((window, reason))
+            continue
         if reason:
             failures.append(f"new window: {describe(window)}: {reason}")
     for key, entry in known_before.items():
@@ -697,6 +723,30 @@ def reexec_under_watch():
     os.execv(sys.executable, [sys.executable, "-I", os.path.abspath(__file__), "run", "--", sys.executable, "-I", *sys.argv])
 
 
+def look_again(unread, notes, allow_unread_titles):
+    """The failures among `unread` [(window, reason)]: new windows that name Darni or ReArc whose
+    program could not be read. Each is looked at again, at most RE_LOOKS times, RE_LOOK_PAUSE apart.
+    One passes only when its process answers ESRCH and no window of that process is left; then a NOTE
+    says so. Anything else, a live process included, fails as it would have. No name, path or log
+    line excuses a window here, and prompt owners and Notification Centre alerts never come here."""
+    waiting = {window["pid"]: [] for window, _ in unread}
+    for window, reason in unread:
+        waiting[window["pid"]].append((window, reason))
+
+    def one_look():
+        again = take(allow_unread_titles)
+        left = {window["pid"] for window in again["windows"]}
+        for pid in [pid for pid in waiting if pid not in left and ended(pid, again)]:
+            for window, reason in waiting.pop(pid):
+                notes.append(f"a window of a process that has ended (it answers ESRCH, and no window of it is left), "
+                             f"its program unread, left with it: {describe(window)}: {reason}")
+        return waiting
+
+    if waiting:
+        running_program.read_again(one_look, lambda still: not still, sleep=time.sleep, times=RE_LOOKS, pause=RE_LOOK_PAUSE)
+    return [f"new window: {describe(window)}: {reason}" for entries in waiting.values() for window, reason in entries]
+
+
 def compare(before, own_apps, twice_file, allow_unread_titles):
     """A later look. `twice_file` is None but for the guard's repeated look (`compare --twice`)."""
     seen = take(allow_unread_titles)
@@ -709,7 +759,9 @@ def compare(before, own_apps, twice_file, allow_unread_titles):
                 "prompt owner's window, as a look without --twice")
         else:
             twice = {"before": remembered, "apart": apart}
-    failures, notes, known = judge(before, seen, apps, twice)
+    unread = []
+    failures, notes, known = judge(before, seen, apps, twice, unread)
+    failures += look_again(unread, notes, allow_unread_titles)
     for line in known:
         say(line)
     for line in notes:
