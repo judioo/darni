@@ -24,26 +24,45 @@ that adds the entry, so write it as the last commit before the release, with
 Merged since the last release and not yet in a build. The next release's entry takes these
 lines and this section starts empty again.
 
-## Darni 2026.1222.2926 — 2026-12-22
+## Darni 2026.1222.2989 — 2026-12-22
 
 **New**
 - Tabs now sleep sooner when your Mac runs low on memory. Darni puts the tabs you haven't looked
-  at for a while to sleep and unloads the ones you looked at longest ago first, but it always
-  keeps the 10 tabs you used last. It stops as soon as memory is back to normal. A tab that plays
+  at for a while to sleep and unloads the ones you looked at longest ago first, but it leaves the
+  10 tabs you used last alone. It stops as soon as memory is back to normal. A tab that plays
   sound, is in a call, is shared or uses a device is left alone. When your Mac wakes, tabs that
   became due to sleep while it slept go to sleep at once. The Task Manager says "low memory" next
-  to a tab that slept for this reason. Set Unload tabs to Never to turn this off too.
+  to a tab that slept for this reason. With Unload inactive tabs set to Never no tab is unloaded,
+  and with Freeze inactive tabs set to Never none is put to sleep.
 - After Darni downloads an update, it now has macOS check the new version before you restart, so
   Restart and Update opens it without waiting about 3 seconds for that check. The Darni you are
   running does this, so you will first notice it on the update after this one.
 
 **Changed**
+- Tab sleep now counts it as use when an extension, such as Claude, takes control of a tab. The
+  tab then stays awake for the usual time, as if you had just looked at it. The Task Manager shows
+  it as "Active: used by an extension".
 - A tab that uses a USB, Bluetooth, HID or serial device is no longer unloaded after hours
   unseen. The Task Manager shows it as "Kept awake: device".
+- The Task Manager shows how much memory all of Darni uses at the bottom of every view, beside
+  End task. With a filter or a search it says how much of that total you're looking at, such as
+  "1.9 GB of 6.2 GB". In a narrow window, End task stays on screen.
+- Darni no longer runs one of its engine's developer tools in the background for the first half
+  minute after it opens.
 - Darni's test copies run under their own app identity, never ask macOS for notification
   permission, and tell your running Darni apart from a test copy more reliably. Nothing changes
   in the Darni you use.
 - Darni's engine is Chromium 160 (160.0.8195.45), as in the last release.
+
+**Fixed**
+- When Claude, or any extension or site, changes one tab's icon, only that tab shows it. Other
+  tabs of the same site keep the site's icon, and the changed icon is no longer saved as the
+  site's icon.
+- A boost you make before Darni has finished starting now applies to the exact site you made it
+  on, never to other people's sites on the same hosting service.
+- A boost saved for a whole hosting service can no longer stop your other boosts or Automatic Peek
+  on that service's pages just after Darni starts. A boost like that, or one saved for only part of
+  a numeric address, doesn't run, and its row says to make it again on its site.
 
 **Known issues**
 - For a site you allowed to send notifications, only the tab of that site you used last stays
