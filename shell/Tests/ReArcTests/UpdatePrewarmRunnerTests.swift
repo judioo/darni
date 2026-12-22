@@ -101,24 +101,55 @@ final class UpdatePrewarmRunnerTests: XCTestCase {
 
     /// Security U2: a wait that fails is its own outcome, never "exited 0".
     func testAWaitThatFailsIsNotAnExit() {
-        let failing: UpdatePrewarmRunner.Wait = { _, _, _ in
-            errno = ECHILD
-            return -1
-        }
+        // The fake waits give their errno explicitly: nothing depends on the global errno.
+        let failing: UpdatePrewarmRunner.Wait = { _, _ in (-1, ECHILD) }
         XCTAssertEqual(UpdatePrewarmRunner.reap(12345, until: .distantFuture, stop: nil, wait: failing), .failed(ECHILD))
         var calls = 0
-        let interrupted: UpdatePrewarmRunner.Wait = { pid, status, _ in
+        let interrupted: UpdatePrewarmRunner.Wait = { pid, status in
             calls += 1
-            if calls == 1 { errno = EINTR; return -1 }
+            if calls == 1 { return (-1, EINTR) }
             status.pointee = 3 << 8
-            return pid
+            return (pid, 0)
         }
         XCTAssertEqual(UpdatePrewarmRunner.reap(12345, until: .distantFuture, stop: nil, wait: interrupted), .ended(3 << 8), "EINTR is retried")
-        let never: UpdatePrewarmRunner.Wait = { _, _, _ in 0 }
+        let never: UpdatePrewarmRunner.Wait = { _, _ in (0, 0) }
         XCTAssertEqual(UpdatePrewarmRunner.reap(12345, until: Date(), stop: nil, wait: never), .deadline)
         let stop = UpdatePrewarmRunner.Stop()
         stop.request()
         XCTAssertEqual(UpdatePrewarmRunner.reap(12345, until: .distantFuture, stop: stop, wait: never), .stopped)
+    }
+
+    /// A wait interrupted forever (EINTR on every call). So that a reap that never looks at
+    /// its deadline or stop fails here instead of hanging the suite, this fake gives up after
+    /// `cap` calls with ESRCH. A correct reap polls every 20 ms and never gets near it.
+    private func interruptedForever(cap: Int = 10_000) -> (UpdatePrewarmRunner.Wait, () -> Int) {
+        var calls = 0
+        let wait: UpdatePrewarmRunner.Wait = { _, _ in
+            calls += 1
+            return calls >= cap ? (-1, ESRCH) : (-1, EINTR)
+        }
+        return (wait, { calls })
+    }
+
+    /// Security U1 under EINTR: the deadline still holds.
+    func testAWaitInterruptedForeverStillEndsAtTheDeadline() {
+        let (wait, calls) = interruptedForever()
+        let start = Date()
+        XCTAssertEqual(UpdatePrewarmRunner.reap(12345, until: start.addingTimeInterval(0.3), stop: nil, wait: wait), .deadline)
+        let elapsed = Date().timeIntervalSince(start)
+        XCTAssertGreaterThanOrEqual(elapsed, 0.3)
+        XCTAssertLessThan(elapsed, 3)
+        XCTAssertLessThan(calls(), 100, "it waits between tries, it does not spin")
+    }
+
+    /// Security U1 under EINTR: a stop request still holds.
+    func testAWaitInterruptedForeverStillStopsWhenAsked() {
+        let (wait, _) = interruptedForever()
+        let stop = UpdatePrewarmRunner.Stop()
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { stop.request() }
+        let start = Date()
+        XCTAssertEqual(UpdatePrewarmRunner.reap(12345, until: .distantFuture, stop: stop, wait: wait), .stopped)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 3)
     }
 
     func testThePrewarmFolderIsNotWritable() {

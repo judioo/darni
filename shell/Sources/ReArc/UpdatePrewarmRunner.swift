@@ -26,7 +26,14 @@ enum UpdatePrewarmRunner {
         case waitFailed(Int32)
     }
 
-    typealias Wait = (pid_t, UnsafeMutablePointer<Int32>, Int32) -> pid_t
+    /// One non-blocking wait for `pid`: what `waitpid(WNOHANG)` returned (the pid once it has
+    /// ended, 0 while it runs, -1 on failure) and, on failure, its errno, given explicitly.
+    typealias Wait = (pid_t, UnsafeMutablePointer<Int32>) -> (reaped: pid_t, error: Int32)
+
+    static let systemWait: Wait = { pid, status in
+        let reaped = waitpid(pid, status, WNOHANG)
+        return (reaped, reaped == -1 ? errno : 0)
+    }
 
     /// A request, from any thread, to end a run now.
     final class Stop: @unchecked Sendable {
@@ -106,13 +113,12 @@ enum UpdatePrewarmRunner {
 
     /// Waits for `pid` to end: its wait status, or `deadline` passed, or `stop` requested,
     /// or `wait` failed (errno; EINTR is retried). Polls every 20 ms.
-    static func reap(_ pid: pid_t, until deadline: Date, stop: Stop?, wait: Wait = waitpid) -> Reaped {
+    static func reap(_ pid: pid_t, until deadline: Date, stop: Stop?, wait: Wait = systemWait) -> Reaped {
         var status: Int32 = 0
         while true {
-            let reaped = wait(pid, &status, WNOHANG)
+            let (reaped, error) = wait(pid, &status)
             if reaped == pid { return .ended(status) }
             if reaped == -1 {
-                let error = errno
                 if error != EINTR { return .failed(error) }
                 continue
             }
