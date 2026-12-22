@@ -170,6 +170,13 @@ public struct TabUnloadCandidate: Equatable, Sendable {
         self.notificationSite = notificationSite
     }
 
+    /// Where the idle checks count from: the later of when the tab was last
+    /// shown and when an extension last used it (`lastExtensionUse`).
+    public var idleSince: Date {
+        guard let used = lastExtensionUse, used > lastActive else { return lastActive }
+        return used
+    }
+
     /// In use: neither frozen nor unloaded, however long ago it was shown.
     public var isInUse: Bool {
         hold != nil
@@ -274,9 +281,11 @@ public enum TabUnloadPolicy {
         return candidates
             .filter { !$0.isUnloaded && !$0.isInUse && $0.unloadHold == nil }
             .filter { candidate in
-                if now.timeIntervalSince(candidate.lastActive) >= interval { return true }
+                if now.timeIntervalSince(candidate.idleSince) >= interval { return true }
                 guard let closed = candidate.windowClosedAt else { return false }
-                return now.timeIntervalSince(closed) >= closedWindowWait
+                // An extension's use since the close restarts this wait too.
+                let since = max(closed, candidate.lastExtensionUse ?? closed)
+                return now.timeIntervalSince(since) >= closedWindowWait
             }
             .sorted { $0.lastActive < $1.lastActive }
             .map(\.tabID)
@@ -296,7 +305,7 @@ public enum TabUnloadPolicy {
             .filter(\.isFrozen)
             .filter { candidate in
                 guard let interval = threshold.interval, !candidate.isInUse else { return true }
-                return now.timeIntervalSince(candidate.lastActive) < interval
+                return now.timeIntervalSince(candidate.idleSince) < interval
             }
             .sorted { $0.lastActive < $1.lastActive }
             .map(\.tabID)
@@ -305,7 +314,7 @@ public enum TabUnloadPolicy {
     private static func due(_ candidates: [TabUnloadCandidate], after interval: TimeInterval?, now: Date) -> [Tab.ID] {
         guard let interval else { return [] }
         return candidates
-            .filter { !$0.isInUse && now.timeIntervalSince($0.lastActive) >= interval }
+            .filter { !$0.isInUse && now.timeIntervalSince($0.idleSince) >= interval }
             .sorted { $0.lastActive < $1.lastActive }
             .map(\.tabID)
     }

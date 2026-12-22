@@ -91,6 +91,17 @@ final class ExtensionUseKeepsAwakeShellTests: XCTestCase {
         XCTAssertEqual(engine.calls, ["freeze"])
     }
 
+    /// Added with the fix: an attach is use, and a frozen page cannot answer
+    /// the extension's commands, so the tab wakes as any use wakes it.
+    func testAnAttachToASleepingTabWakesIt() {
+        let (model, _, idle, engine) = makeModel()
+        XCTAssertEqual(model.runAutoFreeze(now: now), [idle.id])
+        attach(5, to: idle.id, minutesAgo: 0, in: model)
+        XCTAssertEqual(engine.calls, ["freeze", "unfreeze"])
+        XCTAssertFalse(model.isTabFrozen(idle.id))
+        XCTAssertEqual(model.runAutoFreeze(now: now), [], "not due again until a wait from the attach")
+    }
+
     func testOnlyAnExtensionsAttachToTheTabCounts() {
         let (model, _, idle, engine) = makeModel()
         // A page's own doings on the hidden tab: a navigation and a title.
